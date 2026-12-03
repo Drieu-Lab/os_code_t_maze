@@ -17,10 +17,12 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta
 
+from tmaze.core.phase3.excursion_log import (
+    OUTCOME_DENIED, OUTCOME_SCORED, TYPE_NON_STEM, TYPE_UP_STEM, ExcursionLog)
 from tmaze.core.phase3.phase3_log import Phase3Log
 from tmaze.core.phase3.phase3_task import CORRECT, INCORRECT
 from tmaze.core.phase3.phase3_traces import (
-    DEFAULT_DISENGAGED_GAP_S, DEFAULT_MIN_DEN, BlockSpan, TraceResult,
+    DEFAULT_DISENGAGED_GAP_S, DEFAULT_MIN_DEN, BlockSpan, NonstemGap, TraceResult,
     build_traces)
 from tmaze.core.phase3.trial_sequence import (
     HIGH, LEFT, LOW, RIGHT, TrialConfig, TrialSequence)
@@ -318,6 +320,149 @@ class TestBlockSpans(unittest.TestCase):
             _fill(log, i, "left", CORRECT, start_s=30 * i, end_s=30 * i + 20)
         r = build_traces(log.snapshot(4, armed=True))
         self.assertEqual(r.blocks, [])
+
+
+def _cued(cues_choices):
+    """A log whose trials have explicit choice cues: ``cues_choices`` is a list of
+    (cue, chosen side, outcome); HIGH = LEFT (the default mapping)."""
+    log = _log(n=10)
+    for i, (cue, side, outcome) in enumerate(cues_choices):
+        log._rows[i].choice_cue = cue
+        _fill(log, i, side, outcome, start_s=30 * i, end_s=30 * i + 20)
+    return log
+
+
+class TestCueAwareAlternation(unittest.TestCase):
+    """The dashboard's alternation panel (docs/decisions/0237), mirroring the
+    offline rolling_metrics alt_rate / lose_switch / win_switch / cue_switch_rate."""
+
+    # cue L chose L ok; cue L chose R miss (repeat-cued, switched, after a win);
+    # cue R chose R ok (repeat-cued, stayed, after a loss); cue L chose L ok (not
+    # repeat-cued); cue L chose L ok (repeat-cued, stayed, after a win).
+    SEQ = [(HIGH, "left", CORRECT), (HIGH, "right", INCORRECT),
+           (LOW, "right", CORRECT), (HIGH, "left", CORRECT),
+           (HIGH, "left", CORRECT)]
+
+    def test_rates(self):
+        r = build_traces(_cued(self.SEQ).snapshot(5, armed=True), min_den=1)
+        self.assertAlmostEqual(r.alt_rate[-1], 1 / 3)
+        self.assertAlmostEqual(r.lose_switch[-1], 0.0)
+        self.assertAlmostEqual(r.win_switch[-1], 0.5)
+        self.assertAlmostEqual(r.cue_switch_rate[-1], 0.5)
+
+    def test_computed_with_the_detector_off(self):
+        snap = _cued(self.SEQ).snapshot(5, armed=True)
+        self.assertFalse(snap.alt_enabled)
+        r = build_traces(snap, min_den=1)
+        self.assertEqual(r.sched_alt_rate, [None] * 5)
+        self.assertIsNotNone(r.alt_rate[-1])
+
+    def test_cue_lane_marks(self):
+        r = build_traces(_cued(self.SEQ).snapshot(5, armed=True))
+        self.assertEqual(r.cue_side, ["LEFT", "LEFT", "RIGHT", "LEFT", "LEFT"])
+        self.assertEqual(r.cue_switched, [None, False, True, True, False])
+
+    def test_in_block_trial_breaks_alt_pairs_but_keeps_cue_mark(self):
+        log = _cued(self.SEQ)
+        log._rows[2].sched_state = "INTERVENTION"
+        r = build_traces(log.snapshot(5, armed=True), min_den=1)
+        # Only the (1,2) and (4,5) pairs remain: one switch in two repeat-cued.
+        self.assertAlmostEqual(r.alt_rate[-1], 0.5)
+        self.assertIsNone(r.lose_switch[-1])
+        self.assertTrue(r.cue_switched[2])
+
+    def test_min_den_gates(self):
+        r = build_traces(_cued(self.SEQ).snapshot(5, armed=True))
+        self.assertEqual(r.alt_rate, [None, None, None, None, 1 / 3])
+
+
+def _excursions(events):
+    """An ExcursionLog from (type, side, linked_trial, seconds) tuples."""
+    ex = ExcursionLog(animal="RAT600", session_id="s", session_start_iso=_iso(0))
+    for typ, side, linked, sec in events:
+        ex.append(iso=_iso(sec), type=typ, side=side,
+                  outcome=OUTCOME_SCORED if typ == TYPE_UP_STEM else OUTCOME_DENIED,
+                  linked_trial=linked)
+    return ex
+
+
+class TestNonstemGapsAndCumulative(unittest.TestCase):
+    """Same pattern as the offline test of that name: trials start every 60 s; a
+    LEFT trip 20 s before trial 2; a LEFT and a RIGHT trip 50 s / 30 s before
+    trial 4."""
+
+    EVENTS = [(TYPE_UP_STEM, "left", 1, 5), (TYPE_NON_STEM, "left", None, 40),
+              (TYPE_UP_STEM, "left", 2, 65), (TYPE_UP_STEM, "left", 3, 125),
+              (TYPE_NON_STEM, "left", None, 130),
+              (TYPE_NON_STEM, "right", None, 150),
+              (TYPE_UP_STEM, "left", 4, 185)]
+
+    def _log(self, abandon=None):
+        log = _log(n=10)
+        for i in range(4):
+            if i == abandon:
+                log.trial_started(i, _iso(60 * i))
+            else:
+                _fill(log, i, "left", CORRECT, start_s=60 * i, end_s=60 * i + 20)
+        return log
+
+    def _res(self, events=None, *, armed=True, abandon=None):
+        ex = _excursions(self.EVENTS if events is None else events)
+        return build_traces(self._log(abandon).snapshot(
+            4, armed=armed, excursions=ex.rows))
+
+    def test_gap_markers(self):
+        gaps = self._res().nonstem_gaps
+        self.assertEqual([g.trial for g in gaps], [2, 4])
+        self.assertIsInstance(gaps[0], NonstemGap)
+        self.assertEqual((gaps[0].n, gaps[0].side), (1, "LEFT"))
+        self.assertAlmostEqual(gaps[0].detour_s, 20.0)
+        self.assertEqual(gaps[0].first_iso, _iso(40))
+        self.assertEqual((gaps[1].n, gaps[1].n_left, gaps[1].n_right,
+                          gaps[1].side), (2, 1, 1, "BOTH"))
+        self.assertAlmostEqual(gaps[1].detour_s, 50.0)
+        self.assertFalse(any(g.open for g in gaps))
+
+    def test_cumulative_counts(self):
+        r = self._res()
+        self.assertEqual(r.nonstem_cum, [0, 1, 1, 3])
+        self.assertEqual(r.nonstem_cum_left, [0, 1, 1, 2])
+        self.assertEqual(r.nonstem_cum_right, [0, 0, 0, 1])
+
+    def test_marker_on_abandoned_trial_keeps_its_trial(self):
+        r = self._res(abandon=1)
+        self.assertEqual(r.nonstem_gaps[0].trial, 2)
+        self.assertAlmostEqual(r.nonstem_gaps[0].detour_s, 20.0)
+        # Its trip still counts on the next completed trial (trial 3).
+        self.assertEqual(r.nonstem_cum, [0, 1, 3])
+
+    def test_trailing_trips_form_an_open_gap_while_armed(self):
+        events = self.EVENTS + [(TYPE_NON_STEM, "right", None, 210),
+                                (TYPE_NON_STEM, "right", None, 230)]
+        gaps = self._res(events).nonstem_gaps
+        self.assertEqual(len(gaps), 3)
+        last = gaps[-1]
+        self.assertTrue(last.open)
+        self.assertEqual((last.trial, last.n, last.side), (5, 2, "RIGHT"))
+        self.assertIsNone(last.detour_s)
+        self.assertEqual(last.first_iso, _iso(210))
+        # Open-gap trips aren't in the cumulative count yet (no trial to land on).
+        self.assertEqual(self._res(events).nonstem_cum[-1], 3)
+
+    def test_trailing_trips_dropped_when_not_armed(self):
+        events = self.EVENTS + [(TYPE_NON_STEM, "right", None, 210)]
+        gaps = self._res(events, armed=False).nonstem_gaps
+        self.assertEqual([g.trial for g in gaps], [2, 4])
+
+    def test_no_log_is_none_and_no_gaps(self):
+        r = build_traces(self._log().snapshot(4, armed=True))
+        self.assertEqual(r.nonstem_gaps, [])
+        self.assertEqual(r.nonstem_cum, [None] * 4)
+
+    def test_empty_log_before_any_trial_is_zero(self):
+        r = build_traces(self._log().snapshot(
+            4, armed=True, excursions=_excursions(self.EVENTS[:1]).rows))
+        self.assertEqual(r.nonstem_cum, [0, 0, 0, 0])
 
 
 if __name__ == "__main__":

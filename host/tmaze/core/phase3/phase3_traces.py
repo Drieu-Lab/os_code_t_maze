@@ -45,6 +45,17 @@ Series produced (each a list parallel to the completed trials):
     un-windowed facts behind the rate series, one per completed trial, so a
     trial-by-trial choice raster can be drawn from the same reduction the rates
     use (the Metrics tab's choice-raster panel; docs/decisions/0127).
+  - dashboard twins (docs/decisions/0237), each the same definition as the
+    offline ``rolling_metrics`` trace of that name: ``alt_rate`` (P(switch) over
+    own pairs whose cue pointed to the rat's previous choice - computed here
+    from the rows, so it exists even when the alternation detector is off),
+    ``lose_switch`` / ``win_switch`` (those samples split by whether the
+    previous trial was an error / correct), ``cue_switch_rate`` (how often the
+    presented cue changed side), the cue-lane marks ``cue_side`` /
+    ``cue_switched``, the cumulative non-stem excursion counts ``nonstem_cum`` /
+    ``_left`` / ``_right``, and ``nonstem_gaps`` - one :class:`NonstemGap` per
+    trial gap holding denied trips, read from the snapshot's excursion log
+    (docs/decisions/0236).
 
 Rolling windows are the trailing ``window_n`` COMPLETED trials (default 20, as in
 phase3_stats); a rate is ``None`` until its denominator reaches ``min_den``
@@ -63,8 +74,9 @@ ITI stamps, ``.snapshot(idx, armed=...)``):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
+from tmaze.core.phase3.excursion_log import TYPE_NON_STEM, TYPE_UP_STEM, ExcursionRow
 from tmaze.core.phase3.phase3_log import Phase3RowView, Phase3StateSnapshot
 from tmaze.core.phase3.phase3_task import CORRECT, INCORRECT
 from tmaze.core.phase3.trial_sequence import HIGH, LOW
@@ -121,6 +133,28 @@ class ProbeBlockSummary:
 
 
 @dataclass(frozen=True)
+class NonstemGap:
+    """The denied non-stem trips made before one trial (the offline
+    ``rolling_metrics._nonstem_gaps`` record; docs/decisions/0237). Each trip is
+    credited to the trial of the next up-stem trip in the excursion log, so
+    ``trial`` may be one the rat later abandoned. ``side`` is ``LEFT`` /
+    ``RIGHT`` / ``BOTH``. ``detour_s`` is seconds from the first trip
+    (``first_iso``) to that trial's start, None if unknown.
+
+    ``open`` marks the trailing trips after the last up-stem trip of a session
+    that is still armed: their trial hasn't started, so ``detour_s`` is None and
+    a view measures the time lost so far from ``first_iso`` to now."""
+    trial: int
+    n: int
+    n_left: int
+    n_right: int
+    side: str
+    first_iso: str
+    detour_s: Optional[float]
+    open: bool = False
+
+
+@dataclass(frozen=True)
 class TraceResult:
     """Parallel per-completed-trial series + intervention spans for one snapshot.
 
@@ -157,9 +191,25 @@ class TraceResult:
     correct: List[bool] = field(default_factory=list)
     probe: List[bool] = field(default_factory=list)
     oob: List[bool] = field(default_factory=list)
+    # dashboard twins (docs/decisions/0237); rates are rolling like switch_rate
+    alt_rate: List[Optional[float]] = field(default_factory=list)
+    lose_switch: List[Optional[float]] = field(default_factory=list)
+    win_switch: List[Optional[float]] = field(default_factory=list)
+    cue_switch_rate: List[Optional[float]] = field(default_factory=list)
+    #   cue_side     - the arm the choice cue pointed to (LEFT / RIGHT / None)
+    #   cue_switched - the cue changed side from the previous trial (None when
+    #                  there is no usable previous trial)
+    cue_side: List[Optional[str]] = field(default_factory=list)
+    cue_switched: List[Optional[bool]] = field(default_factory=list)
+    # non-stem trips so far, up to and including those just before each trial;
+    # None throughout when the snapshot has no excursion log
+    nonstem_cum: List[Optional[int]] = field(default_factory=list)
+    nonstem_cum_left: List[Optional[int]] = field(default_factory=list)
+    nonstem_cum_right: List[Optional[int]] = field(default_factory=list)
     # context
     blocks: List[BlockSpan] = field(default_factory=list)
     probe_blocks: List[ProbeBlockSummary] = field(default_factory=list)
+    nonstem_gaps: List[NonstemGap] = field(default_factory=list)
     t0_iso: Optional[str] = None
     window_n: int = DEFAULT_WINDOW
     iti_window_n: int = DEFAULT_WINDOW
@@ -190,6 +240,8 @@ class _Point:
     switched: bool
     prev_correct: bool
     prev_incorrect: bool
+    repeat_cued: bool               # own pair whose cue pointed to the previous choice
+    cue_switched: Optional[bool]    # cue side changed vs the previous trial
 
 
 def _cue_side(cue: Optional[str], high_tone_is_left: bool) -> Optional[str]:
@@ -295,7 +347,9 @@ def build_traces(snapshot: Optional[Phase3StateSnapshot], *,
         # a genuine trial-to-next-trial transition of the rat's OWN choices -
         # consecutive trial numbers (so an abandoned / in-block trial between
         # them breaks the pair), neither trial in-block, both arms L/R.
-        pair_valid = switched = prev_correct = prev_incorrect = False
+        pair_valid = switched = prev_correct = prev_incorrect = repeat_cued = False
+        cue_switched: Optional[bool] = None
+        cue_side = _cue_side(cue, high_left)
         if prev_completed is not None:
             pchoice = (prev_completed.chosen_arm
                        if prev_completed.chosen_arm in (LEFT_LABEL, RIGHT_LABEL) else None)
@@ -305,23 +359,40 @@ def build_traces(snapshot: Optional[Phase3StateSnapshot], *,
             neither_block = (row.sched_state != INTERVENTION_LABEL
                              and prev_completed.sched_state != INTERVENTION_LABEL
                              and not probe and prev_completed.probe != "1")
-            if consecutive and neither_block and choice is not None and pchoice is not None:
+            both_chose = choice is not None and pchoice is not None
+            # The cue lane's switched/repeated mark only needs two adjacent scored
+            # trials (in-block too), as choice_signals.cue_switched does.
+            prev_cue_side = _cue_side(
+                prev_completed.choice_cue if prev_completed.choice_cue in (HIGH, LOW)
+                else None, high_left)
+            if consecutive and both_chose and cue_side and prev_cue_side:
+                cue_switched = cue_side != prev_cue_side
+            if consecutive and neither_block and both_chose:
                 pair_valid = True
                 switched = choice != pchoice
                 prev_correct = prev_completed.outcome == CORRECT
                 prev_incorrect = prev_completed.outcome == INCORRECT
+                # The cue told the rat to repeat its own last choice: the
+                # alt-rate sample (offline alt_history._sample_mask).
+                repeat_cued = cue_side == pchoice
 
         pts.append(_Point(
             x=x, trial=row.trial, oob=oob, probe=probe, probe_trigger=probe_trigger,
             correct=row.outcome == CORRECT,
-            choice=choice, cue=cue, cue_side=_cue_side(cue, high_left),
+            choice=choice, cue=cue, cue_side=cue_side,
             correct_arm=row.correct_arm if row.correct_arm in (LEFT_LABEL, RIGHT_LABEL) else None,
             sched_state=row.sched_state or "NORMAL", kind=row.block_kind or "",
             sched_alt=_to_float(row.alt_rate), iti=_row_iti(rows, r),
             pair_valid=pair_valid, switched=switched,
-            prev_correct=prev_correct, prev_incorrect=prev_incorrect))
+            prev_correct=prev_correct, prev_incorrect=prev_incorrect,
+            repeat_cued=repeat_cued, cue_switched=cue_switched))
         prev_completed = row
 
+    excursions = snapshot.excursions if snapshot is not None else ()
+    credits, trailing = _credit_nonstem(excursions)
+    # A completed trial is always an up-stem trip, so trials without any
+    # excursion rows mean the session predates the log: no counts, not zeros.
+    has_log = bool(excursions) or not pts
     out = TraceResult(t0_iso=t0_iso, window_n=n, iti_window_n=ni)
     for j in range(len(pts)):
         w = pts[max(0, j - n + 1): j + 1]
@@ -371,6 +442,38 @@ def build_traces(snapshot: Optional[Phase3StateSnapshot], *,
         out.lose_shift.append(
             _rate(sum(1 for q in after_incorrect if q.switched), len(after_incorrect), md))
 
+        # Cue-aware alternation (offline rolling_metrics.alt_rate): of the own
+        # pairs where the cue said "repeat", the fraction the rat switched anyway.
+        # Split by N-1's outcome for lose-/win-switch. Switching here is an error.
+        rep = [q for q in pairs if q.repeat_cued]
+        out.alt_rate.append(_rate(sum(1 for q in rep if q.switched), len(rep), md))
+        rep_lose = [q for q in rep if q.prev_incorrect]
+        out.lose_switch.append(
+            _rate(sum(1 for q in rep_lose if q.switched), len(rep_lose), md))
+        rep_win = [q for q in rep if q.prev_correct]
+        out.win_switch.append(
+            _rate(sum(1 for q in rep_win if q.switched), len(rep_win), md))
+        # How often the presented cue changed side, over the same own pairs.
+        cue_known = [q for q in pairs if q.cue_switched is not None]
+        out.cue_switch_rate.append(
+            _rate(sum(1 for q in cue_known if q.cue_switched), len(cue_known), md))
+        out.cue_side.append(p.cue_side)
+        out.cue_switched.append(p.cue_switched)
+
+        # Cumulative non-stem trips credited to this trial or earlier ones (those
+        # credited to abandoned trials included; trailing open-gap trips are not).
+        if has_log:
+            done = [c for t_, c in credits.items() if t_ <= p.trial]
+            out.nonstem_cum.append(sum(len(c) for c in done))
+            out.nonstem_cum_left.append(
+                sum(1 for c in done for e in c if e.side == LEFT_LABEL))
+            out.nonstem_cum_right.append(
+                sum(1 for c in done for e in c if e.side == RIGHT_LABEL))
+        else:
+            out.nonstem_cum.append(None)
+            out.nonstem_cum_left.append(None)
+            out.nonstem_cum_right.append(None)
+
         # Signed directional-ERROR bias over out-of-block trials (b > 0 = left):
         # a left-pull is (cued/correct RIGHT, chose LEFT), a right-pull the
         # reverse; normalise by the error count, undefined (None) with no errors.
@@ -389,6 +492,60 @@ def build_traces(snapshot: Optional[Phase3StateSnapshot], *,
 
     out.blocks.extend(_block_spans(pts))
     out.probe_blocks.extend(_probe_spans(pts))
+    out.nonstem_gaps.extend(_nonstem_gaps(
+        rows, credits, trailing,
+        open_trial=(snapshot.current_index + 1
+                    if snapshot is not None and snapshot.armed else None)))
+    return out
+
+
+def _credit_nonstem(excursions: Tuple[ExcursionRow, ...]
+                    ) -> Tuple[Dict[int, List[ExcursionRow]], List[ExcursionRow]]:
+    """Credit each denied non-stem trip to the trial of the NEXT up-stem trip in
+    the log (offline ``rolling_metrics._nonstem_events``: a backward fill of
+    ``linked_trial``). Returns ``{trial: [non-stem rows]}`` in log order plus
+    the trailing trips no up-stem trip has followed yet."""
+    credits: Dict[int, List[ExcursionRow]] = {}
+    pending: List[ExcursionRow] = []
+    for e in sorted(excursions, key=lambda r: r.event_index):
+        if e.type == TYPE_NON_STEM:
+            pending.append(e)
+        elif e.type == TYPE_UP_STEM and e.linked_trial is not None:
+            if pending:
+                credits.setdefault(e.linked_trial, []).extend(pending)
+                pending = []
+    return credits, pending
+
+
+def _gap(trial: int, trips: List[ExcursionRow], start_iso: Optional[str],
+         open_: bool) -> NonstemGap:
+    nl = sum(1 for e in trips if e.side == LEFT_LABEL)
+    nr = sum(1 for e in trips if e.side == RIGHT_LABEL)
+    side = "BOTH" if nl and nr else LEFT_LABEL if nl else RIGHT_LABEL if nr else ""
+    stamps = [(dt, e.iso) for e in trips
+              for dt in (_parse_iso(e.iso),) if dt is not None]
+    first_dt, first_iso = min(stamps) if stamps else (None, "")
+    start = _parse_iso(start_iso)
+    detour = ((start - first_dt).total_seconds()
+              if start is not None and first_dt is not None else None)
+    return NonstemGap(trial=trial, n=len(trips), n_left=nl, n_right=nr, side=side,
+                      first_iso=first_iso,
+                      detour_s=detour if detour is None or detour >= 0 else None,
+                      open=open_)
+
+
+def _nonstem_gaps(rows: Tuple[Phase3RowView, ...],
+                  credits: Dict[int, List[ExcursionRow]],
+                  trailing: List[ExcursionRow],
+                  open_trial: Optional[int]) -> List[NonstemGap]:
+    """One :class:`NonstemGap` per credited trial, in trial order, plus an open
+    gap for the trailing trips when ``open_trial`` is given (the session is
+    armed). Without it the trailing trips are dropped, as offline."""
+    start_by_trial = {r.trial: r.trial_start_iso for r in rows}
+    out = [_gap(t, credits[t], start_by_trial.get(t), False)
+           for t in sorted(credits)]
+    if trailing and open_trial is not None:
+        out.append(_gap(open_trial, trailing, None, True))
     return out
 
 
