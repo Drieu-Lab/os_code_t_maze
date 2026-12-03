@@ -39,8 +39,9 @@ tabs), [`host/tmaze/io/`](host/tmaze/io), and
 core, not in a widget's callback.
 
 ### 2. Keep cores small; a growing shell is a smell
-Comprehension debt concentrates in the big files — the GUI tabs are already
-800–930 lines. When a shell file grows because you put logic in it, that's the
+Comprehension debt concentrates in the big files — the largest shells
+(`records_manager`, `phase3_controller`, `session_controller`) are now
+2,000–3,200 lines each. When a shell file grows because you put logic in it, that's the
 signal to extract the logic into a tested core, not to add another 200 lines to
 the widget. Prefer many small, single-purpose modules over a few large ones.
 
@@ -124,10 +125,14 @@ no more `cd host` / sibling imports. Imports are package-qualified
 
 **Placement rule (where a new module goes).** A *shell* layer
 (`ui` / `vision` / `io`) if it imports Tk / OpenCV / serial; else `core/` (plus
-the right cluster — `reward` / `phase3` / `session` / `records`) if it is pure and
-headless-testable; else `tools/` if it is a standalone runnable. Cores must not
-import `io` / `vision` / `ui`; the boundary is enforced by
-[`host/tests/test_architecture.py`](host/tests/test_architecture.py).
+the right cluster — `reward` / `phase3` / `session` / `records` / `sync`) if it is
+pure and headless-testable; else `tools/` if it is a standalone runnable. Cores
+must not import `io` / `vision` / `ui`; the boundary is enforced by
+[`host/tests/test_architecture.py`](host/tests/test_architecture.py). Offline,
+cross-session analysis of recorded bundles does not go in this repo at all — it
+lives in the separate `drieu_lab_analysis` repo, which depends on the bundle
+format rather than on this code
+([ADR-0142](docs/decisions/0142-analysis-core-decoupling-data-contract.md)).
 
 ### A learning path for new coders
 Read in this order — each is a small, pure, tested module, so you can understand

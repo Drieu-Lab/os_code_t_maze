@@ -41,7 +41,11 @@ This project spans **two sibling folders**:
  dependency planning, and the Obsidian notes. It also holds the project's
  *why* and governing constraints — read these when you need scientific or
  procedural context for a task:
- - `research_question/BRAINK99_Drieu.pdf` — the Drieu K99/R00 BRAIN grant. The
+ - `research_question/ResearchStatement_Drieu.pdf` — the PI's research
+ statement. Its Project 1 is this rig's science as the lab now frames it (adds
+ OFC to the recorded network, distinct vs shared outcomes per cue, and
+ learning vs performance).
+ - `research_question/k99/BRAINK99_Drieu.pdf` — the Drieu K99/R00 BRAIN grant. The
  rig implements its cue-guided, reward-directed task: rats learn to map two
  auditory cues to left/right choices for distinct rewards while the
  AC–VS–DS–HPC network is recorded (Neuropixels) to study wake/sleep neuronal
