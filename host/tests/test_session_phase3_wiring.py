@@ -114,6 +114,14 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.recordings = tempfile.mkdtemp(prefix="test_session_wiring_")
         self.addCleanup(shutil.rmtree, self.recordings, ignore_errors=True)
         self.camera = _FakeCamera()
+        # The tab loads its config at construction, so point it at a not-yet-
+        # existing test file first (= built-in defaults): the rig's real
+        # host/phase3.json must not decide what these tests see (e.g. an
+        # am_noise stimulus blocks arming without a firmware handshake).
+        _cfg = mock.patch("tmaze.ui.phase3_controller.PHASE3_PATH",
+                          os.path.join(self.recordings, "phase3_test.json"))
+        _cfg.start()
+        self.addCleanup(_cfg.stop)
         self.phase3 = Phase3ControlView(
             self.root, camera=self.camera, pipeline=_FakePipeline(),
             # A send returns whether it reached the wire (RigClient.send -> bool,
