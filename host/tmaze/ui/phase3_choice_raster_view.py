@@ -10,17 +10,24 @@ and the trial ribbon do (docs/decisions/0050), through the same pure
 ``phase3_traces.build_traces`` reduction, so the raster and the rolling-accuracy
 line drawn over it can't disagree with the traces panel.
 
-Encoding (see docs/decisions/0127):
-  - bar SIGN = choice side: RIGHT points up (+), LEFT points down (-).
-  - bar HEIGHT + opacity = outcome: correct = full height, solid; incorrect =
-    half height, faded.
-  - bar COLOUR = side: right = purple, left = red.
-  - PROBE and INTERVENTION (forced-arm block) trials keep their bar but get a
-    distinct coloured outline so they read apart from free-choice trials.
-  - a rolling-ACCURACY line (green) is overlaid on a twin right axis (0-1, with a
-    dashed 0.5 reference), reusing ``build_traces``' windowed accuracy - a twin
-    axis (rather than mapping accuracy onto the signed bar scale) so the 0-1
-    accuracy reads honestly and doesn't masquerade as a signed measure.
+Encoding - the offline progress dashboard's trial-sequence panel, so the two read
+alike (docs/decisions/0237, replacing the ADR-0127 colours):
+  - bar SIGN = choice side: RIGHT points up (+1), LEFT points down (-1).
+  - bar COLOUR = outcome: green = correct, red = incorrect.
+  - bar OPACITY = free choice or not: solid (0.9) for a free trial, faded (0.3)
+    inside an intervention block or a probe (where "correct" means complied /
+    is unrewarded); the block or probe span is also shaded behind the bars.
+  - a CUE LANE above/below the bars: a triangle on the side the choice cue
+    pointed to (up = RIGHT, down = LEFT), FILLED when the cue switched side from
+    the previous trial, HOLLOW when it repeated, grey when there is no usable
+    previous trial.
+  - non-stem excursion markers ("Excursions" toggle): the same vertical lines as
+    the traces panel, from ``metrics_style``; an open gap keeps darkening.
+  - a rolling-ACCURACY line (black, as on the dashboard) is overlaid on a twin
+    right axis (0-1, with a dashed 0.5 reference), reusing ``build_traces``'
+    windowed accuracy - a twin axis (rather than mapping accuracy onto the signed
+    bar scale) so the 0-1 accuracy reads honestly and doesn't masquerade as a
+    signed measure.
 
 Long sessions get a trial-window VIEWPORT (a "Width (trials)" zoom + a horizontal
 scrollbar + a "Latest" button), reusing the unit-agnostic
@@ -39,7 +46,9 @@ Module contract (so a tab can register it like any other module):
 
 from __future__ import annotations
 
+import time
 import tkinter as tk
+from datetime import datetime
 from tkinter import ttk
 from typing import Callable, List, Optional
 
@@ -49,6 +58,7 @@ from tmaze.core.phase3.phase3_traces import (
 from tmaze.core.phase3.phase3_stats import (
     DEFAULT_WINDOW, LEFT_LABEL, RIGHT_LABEL)
 from tmaze.core.phase3.trace_viewport import compute_viewport
+from tmaze.ui import metrics_style as ms
 from tmaze.ui.trial_ribbon_view import progress_signature
 
 try:
@@ -74,22 +84,16 @@ except Exception as e:  # pragma: no cover - depends on host environment
 # Poll cadence: matches the traces panel (a redraw repaints a matplotlib canvas).
 POLL_INTERVAL_MS = 250
 
-# Encoding constants (docs/decisions/0127). Side colour matches the traces panel's
-# palette intent (right = the intervention blueviolet, left = the switch red); the
-# special-trial outlines reuse the traces panel's probe teal / intervention orange
-# so the two Metrics panels read with one colour vocabulary.
-_RIGHT_COLOR = "#8a2be2"        # purple - right choice bars point UP
-_LEFT_COLOR = "#d62728"         # red - left choice bars point DOWN
-_ACC_COLOR = "#1a7f37"          # green - rolling accuracy line (matches traces)
-_PROBE_EDGE = "#1aa179"         # teal outline for unrewarded probe trials
-_INTERVENTION_EDGE = "#ff8c00"  # dark-orange outline for forced-arm block trials
+# Redraw an open non-stem gap this often so its marker darkens (as the traces).
+OPEN_GAP_REDRAW_S = 1.0
 
-# Bar heights: a correct trial reaches the full unit, an incorrect one half of it,
-# so height (as well as opacity) separates the two at a glance.
-_CORRECT_H = 2.0
-_INCORRECT_H = 1.0
-_CORRECT_ALPHA = 0.9
-_INCORRECT_ALPHA = 0.4
+# Encoding constants: the dashboard's trial-sequence panel (docs/decisions/0237).
+_ACC_COLOR = ms.LINE_COLORS["accuracy"]
+_BAR_W = 0.8
+_CUE_Y = 1.35                   # cue-lane triangles sit just past the bar tips
+_CUE_KNOWN = "#444444"
+_CUE_UNKNOWN = "#bbbbbb"
+_SHADE_ALPHA = 0.12
 
 _UNSET = object()
 
@@ -100,8 +104,13 @@ class Phase3ChoiceRasterView:
     def __init__(self, parent: tk.Misc, *,
                  state_getter: Callable[[], Optional[Phase3StateSnapshot]],
                  poll_ms: int = POLL_INTERVAL_MS,
-                 text: str = "Trial-by-trial choices"):
+                 text: str = "Trial-by-trial choices",
+                 now_fn: Callable[[], datetime] = datetime.now):
         self._state_getter = state_getter
+        # Wall clock for an open non-stem gap's darkness (injectable for tests).
+        self._now_fn = now_fn
+        self._open_gap = False
+        self._last_draw_mono = 0.0
         self._poll_ms = poll_ms
         self._closed = False
         self._job: Optional[str] = None
@@ -204,6 +213,18 @@ class Phase3ChoiceRasterView:
         acc.pack(side=tk.LEFT, padx=(0, 4))
         tip(acc, "phase3.raster.accuracy")
 
+        self._show_cue = tk.BooleanVar(value=True)
+        cue = ttk.Checkbutton(bar, text="Cue lane", variable=self._show_cue,
+                              command=self._mark_dirty)
+        cue.pack(side=tk.LEFT, padx=(0, 4))
+        tip(cue, "phase3.raster.cue")
+
+        self._show_ns = tk.BooleanVar(value=True)
+        ns = ttk.Checkbutton(bar, text="Excursions", variable=self._show_ns,
+                             command=self._mark_dirty)
+        ns.pack(side=tk.LEFT, padx=(0, 4))
+        tip(ns, "phase3.traces.excursions")
+
     def _int_var(self, var: tk.StringVar, default: int) -> int:
         try:
             return int(float(var.get()))
@@ -216,11 +237,18 @@ class Phase3ChoiceRasterView:
             return
         try:
             state = self._state_getter()
-            sig = progress_signature(state)
+            # The shared ribbon signature ignores excursions (docs/decisions/
+            # 0236), so a non-stem trip needs its own term to trigger a redraw.
+            sig = (progress_signature(state),
+                   len(state.excursions) if state is not None else 0)
+            if (self._open_gap and self._show_ns.get()
+                    and time.monotonic() - self._last_draw_mono >= OPEN_GAP_REDRAW_S):
+                self._dirty = True
             if sig != self._sig or self._dirty:
                 self._sig = sig
                 self._dirty = False
                 self._last_state = state
+                self._last_draw_mono = time.monotonic()
                 self._redraw(state)
         except tk.TclError:
             return
@@ -235,9 +263,11 @@ class Phase3ChoiceRasterView:
             return
         window_n = max(2, self._int_var(self._win_var, DEFAULT_WINDOW))
         res = build_traces(state, window_n=window_n, min_den=DEFAULT_MIN_DEN)
+        gaps = res.nonstem_gaps if self._show_ns.get() else []
+        self._open_gap = any(g.open for g in res.nonstem_gaps)
 
         self._fig.clear()
-        if len(res) == 0:
+        if len(res) == 0 and not gaps:
             self._total = 0.0
             if self._scrollbar is not None:
                 self._scrollbar.set(0.0, 1.0)
@@ -249,9 +279,18 @@ class Phase3ChoiceRasterView:
             return
 
         ax = self._fig.subplots(1, 1)
-        self._total = float(res.trial[-1]) if res.trial else 0.0
+        # Extent covers an open non-stem gap past the last completed trial.
+        self._total = max([0.0] + [float(t) for t in res.trial[-1:]]
+                          + [g.trial - 0.5 for g in gaps])
 
+        self._shade(ax, res)
+        now = self._now_fn()
+        for g in gaps:
+            ax.axvline(g.trial - 0.5, color=ms.nonstem_color(g, now),
+                       lw=ms.nonstem_width(g.n), zorder=1.5)
         self._draw_bars(ax, res)
+        if self._show_cue.get():
+            self._draw_cue_lane(ax, res)
         self._decorate(ax)
         if self._show_acc.get():
             self._draw_accuracy(ax, res)
@@ -260,49 +299,63 @@ class Phase3ChoiceRasterView:
         self._fig.subplots_adjust(left=0.12, right=0.88, top=0.96, bottom=0.08)
         self._canvas.draw_idle()
 
+    def _shade(self, ax, res: TraceResult) -> None:
+        """Shade intervention blocks (by kind) and probe runs behind the bars, as
+        the dashboard's trial-sequence panel does."""
+        for span in res.blocks:
+            r, g, b = ms.BLOCK_KIND_RGB.get(span.kind, ms.BLOCK_KIND_RGB[""])
+            ax.axvspan(span.start_trial - 0.5, span.end_trial + 0.5,
+                       color=ms.rgb(r, g, b, _SHADE_ALPHA), lw=0, zorder=0)
+        for span in res.probe_blocks:
+            ax.axvspan(span.start_trial - 0.5, span.end_trial + 0.5,
+                       color=ms.rgb(*ms.PROBE_RGB, _SHADE_ALPHA), lw=0, zorder=0)
+
     def _draw_bars(self, ax, res: TraceResult) -> None:
-        """One vertical bar per completed trial: sign = side, height + opacity =
-        outcome, colour = side, with a distinct outline on probe / intervention
-        trials. Batched into a single ``bar`` call with per-bar face/edge colours
-        (baked-in alpha) so a long session still draws cheaply."""
+        """One vertical bar per completed trial: up = RIGHT, down = LEFT, green =
+        correct, red = incorrect, faded inside a block or probe. Batched into a
+        single ``bar`` call with per-bar colours (baked-in alpha) so a long
+        session still draws cheaply."""
         xs: List[int] = []
         heights: List[float] = []
         faces = []
-        edges = []
-        lws: List[float] = []
         for i, trial in enumerate(res.trial):
             side = res.choice[i]
             if side not in (LEFT_LABEL, RIGHT_LABEL):
                 continue                    # unusable side -> nothing to point
-            correct = res.correct[i]
-            mag = _CORRECT_H if correct else _INCORRECT_H
-            alpha = _CORRECT_ALPHA if correct else _INCORRECT_ALPHA
-            base = _RIGHT_COLOR if side == RIGHT_LABEL else _LEFT_COLOR
+            base = ms.CORRECT_COLOR if res.correct[i] else ms.INCORRECT_COLOR
+            alpha = ms.FREE_ALPHA if res.oob[i] else ms.CONSTRAINED_ALPHA
             xs.append(trial)
-            heights.append(mag if side == RIGHT_LABEL else -mag)
+            heights.append(1.0 if side == RIGHT_LABEL else -1.0)
             faces.append(to_rgba(base, alpha))
-            # Special trials (probe / intervention) keep their side colour but gain
-            # a coloured outline so they separate from free-choice bars.
-            if res.probe[i]:
-                edges.append(to_rgba(_PROBE_EDGE, 1.0))
-                lws.append(1.4)
-            elif not res.oob[i]:
-                edges.append(to_rgba(_INTERVENTION_EDGE, 1.0))
-                lws.append(1.4)
-            else:
-                edges.append(to_rgba(base, 0.0))    # no visible edge
-                lws.append(0.0)
         if xs:
-            ax.bar(xs, heights, width=0.9, color=faces, edgecolor=edges,
-                   linewidth=lws, zorder=2)
+            ax.bar(xs, heights, width=_BAR_W, color=faces, lw=0, zorder=2)
+
+    def _draw_cue_lane(self, ax, res: TraceResult) -> None:
+        """A triangle per trial on the side the cue pointed to: filled = the cue
+        switched side from the previous trial, hollow = repeated, grey = no usable
+        previous trial."""
+        groups: dict = {}
+        for i, trial in enumerate(res.trial):
+            side = res.cue_side[i]
+            if side not in (LEFT_LABEL, RIGHT_LABEL):
+                continue
+            sw = res.cue_switched[i]
+            key = (side, sw is True, sw is None)
+            groups.setdefault(key, []).append(trial)
+        for (side, filled, unknown), xs in groups.items():
+            color = _CUE_UNKNOWN if unknown else _CUE_KNOWN
+            y = _CUE_Y if side == RIGHT_LABEL else -_CUE_Y
+            ax.scatter(xs, [y] * len(xs), s=22, lw=1.0,
+                       marker="^" if side == RIGHT_LABEL else "v",
+                       facecolors=color if filled else "none",
+                       edgecolors=color, zorder=3)
 
     def _decorate(self, ax) -> None:
         ax.axhline(0.0, color="#999999", lw=0.8, alpha=0.7)
-        ax.set_ylim(-(_CORRECT_H + 0.3), _CORRECT_H + 0.3)
-        ax.set_yticks([-_CORRECT_H, -_INCORRECT_H, 0, _INCORRECT_H, _CORRECT_H])
-        ax.set_yticklabels(["L correct", "L error", "", "R error", "R correct"],
-                           fontsize=7)
-        ax.set_ylabel("LEFT  <-  choice  ->  RIGHT", fontsize=8)
+        ax.set_ylim(-1.6, 1.6)
+        ax.set_yticks([-1.0, 1.0])
+        ax.set_yticklabels(["LEFT", "RIGHT"], fontsize=7)
+        ax.set_ylabel("choice (green correct / red incorrect)", fontsize=8)
         ax.set_xlabel("trial", fontsize=8)
         ax.tick_params(axis="both", labelsize=7)
         ax.grid(True, axis="y", alpha=0.15)
