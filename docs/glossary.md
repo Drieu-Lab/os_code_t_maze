@@ -505,6 +505,14 @@ reference** — the operator eyeballs the debug overlay to confirm the LED-deriv
 board ROI lands inside the marker corners. A repeatable placement scheme is
 deferred (FW-0059). See ADR-0153.
 
+### Rig log
+The list of notes about the rig or lab environment rather than one session or one
+rat: bugs to fix, hardware problems, environment changes, procedure changes,
+general observations. Kept in `records/rig/rig_log.jsonl` in the resources repo.
+Each note has a category, an open/resolved status, and the period it applies to
+(start, optional end); a note is linked to every session that overlaps that
+period, whenever it was typed (ADR-0235).
+
 ### Ridge regression
 A straight-line (linear) fit from several inputs to several outputs, with a
 small penalty on large weights so it doesn't lean too hard on any one input
