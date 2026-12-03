@@ -46,6 +46,7 @@ from tmaze.core.records import (
     RecordsFileError,
     animals,
     check_unchanged,
+    file_mtime,
     records_changelog,
 )
 from tmaze.paths import host_dir
@@ -486,6 +487,28 @@ def changes(before: RigLog, after: RigLog) -> List[records_changelog.Change]:
     id, for ``records_changelog.append(..., file=CHANGELOG_FILE)``."""
     return records_changelog.diff_rows(before.flat_rows(), after.flat_rows(),
                                        ["id"])
+
+
+def add_and_save(text: str, *, category: str, operator: str, source: str,
+                 created_iso: str, path: Optional[str] = None,
+                 changelog_path: Optional[str] = None,
+                 **fields: Any) -> RigNote:
+    """Add one note to the file on disk and log it - the whole write for a
+    quick note from outside the Records Manager. Re-reads the file strictly,
+    adds the note (``fields``: ``effective_from``, ``effective_to``,
+    ``animals``, ``session_id``), saves against the modification time just
+    read, then appends the change-log lines. Raises ``ValueError`` (bad input)
+    or :class:`RecordsFileError` (unsafe file) before anything is written."""
+    p = path or default_rig_log_path()
+    seen = file_mtime(p)
+    before = load_for_write(p)
+    after = parse_jsonl(before.render_jsonl())[0]
+    note = after.add(text, category=category, operator=operator,
+                     created_iso=created_iso, **fields)
+    save(after, p, expect_mtime=seen)
+    records_changelog.append(changes(before, after), operator, source,
+                             CHANGELOG_FILE, path=changelog_path)
+    return note
 
 
 def default_rig_log_path() -> str:

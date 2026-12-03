@@ -108,6 +108,7 @@ from tmaze.core.session import session_notes
 from tmaze.core.session import session_summary
 from tmaze.core import provenance
 from tmaze.core.timeutil import now_iso
+from tmaze.ui.rig_note_dialog import open_rig_note_dialog
 from tmaze.core.session.session_log import SessionManifest, clock_snapshot, path_within_session
 from tmaze.core.session.session_serial import capture_filename
 from tmaze.core.session.session_timer import SessionTimer
@@ -672,9 +673,16 @@ class SessionControlView:
         # already at the monitor's full height, so the notes UI must add no rows
         # (docs/decisions/0073/0074). Notes are timestamped entries folded into
         # the summary on Stop; the button label shows the running count.
-        self._notes_btn = ttk.Button(root, text="Notes...", width=10,
+        notes_box = ttk.Frame(root)
+        notes_box.grid(row=0, column=2, sticky="e", padx=(4, 6), pady=4)
+        self._notes_btn = ttk.Button(notes_box, text="Notes...", width=10,
                                      command=self._open_notes_dialog)
-        self._notes_btn.grid(row=0, column=2, sticky="e", padx=(4, 6), pady=4)
+        self._notes_btn.pack(side="left")
+        # Rig-wide notes (the rig / all rats, not this session; ADR-0235) go to
+        # the resources repo's rig log, beside the session Notes button.
+        ttk.Button(notes_box, text="Rig note...", width=10,
+                   command=self._open_rig_note_dialog).pack(side="left",
+                                                            padx=(4, 0))
 
         self._status_var = tk.StringVar(value="session: off")
         ttk.Label(root, textvariable=self._status_var, anchor="w",
@@ -907,6 +915,26 @@ class SessionControlView:
         if self._notes_win is not None:
             self._refresh_notes_list()
         return "break"
+
+    def _open_rig_note_dialog(self) -> None:
+        """Open the quick rig-note popup (docs/decisions/0235). A note written
+        while a session runs is also marked on that session's timeline as an
+        ``auto:rig_note`` entry naming the note id."""
+        session_id = self._session_id if self._active else None
+
+        def saved(note) -> None:
+            # During a session the Notes button's count is the feedback; the
+            # status line keeps showing the ACTIVE session.
+            if self._active and session_id == self._session_id:
+                self._add_auto_note(
+                    session_notes.AUTO_RIG_NOTE,
+                    f"{note.id} [{note.category}] {note.text}")
+            elif not self._active:
+                self._set_status(f"rig note saved ({note.id})")
+
+        open_rig_note_dialog(self.frame,
+                             default_operator=self._trainer_var.get().strip(),
+                             session_id=session_id, on_saved=saved)
 
     def _open_notes_dialog(self) -> None:
         """Open (or re-focus) the session-notes popup (docs/decisions/0074).

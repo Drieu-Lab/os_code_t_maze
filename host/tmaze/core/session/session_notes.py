@@ -100,6 +100,10 @@ AUTO_FIRMWARE_RESET = "auto:firmware_reset"
 # nothing more (a soft stop); the note carries which limit fired, the trial /
 # time reached, and the water earned so the operator can supplement the rest.
 AUTO_CAP_REACHED = "auto:cap_reached"
+# The operator wrote a RIG-WIDE note (docs/decisions/0235) while this session
+# was running. The note itself lives in the resources repo's rig log; this entry
+# puts the moment on the session timeline and names the note id.
+AUTO_RIG_NOTE = "auto:rig_note"
 
 
 def is_auto_tag(tag: Optional[str]) -> bool:

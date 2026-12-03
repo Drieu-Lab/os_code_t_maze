@@ -284,6 +284,35 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIn("_schema", saved)
         self.assertIn("max_trials", saved["sequence"])
 
+    def test_rig_note_during_a_session_lands_on_its_timeline(self):
+        """docs/decisions/0235: the Rig note popup gets the running session id,
+        and a saved note is marked on that session's notes as auto:rig_note."""
+        import unittest.mock as mock
+        from tmaze.core.records.rig_log import RigNote
+        from tmaze.core.session import session_notes
+        self._open_gate()
+        self._start_session()
+        with mock.patch("tmaze.ui.session_controller.open_rig_note_dialog"
+                        ) as dlg:
+            self.session._open_rig_note_dialog()
+        kwargs = dlg.call_args.kwargs
+        self.assertEqual(kwargs["session_id"], self.session._session_id)
+        kwargs["on_saved"](RigNote(
+            id="rn-20261203-100000", created_iso="2026-12-03T10:00:00",
+            operator="RJ", category="bug", text="left port drips",
+            effective_from="2026-12-03T10:00:00"))
+        last = self.session._notelog.entries()[-1]
+        self.assertEqual(last.tag, session_notes.AUTO_RIG_NOTE)
+        self.assertIn("rn-20261203-100000", last.text)
+        self.assertTrue(last.is_auto())
+
+    def test_rig_note_without_a_session_has_no_session_id(self):
+        import unittest.mock as mock
+        with mock.patch("tmaze.ui.session_controller.open_rig_note_dialog"
+                        ) as dlg:
+            self.session._open_rig_note_dialog()
+        self.assertIsNone(dlg.call_args.kwargs["session_id"])
+
     def test_bundle_config_records_the_reward_pulse_actually_used(self):
         """docs/decisions/0223: with a per-animal reward the tab's Pulse field is
         ignored, so the bundle's config/phase3.json (and the summary that reads

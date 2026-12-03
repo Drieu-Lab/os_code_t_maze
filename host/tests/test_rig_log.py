@@ -281,6 +281,33 @@ class TestFileRoundTrip(unittest.TestCase):
         self.assertIn((new.id, "text", "", "bedding"), got)
         self.assertEqual(rig_log.changes(log, log), [])
 
+    def test_add_and_save_writes_the_note_and_the_change_log(self):
+        cl = os.path.join(self.dir, "records_changes.csv")
+        _, n0 = _log_with_one()
+        save(RigLog([n0]), self.path)
+        n = rig_log.add_and_save(
+            "speaker loose", category="rig_hardware", operator="CD",
+            source="experiment_control", created_iso="2026-12-03T10:00:00",
+            path=self.path, changelog_path=cl, session_id="600_x",
+            animals=["600"])
+        back = load(self.path)
+        self.assertEqual([x.id for x in back.notes()], [n0.id, n.id])
+        self.assertEqual(back.get(n.id).session_id, "600_x")
+        with open(cl, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn(f"experiment_control,rig_log.jsonl,{n.id},(row),,added",
+                      text)
+        self.assertNotIn(n0.id, text)
+
+    def test_add_and_save_bad_input_writes_nothing(self):
+        cl = os.path.join(self.dir, "records_changes.csv")
+        with self.assertRaises(ValueError):
+            rig_log.add_and_save("x", category="", operator="CD", source="s",
+                                 created_iso=T0, path=self.path,
+                                 changelog_path=cl)
+        self.assertFalse(os.path.exists(self.path))
+        self.assertFalse(os.path.exists(cl))
+
     def test_flat_rows_are_strings(self):
         log, n = _log_with_one(animals=["600", "601"])
         row = log.flat_rows()[0]
