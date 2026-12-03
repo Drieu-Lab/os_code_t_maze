@@ -137,6 +137,7 @@ criteria).
 | [FW-0087](#fw-0087-warn-live-when-the-camera-starts-losing-frames) | Warn live when the camera starts losing frames (incomplete frames / packet resends climbing), instead of leaving the operator to infer it from the fps number | `ui/camera_view.py` | Proposed |
 | [FW-0088](#fw-0088-give-the-rigs-head-direction-the-analysis-convention) | Give the rig's live `head_dir_deg` (image axes, clockwise, 0 = image right) the analysis convention (counter-clockwise, 0 = along the stem hub -> junction) | `core/head_columns.py`, bundle format, `drieu_lab_analysis` | Proposed |
 | [FW-0089](#fw-0089-check-the-head-driven-task-against-recorded-sessions) | Check the head-driven task (ADR-0230) on recorded sessions: head vs CoM zone entries, how often the fallback is used, and make the analysis `cue_latency` replay read the sidecar's `task_*` point | `drieu_lab_analysis` (`cue_latency`, a `_dlc_head.csv` reader) | Proposed |
+| [FW-0090](#fw-0090-feed-rig-log-notes-into-the-analysis-timeline) | Feed rig-log notes (ADR-0235) into the analysis repo's `phase3_timeline.json` as cited sources, and maybe bridge open bugs to `docs/notes/Bugs.md` | `drieu_lab_analysis` timeline, `core/records/rig_log.py` | Proposed |
 
 ## Entries
 
@@ -4097,6 +4098,45 @@ numbers argue for new defaults.
 
 **ADR needed?** Only if the defaults change (in the rig) or the replay rule
 changes (in the analysis repo).
+
+### FW-0090: Feed rig-log notes into the analysis timeline
+
+- **Status:** Proposed
+- **Date added:** 2026-12-03
+- **Author / Agent:** Agent (Cursor) on behalf of Ravi
+- **Area / modules:** `drieu_lab_analysis`: `notebooks/phase3_timeline.json`,
+  `tmaze_analysis.timeline`; rig: `core/records/rig_log.py`, resources
+  `records/rig/rig_log.jsonl`; optionally `docs/notes/Bugs.md`
+- **Related ADRs:** [ADR-0235](decisions/0235-rig-wide-notes-log.md),
+  analysis repo's timeline conventions (its `AGENTS.md`)
+
+**Motivation / context.** The rig log (ADR-0235) now records rig-wide changes
+and bugs with the period they applied to, and the session registry counts the
+notes in effect per session. The analysis repo keeps its own hand-curated
+`phase3_timeline.json` of deliberate rig/task/procedure changes, each with
+sources and an `evidence` tag. The two are filled in separately, so a change
+written in the rig log can be missing from the timeline, or the timeline can
+cite a recollection when a dated rig note exists.
+
+**Sketch of approach.** A small analysis-side reader of `rig_log.jsonl` (plain
+JSON Lines, so no `tmaze` import is needed) that lists notes not yet cited by
+any timeline entry, so a human can promote the ones that matter. A promoted
+entry cites the note id in its sources, anchors to the first session the
+note's period covers (from the registry's `rig_note_ids`), and uses evidence
+`notes`. Nothing is promoted automatically: the timeline stays curated.
+Separately, consider a button in the Rig log tab that copies an open bug into
+`docs/notes/Bugs.md` for the developers, or the reverse, if the two lists
+start to drift.
+
+**Evaluation / acceptance.** Every rig note in the `rig_hardware`,
+`environment` or `procedure` categories is either cited by a timeline entry or
+marked as not relevant, and the timeline test still validates the file.
+
+**Effort / risk.** Small to medium. The risk is a second copy of the same fact
+drifting; citing the note id rather than copying its text keeps one source.
+
+**ADR needed?** Yes in the analysis repo, if its timeline gains a new source
+type for rig notes.
 
 ## Completed
 
