@@ -93,7 +93,7 @@ class TrialConfig:
     """
     max_trials: int = 200
     block_size: int = 20
-    max_same_run: int = 4
+    max_same_run: int = 0                     # see docs/decisions/0234
     # Anti-bias cap on consecutive ALTERNATING trials (L R L R ...). Default 0
     # (disabled) so existing seeds/schedules stay byte-identical unless a config
     # opts in via phase3.json. See docs/decisions/0126.

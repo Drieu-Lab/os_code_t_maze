@@ -403,7 +403,7 @@ def to_trial_config(config: dict) -> TrialConfig:
     s = config.get("sequence", {})
     max_trials = int(s.get("max_trials", 200))
     block_size = int(s.get("block_size", 20))
-    max_same_run = int(s.get("max_same_run", 4))
+    max_same_run = int(s.get("max_same_run", 0))  # see docs/decisions/0234
     max_alt_run = int(s.get("max_alt_run", 0))
     high_hz = int(s.get("high_tone_hz", 8000))
     low_hz = int(s.get("low_tone_hz", 4000))
