@@ -290,6 +290,30 @@ class TestFileRoundTrip(unittest.TestCase):
         self.assertTrue(all(isinstance(v, str) for v in row.values()))
 
 
+class TestDisplay(unittest.TestCase):
+    def test_table_row_for_an_open_note(self):
+        _, n = _log_with_one(animals=["600", "601"])
+        self.assertEqual(rig_log.table_row(n),
+                         ("open", "bug", "2026-12-01 09:00 -> now",
+                          "600, 601", "left solenoid drips", "RJ"))
+        self.assertTrue(rig_log.is_open_bug(n))
+
+    def test_resolved_note_long_text_and_all_rats(self):
+        log, n = _log_with_one(effective_from="2026-11-30")
+        log.edit(n.id, edited_iso="x", text="a" * 100)
+        log.resolve(n.id, resolved_iso="2026-12-02T08:05:30", resolved_by="CD")
+        row = rig_log.table_row(n)
+        self.assertEqual(row[2], "2026-11-30 -> 2026-12-02 08:05")
+        self.assertEqual(row[3], "all")
+        self.assertTrue(row[4].endswith("...") and len(row[4]) == 83)
+        self.assertFalse(rig_log.is_open_bug(n))
+
+    def test_multiline_text_shows_first_line(self):
+        _, n = _log_with_one()
+        n.text = "first\nsecond"
+        self.assertEqual(rig_log.table_row(n)[4], "first...")
+
+
 class TestCategories(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="test_rig_cats_")

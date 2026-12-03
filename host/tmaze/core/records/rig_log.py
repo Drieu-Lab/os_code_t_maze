@@ -334,6 +334,48 @@ class RigLog:
 
 
 # --------------------------------------------------------------------------- #
+# Display (what the Records Manager's Rig log table shows)
+# --------------------------------------------------------------------------- #
+
+TABLE_COLUMNS = ("status", "category", "period", "animals", "text", "operator")
+ALL_ANIMALS_LABEL = "all"
+_TEXT_PREVIEW_CHARS = 80
+
+
+def short_time(text: Optional[str]) -> str:
+    """``YYYY-MM-DD HH:MM`` for a date-time, the date alone for a bare date,
+    the raw text if it doesn't parse, "" for None."""
+    s = _clean(text)
+    if not s:
+        return ""
+    if len(s) == 10:
+        return s
+    t = parse_time(s)
+    return t.strftime("%Y-%m-%d %H:%M") if t else s
+
+
+def period_label(note: RigNote) -> str:
+    """``from -> to``, with ``now`` for an open-ended note still open."""
+    end = short_time(note.effective_to) or ("now" if note.is_open() else "?")
+    return f"{short_time(note.effective_from)} -> {end}"
+
+
+def table_row(note: RigNote) -> Tuple[str, ...]:
+    """The note's cells in :data:`TABLE_COLUMNS` order; the text is its first
+    line, cut to a preview length."""
+    first = (note.text.splitlines() or [""])[0]
+    if len(first) > _TEXT_PREVIEW_CHARS or "\n" in note.text:
+        first = first[:_TEXT_PREVIEW_CHARS].rstrip() + "..."
+    return (note.status, note.category, period_label(note),
+            ", ".join(note.animals) or ALL_ANIMALS_LABEL, first, note.operator)
+
+
+def is_open_bug(note: RigNote) -> bool:
+    """Whether the table should highlight this note (an unresolved bug)."""
+    return note.is_bug() and note.is_open()
+
+
+# --------------------------------------------------------------------------- #
 # Linking notes to sessions
 # --------------------------------------------------------------------------- #
 

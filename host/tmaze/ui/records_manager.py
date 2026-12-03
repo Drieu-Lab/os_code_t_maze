@@ -96,6 +96,7 @@ from tmaze.paths import (
     write_recordings_roots_config,
 )
 from tmaze.tools import build_session_registry
+from tmaze.ui.rig_log_tab import RigLogTab
 
 # The daily-entry water/measurement fields the form binds to (the rest of
 # daily_log.FIELDS are animal_id/date/pct_baseline/notes/regime/method). The
@@ -557,6 +558,11 @@ class RecordsManager:
         self._build_sessions_tab()
         self._build_roster_tab()
         self._build_dashboard_tab()
+        # Rig-wide notes (bugs, rig/environment notes; ADR-0235), in its own
+        # module so this file does not grow.
+        self.rig_tab = RigLogTab(self.nb, require_operator=self._require_operator,
+                                 log_changes=self._log_changes,
+                                 set_status=self._set_status)
 
     # ---- Daily entry tab --------------------------------------------------
     def _build_daily_tab(self) -> None:
@@ -2833,6 +2839,7 @@ class RecordsManager:
         self.d_animal["values"] = self.animal_ids
         self._sync_filter_values()
         self._refresh_all()
+        self.rig_tab.reload()
         self._set_status("Reloaded from disk.")
 
     def _on_ctrl_s(self) -> None:
