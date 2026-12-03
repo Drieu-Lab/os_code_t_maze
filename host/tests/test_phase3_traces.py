@@ -272,6 +272,19 @@ class TestBlockSpans(unittest.TestCase):
         self.assertEqual(span.kind, "side_bias")
         self.assertAlmostEqual(span.start_t, 60.0)    # trial 3 start (index 2)
         self.assertAlmostEqual(span.end_t, 90.0)      # trial 4 start (index 3)
+        self.assertEqual((span.start_trial, span.end_trial), (3, 4))
+        self.assertEqual(span.trials, (3, 4))
+
+    def test_probe_run_carries_its_trials(self):
+        log = _log(n=10)
+        for i in range(5):
+            _fill(log, i, "left", CORRECT, start_s=30 * i, end_s=30 * i + 20)
+        for i in (1, 2):
+            log._rows[i].probe = "1"
+        r = build_traces(log.snapshot(5, armed=True))
+        self.assertEqual(len(r.probe_blocks), 1)
+        self.assertEqual((r.probe_blocks[0].start_trial,
+                          r.probe_blocks[0].end_trial), (2, 3))
 
     def test_intervention_excluded_from_free_strategy(self):
         # An in-block trial must not count toward the out-of-block side bias.
@@ -302,6 +315,7 @@ class TestBlockSpans(unittest.TestCase):
         span = r.blocks[0]
         # One point per in-block trial, on the block's own x (trial-start s).
         self.assertEqual(span.xs, (30.0, 60.0, 90.0, 120.0))
+        self.assertEqual(span.trials, (2, 3, 4, 5))
         # Cumulative compliance = running fraction that went to the forced arm:
         # 1/1, 1/2, 2/3, 3/4.
         self.assertEqual(len(span.compliance), 4)

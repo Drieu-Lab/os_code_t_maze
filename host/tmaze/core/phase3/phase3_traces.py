@@ -117,6 +117,11 @@ class BlockSpan:
     xs: Tuple[float, ...] = ()
     compliance: Tuple[Optional[float], ...] = ()
     pleft: Tuple[Optional[float], ...] = ()
+    # The same span and trajectory on the trial-number axis (docs/decisions/
+    # 0237): first/last trial of the run, and the trial of each ``xs`` entry.
+    start_trial: int = 0
+    end_trial: int = 0
+    trials: Tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -130,6 +135,8 @@ class ProbeBlockSummary:
     end_t: float
     n: int
     accuracy: Optional[float]
+    start_trial: int = 0            # first/last trial of the run (docs/decisions/0237)
+    end_trial: int = 0
 
 
 @dataclass(frozen=True)
@@ -561,6 +568,7 @@ def _block_spans(pts: List[_Point]) -> List[BlockSpan]:
 
     def flush() -> None:
         xs: List[float] = []
+        trials: List[int] = []
         comp: List[Optional[float]] = []
         pl: List[Optional[float]] = []
         complied = scored = left = choices = 0
@@ -574,12 +582,15 @@ def _block_spans(pts: List[_Point]) -> List[BlockSpan]:
                     left += 1
             if q.x is not None:
                 xs.append(q.x)
+                trials.append(q.trial)
                 comp.append(complied / scored)
                 pl.append((left / choices) if choices else None)
         if xs:
             spans.append(BlockSpan(
                 start_t=min(xs), end_t=max(xs), kind=run[0].kind,
-                xs=tuple(xs), compliance=tuple(comp), pleft=tuple(pl)))
+                xs=tuple(xs), compliance=tuple(comp), pleft=tuple(pl),
+                start_trial=run[0].trial, end_trial=run[-1].trial,
+                trials=tuple(trials)))
         run.clear()
 
     for p in pts:
@@ -610,7 +621,9 @@ def _probe_spans(pts: List[_Point]) -> List[ProbeBlockSummary]:
             n = len(block)
             acc = (sum(1 for q in block if q.correct) / n) if n else None
             spans.append(ProbeBlockSummary(start_t=min(xs), end_t=max(xs),
-                                           n=n, accuracy=acc))
+                                           n=n, accuracy=acc,
+                                           start_trial=run[0].trial,
+                                           end_trial=run[-1].trial))
         run.clear()
 
     for p in pts:

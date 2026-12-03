@@ -559,8 +559,10 @@ TIPS: Dict[str, Entry] = {
 
     # ---- phase3_traces_view.py: Metrics tab (live rolling traces) ----
     "phase3.traces": "Live rolling traces of the current Phase 3 session, plotted "
-                     "against session wall-clock time: engagement (ITI), accuracy, "
-                     "strategy, and directional/alternation bias. Read-only view "
+                     "against trial number like the offline progress dashboard: "
+                     "engagement (ITI), accuracy, strategy, alternation, non-stem "
+                     "trips so far, and directional bias, with a vertical line "
+                     "wherever the rat made non-stem trips. Read-only view "
                      "computed from the published session snapshot.",
     "phase3.traces.gap": "Disengaged line drawn on the ITI trace: the dead-time gap "
                          "(seconds, between one trial ending and the next starting) "
@@ -573,11 +575,11 @@ TIPS: Dict[str, Entry] = {
                                 "trace, so it can be smoothed over a SHORTER span "
                                 "than the rate traces and react to a rat going quiet "
                                 "within a few trials. Blank = follow the main window.",
-    "phase3.traces.width": "Width of the visible time window in minutes (the zoom). "
+    "phase3.traces.width": "Width of the visible window in trials (the zoom). "
                            "Blank or 0 = show the whole session (fully zoomed out). "
                            "A smaller value zooms in; scroll with the bar below, or "
                            "hit Latest to jump back to the newest trials. View-only.",
-    "phase3.traces.scroll": "Scroll the visible time window across the session (pan). "
+    "phase3.traces.scroll": "Scroll the visible window across the session (pan). "
                             "Dragging it stops the plot from auto-following the "
                             "newest trials; press Latest to resume following.",
     "phase3.traces.latest": "Jump back to the newest trials and resume auto-following "
@@ -605,6 +607,14 @@ TIPS: Dict[str, Entry] = {
                              "segment per block, coloured by block type. The block "
                              "shading + colour key stay either way. The free-choice "
                              "lines still gap over the block on purpose.",
+    "phase3.traces.excursions": "Mark non-stem excursions (trips up a side arm "
+                                "without going up the stem) as vertical lines in "
+                                "the gap before the trial they preceded: blue = "
+                                "left arm, orange = right, pink = both; darker = "
+                                "longer before the rat started that trial (full "
+                                "at 2 min); wider = more trips. Trips since the "
+                                "last trial keep darkening until the next one "
+                                "starts. Same rules as the progress dashboard.",
 
     # ---- phase3_choice_raster_view.py: Metrics tab (trial-by-trial raster) ----
     "phase3.raster": "Trial-by-trial choice raster of the current Phase 3 session: "

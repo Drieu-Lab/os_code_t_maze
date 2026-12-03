@@ -2,8 +2,9 @@
 phase3_traces_view.py - live Phase 3 within-session metric traces as a Tk panel.
 
 A thin Tk shell around the pure ``phase3_traces.build_traces`` core: a stack of
-matplotlib subplots that plot how the session's behavioural measures move over
-wall-clock time, so an operator can watch a rat drift toward disengagement (its
+matplotlib subplots that plot how the session's behavioural measures move from
+trial to trial (x = trial number, as in the offline progress dashboard it
+mirrors; docs/decisions/0237), so an operator can watch a rat drift toward disengagement (its
 rolling inter-trial interval climbing) or a strategy emerge during a run instead
 of only reading the latest scalar in the text panel (docs/decisions/0114). It is
 the plotted twin of the behavior readout (``behavior_view`` / ``phase3_stats``)
@@ -23,14 +24,15 @@ Controls (the configurable aspects):
   - ITI window (trials): a SEPARATE rolling-window size for the ITI median, so
     the engagement signal can be smoothed over a shorter span than the rates
     (blank = follow the main window).
-  - width (min) + scrollbar + Latest: a zoomable/scrollable time VIEWPORT over
+  - width (trials) + scrollbar + Latest: a zoomable/scrollable VIEWPORT over
     the shared x-axis (docs/decisions/0116). Width sets the visible window size
     (blank/0 = whole session); the scrollbar pans it; Latest re-pins to the live
     edge. Panning turns OFF auto-follow (follow-unless-zoomed) so the plot stops
     chasing new trials while you inspect an earlier stretch; the viewport arith-
     metic is the pure ``trace_viewport.compute_viewport``. View-only.
   - a two-level show/hide toggle matrix (one row per subplot): the SUBPLOT
-    toggle (ITI / accuracy / strategy / bias) drops the whole subplot so the
+    toggle (ITI / accuracy / strategy / alternation / non-stem / bias) drops the
+    whole subplot so the
     rest gain height; the per-SERIES toggles beside it hide an individual trace
     within a subplot (and its faded reference line), and that trace also drops
     out of the subplot's legend. Every subplot carries a legend naming its
@@ -43,6 +45,14 @@ Controls (the configurable aspects):
     (on Strategy), one segment per block in the block's colour. The free-choice
     lines still gap over a block by design (those measure uncoerced choice); a
     reference session's blocks are hatched to read as "past".
+  - non-stem excursion markers (docs/decisions/0237; "Excursions" toggle): a
+    vertical line through every subplot in the gap before the trial the trips
+    were credited to - side colour, darker the longer the rat took to start that
+    trial, wider with more trips. Trips since the last trial of a running
+    session form an OPEN gap whose line keeps darkening (redrawn about once a
+    second). The scheduler's alt rate on the Bias subplot is shown only while
+    the alternation detector runs; the Alternation subplot's alt rate is
+    computed from the trials and is always available.
   - reference (ghost) overlay (docs/decisions/0117): pick a PAST session of the
     same rat and its traces are drawn behind the live ones as faded dashed lines,
     so a run can be compared against an earlier one. The dropdown lists the rat's
@@ -60,7 +70,9 @@ Module contract (so the Rig view / a tab can register it like any other module):
 
 from __future__ import annotations
 
+import time
 import tkinter as tk
+from datetime import datetime
 from tkinter import ttk
 from typing import Callable, List, Optional, Tuple
 
@@ -72,6 +84,7 @@ from tmaze.core.phase3.trace_viewport import compute_viewport
 from tmaze.core.phase3.phase3_log_reader import (
     SessionConfig, SessionRef, describe_config_mismatch, discover_sessions,
     session_config_from_snapshot, snapshot_from_csv)
+from tmaze.ui import metrics_style as ms
 from tmaze.ui.trial_ribbon_view import progress_signature
 
 try:
@@ -99,53 +112,66 @@ except Exception as e:  # pragma: no cover - depends on host environment
 # doesn't churn.
 POLL_INTERVAL_MS = 250
 
+# While a non-stem gap is still open its marker darkens with time, so redraw at
+# least this often even though the snapshot hasn't changed.
+OPEN_GAP_REDRAW_S = 1.0
+
 # INTERVENTION block shading + in-block response-line colours, keyed by block
 # KIND so the operator can tell a debias (side-bias) block from an alternation
-# block at a glance (docs/decisions/0118). Chosen to stay legible at low alpha and
-# distinct from the trace-line palette; an unlabelled block falls back to the
-# side-bias hue. Probe blocks keep their own teal (``_PROBE_SHADE``).
-_BLOCK_KIND_COLORS = {
-    "side_bias": "#8a2be2",     # blueviolet (the former single corrective shade)
-    "alternation": "#ff8c00",   # dark orange
-    "": "#8a2be2",
-}
+# block at a glance (docs/decisions/0118). The hues are the offline dashboard's
+# (docs/decisions/0237); probe blocks keep their own green (``_PROBE_SHADE``).
+_BLOCK_KIND_COLORS = {k: ms.rgb(*v) for k, v in ms.BLOCK_KIND_RGB.items()}
 _BLOCK_KIND_LABELS = {
     "side_bias": "debias (side-bias)",
     "alternation": "alternation",
     "": "intervention",
 }
-# Shading + marker colour for unrewarded PROBE block spans (a teal, echoing the
-# ribbon's probe cell fill; distinct from the purple corrective shade).
-_PROBE_SHADE = "#1aa179"
+_PROBE_SHADE = ms.rgb(*ms.PROBE_RGB)
 
 _UNSET = object()
 
-# The four subplot groups, in top-to-bottom order: (key, checkbox label).
+# The subplot groups, in top-to-bottom order: (key, checkbox label).
 _GROUPS: Tuple[Tuple[str, str], ...] = (
     ("iti", "ITI"),
     ("accuracy", "Accuracy"),
     ("strategy", "Strategy"),
+    ("alternation", "Alternation"),
+    ("nonstem", "Non-stem"),
     ("bias", "Bias"),
 )
 
 # The plotted line series per subplot key: (TraceResult attr, colour, linewidth,
-# legend label). Kept as ONE table so the live lines and the faded reference
-# (ghost) lines are drawn from the same definition and can't drift apart; the
-# per-subplot decorations (threshold lines, y-limits, legend, probe markers) stay
-# in _decorate. See docs/decisions/0114 (series) / 0117 (ghost).
+# legend label, line style). Kept as ONE table so the live lines and the faded
+# reference (ghost) lines are drawn from the same definition and can't drift
+# apart; the per-subplot decorations (threshold lines, y-limits, legend, probe
+# markers) stay in _decorate. See docs/decisions/0114 (series) / 0117 (ghost) /
+# 0237 (dashboard colours, alternation + non-stem subplots).
+_C = ms.LINE_COLORS
 _SERIES: dict = {
-    "iti": (("iti_med_s", "#1f77b4", 1.6, "ITI median"),),
-    "accuracy": (("accuracy", "#1a7f37", 1.6, "all"),
-                 ("high_acc", "#7f7fff", 1.0, "HIGH cue"),
-                 ("low_acc", "#ff9f40", 1.0, "LOW cue")),
-    "strategy": (("side_bias_left", "#1f77b4", 1.2, "P(left)"),
-                 ("switch_rate", "#d62728", 1.2, "switch"),
-                 ("win_stay", "#2ca02c", 1.0, "win-stay"),
-                 ("lose_shift", "#9467bd", 1.0, "lose-shift"),
-                 ("cue_follow", "#8c564b", 1.0, "cue-follow")),
-    "bias": (("dir_bias", "#111111", 1.6, "dir bias"),
-             ("sched_alt_rate", "#ff7f0e", 1.0, "sched alt rate")),
+    "iti": (("iti_med_s", "#1f77b4", 1.6, "ITI median", "-"),),
+    "accuracy": (("accuracy", _C["accuracy"], 2.0, "all", "-"),
+                 ("high_acc", _C["high_acc"], 1.2, "HIGH cue", "--"),
+                 ("low_acc", _C["low_acc"], 1.2, "LOW cue", "--")),
+    "strategy": (("side_bias_left", _C["side_bias_left"], 1.4, "P(left)", "-"),
+                 ("switch_rate", _C["switch_rate"], 1.4, "switch", "-"),
+                 ("win_stay", "#bcbd22", 1.0, "win-stay", "-"),
+                 ("lose_shift", "#e377c2", 1.0, "lose-shift", "-"),
+                 ("cue_follow", "#7f7f7f", 1.0, "cue-follow", "-")),
+    "alternation": (("alt_rate", _C["alt_rate"], 1.8, "alt rate", "-"),
+                    ("lose_switch", _C["lose_switch"], 1.2, "lose-switch", "-"),
+                    ("win_switch", _C["win_switch"], 1.2, "win-switch", "-"),
+                    ("cue_switch_rate", _C["cue_switch_rate"], 1.0,
+                     "cue-switch (schedule)", "-")),
+    "nonstem": (("nonstem_cum", _C["nonstem_cum"], 1.6, "all", "-"),
+                ("nonstem_cum_left", _C["nonstem_cum_left"], 1.2, "left", "--"),
+                ("nonstem_cum_right", _C["nonstem_cum_right"], 1.2, "right", "--")),
+    "bias": (("dir_bias", "#111111", 1.6, "dir bias", "-"),
+             ("sched_alt_rate", "#ff7f0e", 1.0, "sched alt rate", "-")),
 }
+# Counts drawn as steps (they only change at a trial), like the dashboard.
+_STEP_GROUPS = ("nonstem",)
+# Only meaningful while the alternation detector runs (otherwise always blank).
+_DETECTOR_ONLY = {("bias", "sched_alt_rate")}
 
 
 class Phase3TracesView:
@@ -155,8 +181,14 @@ class Phase3TracesView:
                  state_getter: Callable[[], Optional[Phase3StateSnapshot]],
                  animal_getter: Optional[Callable[[], str]] = None,
                  poll_ms: int = POLL_INTERVAL_MS,
-                 text: str = "Session metric traces"):
+                 text: str = "Session metric traces",
+                 now_fn: Callable[[], datetime] = datetime.now):
         self._state_getter = state_getter
+        # Wall clock for an open non-stem gap's darkness (injectable for tests).
+        self._now_fn = now_fn
+        self._open_gap = False
+        self._last_draw_mono = 0.0
+        self._alt_on = False               # the alternation detector is enabled
         # Optional: the current rat id, used to list its past sessions for the
         # reference (ghost) overlay. Without it the reference control is hidden.
         self._animal_getter = animal_getter
@@ -177,13 +209,14 @@ class Phase3TracesView:
         self._ref_traces: Optional[TraceResult] = None
         self._ref_cache_key: Optional[Tuple[int, Optional[int]]] = None
 
-        # Interactive time viewport (docs/decisions/0116): the visible window is
-        # width (zoom) + start (pan) + follow-latest flag. ``_total_min`` is the
-        # data's full x-extent, refreshed each redraw so a scrollbar drag can map
-        # its fraction back to minutes. Follow-unless-zoomed starts ON.
+        # Interactive viewport (docs/decisions/0116), in TRIALS since the x-axis
+        # became the trial number (docs/decisions/0237): width (zoom) + start
+        # (pan) + follow-latest flag. ``_total_x`` is the data's full x-extent,
+        # refreshed each redraw so a scrollbar drag can map its fraction back to
+        # trials. Follow-unless-zoomed starts ON.
         self._view_start = 0.0
         self._follow_latest = True
-        self._total_min = 0.0
+        self._total_x = 0.0
         self._scrollbar: Optional[ttk.Scrollbar] = None
 
         self._frame = ttk.LabelFrame(parent, text=text)
@@ -281,9 +314,9 @@ class Phase3TracesView:
         # Viewport WIDTH (zoom): blank/0 = whole session. Changing it keeps the
         # current follow state (zooming while following stays pinned to the live
         # edge); only PANNING the scrollbar turns follow off. See _on_scroll.
-        ttk.Label(bar, text="Width (min):").pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Label(bar, text="Width (trials):").pack(side=tk.LEFT, padx=(0, 2))
         self._width_var = tk.StringVar(value="")   # blank = whole session
-        width = ttk.Spinbox(bar, from_=0, to=600, increment=5, width=5,
+        width = ttk.Spinbox(bar, from_=0, to=1000, increment=10, width=5,
                             textvariable=self._width_var,
                             command=self._mark_dirty)
         width.pack(side=tk.LEFT, padx=(0, 10))
@@ -310,7 +343,7 @@ class Phase3TracesView:
                                  command=self._mark_dirty)
             cb.grid(row=r, column=0, sticky="w", padx=(0, 8))
             tip(cb, "phase3.traces.toggle", group=label)
-            for c, (attr, _color, _lw, slabel) in enumerate(_SERIES[key], start=1):
+            for c, (attr, _color, _lw, slabel, _ls) in enumerate(_SERIES[key], start=1):
                 svar = tk.BooleanVar(value=True)
                 self._show_series[(key, attr)] = svar
                 text = slabel if slabel else label
@@ -335,13 +368,25 @@ class Phase3TracesView:
         icb = ttk.Checkbutton(grid, text="In-block", width=9,
                               variable=self._show_inblock,
                               command=self._mark_dirty)
-        icb.grid(row=len(_GROUPS) + 1, column=1, columnspan=3, sticky="w",
+        icb.grid(row=len(_GROUPS) + 1, column=1, columnspan=2, sticky="w",
                  pady=(1, 0))
         tip(icb, "phase3.traces.inblock")
 
+        # Non-stem excursion markers: vertical lines through every subplot in the
+        # gap before the trial the trips were credited to (docs/decisions/0237).
+        self._show_ns = tk.BooleanVar(value=True)
+        ncb = ttk.Checkbutton(grid, text="Excursions", variable=self._show_ns,
+                              command=self._mark_dirty)
+        ncb.grid(row=len(_GROUPS) + 1, column=3, columnspan=2, sticky="w",
+                 pady=(1, 0))
+        tip(ncb, "phase3.traces.excursions")
+
     def _series_shown(self, key: str, attr: str) -> bool:
-        """Whether the per-series toggle for ``(subplot, series)`` is on (default
-        on if - defensively - a series has no toggle registered)."""
+        """Whether ``(subplot, series)`` is drawn: its per-series toggle is on
+        (default on if - defensively - none is registered), and a detector-only
+        series also needs that detector running."""
+        if (key, attr) in _DETECTOR_ONLY and not self._alt_on:
+            return False
         var = self._show_series.get((key, attr))
         return True if var is None else bool(var.get())
 
@@ -350,7 +395,7 @@ class Phase3TracesView:
         gate for drawing that subplot's legend (avoids a matplotlib "no labelled
         artists" warning when every trace in the subplot is hidden)."""
         return any(self._series_shown(key, attr)
-                   for attr, _c, _lw, label in _SERIES[key] if label)
+                   for attr, _c, _lw, label, _ls in _SERIES[key] if label)
 
     def _build_reference_bar(self, parent: tk.Misc) -> None:
         """Reference (ghost) overlay controls: a session dropdown + refresh + the
@@ -484,11 +529,18 @@ class Phase3TracesView:
             return
         try:
             state = self._state_getter()
-            sig = progress_signature(state)
+            # The shared ribbon signature ignores excursions (docs/decisions/
+            # 0236), so a non-stem trip needs its own term to trigger a redraw.
+            sig = (progress_signature(state),
+                   len(state.excursions) if state is not None else 0)
+            if (self._open_gap and self._show_ns.get()
+                    and time.monotonic() - self._last_draw_mono >= OPEN_GAP_REDRAW_S):
+                self._dirty = True
             if sig != self._sig or self._dirty:
                 self._sig = sig
                 self._dirty = False
                 self._last_state = state
+                self._last_draw_mono = time.monotonic()
                 self._redraw(state)
         except tk.TclError:
             return
@@ -514,13 +566,17 @@ class Phase3TracesView:
                            min_den=DEFAULT_MIN_DEN)
         ghost = self._ensure_ghost(window_n, iti_window_n)
         self._update_mismatch_caption(state)
+        self._alt_on = bool(getattr(state, "alt_enabled", False))
+        show_ns = self._show_ns.get()
+        gaps = res.nonstem_gaps if show_ns else []
+        self._open_gap = any(g.open for g in res.nonstem_gaps)
 
         self._fig.clear()
         visible = [key for key, _ in _GROUPS if self._show[key].get()]
         have_current = len(res) > 0
         have_ghost = ghost is not None and len(ghost) > 0
-        if not visible or (not have_current and not have_ghost):
-            self._total_min = 0.0
+        if not visible or (not have_current and not have_ghost and not gaps):
+            self._total_x = 0.0
             if self._scrollbar is not None:
                 self._scrollbar.set(0.0, 1.0)
             self._fig.text(0.5, 0.5,
@@ -530,19 +586,19 @@ class Phase3TracesView:
             self._canvas.draw_idle()
             return
 
-        # Shared x in MINUTES since each session's own t0; keep None-x points out
-        # of the line data. The reference is aligned on ITS OWN elapsed minutes.
-        t_min = [(v / 60.0) if v is not None else None for v in res.t]
-        ghost_t_min = ([(v / 60.0) if v is not None else None for v in ghost.t]
-                       if have_ghost else [])
-        # Viewport extent spans both sessions so the full ghost arc can scroll in.
-        cur_max = max((v for v in t_min if v is not None), default=0.0)
-        ghost_max = max((v for v in ghost_t_min if v is not None), default=0.0)
-        self._total_min = max(cur_max, ghost_max)
+        # Shared x = trial number, as in the offline dashboard and the raster
+        # (docs/decisions/0237); the reference is aligned trial for trial.
+        xs = [float(t) for t in res.trial]
+        ghost_xs = [float(t) for t in ghost.trial] if have_ghost else []
+        # Viewport extent spans both sessions (so the full ghost arc can scroll
+        # in) and any open non-stem gap past the last completed trial.
+        self._total_x = max([0.0] + xs + ghost_xs
+                            + [g.trial - 0.5 for g in gaps]) + 0.5
 
         axes = self._fig.subplots(len(visible), 1, sharex=True, squeeze=False)
         axes = [row[0] for row in axes]
         show_inblock = self._show_inblock.get()
+        now = self._now_fn()
         for ax, key in zip(axes, visible):
             # Block shading first (zorder 0, behind everything); ghost blocks are
             # hatched so past episodes read distinctly from the live ones.
@@ -552,28 +608,29 @@ class Phase3TracesView:
             if have_current:
                 self._shade_blocks(ax, res)
                 self._shade_probes(ax, res)
+            self._draw_nonstem(ax, gaps, now)
             if have_ghost:
-                self._draw_ghost(ax, key, ghost, ghost_t_min)
+                self._draw_ghost(ax, key, ghost, ghost_xs)
             if have_current:
-                self._draw_group_lines(ax, key, res, t_min)
+                self._draw_group_lines(ax, key, res, xs)
                 if show_inblock:
                     self._draw_inblock(ax, key, res)
             self._decorate(ax, key, gap_s, state, res, have_current)
-        axes[-1].set_xlabel("session time (min)")
+        axes[-1].set_xlabel("trial")
         self._draw_block_key(axes[0], res if have_current else None,
-                             ghost if have_ghost else None)
+                             ghost if have_ghost else None, gaps)
 
         self._apply_viewport(axes)
         self._fig.subplots_adjust(left=0.10, right=0.90, top=0.96, bottom=0.08,
                                   hspace=0.25)
         self._canvas.draw_idle()
 
-    def _line(self, ax, t_min: List[Optional[float]],
+    def _line(self, ax, x_in: List[Optional[float]],
               ys: List[Optional[float]], **kw) -> None:
         """Plot one series, dropping None-x points and rendering None-y as gaps."""
         xs: List[float] = []
         vals: List[float] = []
-        for x, y in zip(t_min, ys):
+        for x, y in zip(x_in, ys):
             if x is None:
                 continue
             xs.append(x)
@@ -582,28 +639,40 @@ class Phase3TracesView:
             ax.plot(xs, vals, **kw)
 
     def _draw_group_lines(self, ax, key: str, res: TraceResult,
-                          t_min: List[Optional[float]]) -> None:
+                          xs: List[Optional[float]]) -> None:
         """Plot the live line series for one subplot (from the shared _SERIES
         table), skipping any series toggled off; the decorations are added by
         _decorate."""
-        for attr, color, lw, label in _SERIES[key]:
+        steps = {"drawstyle": "steps-post"} if key in _STEP_GROUPS else {}
+        for attr, color, lw, label, ls in _SERIES[key]:
             if not self._series_shown(key, attr):
                 continue
-            self._line(ax, t_min, getattr(res, attr), color=color, lw=lw,
-                       label=label)
+            self._line(ax, xs, getattr(res, attr), color=color, lw=lw,
+                       ls=ls, label=label, zorder=2, **steps)
 
     def _draw_ghost(self, ax, key: str, ref_res: TraceResult,
-                    ref_t_min: List[Optional[float]]) -> None:
+                    ref_xs: List[Optional[float]]) -> None:
         """Plot the reference session's SAME series behind the live ones - faded,
-        dashed, and thinner so they read as "past" - on the reference's own elapsed
-        minutes. No labels (they'd double the legend) and no span shading. Same
+        dotted, and thinner so they read as "past" - on the reference's own trial
+        numbers. No labels (they'd double the legend) and no span shading. Same
         _SERIES table as the live line, so the two can't drift. A series hidden by
         its per-series toggle drops its ghost too. See ADR-0117."""
-        for attr, color, lw, _label in _SERIES[key]:
+        steps = {"drawstyle": "steps-post"} if key in _STEP_GROUPS else {}
+        for attr, color, lw, _label, _ls in _SERIES[key]:
             if not self._series_shown(key, attr):
                 continue
-            self._line(ax, ref_t_min, getattr(ref_res, attr), color=color,
-                       lw=max(0.8, lw * 0.6), ls="--", alpha=0.4, zorder=1)
+            self._line(ax, ref_xs, getattr(ref_res, attr), color=color,
+                       lw=max(0.8, lw * 0.6), ls=":", alpha=0.4, zorder=1,
+                       **steps)
+
+    def _draw_nonstem(self, ax, gaps, now: datetime) -> None:
+        """One vertical line per non-stem gap at ``trial - 0.5`` (between the
+        credited trial and the one before it): side colour, darker the longer the
+        rat took to start that trial (an open gap: so far), wider with more trips.
+        Rules shared with the raster via metrics_style (docs/decisions/0237)."""
+        for g in gaps:
+            ax.axvline(g.trial - 0.5, color=ms.nonstem_color(g, now),
+                       lw=ms.nonstem_width(g.n), zorder=1.5)
 
     def _decorate(self, ax, key: str, gap_s: float,
                   state: Optional[Phase3StateSnapshot], res: TraceResult,
@@ -627,22 +696,33 @@ class Phase3TracesView:
             ax.set_ylabel("strategy", fontsize=8)
             ax.set_ylim(0, 1)
             self._legend(ax, key, has_current, ncol=3)
+        elif key == "alternation":
+            ax.axhline(0.5, color="#999999", lw=0.8, ls=":", alpha=0.7)
+            ax.set_ylabel("alternation", fontsize=8)
+            ax.set_ylim(0, 1)
+            self._legend(ax, key, has_current, ncol=2)
+        elif key == "nonstem":
+            ax.set_ylabel("non-stem trips", fontsize=8)
+            ax.set_ylim(bottom=0)
+            ax.yaxis.get_major_locator().set_params(integer=True)
+            self._legend(ax, key, has_current, ncol=3, loc="upper left")
         elif key == "bias":
             ax.axhline(0.0, color="#999999", lw=0.8, ls=":", alpha=0.7)
             self._trigger_lines(ax, state)
-            ax.set_ylabel("bias / alt", fontsize=8)
+            ax.set_ylabel("bias / alt" if self._alt_on else "dir bias", fontsize=8)
             ax.set_ylim(-1.05, 1.05)
             self._legend(ax, key, has_current, ncol=2)
         ax.tick_params(axis="both", labelsize=7)
         ax.grid(True, axis="y", alpha=0.15)
 
-    def _legend(self, ax, key: str, has_current: bool, ncol: int) -> None:
+    def _legend(self, ax, key: str, has_current: bool, ncol: int,
+                loc: str = "lower right") -> None:
         """Draw the subplot's trace legend, but only for the live session and only
         when at least one labelled series is visible (a ghost-only draw and an
         all-series-hidden subplot get none, which also dodges matplotlib's
         "no labelled artists" warning)."""
         if has_current and self._any_series_shown(key):
-            ax.legend(fontsize=6, loc="lower right", framealpha=0.5, ncol=ncol)
+            ax.legend(fontsize=6, loc=loc, framealpha=0.5, ncol=ncol)
 
     def _trigger_lines(self, ax, state: Optional[Phase3StateSnapshot]) -> None:
         """Draw the closed-loop auto-trigger thresholds the snapshot reports, so
@@ -657,9 +737,9 @@ class Phase3TracesView:
             ax.axhline(state.alt_trigger_rate, color="#ff7f0e", lw=0.8,
                        ls="--", alpha=0.5)
 
-    def _shade_span(self, ax, x0: float, x1: float, color: str,
+    def _shade_span(self, ax, x0: float, x1: float, color,
                     ghost: bool) -> None:
-        """Shade one [x0, x1]-minute span in ``color``: a solid low-alpha fill for
+        """Shade one [x0, x1] trial span in ``color``: a solid low-alpha fill for
         the current session, a hatched outline for a reference (ghost) session so
         past blocks read distinctly from the live ones. See docs/decisions/0118."""
         if ghost:
@@ -672,15 +752,15 @@ class Phase3TracesView:
         """Shade each intervention block span, coloured by its kind."""
         for span in res.blocks:
             color = _BLOCK_KIND_COLORS.get(span.kind, _BLOCK_KIND_COLORS[""])
-            self._shade_span(ax, span.start_t / 60.0, span.end_t / 60.0, color,
-                             ghost)
+            self._shade_span(ax, span.start_trial - 0.5, span.end_trial + 0.5,
+                             color, ghost)
 
     def _shade_probes(self, ax, res: TraceResult, *, ghost: bool = False) -> None:
-        """Shade the unrewarded probe spans (teal), gated on the Probe toggle."""
+        """Shade the unrewarded probe spans (green), gated on the Probe toggle."""
         if not self._show_probe.get():
             return
         for span in res.probe_blocks:
-            self._shade_span(ax, span.start_t / 60.0, span.end_t / 60.0,
+            self._shade_span(ax, span.start_trial - 0.5, span.end_trial + 0.5,
                              _PROBE_SHADE, ghost)
 
     def _draw_inblock(self, ax, key: str, res: TraceResult) -> None:
@@ -700,19 +780,20 @@ class Phase3TracesView:
             color = _BLOCK_KIND_COLORS.get(span.kind, _BLOCK_KIND_COLORS[""])
             px: List[float] = []
             py: List[float] = []
-            for x, y in zip(span.xs, getattr(span, attr)):
+            for x, y in zip(span.trials, getattr(span, attr)):
                 if y is not None:
-                    px.append(x / 60.0)
+                    px.append(float(x))
                     py.append(y)
             if px:
                 ax.plot(px, py, color=color, lw=1.6, ls="-", marker="o", ms=2.6,
                         alpha=0.95, zorder=3)
 
     def _draw_block_key(self, ax, res: Optional[TraceResult],
-                        ghost: Optional[TraceResult]) -> None:
-        """A small colour key on the top subplot mapping shade colour -> block kind,
-        for whichever kinds actually appear (current or ghost). Added as a SECOND
-        legend so it doesn't replace the subplot's trace legend."""
+                        ghost: Optional[TraceResult], gaps=()) -> None:
+        """A small colour key on the top subplot mapping shade colour -> block kind
+        (and marker colour -> non-stem side), for whichever actually appear
+        (current or ghost). Added as a SECOND legend so it doesn't replace the
+        subplot's trace legend."""
         if Patch is None:
             return
         kinds: List[str] = []
@@ -728,6 +809,11 @@ class Phase3TracesView:
                      or (ghost is not None and ghost.probe_blocks))
         if self._show_probe.get() and has_probe:
             handles.append(Patch(facecolor=_PROBE_SHADE, alpha=0.4, label="probe"))
+        for side, label in (("LEFT", "non-stem L"), ("RIGHT", "non-stem R"),
+                            ("BOTH", "non-stem L+R")):
+            if any(g.side == side for g in gaps):
+                handles.append(Patch(facecolor=ms.rgb(*ms.NONSTEM_RGB[side]),
+                                     label=label))
         if not handles:
             return
         existing = ax.get_legend()          # the subplot's trace legend
@@ -747,7 +833,7 @@ class Phase3TracesView:
         for span in res.probe_blocks:
             if span.accuracy is None:
                 continue
-            xs.append((span.start_t + span.end_t) / 2.0 / 60.0)
+            xs.append((span.start_trial + span.end_trial) / 2.0)
             ys.append(span.accuracy)
         if xs:
             ax.plot(xs, ys, marker="D", ls="none", ms=6,
@@ -755,7 +841,7 @@ class Phase3TracesView:
 
     # --------------------------------------------------------- viewport (x)
     def _parse_width(self) -> Optional[float]:
-        """The width-control value in minutes, or None for whole-session
+        """The width-control value in trials, or None for whole-session
         (blank / 0 / unparseable = fully zoomed out)."""
         raw = self._width_var.get().strip()
         if not raw:
@@ -771,7 +857,7 @@ class Phase3TracesView:
         and size the scrollbar thumb to match. Never re-autoscales x, so a manual
         zoom/pan survives the live redraws. See trace_viewport.compute_viewport."""
         xlo, xhi, lo, hi = compute_viewport(
-            self._total_min, self._parse_width(), self._view_start,
+            self._total_x, self._parse_width(), self._view_start,
             self._follow_latest)
         # When following, remember the resolved left edge so turning follow off
         # (a scrollbar drag) resumes from where the eye already is.
@@ -789,7 +875,7 @@ class Phase3TracesView:
         ``scroll`` step). Panning is a manual take-over, so it turns follow off
         (follow-unless-zoomed); Latest turns it back on."""
         width = self._parse_width()
-        total = self._total_min
+        total = self._total_x
         if width is None or total <= 0.0:
             return                          # whole session shown; nothing to pan
         if not args:
@@ -806,7 +892,7 @@ class Phase3TracesView:
                 number = float(args[1])
             except (TypeError, ValueError):
                 return
-            step = width if args[2] == "pages" else max(0.5, width * 0.1)
+            step = width if args[2] == "pages" else max(1.0, width * 0.1)
             self._view_start = self._view_start + number * step
         else:
             return
