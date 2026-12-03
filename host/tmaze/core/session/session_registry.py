@@ -74,6 +74,7 @@ Headless tests: python -m unittest test_session_registry.
 from __future__ import annotations
 
 import csv
+import datetime as _dt
 import glob
 import io
 import json
@@ -82,6 +83,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from tmaze.core.records import parse_commented_csv
+from tmaze.core.records.rig_log import RigLog
 from tmaze.core.session import session_notes
 
 # Bump when the registry CSV column set / semantics change so an offline reader
@@ -93,7 +95,9 @@ from tmaze.core.session import session_notes
 # the legacy free-text `supp_water` (the daily table's v4 split cells).
 # v4 (docs/decisions/0188): `sync_method` + `sync_residual_ms` appended (each
 # session's video<->firmware clock-fit status, from the LED-fit pipeline).
-SCHEMA_VERSION = 4
+# v5 (docs/decisions/0235): `rig_notes_n`, `rig_bugs_n`, `rig_note_ids` - the
+# rig-wide notes whose period overlaps the session, inserted before `bundle`.
+SCHEMA_VERSION = 5
 
 # The fixed (non-tag) columns of session_registry.csv, in output order. The
 # per-tag wide columns (tag_<name>) are appended from the current vocabulary at
@@ -124,6 +128,11 @@ REGISTRY_COLUMNS: Tuple[str, ...] = (
     # (never fit / no LED fiducials in frame). `sync_residual_ms` is the fit's
     # residual spread (MAD, ms) when `led-fit`, else blank.
     "sync_method", "sync_residual_ms",
+    # rig-wide notes in effect during the session (v5; docs/decisions/0235):
+    # how many, how many were bugs (a bug in effect was not yet fixed - resolving
+    # ends its period), and their ids joined by ";". Blank when the build had no
+    # rig log.
+    "rig_notes_n", "rig_bugs_n", "rig_note_ids",
     # provenance: the bundle folder RELATIVE to its recordings root (v2; was an
     # absolute path in v1) + the root it was found under
     "bundle", "root",
@@ -511,6 +520,31 @@ def _fill_sync(row: Dict[str, Any], bundle_dir: str) -> None:
         row["sync_method"] = SYNC_FAILED
 
 
+def _session_end_iso(row: Dict[str, Any]) -> Optional[str]:
+    """``start_iso`` + ``duration_s`` as an ISO string, or None if either is
+    missing or unreadable."""
+    start, dur = row.get("start_iso"), row.get("duration_s")
+    if not start or dur in (None, ""):
+        return None
+    try:
+        t = _dt.datetime.fromisoformat(str(start))
+        return (t + _dt.timedelta(seconds=float(dur))).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def _fill_rig_notes(row: Dict[str, Any], rig_notes: RigLog) -> None:
+    """The rig-wide notes whose period overlaps this session and that cover its
+    rat (docs/decisions/0235). A session without a start time gets zero."""
+    start = row.get("start_iso")
+    hits = (rig_notes.for_session(str(start), _session_end_iso(row),
+                                  row.get("animal") or None)
+            if start else [])
+    row["rig_notes_n"] = len(hits)
+    row["rig_bugs_n"] = sum(1 for n in hits if n.is_bug())
+    row["rig_note_ids"] = ";".join(n.id for n in hits)
+
+
 def _tally_tags(notes_text: str) -> Dict[str, int]:
     """Per-tag totals for a session's notes JSONL (sums each tagged entry's
     ``count`` so a counter tag reads as its running total; ADR-0074)."""
@@ -524,7 +558,8 @@ def _tally_tags(notes_text: str) -> Dict[str, int]:
 
 # --------------------------------------------------------------- build all
 def build(root: Union[str, Iterable[str]], daily: Optional[Any] = None,
-          ignore: Optional[Any] = None) -> Tuple[
+          ignore: Optional[Any] = None,
+          rig_notes: Optional[RigLog] = None) -> Tuple[
         List[Dict[str, Any]], List[Tuple[str, str, int]]]:
     """Full idempotent rebuild: every bundle under ``root`` -> (registry rows,
     tidy tag rows). Each registry row carries its per-tag counts under the
@@ -538,7 +573,11 @@ def build(root: Union[str, Iterable[str]], daily: Optional[Any] = None,
     ``ignore`` is an optional collection of session ids to SKIP (non-real
     sessions kept on disk; the ``session_ignore`` core, ADR-0097): those bundles
     produce no registry row and no tag rows, so the whole downstream pipeline
-    (View sheets, Records Manager list) drops them without deleting anything."""
+    (View sheets, Records Manager list) drops them without deleting anything.
+
+    ``rig_notes`` is the rig-wide notes log (``rig_log``, docs/decisions/0235);
+    when given, each row's ``rig_*`` columns list the notes in effect during
+    that session, else they stay blank."""
     roots = [root] if isinstance(root, str) else list(root)
     skip = set(ignore or ())
     rows: List[Dict[str, Any]] = []
@@ -547,6 +586,8 @@ def build(root: Union[str, Iterable[str]], daily: Optional[Any] = None,
         if _session_id_of(bundle) in skip:
             continue
         row, counts = bundle_row(bundle, daily=daily, root=found_root)
+        if rig_notes is not None:
+            _fill_rig_notes(row, rig_notes)
         row["_tags"] = counts
         rows.append(row)
         for tag in sorted(counts):

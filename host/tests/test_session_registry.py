@@ -152,9 +152,58 @@ class TestJoinPrefersBundleState(unittest.TestCase):
             self.assertEqual(r["supp_water_ml"], "2.5")
             self.assertEqual(r["supp_access_min"], "2")
             self.assertIn("supp_water_ml", session_registry.REGISTRY_COLUMNS)
-            self.assertEqual(session_registry.SCHEMA_VERSION, 4)
+            self.assertEqual(session_registry.SCHEMA_VERSION, 5)
             self.assertEqual(r["water_on"], "5:30pm")
             self.assertEqual(r["water_off"], "6pm")
+
+
+class TestRigNotes(unittest.TestCase):
+    """docs/decisions/0235: rig-wide notes join by period overlap."""
+
+    def _log(self):
+        from tmaze.core.records.rig_log import RigLog
+        log = RigLog()
+        self.drip = log.add("left port drips", category="bug", operator="RJ",
+                            created_iso="2026-08-06T11:00:00")
+        self.bedding = log.add("new bedding", category="environment",
+                               operator="CD", created_iso="2026-08-06T09:00:00",
+                               animals=["601"])
+        self.later = log.add("speaker loose", category="rig_hardware",
+                             operator="CD", created_iso="2026-08-06T12:30:00")
+        return log
+
+    def test_notes_in_effect_during_the_session(self):
+        # Session 600 runs 12:00:00 .. 12:02:03 (duration 123 s).
+        with tempfile.TemporaryDirectory() as root:
+            _make_bundle(root, "600_20260806_120000", summary=_summary())
+            rows, _ = session_registry.build(root, rig_notes=self._log())
+            r = rows[0]
+            self.assertEqual(r["rig_notes_n"], 1)       # bedding is 601-only;
+            self.assertEqual(r["rig_bugs_n"], 1)        # speaker starts later
+            self.assertEqual(r["rig_note_ids"], self.drip.id)
+            text = session_registry.render_registry_csv(rows)
+            header = list(csv.reader(io.StringIO(text.split("\n", 1)[1])))[0]
+            self.assertLess(header.index("rig_note_ids"), header.index("bundle"))
+
+    def test_resolved_before_the_session_does_not_count(self):
+        log = self._log()
+        log.resolve(self.drip.id, resolved_iso="2026-08-06T11:30:00",
+                    resolved_by="RJ")
+        with tempfile.TemporaryDirectory() as root:
+            _make_bundle(root, "600_20260806_120000", summary=_summary())
+            r = session_registry.build(root, rig_notes=log)[0][0]
+            self.assertEqual((r["rig_notes_n"], r["rig_bugs_n"],
+                              r["rig_note_ids"]), (0, 0, ""))
+
+    def test_blank_without_a_log_and_zero_without_a_start(self):
+        with tempfile.TemporaryDirectory() as root:
+            _make_bundle(root, "600_20260806_120000", summary=_summary())
+            _make_bundle(root, "601_20260806_130000")          # no summary
+            rows, _ = session_registry.build(root)
+            self.assertIsNone(rows[0]["rig_notes_n"])
+            rows, _ = session_registry.build(root, rig_notes=self._log())
+            no_start = _row_by_id(rows, "601_20260806_130000")
+            self.assertEqual(no_start["rig_notes_n"], 0)
 
 
 class TestDailyTableFallback(unittest.TestCase):

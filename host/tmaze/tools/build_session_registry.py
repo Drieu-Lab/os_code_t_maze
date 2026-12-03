@@ -5,7 +5,8 @@ Scans the Phase 3 recordings root and rebuilds the two analysis artifacts:
 ``session_registry.csv`` (one row per session; docs/decisions/0081) and the tidy
 ``session_registry_tags.csv`` (``session_id, tag, count``). The joining/formatting
 lives in the pure ``session_registry`` core; this shell only resolves the paths
-(recordings root, the sibling resources daily table, the note-tag vocabulary),
+(recordings root, the sibling resources daily table, the note-tag vocabulary,
+the rig-wide notes log),
 does the file writes, and prints a one-line summary.
 
 Scan input vs. output are two DIFFERENT locations (see docs/decisions/0088):
@@ -56,6 +57,7 @@ from tmaze.core.records import animals
 from tmaze.core.records import daily_log
 from tmaze.core.records import note_tags
 from tmaze.core.records import records_audit
+from tmaze.core.records import rig_log
 from tmaze.core.records import session_ignore
 from tmaze.core.session import session_registry
 from tmaze.paths import host_dir, phase3_recordings_root, phase3_recordings_roots
@@ -109,7 +111,16 @@ def build_meta(roots: List[str]) -> session_registry.BuildMeta:
             "daily_log": _file_sha(daily_log.default_daily_log_path()),
             "note_tags": _file_sha(NOTE_TAGS_PATH),
             "session_ignore": _file_sha(session_ignore.default_ignore_path()),
+            "rig_log": _file_sha(rig_log.default_rig_log_path()),
         })
+
+
+def load_rig_notes() -> Optional[rig_log.RigLog]:
+    """The rig-wide notes log (docs/decisions/0235), or None when there is no
+    file yet - so the registry's rig_* columns read blank ("no log") rather
+    than 0 ("no notes")."""
+    path = rig_log.default_rig_log_path()
+    return rig_log.load(path) if os.path.exists(path) else None
 
 
 # ------------------------------------------------------------------ build
@@ -193,7 +204,8 @@ def run_build(roots: Optional[List[str]] = None,
         vocab = note_tags.load_tags(NOTE_TAGS_PATH)
         ignore = session_ignore.load_ignored()
 
-        rows, tag_rows = session_registry.build(roots, daily=daily, ignore=ignore)
+        rows, tag_rows = session_registry.build(roots, daily=daily, ignore=ignore,
+                                                rig_notes=load_rig_notes())
         outcome.sessions, outcome.tag_rows = len(rows), len(tag_rows)
 
         # Shrink guard (ADR-0158): a full rebuild that finds FEWER sessions than

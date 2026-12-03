@@ -109,7 +109,8 @@ class TestScanAndOutputDecoupled(unittest.TestCase):
             self.assertTrue(meta.code_commit)              # sha or "unknown"
             self.assertEqual(meta.roots, [os.path.abspath(scan)])
             self.assertEqual(set(meta.inputs),
-                             {"daily_log", "note_tags", "session_ignore"})
+                             {"daily_log", "note_tags", "session_ignore",
+                              "rig_log"})
             rows = parse_commented_csv(text).rows
             self.assertEqual(rows[0]["bundle"], "600_20260101_120000")
             self.assertEqual(rows[0]["root"], os.path.abspath(scan))
