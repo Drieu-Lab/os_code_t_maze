@@ -46,6 +46,7 @@ from tmaze.core.records import (
     RecordsFileError,
     animals,
     check_unchanged,
+    records_changelog,
 )
 from tmaze.paths import host_dir
 
@@ -61,6 +62,9 @@ DEFAULT_CATEGORIES = ["bug", "rig_hardware", "environment", "procedure",
                       "observation"]
 
 _ID_PREFIX = "rn-"
+
+# How the log names itself in records_changes.csv (the ``file`` column).
+CHANGELOG_FILE = "rig_log.jsonl"
 
 
 @dataclass
@@ -434,6 +438,13 @@ def _clean_animals(values: Optional[Iterable[Any]]) -> List[str]:
 # --------------------------------------------------------------------------- #
 # File edge
 # --------------------------------------------------------------------------- #
+
+def changes(before: RigLog, after: RigLog) -> List[records_changelog.Change]:
+    """The per-field changes that turn ``before`` into ``after``, keyed by note
+    id, for ``records_changelog.append(..., file=CHANGELOG_FILE)``."""
+    return records_changelog.diff_rows(before.flat_rows(), after.flat_rows(),
+                                       ["id"])
+
 
 def default_rig_log_path() -> str:
     """Path to ``records/rig/rig_log.jsonl`` in the resources repo."""

@@ -2,14 +2,15 @@
 records_git.py - the "Commit records" step: put the records files into the
 resources repo's git history, and nothing else (ADR-0155, decision 4).
 
-Since ADR-0155 the four records files under ``records/animal/``
+Since ADR-0155 the records files under ``records/animal/``
 (``daily_log.csv``, ``session_annotations.csv``, ``animals.json`` and the
 append-only ``records_changes.csv``) are git-tracked in the resources repo, so
-every past state can be recovered. Committing by hand from a terminal is error
-prone for the people keeping the records, so the Records Manager has a button.
-This module is what the button runs. It
+every past state can be recovered; the rig-wide notes log
+``records/rig/rig_log.jsonl`` (ADR-0235) joined them. Committing by hand from a
+terminal is error prone for the people keeping the records, so the Records
+Manager has a button. This module is what the button runs. It
 
-- stages ONLY the four records files (``git add -- <those paths>``), and
+- stages ONLY the records files (``git add -- <those paths>``), and
   REFUSES if anything else is already staged, so someone's unrelated
   in-progress work in the resources repo is never swept into a records commit;
 - builds the commit message from the change-log entries that are not yet in
@@ -42,6 +43,7 @@ RECORDS_FILES: Tuple[str, ...] = (
     "records/animal/session_annotations.csv",
     "records/animal/animals.json",
     "records/animal/records_changes.csv",
+    "records/rig/rig_log.jsonl",
 )
 CHANGELOG_REL = "records/animal/records_changes.csv"
 
@@ -169,10 +171,11 @@ def records_status(run: GitRun, all_entries: Sequence[ChangeEntry]
     if rc != 0 or out.strip() != "true":
         return RecordsStatus(ok=False, error=(
             err.strip() or "the resources folder is not a git repository"))
-    # Whole-repo status: we must see OTHER staged files, not just ours. The
-    # default untracked mode still lists a new records_changes.csv by name
-    # because records/animal/ already holds tracked files.
-    rc, out, err = run(["status", "--porcelain"], None)
+    # Whole-repo status: we must see OTHER staged files, not just ours.
+    # ``--untracked-files=all`` lists a new file by name even inside a folder
+    # git has never seen (the first rig_log.jsonl creates records/rig/, which
+    # the default mode would report only as the folder).
+    rc, out, err = run(["status", "--porcelain", "--untracked-files=all"], None)
     if rc != 0:
         return RecordsStatus(ok=False, error=err.strip() or "git status failed")
     staged_other, records_changed = classify(parse_porcelain(out))

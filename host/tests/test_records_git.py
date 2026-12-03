@@ -293,6 +293,17 @@ class TestRealRepo(unittest.TestCase):
         self.assertEqual(len(st4.pending), 1)
         self.assertEqual(st4.records_changed, [CHANGELOG_REL])
 
+    def test_first_rig_log_in_a_new_folder_is_found_and_committed(self):
+        # records/rig/ has never been in git, so plain ``status --porcelain``
+        # would name only the folder (ADR-0235).
+        os.makedirs(os.path.join(self.d, "records", "rig"))
+        self._write("records/rig/rig_log.jsonl", '{"schema_version": 1}\n')
+        st = records_status(self.git, [])
+        self.assertEqual(st.records_changed, ["records/rig/rig_log.jsonl"])
+        res = commit_records(self.git, st, build_message([], st.records_changed))
+        self.assertTrue(res.ok, res.summary)
+        self.assertEqual(self._tracked_in_head(), ["records/rig/rig_log.jsonl"])
+
 
 if __name__ == "__main__":
     unittest.main()

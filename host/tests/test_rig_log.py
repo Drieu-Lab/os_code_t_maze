@@ -268,6 +268,19 @@ class TestFileRoundTrip(unittest.TestCase):
         with self.assertRaises(RecordsFileError):
             save(log, self.path, expect_mtime=seen)
 
+    def test_changes_for_the_change_log(self):
+        log, n = _log_with_one()
+        before = parse_jsonl(log.render_jsonl())[0]
+        log.resolve(n.id, resolved_iso="2026-12-02T08:00:00", resolved_by="CD")
+        new = log.add("bedding", category="environment", operator="CD",
+                      created_iso="2026-12-02T09:00:00")
+        got = rig_log.changes(before, log)
+        self.assertIn((n.id, "status", "open", "resolved"), got)
+        self.assertIn((n.id, "effective_to", "", "2026-12-02T08:00:00"), got)
+        self.assertIn((new.id, "(row)", "", "added"), got)
+        self.assertIn((new.id, "text", "", "bedding"), got)
+        self.assertEqual(rig_log.changes(log, log), [])
+
     def test_flat_rows_are_strings(self):
         log, n = _log_with_one(animals=["600", "601"])
         row = log.flat_rows()[0]
