@@ -13,7 +13,7 @@
     "return_enabled": false,
     "require_up_stem": false,
     "min_confidence": 0.0,
-    "stimulus": "tone",
+    "stimulus": "am_noise",
     "am_fast_hz": 32.0,
     "am_slow_hz": 2.0
   },
@@ -28,7 +28,7 @@
     "seed": null,
     "generator": "intervention_blocks",
     "debias_blocks": {
-      "enabled": true,
+      "enabled": false,
       "window": 20,
       "min_errors": 8,
       "trigger_bias": 0.6,
@@ -51,8 +51,8 @@
       "block_len": 10,
       "windows": [
         [
-          30,
-          70
+          40,
+          100
         ]
       ]
     }
@@ -60,7 +60,7 @@
   "session_cap": {
     "enabled": true,
     "max_trials": 120,
-    "max_minutes": 45,
+    "max_minutes": 60,
     "water_at_chance_fraction": 0.5
   }
 }
