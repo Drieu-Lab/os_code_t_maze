@@ -28,10 +28,11 @@ import csv
 import glob
 import io
 import os
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from tmaze.core.cue_command import STIM_TONE, CueStimulus, make_stimulus
+from tmaze.core.phase3.excursion_log import parse_csv as parse_excursions_csv
 from tmaze.core.phase3.phase3_log import Phase3RowView, Phase3StateSnapshot
 from tmaze.core.records import session_ignore
 from tmaze.core.session import session_registry
@@ -181,15 +182,31 @@ def parse_csv_text(text: str) -> Tuple[Phase3StateSnapshot, SessionConfig]:
     return snapshot, session_config_from_snapshot(snapshot)
 
 
+def excursions_path_for(trial_csv_path: str) -> str:
+    """The excursion-log file that pairs with a trial CSV: same name plus an
+    ``_excursions`` suffix (as ``phase3_controller._excursion_path_for`` names it)."""
+    base, _ext = os.path.splitext(trial_csv_path)
+    return f"{base}_excursions.csv"
+
+
 def snapshot_from_csv(path: str) -> Optional[Tuple[Phase3StateSnapshot, SessionConfig]]:
     """Read a recorded ``phase3_*.csv`` into ``(snapshot, SessionConfig)``, or
-    None if the file can't be read. Best-effort file read; parsing is pure."""
+    None if the file can't be read. The paired ``_excursions.csv`` is read too
+    when present, so the snapshot carries the session's excursions like a live one
+    (docs/decisions/0236); a missing or unreadable one leaves them empty.
+    Best-effort file reads; parsing is pure."""
     try:
         with open(path, "r", encoding="utf-8") as fh:
             text = fh.read()
     except OSError:
         return None
-    return parse_csv_text(text)
+    snapshot, cfg = parse_csv_text(text)
+    try:
+        with open(excursions_path_for(path), "r", encoding="utf-8") as fh:
+            ex_text = fh.read()
+    except OSError:
+        return snapshot, cfg
+    return replace(snapshot, excursions=parse_excursions_csv(ex_text)), cfg
 
 
 # --------------------------------------------------------------- config compare

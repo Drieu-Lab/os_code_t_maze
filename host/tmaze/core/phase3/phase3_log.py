@@ -59,6 +59,7 @@ from dataclasses import dataclass, field, fields, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from tmaze.core.cue_command import CueStimulus, format_rate
+from tmaze.core.phase3.excursion_log import ExcursionRow
 from tmaze.core.phase3.phase3_task import ABANDONED, UNCUED
 from tmaze.core.phase3.trial_sequence import HIGH, LEFT, LOW, RIGHT, TrialSequence
 
@@ -357,6 +358,10 @@ class Phase3StateSnapshot:
     # The session's cue stimulus (tone or AM noise + its rates; docs/decisions/
     # 0222), so panels can show FAST / SLOW instead of HIGH / LOW.
     stimulus: CueStimulus = CueStimulus()
+    # Every outbound excursion so far (stem + non-stem, append order), copied from
+    # the controller's ExcursionLog so the Metrics tab can mark the non-stem trips
+    # without reading the file (docs/decisions/0236). Empty when no log exists.
+    excursions: Tuple[ExcursionRow, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -778,13 +783,16 @@ class Phase3Log:
 
     # ----------------------------------------------------------- snapshot
     def snapshot(self, current_index: int, *, armed: bool,
-                 cap_reached: Optional[Dict[str, Any]] = None) -> Phase3StateSnapshot:
+                 cap_reached: Optional[Dict[str, Any]] = None,
+                 excursions: Tuple[ExcursionRow, ...] = ()) -> Phase3StateSnapshot:
         """Immutable freeze of the whole table for cross-thread publishing
         (docs/decisions/0050). Copies each row by value, so the returned snapshot
         is decoupled from later mutation of the live rows. ``current_index`` is
         the 0-based trial in progress; ``armed`` records whether a session's gate
         is still open. ``cap_reached`` is the controller's ADR-0190 cap record (or
-        None), passed through so cross-tab readers can alert (docs/decisions/0190)."""
+        None), passed through so cross-tab readers can alert (docs/decisions/0190).
+        ``excursions`` is the controller's excursion-log rows (already an immutable
+        tuple of frozen rows), passed through for the Metrics tab (ADR-0236)."""
         names = [f.name for f in fields(_Row)]
         rows = tuple(
             Phase3RowView(trial=i + 1, **{n: getattr(r, n) for n in names})
@@ -836,7 +844,8 @@ class Phase3Log:
             intervention_next=seq.intervention_will_continue(),
             probe_upcoming=seq.probe_upcoming(),
             uncued=uncued, superseded_rows=superseded_rows,
-            cap_reached=cap_reached, stimulus=self.stimulus)
+            cap_reached=cap_reached, stimulus=self.stimulus,
+            excursions=tuple(excursions))
 
     # ------------------------------------------------------------- render
     def _header_comment(self) -> List[str]:

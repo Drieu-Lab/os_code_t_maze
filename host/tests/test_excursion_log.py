@@ -16,7 +16,7 @@ import unittest
 
 from tmaze.core.phase3.excursion_log import (
     COLUMNS, ExcursionLog, ExcursionRow, OUTCOME_DENIED, OUTCOME_SCORED,
-    TYPE_NON_STEM, TYPE_UP_STEM)
+    TYPE_NON_STEM, TYPE_UP_STEM, parse_csv)
 
 
 def _log():
@@ -106,6 +106,24 @@ class TestRenderCsv(unittest.TestCase):
         self.assertIn(",".join(COLUMNS), lines)
         # No data rows after the column header.
         self.assertEqual(lines[-1], ",".join(COLUMNS))
+
+
+class TestParseCsv(unittest.TestCase):
+    def test_round_trips_render_csv(self):
+        log = _log()
+        log.append(iso="2026-07-23T12:00:01", mono=12.5, type=TYPE_UP_STEM,
+                   side="left", outcome=OUTCOME_SCORED, linked_trial=1,
+                   sched_state="NORMAL", bias=0.25, cue_dwell_s=1.5)
+        log.append(iso="2026-07-23T12:00:05", type=TYPE_NON_STEM, side="right",
+                   outcome=OUTCOME_DENIED)
+        self.assertEqual(parse_csv(log.render_csv()), log.rows)
+
+    def test_empty_log_parses_to_no_rows(self):
+        self.assertEqual(parse_csv(_log().render_csv()), ())
+
+    def test_unreadable_event_index_is_skipped(self):
+        text = ",".join(COLUMNS) + "\nx,t,,non-stem,LEFT,denied,,,,\n"
+        self.assertEqual(parse_csv(text), ())
 
 
 if __name__ == "__main__":

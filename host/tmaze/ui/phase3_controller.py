@@ -1651,7 +1651,9 @@ class Phase3ControlView(VisionActuator):
         # clears on the next Start (which also resets ``_cap_reached``).
         cap = (dict(self._cap_reached)
                if (self._cap_reached and self._session_id) else None)
-        self._state = log.snapshot(idx, armed=armed, cap_reached=cap)
+        ex = self._excursion_log.rows if self._excursion_log is not None else ()
+        self._state = log.snapshot(idx, armed=armed, cap_reached=cap,
+                                   excursions=ex)
 
     def _record_write_result(self, slot: str, path: Optional[str],
                              exc: Optional[OSError]) -> None:
@@ -1741,6 +1743,9 @@ class Phase3ControlView(VisionActuator):
             linked_trial=linked, sched_state=sched_state, bias=bias,
             cue_dwell_s=cue_dwell)
         self._write_excursion_log()
+        # A non-stem trip leaves the trial table unchanged, so nothing else would
+        # republish; the Metrics tab needs it to mark the trip (ADR-0236).
+        self._publish_state(armed=True)
 
     def _cue_dwell_for(self, choice_iso: str) -> Optional[float]:
         """This trip's relative cue-zone dwell = choice_time - choice_cue_on, in

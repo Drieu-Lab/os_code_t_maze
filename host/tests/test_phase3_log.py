@@ -456,6 +456,22 @@ class TestSnapshot(unittest.TestCase):
         self.assertEqual(log.snapshot(0, armed=True, cap_reached=hit).cap_reached,
                          hit)
 
+    def test_snapshot_carries_excursions(self):
+        # The controller's excursion rows ride on the snapshot for the Metrics
+        # tab (docs/decisions/0236); none passed = an empty tuple.
+        from tmaze.core.phase3.excursion_log import (
+            ExcursionLog, OUTCOME_DENIED, TYPE_NON_STEM)
+        log = _log()
+        self.assertEqual(log.snapshot(0, armed=True).excursions, ())
+        ex = ExcursionLog(animal="RAT600", session_id="s", session_start_iso="t")
+        ex.append(iso="t1", type=TYPE_NON_STEM, side="left",
+                  outcome=OUTCOME_DENIED)
+        snap = log.snapshot(0, armed=True, excursions=ex.rows)
+        ex.append(iso="t2", type=TYPE_NON_STEM, side="right",
+                  outcome=OUTCOME_DENIED)
+        self.assertEqual(len(snap.excursions), 1)          # frozen at publish
+        self.assertEqual(snap.excursions[0].side, "LEFT")
+
 
 def _debias_seq(n=40, seed=3):
     cfg = TrialConfig(max_trials=n, block_size=20, max_same_run=4,

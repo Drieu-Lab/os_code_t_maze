@@ -32,6 +32,8 @@ Headless tests: python -m unittest test_excursion_log.
 
 from __future__ import annotations
 
+import csv
+import io
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -163,3 +165,40 @@ class ExcursionLog:
                 _fmt(r.cue_dwell_s, decimals=3),
             )))
         return "\n".join(lines) + "\n"
+
+
+def _opt_float(cell: Optional[str]) -> Optional[float]:
+    try:
+        return float(cell) if cell not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def _opt_int(cell: Optional[str]) -> Optional[int]:
+    try:
+        return int(cell) if cell not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def parse_csv(text: str) -> Tuple[ExcursionRow, ...]:
+    """Read :meth:`ExcursionLog.render_csv` output back into rows, so a recorded
+    session's excursions can be replayed through the same code as a live one (the
+    Metrics tab's reference overlay; docs/decisions/0236). Blank cells become
+    None; a row whose ``event_index`` can't be read is skipped."""
+    body = "\n".join(ln for ln in text.splitlines()
+                     if not ln.lstrip().startswith("#"))
+    out: List[ExcursionRow] = []
+    for rec in csv.DictReader(io.StringIO(body)):
+        idx = _opt_int(rec.get("event_index"))
+        if idx is None:
+            continue
+        out.append(ExcursionRow(
+            event_index=idx, iso=rec.get("iso") or "",
+            mono=_opt_float(rec.get("mono")), type=rec.get("type") or "",
+            side=rec.get("side") or "", outcome=rec.get("outcome") or "",
+            linked_trial=_opt_int(rec.get("linked_trial")),
+            sched_state=rec.get("sched_state") or None,
+            bias=_opt_float(rec.get("bias")),
+            cue_dwell_s=_opt_float(rec.get("cue_dwell_s"))))
+    return tuple(out)

@@ -19,8 +19,9 @@ from tmaze.core.cue_command import STIM_AM_NOISE, CueStimulus
 from tmaze.core.phase3.phase3_log import Phase3Log
 from tmaze.core.phase3.phase3_task import CORRECT, INCORRECT
 from tmaze.core.phase3.phase3_log_reader import (
-    SessionConfig, describe_config_mismatch, discover_sessions, parse_csv_text,
-    session_config_from_snapshot, snapshot_from_csv)
+    SessionConfig, describe_config_mismatch, discover_sessions,
+    excursions_path_for, parse_csv_text, session_config_from_snapshot,
+    snapshot_from_csv)
 from tmaze.core.phase3.phase3_traces import build_traces
 from tmaze.core.phase3.trial_sequence import TrialConfig, TrialSequence
 
@@ -156,6 +157,41 @@ class TestFileRead(unittest.TestCase):
 
     def test_missing_file_returns_none(self):
         self.assertIsNone(snapshot_from_csv("does_not_exist_12345.csv"))
+
+    def test_paired_excursions_file_is_loaded(self):
+        # ADR-0236: a replayed session carries its excursions like a live one.
+        import os
+        import tempfile
+        from tmaze.core.phase3.excursion_log import (
+            ExcursionLog, OUTCOME_DENIED, TYPE_NON_STEM)
+        log = _log(n=2)
+        _fill(log, 0, "left", CORRECT, start_s=0, end_s=20)
+        ex = ExcursionLog(animal="600", session_id="600_20260723_120000",
+                          session_start_iso=_BASE.isoformat())
+        ex.append(iso=_iso(25), type=TYPE_NON_STEM, side="right",
+                  outcome=OUTCOME_DENIED)
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, "phase3_600_20260723_120000.csv")
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(log.render_csv())
+            loaded_without = snapshot_from_csv(path)
+            with open(excursions_path_for(path), "w", encoding="utf-8") as fh:
+                fh.write(ex.render_csv())
+            loaded_with = snapshot_from_csv(path)
+        finally:
+            for p in (path, excursions_path_for(path)):
+                if os.path.exists(p):
+                    os.remove(p)
+            os.rmdir(folder)
+        self.assertEqual(loaded_without[0].excursions, ())
+        self.assertEqual(loaded_with[0].excursions, ex.rows)
+        self.assertEqual(loaded_with[0].total, 2)
+
+    def test_excursions_path_matches_controller_naming(self):
+        self.assertTrue(excursions_path_for(
+            "x/task/phase3_600_20260723_120000_r2.csv").endswith(
+            "phase3_600_20260723_120000_r2_excursions.csv"))
 
 
 class TestConfigMismatch(unittest.TestCase):
