@@ -1116,7 +1116,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         up the budget, so the rat still gets ``max_trials`` normal trials."""
         self.phase3._current_trial_config = lambda: TrialConfig(
             max_trials=40, probe=ProbeBlockConfig(
-                enabled=True, block_len=2, windows=((1, 40),)))
+                enabled=True, block_len=2, windows=((1, 1),)))
         self._cap(enabled=True, max_trials=3, max_minutes=45.0)
         self._arm()
         self._start_session()

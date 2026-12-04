@@ -312,7 +312,7 @@ class TestProbeUpcomingIntegration(unittest.TestCase):
         from tmaze.core.phase3.probe_blocks import ProbeBlockConfig
         cfg = TrialConfig(max_trials=40, block_size=20, max_same_run=4,
                           probe=ProbeBlockConfig(enabled=True, block_len=4,
-                                                 windows=((1, 40),)))
+                                                 windows=((1, 1),)))
         return TrialSequence(cfg, seed=7)
 
     def test_firing_a_probe_advertises_the_upcoming_block(self):
