@@ -4,6 +4,8 @@
   },
   "schema_version": 1,
   "operators": [
-    "RJ"
+    "RJ",
+    "GY",
+    "GB"
   ]
 }
