@@ -16,7 +16,7 @@ import csv
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 
 class RecordsFileError(Exception):
@@ -185,3 +185,17 @@ def check_unchanged(path: str, expect_mtime) -> None:
     raise RecordsFileError(
         f"{path} {what}; not saving, because that would overwrite the other "
         "change. Reload, then re-apply your edit.")
+
+
+def stamp_files(paths: Dict[str, str]) -> Dict[str, Tuple[str, Optional[int]]]:
+    """``{name: (path, mtime)}`` for each ``{name: path}``: what a reader saw
+    when it loaded the files (an absent file stamps ``None``). Phase 3 takes
+    one at arm (ADR-0248)."""
+    return {name: (path, file_mtime(path)) for name, path in paths.items()}
+
+
+def changed_since(stamps: Dict[str, Tuple[str, Optional[int]]]) -> List[str]:
+    """The names in ``stamps`` whose file was changed, created or deleted
+    since it was stamped, in stamp order."""
+    return [name for name, (path, mtime) in stamps.items()
+            if file_mtime(path) != mtime]

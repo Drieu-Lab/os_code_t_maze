@@ -287,5 +287,6 @@ The chain of records is the audit trail.
 | [0239](0239-excursion-labels-weight-before-t0-safe-shutdown.md) | Label excursions by the task's decision, ask for the weight before t0, and shut the rig down in a safe order | Accepted | 2026-12-04 |
 | [0240](0240-camera-close-sync-and-cpu-affinity.md) | Close each video before the next starts, name the real animal in the sidecar, lock .pfs loads while recording, and keep rig programs off the faulty CPU core | Accepted | 2026-12-04 |
 | [0241](0241-cam-block-id-wraparound.md) | Count camera frame numbers across the 65535 -> 1 wrap | Accepted | 2026-12-05 |
-| [0242](0242-animals-json-v5-and-forward-compatible-writer.md) | animals.json v5 (cohort / active) and a roster writer that keeps fields it does not know | Accepted (part 2 pending WP-1D) | 2026-12-05 |
+| [0242](0242-animals-json-v5-and-forward-compatible-writer.md) | animals.json v5 (cohort / active) and a roster writer that keeps fields it does not know | Accepted | 2026-12-05 |
 | [0247](0247-firmware-line-truncation-and-flash-script.md) | Drop serial lines that don't fit instead of cutting off their newline, read one command per pass, and flash with a script that stamps the commit | Accepted | 2026-12-05 |
+| [0248](0248-reload-roster-and-calibration-at-arm.md) | Re-read the roster and reward calibration at arm, block Start if they changed since, lock the overridden Pulse box, and warn on uncalibrated tones | Accepted | 2026-12-05 |

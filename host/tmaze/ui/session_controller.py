@@ -1271,16 +1271,36 @@ class SessionControlView:
         a short non-blocking warning so a typo is caught at capture time. When the
         registry is unavailable (resources repo absent) it can't validate, so it
         just sanitizes without warning. See docs/decisions/0075.
+
+        The registry is Phase 3's, read at its last arm, so a rat added to the
+        roster since this window opened is recognised (ADR-0248). A retired rat
+        (``active: false``) starts, with a warning (ADR-0242).
         """
-        canonical = self._animals.normalize(raw) if raw else None
+        registry = self._current_registry()
+        canonical = registry.normalize(raw) if raw else None
         if canonical is not None:
+            if registry.is_retired(canonical):
+                return canonical, (f"{canonical} is marked retired in "
+                                   "animals.json")
             return canonical, None
         slug = protocol.sanitize_animal_id(raw)
         if not raw:
             return slug, "no animal id set (Task tab)"
-        if self._animals.available:
+        if registry.available:
             return slug, f"animal id {raw!r} not in registry (using {slug!r})"
         return slug, None
+
+    def _current_registry(self):
+        """Phase 3's armed registry when there is one, else the copy this panel
+        loaded at start-up (headless / no Phase 3 tab)."""
+        if self._phase3 is not None and hasattr(self._phase3, "armed_registry"):
+            try:
+                reg = self._phase3.armed_registry()
+            except Exception:
+                reg = None
+            if reg is not None:
+                return reg
+        return self._animals
 
     def _collect_pre_session_state(self, animal: str, date: str):
         """Look up today's husbandry row and, if it has no weight, ask for one -
@@ -1443,6 +1463,26 @@ class SessionControlView:
                 'Arm Phase 3 first (the "Arm Phase 3" checkbox on the Phase 3 '
                 "tab).\n\nThe session records the Phase 3 task, so it won't start "
                 "until Phase 3 is armed. See docs/decisions/0060.")
+            return
+        # The cue mapping and reward width were read from these files at arm; a
+        # change since then would make the trial header disagree with the run
+        # (ADR-0248). Checked before anything is created on disk.
+        changed = []
+        if self._phase3 is not None and hasattr(self._phase3,
+                                                "files_changed_since_arm"):
+            try:
+                changed = list(self._phase3.files_changed_since_arm())
+            except Exception:
+                changed = []
+        if changed:
+            names = ", ".join(changed)
+            self._status_var.set(f"blocked: {names} changed since arm - re-arm")
+            messagebox.showwarning(
+                "Session - re-arm Phase 3 first",
+                f"{names} changed on disk after Phase 3 was armed.\n\n"
+                'Untick and re-tick "Arm Phase 3" (Phase 3 tab) so the run uses '
+                "the current file, then press Start again. Re-arming restarts "
+                "the planned trials. See docs/decisions/0248.")
             return
 
         # Make sure the dispatcher's active liquid matches the "Reward" field at

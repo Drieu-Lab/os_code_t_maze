@@ -49,7 +49,7 @@ __all__ = [
     "clamp_gain_pct", "clamp_freq_hz", "default_calibration_path",
     "load_gains", "load_commanded", "save_gains", "save_commanded",
     "save_calibration", "gain_pct_for", "commanded_hz_for", "reload_calibration",
-    "load_noise_gain", "save_noise_gain", "noise_gain_pct",
+    "load_noise_gain", "save_noise_gain", "noise_gain_pct", "uncalibrated_tones",
 ]
 
 # Bump if the on-disk layout changes so an older reader can branch. v2 adds the
@@ -336,6 +336,16 @@ def commanded_hz_for(target_hz) -> Optional[int]:
     if f is None:
         return None
     return _commanded().get(f, f)
+
+
+def uncalibrated_tones(hzs, gains: Optional[Dict[int, int]] = None) -> list:
+    """The target frequencies in ``hzs`` with no ``gain_pct`` entry (sorted,
+    each once), i.e. the tones that would play at the uncalibrated full
+    volume. ``gains`` defaults to the loaded calibration. Unusable values are
+    skipped. Phase 3 warns on these at arm (docs/decisions/0248)."""
+    known = _gains() if gains is None else gains
+    return sorted({f for f in (_norm_hz(h) for h in hzs)
+                   if f is not None and f not in known})
 
 
 def noise_gain_pct() -> int:

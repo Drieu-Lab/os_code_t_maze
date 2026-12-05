@@ -65,7 +65,8 @@ from tmaze.core import protocol
 from tmaze.core import cue_calibration
 from tmaze.core import cue_command
 from tmaze.core.cue_command import CueStimulus
-from tmaze.core.records import animals
+from tmaze.core.records import (
+    RecordsFileError, animals, changed_since, stamp_files)
 from tmaze.core.timeutil import now_iso
 from tmaze.core.cue_gate import CHOICE, RETURN, CueGate, CueParams
 from tmaze.core.phase3.alternation import AlternationBlockConfig
@@ -90,6 +91,7 @@ from tmaze.core.session.session_notes import (
 from tmaze.core.phase3.phase3_task import (
     ABANDONED, CORRECT, INCORRECT, UNCUED, Phase3Config, Phase3Task)
 from tmaze.core.reward.reward_dispenser import WellDispenser
+from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_volume import (
     DEFAULT_REWARD_LIQUID, format_volume, pulse_ms_for_volume, reward_volume_ul,
     round_pulse_ms)
@@ -240,7 +242,7 @@ class Phase3ControlView(VisionActuator):
     def __init__(self, parent: tk.Misc, camera=None, pipeline=None, send=None,
                  dispatcher=None,
                  animal_id: Optional[Callable[[], str]] = None,
-                 animal_registry=None):
+                 animal_registry=None, animals_path: Optional[str] = None):
         self._parent = parent
         self._camera = camera
         self._pipeline = pipeline
@@ -259,6 +261,16 @@ class Phase3ControlView(VisionActuator):
         # absent resources repo yields an empty registry, so the rig falls back to
         # phase3.json). A test may inject one; None means "load the real one".
         self._animal_registry = animal_registry
+        # The roster and the reward calibration are re-read each time the Arm
+        # box is ticked, and stamped, so Start can refuse a run whose files
+        # changed after the trial header was sized from them (ADR-0248). An
+        # injected registry is never replaced. ``animals_path`` None = the
+        # resources repo's animals.json.
+        self._registry_injected = animal_registry is not None
+        self._animals_path = animals_path
+        self._arm_stamps: dict = {}
+        self._was_armed = False
+        self._roster_error = ""     # set at arm when animals.json is unreadable
         # Auto-event sink (docs/decisions/0111): a thread-safe callable(event: dict)
         # the Session controller attaches (set_intervention_sink) to receive an
         # operator-intervention record whenever a trial-control override fires on
@@ -2531,6 +2543,31 @@ class Phase3ControlView(VisionActuator):
             "intervention block can't push the animal. Turn it off for the block "
             "to work." if on else "")
 
+    def _refresh_arm_warnings(self) -> None:
+        """At arm: the red line under the cue row. Names an animals.json that
+        could not be read, and any cue tone with no gain entry in
+        cue_calibration.json (it would play at the uncalibrated full volume;
+        tone runs only, the AM noise cue has its own single level).
+        Non-blocking (ADR-0248)."""
+        if not hasattr(self, "_arm_warn_var"):
+            return
+        lines = [self._roster_error] if self._roster_error else []
+        if not self._current_stimulus().is_am:
+            s = self._config.get("sequence", {})
+            missing = cue_calibration.uncalibrated_tones(
+                [s.get("high_tone_hz"), s.get("low_tone_hz")])
+            if missing:
+                hz = " and ".join(f"{f} Hz" for f in missing)
+                lines.append(
+                    f"\u26a0 No volume calibration for {hz} in "
+                    "cue_calibration.json: the tone plays at full volume. "
+                    "Calibrate it in Setup.")
+        self._arm_warn_var.set("\n".join(lines))
+        if lines:
+            self._arm_warn.pack(side=tk.TOP, anchor="w", pady=(2, 0))
+        else:
+            self._arm_warn.pack_forget()
+
     # -------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
         pad = {"padx": 6, "pady": 3}
@@ -2545,8 +2582,15 @@ class Phase3ControlView(VisionActuator):
         arm.grid(row=0, column=0, columnspan=2, sticky="w", **pad)
         tip(arm, "phase3.arm")
 
-        cue_row = ttk.Frame(root)
-        cue_row.grid(row=1, column=0, columnspan=2, sticky="w", **pad)
+        cue_box = ttk.Frame(root)
+        cue_box.grid(row=1, column=0, columnspan=2, sticky="w", **pad)
+        cue_row = ttk.Frame(cue_box)
+        cue_row.pack(side=tk.TOP, anchor="w")
+        # Set at each arm; packed only while there is something to say.
+        self._arm_warn_var = tk.StringVar(value="")
+        self._arm_warn = ttk.Label(
+            cue_box, textvariable=self._arm_warn_var, foreground="#b00",
+            wraplength=440, justify="left")
         self._choice_var = tk.BooleanVar(value=self._config["cue"]["choice_enabled"])
         c = ttk.Checkbutton(cue_row, text="Choice cue (central stem, up-stem)",
                             variable=self._choice_var)
@@ -2811,6 +2855,12 @@ class Phase3ControlView(VisionActuator):
                             command=self._refresh_reward_readout)
         pulse.grid(row=0, column=1, sticky="w", padx=6, pady=3)
         tip(pulse, "phase3.reward_pulse_ms")
+        self._pulse_spin = pulse
+        # Shown while animals.json sets the width and the box is locked.
+        self._pulse_badge_var = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self._pulse_badge_var,
+                  foreground="#b06000").grid(
+            row=0, column=4, sticky="w", padx=6, pady=3)
 
         ttk.Label(box, text="Max top-ups (licks):").grid(
             row=0, column=2, sticky="w", padx=6, pady=3)
@@ -2837,13 +2887,22 @@ class Phase3ControlView(VisionActuator):
         text = (f"\u2248 {format_volume(per)}/pulse  \u00b7  up to {pulses} pulses/trial "
                 f"= {format_volume(per * pulses)}")
         # A per-animal volume (docs/decisions/0191) overrides the field: say so,
-        # with the width the rig will actually arm with.
-        if source != session_cap.SOURCE_CONFIG:
+        # with the width the rig will actually arm with, and lock the box so a
+        # typed width can't look like it applies (docs/decisions/0248).
+        overridden = source != session_cap.SOURCE_CONFIG
+        if overridden:
             what = (f"daily {daily:g} mL" if source == session_cap.SOURCE_DAILY_WATER
                     else f"reward_ul {per:.0f} uL")
             text += (f"   [per-animal: {what} in animals.json -> {pulse_ms} ms; "
                      f"the Pulse field is ignored]")
         self._reward_vol_var.set(text)
+        spin = getattr(self, "_pulse_spin", None)
+        if spin is not None:
+            state = "disabled" if overridden else "normal"
+            if str(spin.cget("state")) != state:
+                spin.configure(state=state)
+            self._pulse_badge_var.set(
+                f"set by animals.json ({pulse_ms} ms)" if overridden else "")
 
     def _build_progress_ui(self, root: ttk.Frame, *, row: int) -> None:
         """Build the trial ribbon + scrollable planned-trial list (ADR-0051).
@@ -2921,12 +2980,67 @@ class Phase3ControlView(VisionActuator):
             disarm_count=self._disarm_count)
 
     def _on_enable_write(self, *_args) -> None:
-        """Arm-checkbox trace: count each untick (docs/decisions/0210)."""
+        """Arm-checkbox trace: count each untick (docs/decisions/0210); on a
+        tick, re-read the roster and reward calibration (ADR-0248)."""
         try:
-            if not self._enable_var.get():
-                self._disarm_count += 1
+            armed = bool(self._enable_var.get())
         except tk.TclError:
+            return
+        if not armed:
+            self._disarm_count += 1
+        elif not self._was_armed:
+            self._reload_at_arm()
+        self._was_armed = armed
+
+    def _reload_at_arm(self) -> None:
+        """Re-read ``animals.json`` (unless a registry was injected) and
+        ``reward_calibration.csv``, and stamp both, so the cue mapping and
+        reward width this arm publishes come from the files as they are now.
+        Runs on the Tk thread, before the next poll publishes the snapshot the
+        trial header is written from (ADR-0248).
+
+        Skipped while a recording is running: a mid-recording re-arm resumes the
+        same run (ADR-0210), which must keep the files it started with. A roster
+        file that exists but can't be read keeps the roster read before and
+        shows a red warning, rather than falling back to phase3.json unseen."""
+        if self._session_id:
+            return
+        paths = {}
+        self._roster_error = ""
+        if not self._registry_injected:
+            path = self._animals_path or animals.animals_json_path()
+            try:
+                animals.load_records_for_write(path)     # raises if unreadable
+                self._animal_registry = animals.load_registry(path)
+            except RecordsFileError:
+                self._roster_error = (
+                    f"\u26a0 {os.path.basename(path)} could not be read; "
+                    + ("still using the roster read at the previous arm. "
+                       if self._animal_registry is not None and
+                       self._animal_registry.available else
+                       "no roster loaded, so rewards and cue sides come from "
+                       "phase3.json. ")
+                    + "Fix the file, then untick and re-tick Arm.")
+            paths["animals.json"] = path
+        try:
+            reward_volume.reload_calibration()
+        except Exception:
             pass
+        paths["reward_calibration.csv"] = str(reward_volume.calibration_path())
+        self._arm_stamps = stamp_files(paths)
+        self._refresh_arm_warnings()
+
+    def files_changed_since_arm(self) -> list:
+        """Names of the files read at arm that changed on disk since (empty
+        when nothing changed or Phase 3 was never armed). Session Start refuses
+        to start while this is non-empty (ADR-0248)."""
+        return changed_since(self._arm_stamps) if self._arm_stamps else []
+
+    def armed_registry(self):
+        """The animal registry this tab resolves the cue mapping and reward
+        from, read at the last arm. Session Start uses it to check the typed id,
+        so both agree on the roster (ADR-0248)."""
+        return self._cue_registry()
 
     def _current_session_cap(self) -> SessionCapConfig:
         """The session cap from the loaded phase3.json (docs/decisions/0190);
@@ -2948,12 +3062,13 @@ class Phase3ControlView(VisionActuator):
             return ""
 
     def _cue_registry(self):
-        """The canonical animal registry, loaded once and cached (best-effort;
-        an absent/malformed resources repo yields an empty registry, ADR-0075).
-        A registry injected at construction is used as-is (tests)."""
+        """The canonical animal registry: loaded on first use, then re-read at
+        each arm (ADR-0248). Best-effort: an absent/malformed resources repo
+        yields an empty registry (ADR-0075). A registry injected at
+        construction is used as-is (tests)."""
         if self._animal_registry is None:
             try:
-                self._animal_registry = animals.load_registry()
+                self._animal_registry = animals.load_registry(self._animals_path)
             except Exception:
                 self._animal_registry = animals.AnimalRegistry()
         return self._animal_registry

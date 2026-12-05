@@ -1,7 +1,8 @@
 # ADR 0242: animals.json v5 (cohort / active) and a roster writer that keeps fields it does not know
 
-- **Status:** Accepted. Part 1 implemented (WP-1D0); part 2 decided, to be
-  implemented by WP-1D without a new ADR.
+- **Status:** Accepted. Both parts implemented: part 1 in WP-1D0, part 2 in
+  WP-1D (2026-12-05). The reload of `animals.json` at arm is a separate
+  decision, ADR-0248.
 - **Date:** 2026-12-05
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/core/records/animals.py` (`KNOWN_FIELDS`,
@@ -96,3 +97,26 @@ optional per-animal fields:
 - Handover review `[B-07]`; plan WP-1D0 and WP-1D, and its Locked Cross-WP
   Contract for `animals.json` v5.
 - Tests: `host/tests/test_animals.py` (`TestUnknownKeyPassthrough`).
+- Part 2 as built (WP-1D, 2026-12-05):
+  - `ANIMALS_SCHEMA_VERSION` is 5; `V5_DEFAULTS` holds the four fields and
+    their defaults. A write refreshes the v1 *and* v4 stock `_schema` notes
+    (the live file carries the v4 one).
+  - `carry_unknown_fields` was replaced by `carry_hidden_fields`, which keeps
+    every field the Roster form does not edit (`ROSTER_FORM_FIELDS`), so the
+    reserved `implanted` / `tracker_profile` survive an edit too.
+  - `apply_roster_edit` closes the WP-1D0 reviewer note on renames. Renaming
+    is a separate "Rename selected" button with a confirmation whose default
+    is No; it replaces the selected rat, keeps its other fields and adds the
+    old id to its aliases. "Add / update" never renames, so copying a Cohort 1
+    row under a new id adds a rat (owner's choice after the WP-1D review: a
+    one-click rename would leave the old id's daily-log rows orphaned).
+  - A hand-typed text `"false"` / `"no"` / `"0"` for `active` counts as
+    retired (`marked_retired`) until the next save rejects it.
+  - `records_audit` skips the missing-date-of-birth check for retired rats.
+  - `active_ids` feeds the Records Manager's daily views and alarms; a
+    "Show retired" toolbar box shows retired rats in grey, never as an alarm.
+    Session Start warns (does not block) when a retired rat is used.
+  - The change log now records `cohort` and `active` edits.
+  - Tests: `test_animals.py` (`TestSchemaV5`, `TestApplyRosterEdit`,
+    `test_v5_file_through_v4_style_writer_keeps_fields`), `test_dashboard.py`
+    (`test_retired_rat_raises_no_alarm`).

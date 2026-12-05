@@ -129,7 +129,13 @@ class SessionPhase3WiringTest(unittest.TestCase):
             # A send returns whether it reached the wire (RigClient.send -> bool,
             # docs/decisions/0173); the controller logs a cue only when it did, so
             # the double must report success or every cue reads as dropped.
-            send=lambda _cmd: True, animal_id=lambda: "600")
+            send=lambda _cmd: True, animal_id=lambda: "600",
+            # Never the real resources repo: an empty roster the tests replace
+            # (assigning _animal_registry), kept across arms because it counts
+            # as injected. The reload-at-arm tests (ADR-0248) switch that off
+            # and point animals_path at a temp file.
+            animal_registry=AnimalRegistry(),
+            animals_path=os.path.join(self.recordings, "animals_test.json"))
         # This is a headless regression test with a REAL Tk display, so the
         # operator-facing "pre-session weight" modal is not skipped by its headless
         # guard: with no daily-table row for rat 600, _start_session() would pop
@@ -202,13 +208,185 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def test_camera_gets_the_canonical_animal_id(self):
         """Start hands the camera the registry's canonical id, not the raw text,
         so the video sidecar names the same animal as the manifest."""
-        self.session._animals = AnimalRegistry(
+        self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "aliases": ["Rat 600"]}])
         self.session._animal_id = lambda: "Rat 600"
         self._arm()
         self._start_session()
         self.assertEqual(self.camera.animal, "600")
         self.assertEqual(self.session._manifest.animal, "600")
+
+    # ------------------------------ reload at arm (ADR-0248)
+    def _roster_file(self, animals_list):
+        """Write the temp animals.json the tab reads at arm and stop treating
+        the fixture's registry as injected. Each write gets a newer mtime."""
+        path = self.phase3._animals_path
+        old = os.stat(path).st_mtime_ns if os.path.exists(path) else 0
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 5, "animals": animals_list}, fh)
+        bumped = max(old + 1_000_000_000, time.time_ns())
+        os.utime(path, ns=(bumped, bumped))
+        self.phase3._registry_injected = False
+        return path
+
+    def _rearm(self):
+        self.phase3._enable_var.set(False)
+        self.phase3._enable_var.set(True)
+
+    def test_arm_rereads_the_roster(self):
+        self._roster_file([{"id": "600", "reward_ul": 70.0}])
+        self._open_gate()
+        self.assertEqual(self.phase3._resolve_reward_pulse()[1],
+                         "animals.json:reward_ul")
+        # An edit while armed is not picked up until the next arm.
+        self._roster_file([{"id": "600"}])
+        self.assertEqual(self.phase3._resolve_reward_pulse()[1],
+                         "animals.json:reward_ul")
+        self._rearm()
+        self.assertEqual(self.phase3._resolve_reward_pulse()[1], "config")
+
+    def test_unreadable_roster_at_arm_keeps_the_previous_one_and_warns(self):
+        path = self._roster_file([{"id": "600", "reward_ul": 70.0}])
+        self._open_gate()
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('{"animals": [<<<<<<< HEAD')            # merge-conflict junk
+        self._rearm()
+        self.assertEqual(self.phase3._resolve_reward_pulse()[1],
+                         "animals.json:reward_ul")
+        self.assertIn("previous arm", self.phase3._arm_warn_var.get())
+        # Fixing the file and re-arming clears the warning.
+        self._roster_file([{"id": "600", "reward_ul": 70.0}])
+        self._rearm()
+        self.assertEqual(self.phase3._arm_warn_var.get().count("could not"), 0)
+
+    def test_unreadable_roster_on_the_first_arm_says_phase3_json_decides(self):
+        path = self._roster_file([])
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("not json")
+        self._open_gate()
+        self.assertIn("phase3.json", self.phase3._arm_warn_var.get())
+
+    def test_re_arming_during_a_recording_does_not_reload(self):
+        self._roster_file([{"id": "600", "reward_ul": 70.0}])
+        self._arm()
+        self._start_session()
+        self.assertTrue(self.phase3._session_id)                # recording
+        self._roster_file([{"id": "600"}])
+        self._rearm()
+        self.assertEqual(self.phase3._resolve_reward_pulse()[1],
+                         "animals.json:reward_ul")
+
+    def test_start_is_blocked_when_the_roster_changed_since_arm(self):
+        self._roster_file([{"id": "600"}])
+        self._open_gate()
+        self._roster_file([{"id": "600", "reward_ul": 70.0}])
+        self.assertEqual(self.phase3.files_changed_since_arm(), ["animals.json"])
+        self.session._start_session()
+        self.assertIsNone(self.session._manifest)
+        self.assertEqual(sorted(os.listdir(self.recordings)),
+                         ["animals_test.json"])        # nothing created
+        self.assertIn("re-arm", self.session._status_var.get())
+        # Re-arming clears the block and the run uses the new file.
+        self._rearm()
+        self.assertEqual(self.phase3.files_changed_since_arm(), [])
+        self._start_session()
+        self.assertIsNotNone(self.session._manifest)
+        self.assertEqual(
+            self.session._manifest.provenance["reward_policy"]["source"],
+            "animals.json:reward_ul")
+
+    def test_start_is_blocked_when_the_reward_calibration_changed(self):
+        import unittest.mock as mock
+        from tmaze.core.reward import reward_volume
+        csv_path = os.path.join(self.recordings, "reward_calibration_test.csv")
+        shutil.copyfile(reward_volume.calibration_path(), csv_path)
+        _p = mock.patch.object(reward_volume, "calibration_path",
+                               return_value=csv_path)
+        _p.start()
+        self.addCleanup(reward_volume.reload_calibration)
+        self.addCleanup(_p.stop)
+        self._open_gate()
+        bumped = os.stat(csv_path).st_mtime_ns + 1_000_000_000
+        os.utime(csv_path, ns=(bumped, bumped))
+        self.assertEqual(self.phase3.files_changed_since_arm(),
+                         ["reward_calibration.csv"])
+        self.session._start_session()
+        self.assertIsNone(self.session._manifest)
+        self.assertIn("reward_calibration.csv", self.session._status_var.get())
+
+    def test_new_reward_calibration_changes_the_width_at_the_next_arm(self):
+        import csv
+        import unittest.mock as mock
+        from tmaze.core.reward import reward_volume
+        csv_path = os.path.join(self.recordings, "reward_calibration_test.csv")
+        shutil.copyfile(reward_volume.calibration_path(), csv_path)
+        _p = mock.patch.object(reward_volume, "calibration_path",
+                               return_value=csv_path)
+        _p.start()
+        self.addCleanup(reward_volume.reload_calibration)
+        self.addCleanup(_p.stop)
+        self._roster_file([{"id": "600", "reward_ul": 70.0}])
+        self._open_gate()
+        before = self.phase3._resolve_reward_pulse()[0]
+        # The valve now gives twice as much per ms: the same 70 uL needs less.
+        with open(csv_path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        rows = list(csv.reader(lines[1:]))
+        for row in rows[1:]:
+            row[3] = str(float(row[3]) * 2)
+        with open(csv_path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(lines[0] + "\n")
+            csv.writer(fh).writerows(rows)
+        self._rearm()
+        self.assertLess(self.phase3._resolve_reward_pulse()[0], before)
+
+    def test_rat_added_to_the_roster_before_arm_is_recognised_at_start(self):
+        self._roster_file([{"id": "700", "aliases": ["Rat 700"]}])
+        self.session._animal_id = lambda: "Rat 700"
+        self._arm()
+        self._start_session()
+        self.assertEqual(self.session._manifest.animal, "700")
+        self.assertNotIn("not in registry", self.session._status_var.get())
+
+    def test_retired_rat_starts_with_a_warning(self):
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "active": False}])
+        self._arm()
+        self._start_session()
+        self.assertEqual(self.session._manifest.animal, "600")
+        self.assertIn("600 is marked retired", self.session._status_var.get())
+
+    def test_pulse_box_is_locked_while_animals_json_sets_the_width(self):
+        self.phase3._refresh_reward_readout()
+        self.assertEqual(str(self.phase3._pulse_spin.cget("state")), "normal")
+        self.assertEqual(self.phase3._pulse_badge_var.get(), "")
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "reward_ul": 70.0}])
+        self.phase3._refresh_reward_readout()
+        self.assertEqual(str(self.phase3._pulse_spin.cget("state")), "disabled")
+        self.assertIn("animals.json", self.phase3._pulse_badge_var.get())
+
+    def test_arm_warns_on_a_tone_with_no_volume_calibration(self):
+        from tmaze.core import cue_calibration as cc
+        cal = os.path.join(self.recordings, "cue_calibration_test.json")
+        s = self.phase3._config["sequence"]
+        cc.save_calibration(cal, {s["high_tone_hz"]: 90}, {})
+        cc.reload_calibration(cal)
+
+        def _restore():
+            cc._GAINS_PATH = None
+            cc.reload_calibration()
+        self.addCleanup(_restore)
+        self._arm()
+        warn = self.phase3._arm_warn_var.get()
+        self.assertIn(f"{s['low_tone_hz']} Hz", warn)
+        self.assertNotIn(f"{s['high_tone_hz']} Hz", warn)
+        # Calibrated tones and the next arm clear it.
+        cc.save_calibration(cal, {s["high_tone_hz"]: 90,
+                                  s["low_tone_hz"]: 80}, {})
+        cc.reload_calibration(cal)
+        self._rearm()
+        self.assertEqual(self.phase3._arm_warn_var.get(), "")
 
     def test_end_anchor_is_stamped_before_the_camera_close_wait(self):
         """Stop's wait for the video to close (ADR-0240) must not push the

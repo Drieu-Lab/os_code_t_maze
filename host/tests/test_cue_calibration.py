@@ -174,6 +174,26 @@ class GainLookupTests(_CalFile):
         self.assertEqual(cc.gain_pct_for(0), cc.DEFAULT_GAIN_PCT)
 
 
+class UncalibratedTonesTests(_CalFile):
+    """The tones Phase 3 warns about at arm (ADR-0248)."""
+
+    def test_lists_tones_without_a_gain_entry(self):
+        cc.save_calibration(self.path, {8000: 82}, {})
+        cc.reload_calibration(self.path)
+        self.assertEqual(cc.uncalibrated_tones([4000, 8000]), [4000])
+        self.assertEqual(cc.uncalibrated_tones([8000.0]), [])
+
+    def test_missing_file_lists_every_tone_once(self):
+        cc.reload_calibration(self.path)
+        self.assertEqual(cc.uncalibrated_tones([8000, 4000, 4000]),
+                         [4000, 8000])
+
+    def test_explicit_gains_and_unusable_values(self):
+        self.assertEqual(
+            cc.uncalibrated_tones([4000, None, 0, "x", 6000], gains={4000: 90}),
+            [6000])
+
+
 class CommandedLookupTests(_CalFile):
     def test_commanded_for_calibrated_and_uncalibrated(self):
         cc.save_calibration(self.path, {}, {8000: 8100})

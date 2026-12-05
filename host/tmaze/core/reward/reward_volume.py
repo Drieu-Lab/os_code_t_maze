@@ -35,7 +35,7 @@ from tmaze.core.reward.reward_calibration import (
 __all__ = [
     "DEFAULT_REWARD_LIQUID", "DEFAULT_REWARD_PULSE_MS", "PULSE_MS_STEP",
     "reward_volume_ul", "pulse_ms_for_volume", "round_pulse_ms",
-    "reload_calibration", "format_volume",
+    "reload_calibration", "calibration_path", "format_volume",
 ]
 
 # Pulse widths derived from a target volume are rounded to this step (ms) so a
@@ -73,7 +73,13 @@ def reload_calibration(path=None) -> None:
     global _CALIBRATION, _CALIBRATION_PATH
     if path is not None:
         _CALIBRATION_PATH = path
-    _CALIBRATION = load_calibration(_CALIBRATION_PATH or default_calibration_path())
+    _CALIBRATION = load_calibration(calibration_path())
+
+
+def calibration_path():
+    """The file the calibration table is (re)loaded from: the path last given
+    to :func:`reload_calibration`, else the host CSV."""
+    return _CALIBRATION_PATH or default_calibration_path()
 
 
 def _calibration() -> Dict[Tuple[str, str], Dict[int, float]]:

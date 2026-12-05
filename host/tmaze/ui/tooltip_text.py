@@ -366,7 +366,9 @@ TIPS: Dict[str, Entry] = {
                   "autonomy (CUE,BEAM). Re-arming with no recording running "
                   "starts a fresh run from the current seed and settings; "
                   "during a recording it resumes the same run (use Restart to "
-                  "apply edits). See docs/decisions/0046, 0210.",
+                  "apply edits). Ticking it re-reads animals.json and "
+                  "reward_calibration.csv; if either changes after that, Start "
+                  "asks you to re-arm. See docs/decisions/0046, 0210, 0248.",
     "phase3.cue_stimulus": "What the choice and return cues sound like this "
                            "session: pure tones (HIGH / LOW frequency) or white "
                            "noise whose loudness swells FAST or SLOW (rates from "
@@ -398,7 +400,9 @@ TIPS: Dict[str, Entry] = {
     "phase3.reward_pulse_ms": "Reward valve open time (ms) for the correct-choice "
                               "prime pulse at the central well; the calibrated "
                               "dispensed volume is shown below (ADR-0019). Applied "
-                              "when you arm.",
+                              "when you arm. Greyed out when the rat's reward is "
+                              "set in animals.json, which then decides the width "
+                              "(ADR-0191, ADR-0248).",
     "phase3.max_topups": "How many extra reward pulses the rat can earn by licking "
                          "at the central well after the prime (0 = none). Uses the "
                          "same shared dispenser as the reward-shaping phases "

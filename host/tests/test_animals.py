@@ -12,12 +12,14 @@ Run from host/:  python -m unittest test_animals
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 import unittest
 
 import json
 
-from tmaze.core.records import RecordsFileError, file_mtime
+from tmaze.core.records import (
+    RecordsFileError, changed_since, file_mtime, stamp_files)
 from tmaze.core.records.animals import (
     ANIMALS_SCHEMA_VERSION, AnimalRegistry, animals_json_path,
     KNOWN_FIELDS, active_ids, apply_roster_edit, carry_hidden_fields,
@@ -221,6 +223,39 @@ class TestRosterEditing(unittest.TestCase):
                              ["600", "601"])
             write_records([{"id": "602"}], path, expect_mtime=file_mtime(path))
             self.assertEqual([r["id"] for r in load_records(path)], ["602"])
+
+
+class TestArmStamps(unittest.TestCase):
+    """stamp_files / changed_since: the files read at arm (ADR-0248)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="test_arm_stamps_")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.path = os.path.join(self.dir, "animals.json")
+        missing = os.path.join(self.dir, "absent.csv")
+        write_records([{"id": "600"}], self.path)
+        self.stamps = stamp_files({"animals.json": self.path,
+                                   "absent.csv": missing})
+
+    def _bump(self, path):
+        t = os.stat(path).st_mtime_ns + 1_000_000_000
+        os.utime(path, ns=(t, t))
+
+    def test_unchanged_files_report_nothing(self):
+        self.assertEqual(changed_since(self.stamps), [])
+
+    def test_edited_file_is_reported(self):
+        self._bump(self.path)
+        self.assertEqual(changed_since(self.stamps), ["animals.json"])
+
+    def test_deleted_file_is_reported(self):
+        os.remove(self.path)
+        self.assertEqual(changed_since(self.stamps), ["animals.json"])
+
+    def test_file_created_after_arm_is_reported(self):
+        with open(os.path.join(self.dir, "absent.csv"), "w") as fh:
+            fh.write("x\n")
+        self.assertEqual(changed_since(self.stamps), ["absent.csv"])
 
 
 class TestDateOfBirth(unittest.TestCase):
