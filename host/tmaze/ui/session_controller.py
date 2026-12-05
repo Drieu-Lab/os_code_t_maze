@@ -1601,6 +1601,9 @@ class SessionControlView:
         # final span). Phase 3 is deliberately left armed/running so the task and
         # its live stats persist across a Stop (docs/decisions/0060).
         self._session_timer.stop(time.time())
+        # Stamped before the camera's close wait (up to 5 s, ADR-0240) so the
+        # end anchor is the moment Stop was pressed.
+        end = clock_snapshot()
         if self._camera is not None and hasattr(self._camera, "stop_recording"):
             try:
                 self._camera.stop_recording()
@@ -1615,7 +1618,7 @@ class SessionControlView:
         # Capture the final resolved paths and stamp the end anchor.
         self._resolve_paths(reschedule=False)
         if self._manifest is not None:
-            self._manifest.set_end(clock_snapshot())
+            self._manifest.set_end(end)
             # Build + write the behavioral summary first, so the manifest it writes
             # next carries the summary file pointers (docs/decisions/0071).
             self._write_session_summary()
@@ -1784,13 +1787,16 @@ class SessionControlView:
         if self._camera is None or not hasattr(self._camera, "start_recording"):
             return False
         t0 = self._manifest.t0 if self._manifest is not None else None
+        animal = self._manifest.animal if self._manifest is not None else None
         try:
             # Pass the canonical session anchor so the sidecar header self-anchors
-            # to the one shared instant (docs/decisions/0124). Older camera views
-            # without the parameter still work (fall back to no anchor).
+            # to the one shared instant (docs/decisions/0124), and the canonical
+            # animal id for its header (docs/decisions/0240). Older camera views
+            # without the parameters still work (fall back to no anchor).
             try:
                 return bool(self._camera.start_recording(
-                    self._session_id, out_dir=out_dir, session_t0=t0))
+                    self._session_id, out_dir=out_dir, session_t0=t0,
+                    animal=animal))
             except TypeError:
                 return bool(self._camera.start_recording(
                     self._session_id, out_dir=out_dir))

@@ -44,6 +44,7 @@ except ImportError:
     serial = None  # type: ignore[assignment]
 
 from tmaze.core.protocol import leading_ms
+from tmaze.io.cpu_affinity import pin_off_avoided
 from tmaze.core.serial_liveness import DEAD, PROBE, LivenessMonitor, LivenessParams
 
 # ================= DEFAULTS =================
@@ -527,6 +528,7 @@ def main() -> int:
     global liveness
     args = parse_args()
     install_signal_handlers()
+    pin_off_avoided(label="rig_broker")   # off the faulty CPU core (ADR-0240)
 
     try:
         params = LivenessParams(quiet_probe_s=args.probe_quiet,

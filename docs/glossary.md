@@ -142,6 +142,13 @@ PC, not the firmware's own logic, is deciding what tone plays (the
 [handshake](#handshake) that arranges this is the `CUE,VISION` / `CUE,BEAM`
 exchange). See ADR-0044.
 
+### CPU affinity / logical processor
+A *logical processor* is one of the parallel workers Windows sees on the CPU
+(this rig PC's CPU has 32; Task Manager numbers them from 0). A program's *CPU
+affinity* is the list of logical processors Windows may run it on, and every
+[thread](#thread) it starts inherits it. Rig programs set theirs to skip 10 and
+11, the faulty core (ADR-0240).
+
 ### Daemon thread
 A background [thread](#thread) that does not keep the program alive on its own —
 when the main program exits, daemon threads are abandoned rather than blocking

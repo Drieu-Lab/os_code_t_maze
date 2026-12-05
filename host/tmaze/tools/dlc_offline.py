@@ -48,8 +48,10 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import tmaze
 from tmaze.core import derivatives as D
+from tmaze.core.cpu_policy import AVOID_CPUS
 from tmaze.core.offline_track import find_video
 from tmaze.io import derivatives_io as DIO
+from tmaze.io.cpu_affinity import pin_off_avoided
 from tmaze.paths import derivatives_root
 
 HOST_DIR = os.path.dirname(os.path.dirname(os.path.abspath(tmaze.__file__)))
@@ -73,7 +75,8 @@ class OfflineConfig:
     device: str = "cuda"
     keep_raw: bool = True
     rig_check_s: float = 30.0
-    avoid_cpus: List[int] = field(default_factory=lambda: [10, 11])
+    # Override only; the rig's list lives in core.cpu_policy (ADR-0240).
+    avoid_cpus: List[int] = field(default_factory=lambda: list(AVOID_CPUS))
 
 
 def load_config(path: str = DEFAULT_CONFIG) -> OfflineConfig:
@@ -293,14 +296,8 @@ def rig_running(procs: Optional[Iterable] = None) -> Optional[int]:
 
 
 def pin_off(pid: int, avoid: Sequence[int]) -> None:
-    """Keep a process off the logical processors the rig uses."""
-    try:
-        import psutil
-        cpus = [c for c in range(psutil.cpu_count() or 1) if c not in set(avoid)]
-        if cpus:
-            psutil.Process(pid).cpu_affinity(cpus)
-    except Exception:
-        pass
+    """Keep a process off the faulty logical processors (docs/decisions/0240)."""
+    pin_off_avoided(pid, avoid, label="dlc_offline")
 
 
 def kill_tree(pid: int) -> None:

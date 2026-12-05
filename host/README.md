@@ -88,6 +88,7 @@ and Tk. Each module's docstring has the details.
 | `rules_engine.py` | Position-based reward rules for the shaping phases (ADR-0023, 0026). |
 | `behavior_stats.py` | Live Phase 2a training readout. |
 | `camera_health.py`, `disk_space.py` | Camera frame-drop accounting and the free-disk-space display. |
+| `cpu_policy.py` | The logical processors rig programs stay off (the faulty core, ADR-0240). |
 | `provenance.py`, `timeutil.py`, `recent_tally.py` | Session provenance (code, env, firmware), ISO time stamps, and rolling event counts. |
 | `derivatives.py` | Rules of the derived-data folder (ADR-0226). |
 | `dlc_best.py`, `dlc_frame_pick.py` | One rat's track from DeepLabCut candidates (ADR-0229), and which frames to label next (ADR-0231). |
@@ -145,6 +146,7 @@ and Tk. Each module's docstring has the details.
 | `rig_io.py` | `RigClient`, the shared TCP client the GUIs use. |
 | `rig_logger.py` | Optional standalone full-stream backup log. |
 | `rig_process.py` | Quit rig: finds and closes what `start_rig.bat` opened (ADR-0016). |
+| `cpu_affinity.py` | Pins a rig process off the faulty CPU core at start-up (ADR-0240). |
 | `vision_actuator.py` | Shared actuation thread for the vision-driven task controllers (ADR-0043). |
 | `dlc_head_client.py` | The rig's side of the DLC-Live head preview (ADR-0224). |
 | `derivatives_io.py` | Reads and writes the derived-data folder (ADR-0226). |

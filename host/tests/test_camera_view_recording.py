@@ -1,0 +1,374 @@
+"""
+test_camera_view_recording.py - Stop/Start safety of the camera recording.
+
+Drives the REAL ``CameraView.start_recording`` / ``stop_recording`` and the real
+encode thread (``_encode_loop``) with no camera, no Tk window and no video
+encoder: the instance is built without ``__init__``, its Tk widgets are stubs,
+and the file-writing helpers are replaced by fakes that record what happened.
+Checks the fixes in docs/decisions/0240: Stop waits for the file to be closed,
+Start refuses while it is still closing, a rapid Stop -> Start never sends frames
+into the previous file, the sidecar header names the canonical animal, the
+.pfs button is locked while recording, a .pfs load puts the transport settings
+back, the H.264 thread cap reaches the encoder, and worker-thread UI calls never
+block (nor does one failing call drop the rest).
+
+Run from host/:  python -m unittest tests.test_camera_view_recording
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import queue
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+try:
+    import numpy as np
+    from tmaze.ui import camera_view as CV
+except Exception as exc:  # pragma: no cover - deps missing
+    raise unittest.SkipTest(f"camera_view unavailable: {exc}")
+
+# Generous ceilings so a loaded machine can't flake; the work is milliseconds.
+WAIT_S = 3.0
+# How long the fake writer takes to "finish" a file (a real H.264 flush).
+FAKE_CLOSE_S = 0.3
+
+
+class _Var:
+    def __init__(self, value):
+        self._value = value
+
+    def get(self):
+        return self._value
+
+    def set(self, value):
+        self._value = value
+
+
+class _Widget:
+    def __init__(self):
+        self.state = None
+
+    def configure(self, **kw):
+        self.state = kw.get("state", self.state)
+
+
+class _Undistorter:
+    calibration = None
+
+    def is_active(self):
+        return False
+
+
+class _AliveThread:
+    """Stands in for a running encode thread where the test drives none."""
+
+    def is_alive(self):
+        return True
+
+
+def _make_view(out_dir: str) -> "CV.CameraView":
+    v = CV.CameraView.__new__(CV.CameraView)
+    v._encode_thread = _AliveThread()
+    v._stop = threading.Event()
+    v._recording = threading.Event()
+    v._writer_closed = threading.Event()
+    v._writer_closed.set()
+    v._rec_state_lock = threading.Lock()
+    v._ui_calls = queue.SimpleQueue()
+    v._latest_lock = threading.Lock()
+    v._latest_frame = np.zeros((4, 6, 3), dtype=np.uint8)
+    v._queue = queue.Queue(maxsize=64)
+    v._rec_params = None
+    v._counters_lock = threading.Lock()
+    v._counters = CV._Counters()
+    v._rec_counter_baseline = {}
+    v._rec_first_hu = v._rec_last_hu = None
+    v._encode_error_posted = False
+    v._tracker = None
+    v._animal_id = ""
+    v._latest_rig_ms = ""
+    v._cam_fps = 25.0
+    v._cam_tick_hz = CV.CAM_TICK_HZ_DEFAULT
+    v._cam_tick_hz_source = "default"
+    v._cam_settings_lock = threading.Lock()
+    v._cam_settings = {}
+    v._undistorter = _Undistorter()
+    v._undistort_enabled = False
+    v._can_record = True
+    v._record_btn = _Widget()
+    v._format_combo = _Widget()
+    v._crf_spin = _Widget()
+    v._pfs_btn = _Widget()
+    v._outdir_var = _Var(out_dir)
+    v._format_var = _Var(CV.RECORD_FORMATS[0][0])
+    v._crf_var = _Var(CV.DEFAULT_CRF)
+    v._pfs_var = _Var("(camera defaults)")
+    v.warnings = []
+    v._show_warning = v.warnings.append
+
+    # Fake file writing: remember which recording each frame went into.
+    v.opened, v.closed, v.stats, v.frames = [], [], [], []
+
+    def open_outputs(params):
+        v.opened.append(params)
+        return object(), None, params    # (writer, csv_file, csv_writer)
+
+    def write_frame(_writer, csv_writer, idx, _frame, meta):
+        v.frames.append((csv_writer.video_path, meta[0]))
+        return True
+
+    def flush_remaining(writer, csv_writer, saved_idx):
+        while True:
+            try:
+                frame, meta = v._queue.get_nowait()
+            except queue.Empty:
+                return
+            write_frame(writer, csv_writer, saved_idx, frame, meta)
+
+    def close_outputs(_writer, _csv):
+        time.sleep(FAKE_CLOSE_S)
+        v.closed.append(time.monotonic())
+        return ""
+
+    v._open_outputs = open_outputs
+    v._write_frame = write_frame
+    v._flush_remaining = flush_remaining
+    v._close_outputs = close_outputs
+    v._write_camera_stats = lambda params: v.stats.append(params)
+    v._stop_dlc_head_file = lambda: None
+    return v
+
+
+class CameraRecordingSyncTest(unittest.TestCase):
+    def setUp(self):
+        self.out = tempfile.mkdtemp(prefix="test_camera_rec_")
+        self.v = _make_view(self.out)
+        self.enc = threading.Thread(target=self.v._encode_loop, daemon=True)
+        self.v._encode_thread = self.enc
+        self.enc.start()
+        self.addCleanup(self._shutdown)
+
+    def _shutdown(self):
+        self.v._stop.set()
+        self.enc.join(WAIT_S)
+
+    def _feed(self, tag: float, n: int = 3) -> None:
+        """What the grab thread does while recording: queue frames."""
+        for i in range(n):
+            meta = (tag + i, "", "", "", (), "", (), ())
+            self.v._enqueue(self.v._latest_frame, meta)
+
+    def _wait_open(self, count: int) -> None:
+        deadline = time.monotonic() + WAIT_S
+        while len(self.v.opened) < count and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(self.v.opened), count, "encode thread never opened")
+
+    def test_stop_returns_only_after_the_file_is_closed(self):
+        self.assertTrue(self.v.start_recording("000_20261204_120000",
+                                               out_dir=self.out))
+        self._wait_open(1)
+        self._feed(100.0)
+        self.v.stop_recording()
+        # Closed + camera_stats written before stop_recording returned.
+        self.assertEqual(len(self.v.closed), 1)
+        self.assertEqual(len(self.v.stats), 1)
+        self.assertTrue(self.v._writer_closed.is_set())
+
+    def test_start_refuses_while_the_previous_file_is_closing(self):
+        self.assertTrue(self.v.start_recording("000_a", out_dir=self.out))
+        self._wait_open(1)
+        self.v._recording.clear()        # a Stop whose wait ran out
+        self.assertFalse(self.v._writer_closed.is_set())
+        self.assertFalse(self.v.start_recording("000_b", out_dir=self.out))
+        self.assertTrue(self.v.warnings)
+        self.assertTrue(self.v._writer_closed.wait(WAIT_S))
+        self.assertTrue(self.v.start_recording("000_b", out_dir=self.out))
+
+    def test_rapid_stop_start_keeps_the_two_files_apart(self):
+        self.assertTrue(self.v.start_recording("000_a", out_dir=self.out))
+        self._wait_open(1)
+        self._feed(100.0)
+        self.v.stop_recording()
+        self.assertTrue(self.v.start_recording("000_b", out_dir=self.out))
+        self._wait_open(2)
+        self._feed(200.0)
+        self.v.stop_recording()
+        a, b = (p.video_path for p in self.v.opened)
+        self.assertNotEqual(a, b)
+        in_a = [t for path, t in self.v.frames if path == a]
+        in_b = [t for path, t in self.v.frames if path == b]
+        self.assertTrue(in_a and all(t < 200.0 for t in in_a))
+        self.assertTrue(in_b and all(t >= 200.0 for t in in_b))
+        self.assertEqual(len(self.v.closed), 2)
+
+    def test_start_then_stop_before_any_file_opened(self):
+        """Stop right after Start must not hang waiting for a file never opened."""
+        self.v._stop.set()               # encode thread pauses: never opens
+        self.enc.join(WAIT_S)
+        self.v._stop.clear()
+        self.v._encode_thread = _AliveThread()
+        self.assertTrue(self.v.start_recording("000_a", out_dir=self.out))
+        self.v._recording.clear()
+        self.enc = threading.Thread(target=self.v._encode_loop, daemon=True)
+        self.enc.start()
+        self.assertTrue(self.v._writer_closed.wait(WAIT_S))
+        self.assertEqual(self.v.opened, [])
+
+    def test_stop_gives_up_after_the_timeout(self):
+        self.assertTrue(self.v.start_recording("000_a", out_dir=self.out))
+        self._wait_open(1)
+        with mock.patch.object(CV, "WRITER_CLOSE_TIMEOUT_S", 0.05), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            t0 = time.monotonic()
+            self.v.stop_recording()
+            waited = time.monotonic() - t0
+        self.assertLess(waited, FAKE_CLOSE_S)
+        self.assertIn("still closing", err.getvalue())
+        self.assertFalse(self.v.start_recording("000_b", out_dir=self.out))
+        self.assertTrue(self.v._writer_closed.wait(WAIT_S))
+        self.assertEqual(len(self.v.closed), 1)
+
+    def test_start_refused_when_the_encode_thread_is_dead(self):
+        self._shutdown()
+        self.assertFalse(self.v.start_recording("000_a", out_dir=self.out))
+        self.assertTrue(self.v.warnings)
+        self.assertTrue(self.v._writer_closed.is_set())   # Stop won't wait
+
+    def test_close_finishes_an_open_file(self):
+        self.assertTrue(self.v.start_recording("000_a", out_dir=self.out))
+        self._wait_open(1)
+        self.v._grab_thread = self.v._track_thread = None
+        self.v._track_slot = mock.Mock()
+        self.v.close()
+        self.assertFalse(self.enc.is_alive())
+        self.assertEqual(len(self.v.closed), 1)
+        self.assertEqual(len(self.v.stats), 1)
+
+    def test_quit_closes_an_open_file(self):
+        self.assertTrue(self.v.start_recording("000_a", out_dir=self.out))
+        self._wait_open(1)
+        self._shutdown()                 # what close() does to the encode thread
+        self.assertEqual(len(self.v.closed), 1)
+        self.assertTrue(self.v._writer_closed.is_set())
+
+    def test_pfs_button_locked_while_recording(self):
+        self.assertTrue(self.v.start_recording("000_a", out_dir=self.out))
+        self.assertEqual(self.v._pfs_btn.state, CV.tk.DISABLED)
+        self.v.stop_recording()
+        self.assertEqual(self.v._pfs_btn.state, CV.tk.NORMAL)
+
+    def test_choose_pfs_refused_while_recording(self):
+        self.assertTrue(self.v.start_recording("000_a", out_dir=self.out))
+        self.v._pfs_lock = threading.Lock()
+        self.v._pfs_pending = False
+        self.v._choose_pfs()             # returns before any file dialog
+        self.assertFalse(self.v._pfs_pending)
+        self.assertTrue(self.v.warnings)
+
+    def test_worker_ui_calls_are_queued_not_blocking(self):
+        ran = []
+        t = threading.Thread(target=self.v._post, args=(ran.append, "x"))
+        t.start()
+        t.join(WAIT_S)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(ran, [])        # not run on the worker
+        self.v._run_ui_calls()           # the Tk thread's preview tick
+        self.assertEqual(ran, ["x"])
+
+    def test_a_failing_ui_call_does_not_drop_the_rest(self):
+        ran = []
+
+        def boom():
+            raise ValueError("bad update")
+
+        self.v._post(boom)
+        self.v._post(ran.append, "after")
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.v._run_ui_calls()       # must not raise
+        self.assertEqual(ran, ["after"])
+
+
+class _FakePylon:
+    GrabStrategy_OneByOne = "one-by-one"
+
+    def __init__(self, calls):
+        self.FeaturePersistence = mock.Mock()
+        self.FeaturePersistence.Load.side_effect = (
+            lambda path, _nodemap, _validate: calls.append(("load", path)))
+
+
+class _FakeCamera:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def StopGrabbing(self):
+        self.calls.append("stop")
+
+    def StartGrabbing(self, _strategy):
+        self.calls.append("start")
+
+    def GetNodeMap(self):
+        return object()
+
+
+class ReloadPfsTest(unittest.TestCase):
+    def test_transport_settings_are_put_back_after_a_pfs_load(self):
+        v = _make_view(tempfile.mkdtemp(prefix="test_camera_pfs_"))
+        calls = []
+        v._pfs_lock = threading.Lock()
+        v._pfs_path, v._pfs_pending = "rig.pfs", True
+        v._configure_transport = lambda cam: calls.append("transport") or {
+            "packet_size": 8192}
+        v._read_fps = lambda cam: calls.append("fps")
+        with mock.patch.object(CV, "pylon", _FakePylon(calls)):
+            v._reload_pfs(_FakeCamera(calls))
+        self.assertEqual(calls, ["stop", ("load", "rig.pfs"), "transport",
+                                 "fps", "start"])
+        self.assertEqual(v._cam_settings, {"packet_size": 8192})
+        self.assertFalse(v._pfs_pending)
+
+
+@unittest.skipIf(CV.av is None, "PyAV not installed")
+class EncoderThreadsTest(unittest.TestCase):
+    def _thread_count(self, codec: str, ext: str) -> int:
+        path = os.path.join(tempfile.mkdtemp(prefix="test_camera_enc_"),
+                            "enc" + ext)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        w = CV._VideoWriter(path, 25.0, (64, 48), codec=codec)
+        try:
+            return w.stream.codec_context.thread_count
+        finally:
+            w.close()
+
+    def test_h264_is_capped_and_ffv1_uses_all_cores(self):
+        self.assertEqual(self._thread_count("h264", ".mp4"), CV.H264_THREADS)
+        self.assertEqual(self._thread_count("ffv1", ".mkv"), 0)
+
+
+class SidecarAnimalTest(unittest.TestCase):
+    def test_canonical_id_wins(self):
+        self.assertEqual(CV.sidecar_animal("600", "RAT001"), "600")
+
+    def test_falls_back_to_the_serial_id_then_the_placeholder(self):
+        self.assertEqual(CV.sidecar_animal(None, "RAT001"), "RAT001")
+        self.assertEqual(CV.sidecar_animal("  ", ""), "animal")
+        self.assertEqual(CV.sidecar_animal(None, None),
+                         CV.SIDECAR_ANIMAL_PLACEHOLDER)
+
+    def test_header_carries_the_passed_animal(self):
+        out = tempfile.mkdtemp(prefix="test_camera_hdr_")
+        v = _make_view(out)
+        v._animal_id = "RAT001"
+        self.assertTrue(v.start_recording("600_20261204_120000", out_dir=out,
+                                          animal="600"))
+        self.assertEqual(v._rec_params.header["animal"], "600")
+
+
+if __name__ == "__main__":
+    unittest.main()

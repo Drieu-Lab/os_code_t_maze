@@ -285,3 +285,4 @@ The chain of records is the audit trail.
 | [0237](0237-metrics-tab-mirrors-progress-dashboard.md) | The live Metrics tab mirrors the offline progress dashboard | Accepted | 2026-12-03 |
 | [0238](0238-reward-send-guards-and-active-liquid.md) | Count only rewards that were sent, and convert pulses on the liquid actually in the line | Accepted | 2026-12-04 |
 | [0239](0239-excursion-labels-weight-before-t0-safe-shutdown.md) | Label excursions by the task's decision, ask for the weight before t0, and shut the rig down in a safe order | Accepted | 2026-12-04 |
+| [0240](0240-camera-close-sync-and-cpu-affinity.md) | Close each video before the next starts, name the real animal in the sidecar, lock .pfs loads while recording, and keep rig programs off the faulty CPU core | Accepted | 2026-12-04 |

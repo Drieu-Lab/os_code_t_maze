@@ -41,6 +41,7 @@ from matplotlib.figure import Figure  # noqa: E402
 
 from tmaze.core import protocol  # noqa: E402
 from tmaze.core.rig_config import load_rig_config  # noqa: E402
+from tmaze.io.cpu_affinity import pin_off_avoided  # noqa: E402
 from tmaze.io.rig_io import RigClient  # noqa: E402
 from tmaze.ui.tooltips import tip  # noqa: E402
 
@@ -327,6 +328,7 @@ def on_close():
     root.destroy()
 
 
+pin_off_avoided(label="lick_tuner")   # off the faulty CPU core (ADR-0240)
 root.protocol("WM_DELETE_WINDOW", on_close)
 root.after(REFRESH_MS, refresh_loop)
 try:

@@ -68,8 +68,10 @@ class _FakeCamera:
     def tracking_enabled(self):
         return self.tracking
 
-    def start_recording(self, session_id, out_dir=None):
+    def start_recording(self, session_id, out_dir=None, session_t0=None,
+                        animal=None):
         self._path = os.path.join(out_dir, f"{session_id}.mkv")
+        self.animal = animal
         return True
 
     def current_recording_path(self):
@@ -195,6 +197,35 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def _task_files(self, session_dir):
         task_dir = os.path.join(session_dir, "task")
         return sorted(os.listdir(task_dir)) if os.path.isdir(task_dir) else []
+
+    # ------------------------------ sidecar animal id (ADR-0240)
+    def test_camera_gets_the_canonical_animal_id(self):
+        """Start hands the camera the registry's canonical id, not the raw text,
+        so the video sidecar names the same animal as the manifest."""
+        self.session._animals = AnimalRegistry(
+            [{"id": "600", "aliases": ["Rat 600"]}])
+        self.session._animal_id = lambda: "Rat 600"
+        self._arm()
+        self._start_session()
+        self.assertEqual(self.camera.animal, "600")
+        self.assertEqual(self.session._manifest.animal, "600")
+
+    def test_end_anchor_is_stamped_before_the_camera_close_wait(self):
+        """Stop's wait for the video to close (ADR-0240) must not push the
+        session end later than the moment Stop was pressed."""
+        self._arm()
+        self._start_session()
+        manifest = self.session._manifest
+        stop_called = []
+
+        def slow_stop():
+            stop_called.append(time.monotonic())
+            time.sleep(0.2)
+
+        self.camera.stop_recording = slow_stop
+        self.session._stop_session()
+        self.assertEqual(len(stop_called), 1)
+        self.assertLessEqual(manifest.t_end["mono"], stop_called[0])
 
     # ------------------------------ firmware-clock echoes (ADR-0165)
     def test_apply_routes_firmware_echoes_to_the_actuation_thread(self):

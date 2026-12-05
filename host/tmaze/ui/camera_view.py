@@ -40,6 +40,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import traceback
 from dataclasses import dataclass
 from tkinter import filedialog, ttk
 from typing import Optional, Tuple
@@ -54,6 +55,7 @@ from tmaze.core import task_position  # noqa: E402  (the task's point + its side
 from tmaze.core.task_position import com_of  # noqa: E402
 from tmaze.core.camera_health import account_block_gap, fps_measured, recording_deltas  # noqa: E402  (pure BlockID-gap accounting + per-recording deltas + measured fps; ADR-0147)
 from tmaze.core.records.animals import resources_root  # noqa: E402  (sibling resources-repo resolver)
+from tmaze.core.session.bundle_audit import SIDECAR_ANIMAL_PLACEHOLDER  # noqa: E402
 from tmaze.paths import camera_output_dir  # noqa: E402  (single source for the recordings root; ADR-0088)
 from tmaze.core.maze_state import IN_WELL as _IN_WELL  # noqa: E402  (HUB well substate label)
 from tmaze.ui.preview import render_bgr_to_label, safe_after  # noqa: E402
@@ -180,6 +182,28 @@ RECORD_FORMATS = (("Compressed (H.264)", "h264"), ("Lossless (FFV1)", "ffv1"))
 FFV1_EXT, H264_EXT = ".mkv", ".mp4"
 H264_PRESET = "superfast"   # keeps up at full res with margin; good compression
 DEFAULT_CRF = 18            # H.264 quality: lower = better/larger (~18 visually lossless)
+# libx264 encoder threads (0 = one per core). Capped so a recording leaves cores
+# for the tracker and the rest of the rig; the rig recording that decides this
+# value is in docs/decisions/0240. FFV1 keeps all cores for its slices.
+H264_THREADS = 4
+# How long Stop / app close wait for the encode thread to finish the video, its
+# sidecar and camera_stats; a Start while it is still closing is refused rather
+# than mixing two recordings (docs/decisions/0240).
+WRITER_CLOSE_TIMEOUT_S = 5.0
+
+
+def sidecar_animal(explicit: Optional[str], learned: Optional[str]) -> str:
+    """The animal id for the sidecar header and a manual recording's file name.
+
+    The canonical id the Session controller passed wins over the id learned from
+    the serial ``ANIMAL`` line (the firmware's own, e.g. ``RAT001``), which wins
+    over the placeholder (docs/decisions/0240).
+    """
+    for value in (explicit, learned):
+        text = (value or "").strip()
+        if text:
+            return text
+    return SIDECAR_ANIMAL_PLACEHOLDER
 
 
 @dataclass
@@ -256,7 +280,7 @@ class _VideoWriter:
             self._enc_fmt = "bgr0"  # BGR + pad byte: bit-exact lossless for 8-bit BGR
         self.stream.width, self.stream.height = size
         self.stream.pix_fmt = self._enc_fmt
-        # Enable multithreading across all cores.
+        # Multithreaded encode: all cores for FFV1, H264_THREADS for H.264.
         for obj in (self.stream, getattr(self.stream, "codec_context", None)):
             if obj is None:
                 continue
@@ -265,7 +289,8 @@ class _VideoWriter:
             except Exception:
                 pass
         try:
-            self.stream.codec_context.thread_count = 0  # 0 == auto (all cores)
+            self.stream.codec_context.thread_count = (
+                H264_THREADS if codec == "h264" else 0)  # 0 == auto (all cores)
         except Exception:
             pass
         self._pts = 0
@@ -310,6 +335,19 @@ class CameraView:
         # ---- shared state across threads ----
         self._stop = threading.Event()
         self._recording = threading.Event()
+        # Set while no video file is open or being finished. start_recording
+        # clears it and the encode thread sets it once the file, sidecar and
+        # camera_stats are closed; stop_recording waits on it (ADR-0240). The
+        # lock makes "clear it + start recording" one step against the encode
+        # thread's "idle, so mark closed".
+        self._writer_closed = threading.Event()
+        self._writer_closed.set()
+        self._rec_state_lock = threading.Lock()
+        # Tk calls queued by the worker threads, run by the preview tick on the
+        # Tk thread. widget.after() from a worker blocks until the Tk thread is
+        # free, so a worker posting while Stop waits on it would stall both
+        # (ADR-0240).
+        self._ui_calls: "queue.SimpleQueue" = queue.SimpleQueue()
         self._latest_lock = threading.Lock()
         self._latest_frame = None              # most recent BGR numpy frame (preview)
 
@@ -479,9 +517,12 @@ class CameraView:
         self._stop.set()
         self._recording.clear()
         self._track_slot.stop()   # unblock the track worker's take()
+        # The encode thread finishes an open video in its finally block; give it
+        # the same bound as Stop so a quick quit doesn't cut the file off.
         for t in (self._grab_thread, self._encode_thread, self._track_thread):
             if t is not None and t.is_alive():
-                t.join(timeout=3.0)
+                t.join(timeout=(WRITER_CLOSE_TIMEOUT_S if t is self._encode_thread
+                                else 3.0))
         dlc = dlc_head_of(self._tracker)
         if dlc is not None:   # stop the helper process with the app
             self._tracker.set_dlc_head(None)
@@ -618,10 +659,10 @@ class CameraView:
         tip(self._crf_spin, "camera.crf")
         self._on_format_change()  # set initial CRF widget visibility
 
-        pfs_btn = ttk.Button(controls, text="Load .pfs...",
-                             command=self._choose_pfs)
-        pfs_btn.pack(side=tk.LEFT, padx=2)
-        tip(pfs_btn, "camera.pfs")
+        self._pfs_btn = ttk.Button(controls, text="Load .pfs...",
+                                   command=self._choose_pfs)
+        self._pfs_btn.pack(side=tk.LEFT, padx=2)
+        tip(self._pfs_btn, "camera.pfs")
         self._pfs_var = tk.StringVar(value="(camera defaults)")
         ttk.Label(controls, textvariable=self._pfs_var).pack(side=tk.LEFT, padx=(2, 12))
 
@@ -684,6 +725,11 @@ class CameraView:
         self._banner.pack_forget()
 
     def _choose_pfs(self) -> None:
+        # Loading a .pfs restarts grabbing and can reset the GigE packet size, so
+        # never mid-recording (ADR-0240).
+        if self._recording.is_set():
+            self._show_warning("Stop the recording before loading a .pfs file.")
+            return
         path = filedialog.askopenfilename(
             title="Select a Pylon feature file",
             filetypes=[("Pylon feature stream", "*.pfs"), ("All files", "*.*")])
@@ -790,6 +836,7 @@ class CameraView:
     def _schedule_preview(self) -> None:
         if self._stop.is_set():
             return
+        self._run_ui_calls()
         self._update_status()
         with self._latest_lock:
             frame = self._latest_frame
@@ -938,7 +985,22 @@ class CameraView:
     _conn_status = "Opening camera..."
 
     def _post(self, fn, *args) -> None:
-        safe_after(self.frame, 0, fn, *args)
+        """Queue fn(*args) for the Tk thread; never blocks the caller (ADR-0240)."""
+        self._ui_calls.put((fn, args))
+
+    def _run_ui_calls(self) -> None:
+        while True:
+            try:
+                fn, args = self._ui_calls.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                fn(*args)
+            except tk.TclError:
+                pass
+            except Exception:
+                # One bad update must not stop the preview tick that runs the rest.
+                traceback.print_exc()
 
     def _set_conn_status(self, text: str) -> None:
         self._conn_status = text
@@ -981,15 +1043,20 @@ class CameraView:
             self.start_recording()
 
     def stop_recording(self) -> None:
-        """Stop the in-progress recording (encode thread finalizes the file).
+        """Stop the in-progress recording and wait for its files to be closed.
 
         Public seam so the Session controller can end recording with the session
         (docs/decisions/0048); also the Record button's stop path. No-op if idle.
+        Returns once the encode thread has finished the video, sidecar and
+        camera_stats, or after WRITER_CLOSE_TIMEOUT_S (docs/decisions/0240).
         """
         if not self._recording.is_set():
             return
         self._recording.clear()
         self._stop_dlc_head_file()
+        if not self._writer_closed.wait(WRITER_CLOSE_TIMEOUT_S):
+            print(f"[camera_view] video still closing after "
+                  f"{WRITER_CLOSE_TIMEOUT_S:.0f} s", file=sys.stderr, flush=True)
         try:
             self._record_btn.configure(text="Start recording")
         except (tk.TclError, AttributeError):
@@ -998,7 +1065,8 @@ class CameraView:
 
     def start_recording(self, session_id: Optional[str] = None,
                         out_dir: Optional[str] = None,
-                        session_t0: Optional[dict] = None) -> bool:
+                        session_t0: Optional[dict] = None,
+                        animal: Optional[str] = None) -> bool:
         """Begin a recording; return True iff it started.
 
         Public seam used by the Session controller (one-click session start; see
@@ -1011,12 +1079,26 @@ class CameraView:
         ``session_t0`` is the manifest anchor (host wall+mono+iso at Start Session)
         stamped into the sidecar header so the video self-anchors to the one shared
         instant, at millisecond resolution (docs/decisions/0124); None for a manual
-        Record-button recording. Needs the camera UI + PyAV; a no-op (returns False)
-        if recording isn't available or already on.
+        Record-button recording. ``animal`` is the canonical animal id for the
+        sidecar header (docs/decisions/0240); without it the id learned from the
+        serial stream is used. Needs the camera UI + PyAV; a no-op (returns False)
+        if recording isn't available, already on, or the previous recording is
+        still being closed.
         """
         if not self._can_record or not hasattr(self, "_record_btn"):
             return False
         if self._recording.is_set():
+            return False
+        enc = self._encode_thread
+        if enc is None or not enc.is_alive():
+            self._show_warning(
+                "The video writer has stopped - not recording. "
+                "Restart Experiment Control.")
+            return False
+        if not self._writer_closed.is_set():
+            self._show_warning(
+                "The previous recording is still being saved - not recording. "
+                "Try again in a moment.")
             return False
 
         with self._latest_lock:
@@ -1041,7 +1123,7 @@ class CameraView:
         crf = max(0, min(51, crf))
 
         stamp = time.strftime("%Y%m%d_%H%M%S")
-        animal = self._animal_id or "animal"
+        animal = sidecar_animal(animal, self._animal_id)
         # A session_id (from the Session controller) names the file so the video,
         # its sidecar, and the Phase 3 file share the session stamp; otherwise
         # fall back to <animal>_<stamp> (docs/decisions/0048).
@@ -1137,7 +1219,9 @@ class CameraView:
 
         # Clear any stale frames so frame_idx starts clean at 0.
         self._drain_queue()
-        self._recording.set()
+        with self._rec_state_lock:
+            self._writer_closed.clear()
+            self._recording.set()
         try:
             self._record_btn.configure(text="Stop recording")
         except (tk.TclError, AttributeError):
@@ -1151,6 +1235,8 @@ class CameraView:
         try:
             self._format_combo.configure(state=state)
             self._crf_spin.configure(state=(tk.DISABLED if locked else tk.NORMAL))
+            # A .pfs load mid-recording can reset the GigE packet size (ADR-0240).
+            self._pfs_btn.configure(state=(tk.DISABLED if locked else tk.NORMAL))
         except tk.TclError:
             pass
 
@@ -1196,8 +1282,9 @@ class CameraView:
         last_stats_mono = 0.0
         try:
             while not self._stop.is_set():
-                # Apply a freshly chosen .pfs (we own the camera here).
-                if self._pfs_pending:
+                # Apply a freshly chosen .pfs (we own the camera here); a request
+                # made just before a recording started waits for it to end.
+                if self._pfs_pending and not self._recording.is_set():
                     self._reload_pfs(camera)
 
                 # Refresh the Basler transport stats ~1/s (cheap, guarded); the
@@ -1387,7 +1474,9 @@ class CameraView:
                                 "track_skips": c.track_skips,
                             }
                         if writer is None:
-                            self._recording.clear()  # open failed; bail cleanly
+                            with self._rec_state_lock:  # open failed; bail cleanly
+                                self._recording.clear()
+                                self._writer_closed.set()
                             self._stop_dlc_head_file()
                             self._post(self._reset_record_button)
                             self._post(self._set_format_locked, False)
@@ -1397,7 +1486,13 @@ class CameraView:
                     path = self._close_outputs(writer, csv_file)
                     self._write_camera_stats(active_params)
                     writer = csv_file = csv_writer = active_params = None
+                    self._writer_closed.set()
                     self._post(self._set_conn_status_keep(path))
+                elif not recording and not self._writer_closed.is_set():
+                    # Started and stopped before a file was opened.
+                    with self._rec_state_lock:
+                        if not self._recording.is_set():
+                            self._writer_closed.set()
 
                 try:
                     frame, meta = self._queue.get(timeout=0.2)
@@ -1430,6 +1525,7 @@ class CameraView:
                 self._flush_remaining(writer, csv_writer, saved_idx)
                 self._close_outputs(writer, csv_file)
                 self._write_camera_stats(active_params)
+            self._writer_closed.set()
 
     # ------------------------------------------------------ encode helpers
     def _open_outputs(self, params: _RecParams):
@@ -1729,6 +1825,11 @@ class CameraView:
         try:
             camera.StopGrabbing()
             pylon.FeaturePersistence.Load(path, camera.GetNodeMap(), True)
+            # A .pfs can carry its own (often 1500 B) packet size and buffer
+            # count; put the rig's transport settings back (ADR-0147, ADR-0240).
+            settings = self._configure_transport(camera)
+            with self._cam_settings_lock:
+                self._cam_settings = settings
             self._read_fps(camera)
             camera.StartGrabbing(pylon.GrabStrategy_OneByOne)
             self._post(self._set_conn_status, f"Loaded {os.path.basename(path)}")

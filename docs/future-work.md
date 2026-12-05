@@ -66,7 +66,7 @@ criteria).
 | [FW-0009](#fw-0009-triggerdispenser-decomposition-of-the-well-reward-rule) | Trigger/Dispenser decomposition of the well-reward rule | Rules engine | Done (ADR-0068) |
 | [FW-0010](#fw-0010-deeplabcut-live-pose-estimation-for-body-part-tracking) | DeepLabCut-Live pose estimation for body-part tracking | Markerless tracker | Proposed |
 | [FW-0011](#fw-0011-richer-colour-model-for-clustered-fragments-multimodalper-part) | Richer colour model for clustered fragments (multimodal/per-part) | Markerless tracker | Proposed |
-| [FW-0013](#fw-0013-free-cpu-cores-during-recording-nvenc-or-encode-thread-cap) | Free CPU cores during recording (NVENC or encode-thread cap) | Camera recording | Proposed |
+| [FW-0013](#fw-0013-free-cpu-cores-during-recording-nvenc-or-encode-thread-cap) | Free CPU cores during recording (NVENC or encode-thread cap) | Camera recording | Partially done (ADR-0240: thread cap) |
 | [FW-0014](#fw-0014-zone-entry-latency-floor-for-a-vision-triggered-cue-path) | Zone-entry latency floor for a vision-triggered cue path | Maze state + rules | Partially done |
 | [FW-0015](#fw-0015-scoped-ratblocker-de-merge-restore-splitting-only-if-needed) | Scoped rat/blocker de-merge (restore splitting only if needed) | Markerless tracker | Proposed |
 | [FW-0016](#fw-0016-migrate-trial-sequence--cue-identity-from-firmware-to-host) | Migrate trial-sequence / cue-identity from firmware to host | Firmware + protocol + host | Partially done (ADR-0046) |
@@ -123,7 +123,7 @@ criteria).
 | [FW-0070](#fw-0070-session-cap-fields-in-the-phase-3-tab) | Editable session-cap fields (trials / minutes / enabled) in the Phase 3 tab, saved like the reward knobs | `ui/phase3_controller.py`, `core/phase3/phase3_config.py` | Deferred (hand-edited per ADR-0190) |
 | [FW-0071](#fw-0071-per-day-daily-water-target-override) | Per-day daily-water target override (e.g. from `daily_log.csv`) on top of the per-animal `daily_water_ml` | `core/records/{animals,daily_log}.py`, `ui/phase3_controller.py` | Proposed |
 | [FW-0072](#fw-0072-per-animal-session-cap-overrides) | Per-animal `max_trials` / `max_minutes` overrides in `animals.json` (the ADR-0186 pattern) for slow rats the clock ends early | `core/records/animals.py`, `core/phase3/session_cap.py`, `ui/phase3_controller.py` | Proposed |
-| [FW-0073](#fw-0073-stamp-the-real-animal-id-into-the-video-sidecar) | Stamp the real animal id into the video sidecar (every sidecar so far says `animal: animal`) | `ui/camera_view.py`, `ui/session_controller.py` | Proposed |
+| [FW-0073](#fw-0073-stamp-the-real-animal-id-into-the-video-sidecar) | Stamp the real animal id into the video sidecar (every sidecar so far says `animal: animal`) | `ui/camera_view.py`, `ui/session_controller.py` | Done (ADR-0240) |
 | [FW-0075](#fw-0075-beam-break-agreement-for-an-offline-run) | Score an offline run against the beam-break sensors (top-priority tracker evaluation) | `tools/offline_track.py`, `tools/maze_state_validate.py`, `core/maze_state.py` | Proposed |
 | [FW-0076](#fw-0076-overlay-snippet-export-from-the-offline-tracker) | Overlay snippet export from the offline tracker: diagnostic + task layers, clip by trials or time | new core plan + `vision/` drawing shell, `tools/offline_track.py` | Proposed |
 | [FW-0077](#fw-0077-further-offline-tracker-evaluation) | Further offline evaluation: per-run stats, A/B comparison of runs, per-frame video-quality indicators | `core/offline_track.py`, `tools/` | Proposed |
@@ -578,7 +578,10 @@ merge/scoring semantics.
 
 ### FW-0013: Free CPU cores during recording (NVENC or encode-thread cap)
 
-- **Status:** Proposed
+- **Status:** Partially done - option (b) landed 2026-12-05: `H264_THREADS = 4`
+  in `camera_view.py`, checked on the rig with 0 queue drops
+  ([ADR-0240](decisions/0240-camera-close-sync-and-cpu-affinity.md)). NVENC,
+  option (a), is still open.
 - **Date added:** 2026-07-21
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/camera_view.py` (`_VideoWriter` codec setup,
@@ -3635,7 +3638,8 @@ come with the same 120 trials (more time) or fewer trials (same time)?
 
 ### FW-0073: Stamp the real animal id into the video sidecar
 
-- **Status:** Proposed
+- **Status:** Done (2026-12-04, [ADR-0240](decisions/0240-camera-close-sync-and-cpu-affinity.md):
+  `start_recording(animal=...)`, passed by the Session controller)
 - **Date added:** 2026-09-24
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/ui/camera_view.py` (`start_recording`),

@@ -39,14 +39,12 @@ from tmaze.core import dlc_head as DH
 from tmaze.core import dlc_head_protocol as P
 from tmaze.core import task_position as TP
 from tmaze.core.recent_tally import RecentTally
+from tmaze.io.cpu_affinity import pin_off_avoided
 from tmaze.paths import host_dir
 
 CONFIG_FILE = "dlc_head.json"
 HUNG_AFTER_S = 2.0        # a crop unanswered this long = the helper has stalled
 LOG_NAME = "tmaze_dlc_head_server.log"
-# Keep the helper off logical processors 10/11 (the core logging CPU parity
-# errors on the rig PC; docs/notes/Bugs.md #261018_CpuParityErrors).
-AVOID_CPUS = (10, 11)
 
 STATE_OFF, STATE_STARTING, STATE_READY, STATE_ERROR = "off", "starting", "ready", "error"
 
@@ -94,17 +92,6 @@ def _helper_env(python: str) -> dict:
     env["PYTHONPATH"] = str(host_dir())
     env["PYTHONUNBUFFERED"] = "1"
     return env
-
-
-def _pin(pid: int) -> None:
-    try:
-        import psutil
-        proc = psutil.Process(pid)
-        cpus = [c for c in proc.cpu_affinity() if c not in AVOID_CPUS]
-        if cpus:
-            proc.cpu_affinity(cpus)
-    except Exception:
-        pass   # pinning is a precaution, never a reason to fail
 
 
 def _tail(path: str, n: int = 6) -> str:
@@ -213,7 +200,8 @@ class DlcHeadClient:
                 return self._fail(f"helper could not start: {e}")
             finally:
                 log.close()
-            _pin(self._proc.pid)
+            # Off the faulty CPU core (docs/decisions/0240).
+            pin_off_avoided(self._proc.pid, label="dlc_head helper")
         deadline = time.monotonic() + cfg.start_timeout_s
         sock = None
         while time.monotonic() < deadline and self.state == STATE_STARTING:

@@ -9,6 +9,5 @@
   "snapshot_index": "best",
   "device": "cuda",
   "keep_raw": true,
-  "rig_check_s": 30,
-  "avoid_cpus": [10, 11]
+  "rig_check_s": 30
 }

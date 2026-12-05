@@ -52,6 +52,7 @@ from tmaze.core import cue_calibration
 from tmaze.core.cue_command import (
     AM_HZ_MAX, AM_HZ_MIN, FAST_LABEL, SLOW_LABEL, am_cue_on, format_rate,
     parse_am_rate)
+from tmaze.io.cpu_affinity import pin_off_avoided
 from tmaze.io.rig_io import RigClient
 from tmaze.ui.rig_view import RigView
 from tmaze.ui.cue_calibration_view import phase3_am_rates
@@ -649,6 +650,9 @@ def build_lick_panel(parent: tk.Misc, tally: LickTally) -> None:
 
 
 def main() -> int:
+    # Before any thread starts, so the camera, tracker and encoder threads all
+    # stay off the faulty CPU core (docs/decisions/0240).
+    pin_off_avoided(label="experiment_control")
     root = tk.Tk()
     root.title("T-Maze Experiment Control")
 
