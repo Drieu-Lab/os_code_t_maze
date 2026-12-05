@@ -278,12 +278,12 @@
  * SOL ack) and auto well-clean SOL lines at trial start (docs/decisions/0010). */
 #define PROTO_VERSION        11
 
-/* Firmware build identity, reported by the VERSION command (proto v9). The
- * Arduino GUI build can't inject a git SHA automatically, so PASTE the short
- * commit SHA here before flashing when you want it recorded; "unknown" is fine
- * otherwise. The compile timestamp (__DATE__ " " __TIME__) is appended
- * automatically by the sketch, so a bundle always records *something* even when
- * the SHA is left unknown. see docs/decisions/0193 */
+/* Firmware build identity, reported by the VERSION command (proto v9).
+ * firmware/flash_due.ps1 injects the short commit SHA as a build flag
+ * (-DFW_GIT_SHA), so don't edit it here; an Arduino IDE build reports
+ * "unknown". The compile timestamp (__DATE__ " " __TIME__) is appended
+ * automatically by the sketch, so a bundle always records *something*.
+ * see docs/decisions/0193, 0247 */
 #ifndef FW_GIT_SHA
 #define FW_GIT_SHA           "unknown"
 #endif

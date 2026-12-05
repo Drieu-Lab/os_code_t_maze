@@ -552,6 +552,13 @@ drag the whole line. The sync core's [clock fit](#clock-fit--drift) uses it so a
 handful of mis-matched LED/serial pairs do not bias the camera-vs-Arduino line.
 See `docs/design/cross-stream-sync-design.md` §3.5.
 
+### Rollback binary
+A saved copy of a firmware build that is known to work, kept so the Due can be
+put back the way it was if a new firmware misbehaves. `firmware/flash_due.ps1`
+keeps every build it makes under `firmware/builds/`, but a build counts as a
+trusted rollback only after a dummy `000` session has run on it; keep that one
+outside the checkout. See ADR-0247.
+
 ### Rolling window (trace)
 Instead of one number per session, compute a rate over the most recent *N* trials
 and slide that window forward trial by trial, giving a *trace* that shows the rate

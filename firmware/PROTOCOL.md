@@ -34,14 +34,19 @@ type-dispatching parser is unaffected:
   (`updateValves`/`updateTTLPulse`) also runs at the top of the loop. Consequence:
   under a saturated link some `S`/`L`/event lines may be absent from the log by
   design; `TXDROP` tells you how many, and physical timing is preserved.
+  Since Reflash A1 (ADR-0247, still v11) a line too long for its firmware buffer
+  is also dropped whole and counted in `TXDROP`. Before it, such a line was sent
+  without its newline and the next line was glued onto it (the `TONE_OFF` twin
+  after the session clock passed 2 h 46 min 40 s).
 - **TTL serial twins.** Every Open Ephys TTL mark now has a firmware-clock twin
   line `<ms>,TTL,<CHOICE|RETURN|TONE_ON|TONE_OFF>,1`, emitted on the pulse RISING
   edge using the same `millis()` that started the pulse. Offline alignment becomes
   "match `TTL` lines to TTL pulses" instead of inferring onset through beams.
 - **`VERSION` command.** `VERSION` -> `<ms>,VERSION,<proto>,<fw_git_sha>,<build>`
   so a bundle records exactly which firmware produced it (`<build>` is the compile
-  timestamp; `<fw_git_sha>` is pasted into `rig_config.h` when known, else
-  `unknown`). see docs/decisions/0193
+  timestamp; `<fw_git_sha>` is the short commit id `firmware/flash_due.ps1`
+  injects at build time, with `-dirty` for uncommitted firmware edits, else
+  `unknown`). see docs/decisions/0193, 0247
 
 v8 CORRECTS the body-beam (`S`) and lick (`L`) state polarity. The firmware's
 Due-pin read was inverted relative to the physical event - the beams reach the
@@ -178,9 +183,9 @@ marker.
 | `CUE` | `OFF` | a host-driven cue tone stopped (v5). Emitted only when a tone was actually playing. The `TONE_OFF` TTL marks the acoustic offset. |
 | `SESSION_SUMMARY` | `<trials>,<correct>,<incorrect>` | emitted before `SESSION_COMPLETE` for a Full task session |
 | `STATUS` | `<count>,<index>,<active>` | reply to `STATUS` command |
-| `TXDROP` | `<n>` | (v9) emitted right after a `STATUS` reply: cumulative count of hot-path log lines DROPPED because the UART TX ring was full (non-blocking-write guard). A rising `<n>` means the host link is not draining fast enough and some `S`/`L`/event lines were skipped to keep actuation on time. see docs/decisions/0193 |
+| `TXDROP` | `<n>` | (v9) emitted right after a `STATUS` reply: cumulative count of hot-path log lines DROPPED because the UART TX ring was full (non-blocking-write guard). A rising `<n>` means the host link is not draining fast enough and some `S`/`L`/event lines were skipped to keep actuation on time. Since Reflash A1 it also counts lines too long for their firmware buffer (dropped whole, never sent without a newline). see docs/decisions/0193, 0247 |
 | `TTL` | `<CHOICE\|RETURN\|TONE_ON\|TONE_OFF>,1` | (v9) firmware-clock TWIN of an Open Ephys TTL mark, emitted on the pulse RISING edge (the `1` is the rising edge; there is no falling-edge line). Shares the `millis()` used to start the pulse, so the line's `<ms>` equals the TTL onset. `CHOICE`/`RETURN` fire on the choice / return-arm beam edges (FSM in Full task, autonomously in Free Roam); `TONE_ON`/`TONE_OFF` fire with the tone TTLs on cue start/stop. see docs/decisions/0193 |
-| `VERSION` | `<proto>,<fw_git_sha>,<build>` | (v9) reply to the `VERSION` command: firmware serial protocol version, the git short SHA pasted into `rig_config.h` (`unknown` when not set), and the compile timestamp (`__DATE__ __TIME__`, contains spaces but no commas). Recorded in the bundle provenance. see docs/decisions/0193 |
+| `VERSION` | `<proto>,<fw_git_sha>,<build>` | (v9) reply to the `VERSION` command: firmware serial protocol version, the git short SHA injected by `firmware/flash_due.ps1` (`unknown` for an IDE build; ADR-0247), and the compile timestamp (`__DATE__ __TIME__`, contains spaces but no commas). Recorded in the bundle provenance. see docs/decisions/0193 |
 | `PONG` | (none) | reply to `PING` |
 | `SESSION_COMPLETE` | (none) | session ended (max trials, timeout, or abort) |
 | `FX_OVERFLOW` | (none) | diagnostic: per-tick effect buffer saturated (should never occur) |

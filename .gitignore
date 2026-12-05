@@ -36,6 +36,11 @@ host/ratmodels/
 # Compiled unit-test binaries (firmware/.../test)
 test_task_core
 test_task_core.exe
+test_line_format
+test_line_format.exe
+
+# Firmware builds archived by firmware/flash_due.ps1 (rollback binaries; ADR-0247)
+firmware/builds/
 
 # Obsidian per-machine config for the capture-inbox vault (docs/notes/). The
 # Markdown notes are versioned; Obsidian's local workspace/app config is not.

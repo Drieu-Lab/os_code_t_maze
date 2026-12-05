@@ -14,6 +14,7 @@
 #include "rig_config.h"
 #include "sound.h"        // DAC tone engine + TTLPulse + tone TTLs (owns tone TTL timing)
 #include "task_core.h"    // pure core
+#include "line_format.h"  // pure line builders + command accumulator (host-tested)
 
 #include <string.h>
 #include <stdio.h>        // snprintf for the non-blocking line builders (proto v9)
@@ -73,13 +74,8 @@ unsigned long sensLastChange[BEAM_COUNT];
 bool          lickRaw[3], lickStable[3];
 unsigned long lickLastChange[3];
 
-// Serial command accumulator. Sized to hold the longest command line; the
-// v6 host-owned cue command carries an explicit frequency, e.g.
-// "CUE_ON,RETURN,20000" (19 chars), so 16 bytes is no longer enough. The
-// longest today is the v10 AM cue "CUE_ON,RETURN,20000,100,AM" (26 chars).
-// see docs/decisions/0046
-char    cmdBuf[32];
-uint8_t cmdLen = 0;
+// Serial command accumulator (sizing and overflow rule in line_format.h).
+CmdLine cmdLine = {{0}, 0, false};
 
 // ---------------- Serial output (protocol v9) ----------------
 // A stalled host TCP client can back-pressure the broker's serial reader, which
@@ -94,36 +90,26 @@ uint8_t cmdLen = 0;
 unsigned long txDropped = 0;
 
 // Write a freshly snprintf'd line if it fits the TX ring, else drop + count.
-// `n` is snprintf()'s return; a (never-expected) truncation is clamped so we
-// still emit a bounded prefix rather than read past the buffer. Never blocks.
+// `n` is snprintf()'s return. A line too long for its buffer is also dropped and
+// counted, never written without its '\n' (which glued the next line onto it).
+// Never blocks. see docs/decisions/0247
 static void writeLineOrDrop(char* buf, int cap, int n) {
-  if (n < 0) return;
-  if (n >= cap) n = cap - 1;                       // truncated: emit the prefix
-  if (n <= CONSOLE.availableForWrite()) {
-    CONSOLE.write((const uint8_t*)buf, (size_t)n);
+  int len = lineBytesToWrite(n, cap);
+  if (len >= 0 && len <= CONSOLE.availableForWrite()) {
+    CONSOLE.write((const uint8_t*)buf, (size_t)len);
   } else {
     txDropped++;
   }
 }
 
 void printSL(unsigned long ms, const char* type, int idx, int state) {
-  char buf[24];
-  writeLineOrDrop(buf, sizeof(buf),
-                  snprintf(buf, sizeof(buf), "%lu,%s,%d,%d\n", ms, type, idx, state));
+  char buf[SL_LINE_CAP];
+  writeLineOrDrop(buf, sizeof(buf), fmtSL(buf, sizeof(buf), ms, type, idx, state));
 }
 
 void printLog(unsigned long ms, const Effect& e) {
-  char buf[64];
-  int n = snprintf(buf, sizeof(buf), "%lu,%s", ms, e.type);
-  if (n < 0) return;
-  if (e.a != FX_NONE && n < (int)sizeof(buf)) n += snprintf(buf + n, sizeof(buf) - n, ",%ld", (long)e.a);
-  if (e.b != FX_NONE && n < (int)sizeof(buf)) n += snprintf(buf + n, sizeof(buf) - n, ",%ld", (long)e.b);
-  if (e.c != FX_NONE && n < (int)sizeof(buf)) n += snprintf(buf + n, sizeof(buf) - n, ",%ld", (long)e.c);
-  if (e.detail && e.detail[0] && n < (int)sizeof(buf)) n += snprintf(buf + n, sizeof(buf) - n, ",%s", e.detail);
-  // Trailing numeric field after the detail (e.g. REWARD,CENTER,<dur_ms>). see docs/decisions/0019
-  if (e.tail != FX_NONE && n < (int)sizeof(buf)) n += snprintf(buf + n, sizeof(buf) - n, ",%ld", (long)e.tail);
-  if (n < (int)sizeof(buf)) n += snprintf(buf + n, sizeof(buf) - n, "\n");
-  writeLineOrDrop(buf, sizeof(buf), n);
+  char buf[LOG_LINE_CAP];
+  writeLineOrDrop(buf, sizeof(buf), fmtLog(buf, sizeof(buf), ms, e));
 }
 
 // Firmware-clock TWIN of an Open Ephys TTL mark: <ms>,TTL,<name>,1 emitted on the
@@ -132,20 +118,18 @@ void printLog(unsigned long ms, const Effect& e) {
 // mark; the pulse width is TTL_PULSE_MS. Lets offline alignment match TTL lines to
 // TTL pulses without inferring through beams. see docs/decisions/0193 (S7)
 void logTTL(unsigned long ms, const char* name) {
-  char buf[24];
-  writeLineOrDrop(buf, sizeof(buf),
-                  snprintf(buf, sizeof(buf), "%lu,TTL,%s,1\n", ms, name));
+  char buf[TTL_LINE_CAP];
+  writeLineOrDrop(buf, sizeof(buf), fmtTTL(buf, sizeof(buf), ms, name));
 }
 
-// VERSION command reply: proto version + firmware build identity (git SHA pasted
-// into rig_config.h when known, else "unknown") + compile timestamp, so a bundle
-// records exactly which firmware produced it. see docs/decisions/0193
+// VERSION command reply: proto version + firmware build identity (git SHA
+// injected by firmware/flash_due.ps1, else "unknown") + compile timestamp, so a
+// bundle records exactly which firmware produced it. see docs/decisions/0193, 0247
 void handleVersion() {
   unsigned long t = millis() - session.startMs;
-  char buf[64];
+  char buf[VERSION_LINE_CAP];
   writeLineOrDrop(buf, sizeof(buf),
-                  snprintf(buf, sizeof(buf), "%lu,VERSION,%d,%s,%s\n",
-                           t, PROTO_VERSION, FW_GIT_SHA, FW_BUILD));
+                  fmtVersion(buf, sizeof(buf), t, PROTO_VERSION, FW_GIT_SHA, FW_BUILD));
 }
 
 // ---------------- Solenoids (non-blocking) ----------------
@@ -204,13 +188,10 @@ void handleManualSolenoid(const char* b) {
   }
   openSolenoid(port, sol, dur);
   unsigned long t = millis() - session.startMs;
-  char buf[40];
-  // Trailing <dur_ms> lets the host map the pulse to a calibrated volume. see docs/decisions/0019
-  writeLineOrDrop(buf, sizeof(buf),
-                  snprintf(buf, sizeof(buf), "%lu,SOL,%d,%d,%lu\n", t, port, sol, dur));
+  char buf[SOL_LINE_CAP];
+  writeLineOrDrop(buf, sizeof(buf), fmtSol(buf, sizeof(buf), t, port, sol, dur));
   if (sol == REWARD_SOLENOID_INDEX) {
-    writeLineOrDrop(buf, sizeof(buf),
-                    snprintf(buf, sizeof(buf), "%lu,REWARD,%d,MANUAL,%lu\n", t, port, dur));
+    writeLineOrDrop(buf, sizeof(buf), fmtRewardManual(buf, sizeof(buf), t, port, dur));
   }
 }
 
@@ -339,8 +320,8 @@ void handleCueOff() {
   unsigned long raw = millis();
   stopToneAsync();                                   // also raises the TONE_OFF TTL
   unsigned long t = raw - session.startMs;
-  char buf[24];
-  writeLineOrDrop(buf, sizeof(buf), snprintf(buf, sizeof(buf), "%lu,CUE,OFF\n", t));
+  char buf[CUE_OFF_LINE_CAP];
+  writeLineOrDrop(buf, sizeof(buf), fmtCueOff(buf, sizeof(buf), t));
   logTTL(t, "TONE_OFF");                             // firmware-clock twin of the TONE_OFF TTL
 }
 
@@ -358,40 +339,33 @@ Command parseCommand(const char* b) {
 }
 
 Command drainSerial() {
-  Command last = {Command::None, 0};
   while (CONSOLE.available()) {
-    char c = CONSOLE.read();
-    if (c == '\r') continue;
-    if (c == '\n') {
-      cmdBuf[cmdLen] = '\0';
-      if (cmdLen > 0) {
-        // Manual solenoid fires are a shell concern (session-independent); all
-        // other lines parse into a core Command.
-        if (cmdBuf[0] == 'R' && cmdBuf[1] >= '0' && cmdBuf[1] <= '2') {
-          handleManualSolenoid(cmdBuf);
-        } else if (!strncmp(cmdBuf, "CUE_ON,", 7)) {
-          handleCueOn(cmdBuf + 7);                 // host-driven cue on (v5/v6: optional ,<hz>; v10: ,AM)
-        } else if (!strcmp(cmdBuf, "CUE_OFF")) {
-          handleCueOff();                          // host-driven cue off (v5)
-        } else if (!strcmp(cmdBuf, "CUE,VISION")) {
-          cfg.cueSourceVision = true;              // host drives the cue; suppress beam auto-tone
-        } else if (!strcmp(cmdBuf, "CUE,BEAM")) {
-          cfg.cueSourceVision = false;             // firmware beam-driven auto-tone (v4 behavior)
-        } else if (!strcmp(cmdBuf, "VERSION")) {
-          handleVersion();                         // proto + fw build identity (v9)
-        } else {
-          Command k = parseCommand(cmdBuf);
-          if (k.kind != Command::None) last = k;
-        }
-      }
-      cmdLen = 0;
-    } else if (cmdLen < sizeof(cmdBuf) - 1) {
-      cmdBuf[cmdLen++] = c;
+    if (!cmdLineFeed(cmdLine, (char)CONSOLE.read())) continue;
+    const char* b = cmdLine.buf;
+    // Manual solenoid fires are a shell concern (session-independent); all
+    // other lines parse into a core Command.
+    if (b[0] == 'R' && b[1] >= '0' && b[1] <= '2') {
+      handleManualSolenoid(b);
+    } else if (!strncmp(b, "CUE_ON,", 7)) {
+      handleCueOn(b + 7);                        // host-driven cue on (v5/v6: optional ,<hz>; v10: ,AM)
+    } else if (!strcmp(b, "CUE_OFF")) {
+      handleCueOff();                            // host-driven cue off (v5)
+    } else if (!strcmp(b, "CUE,VISION")) {
+      cfg.cueSourceVision = true;                // host drives the cue; suppress beam auto-tone
+    } else if (!strcmp(b, "CUE,BEAM")) {
+      cfg.cueSourceVision = false;               // firmware beam-driven auto-tone (v4 behavior)
+    } else if (!strcmp(b, "VERSION")) {
+      handleVersion();                           // proto + fw build identity (v9)
     } else {
-      cmdLen = 0;  // overrun: drop the line
+      // loop() handles one core Command per pass, so return as soon as one is
+      // parsed; later bytes wait in the RX buffer for the next pass instead of
+      // overwriting it (a PING right after MODE,FREE used to swallow the mode
+      // switch). see docs/decisions/0247
+      Command k = parseCommand(b);
+      if (k.kind != Command::None) return k;
     }
   }
-  return last;
+  return Command{Command::None, 0};
 }
 
 // ---------------- Inputs: debounce + edges + commands ----------------
@@ -483,13 +457,11 @@ void applyEffects(const Effects& fx) {
         openSolenoid(port, RINSE_SOLENOID_INDEX, (unsigned long)e.a, 0);
         openSolenoid(port, DRAIN_SOLENOID_INDEX, (unsigned long)e.b, (unsigned long)e.a);
         // Trailing <dur_ms> on each SOL line (rinse=e.a, drain=e.b). see docs/decisions/0019
-        char buf[40];
+        char buf[SOL_LINE_CAP];
         writeLineOrDrop(buf, sizeof(buf),
-                        snprintf(buf, sizeof(buf), "%lu,SOL,%d,%d,%lu\n",
-                                 t, port, RINSE_SOLENOID_INDEX, (unsigned long)e.a));
+                        fmtSol(buf, sizeof(buf), t, port, RINSE_SOLENOID_INDEX, (unsigned long)e.a));
         writeLineOrDrop(buf, sizeof(buf),
-                        snprintf(buf, sizeof(buf), "%lu,SOL,%d,%d,%lu\n",
-                                 t, port, DRAIN_SOLENOID_INDEX, (unsigned long)e.b));
+                        fmtSol(buf, sizeof(buf), t, port, DRAIN_SOLENOID_INDEX, (unsigned long)e.b));
         break;
       }
       case FxTag::Log:
@@ -656,10 +628,9 @@ void loop() {
   // A STATUS query also reports the non-blocking-write drop count as a trailing
   // shell line (kept separate from the pure core's STATUS effect). see docs/decisions/0193
   if (in.cmd.kind == Command::Status) {
-    char buf[24];
+    char buf[TXDROP_LINE_CAP];
     writeLineOrDrop(buf, sizeof(buf),
-                    snprintf(buf, sizeof(buf), "%lu,TXDROP,%lu\n",
-                             millis() - session.startMs, txDropped));
+                    fmtTxDrop(buf, sizeof(buf), millis() - session.startMs, txDropped));
   }
 
   // Host-owned Phase 3 (docs/decisions/0046): with the trial FSM off (Free Roam)

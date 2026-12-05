@@ -58,9 +58,13 @@ does this for you.
 
 ### Firmware (Arduino Due)
 
-Flashed with the Arduino IDE: open the `.ino`, pick the board entry **Arduino Due
-(Programming Port)** and its COM port, then upload (ADR-0065). See
+The task firmware is flashed with `flash_due.ps1`; the bench sketches with the
+Arduino IDE (board **Arduino Due (Programming Port)**, ADR-0065). See
 [`firmware/README.md`](firmware/README.md).
+
+| Program | Description | Command |
+|---------|-------------|---------|
+| `flash_due.ps1` | Builds `cue-guided-task` with its git commit stamped in, keeps every binary, and uploads it or a saved one; rig GUI and broker closed (ADR-0247). | `.\firmware\flash_due.ps1 -Port COM3 [-CompileOnly] [-InputFile <bin>]` (from the repo root) |
 
 | Sketch | Description |
 |--------|-------------|
@@ -103,6 +107,6 @@ planned.
 | `dev_preflight.ps1` | Dev worktree only: sets the isolation variables and the `drieu_t_maze` interpreter in the current shell, then checks branch, scratch folders, `tmaze` location and a clean tree. | `. .\host\dev_preflight.ps1 [-AllowDirty]` (dot-sourced, from the repo root) |
 | `run_tests.bat` | Runs every host unit test under `host/tests/` (headless; OpenCV tests skip without OpenCV). | `run_tests.bat` (from `host/`) or `python -m unittest discover -s tests -t .` |
 | one test module | Runs a single host test file. | `python -m unittest tests.test_<name>` (from `host/`) |
-| firmware `run_tests.bat` | Compiles and runs the firmware task-logic tests on the PC; needs `g++` on PATH. | `run_tests.bat` (from `firmware/cue-guided-task/test/`) |
+| firmware `run_tests.bat` | Compiles and runs the firmware task-logic and serial-line tests on the PC; needs `g++` (MSYS2). | `run_tests.bat` (from `firmware/cue-guided-task/test/`) |
 | `tools/make_golden_bundle.py` | Regenerates the committed golden session bundle under `host/tests/fixtures/` (FW-0050). | `python -m tools.make_golden_bundle [--out DIR]` (from `host/`) |
 | `docs/render_graph.py` | Renders the architecture diagram `docs/architecture.dot` to an image; needs Graphviz. | `python docs/render_graph.py --open` (from the repo root) |

@@ -39,12 +39,31 @@ print `SymbolicLink`.
 
 ## Upload
 
-Open the desired `.ino` in the Arduino IDE, select the board entry **Arduino Due
-(Programming Port)** and its serial port, then upload (ADR-0065).
+Flash `cue-guided-task` with `flash_due.ps1` (ADR-0247), from the repo root,
+with the rig GUI and `rig_broker` closed (they hold the serial port):
+
+```
+.\firmware\flash_due.ps1 -CompileOnly                 # build only
+.\firmware\flash_due.ps1 -Port COM3                   # build + upload
+.\firmware\flash_due.ps1 -Port COM3 -InputFile <bin>  # re-flash a saved build
+```
+
+It stamps the git commit into the build (`-DFW_GIT_SHA`, reported by the
+`VERSION` command; `-dirty` if `firmware/` has uncommitted edits) and keeps every
+binary under `firmware/builds/<date>_<sha>/` (git-ignored). Only a build that
+has passed a dummy `000` session is a trusted
+[rollback binary](../docs/glossary.md#rollback-binary); keep that one outside
+the checkout, since deleting a checkout deletes its builds. It uses the
+`arduino-cli` bundled with the Arduino IDE, board
+`arduino:sam:arduino_due_x_dbg` (**Arduino Due (Programming Port)**, ADR-0065).
+After a flash, run a dummy `000` session and check its `VERSION` line.
+
+The other sketches are still uploaded from the Arduino IDE: open the `.ino`,
+pick **Arduino Due (Programming Port)** and its serial port, then upload.
 
 ## Tests on the PC
 
-`task_core.h` is pure, so its trial logic is compiled and tested on the PC
-without hardware: see
-[`cue-guided-task/test/README.md`](cue-guided-task/test/README.md)
-(`run_tests.bat`, needs `g++` on PATH).
+`task_core.h` (trial logic) and `line_format.h` (the exact serial lines and the
+command reader) are pure, so they are compiled and tested on the PC without
+hardware: see [`cue-guided-task/test/README.md`](cue-guided-task/test/README.md)
+(`run_tests.bat`, needs `g++`; it uses MSYS2's `C:\msys64\ucrt64\bin` when present).
