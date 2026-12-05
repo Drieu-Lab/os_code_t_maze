@@ -139,6 +139,7 @@ criteria).
 | [FW-0089](#fw-0089-check-the-head-driven-task-against-recorded-sessions) | Check the head-driven task (ADR-0230) on recorded sessions: head vs CoM zone entries, how often the fallback is used, and make the analysis `cue_latency` replay read the sidecar's `task_*` point | `drieu_lab_analysis` (`cue_latency`, a `_dlc_head.csv` reader) | Proposed |
 | [FW-0090](#fw-0090-feed-rig-log-notes-into-the-analysis-timeline) | Feed rig-log notes (ADR-0235) into the analysis repo's `phase3_timeline.json` as cited sources, and maybe bridge open bugs to `docs/notes/Bugs.md` | `drieu_lab_analysis` timeline, `core/records/rig_log.py` | Proposed |
 | [FW-0091](#fw-0091-log-cue-side-edits-to-the-roster-in-the-records-change-log) | Log cue-side (`high_tone_is_left`) edits to the roster in `records_changes.csv` | `ui/records_manager.py` (`_roster_as_rows`) | Proposed |
+| [FW-0092](#fw-0092-repair-the-five-cohort-1-bundles-with-glued-tone_off-lines) | Repair the five Cohort 1 bundles whose `TONE_OFF` lines were glued to the next line (pre-Reflash A1) | five archived `serial_<id>.csv`, offline readers, `sync_fit` | Proposed |
 
 ## Entries
 
@@ -4172,6 +4173,49 @@ produces one change-log line for that field.
 gains lines.
 
 **ADR needed?** No.
+
+### FW-0092: Repair the five Cohort 1 bundles with glued TONE_OFF lines
+
+- **Status:** Proposed
+- **Date added:** 2026-12-05
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** the serial captures `serial/serial_<id>.csv` of five
+  archived bundles; whichever reader loads them (`host/tmaze/core/protocol.py`,
+  `core/sync/`, and analysis code)
+- **Related ADRs:** [ADR-0247](decisions/0247-firmware-line-truncation-and-flash-script.md),
+  [ADR-0193](decisions/0193-firmware-proto-v9-nonblocking-ttl-twins-version.md)
+
+**Motivation / context.** Before Reflash A1 (ADR-0247), once the Due's session
+clock passed 2 h 46 min 40 s every `TTL,TONE_OFF` line lost its newline and the
+next line was glued onto it, e.g. `10093348,TTL,TONE_OFF,110093420,S,5,1`. The
+host could not parse the glued line, so the `TONE_OFF` twin and the event after
+it (usually a beam edge) are missing from anything built from the raw capture.
+A read-only scan of `Z:\Ravi\phase3_recordings` on 2026-12-05 found five
+affected bundles, all rat 600 (249 glued lines):
+
+- `600_20261002_153801`: 41
+- `600_20261009_154659`: 40
+- `600_20261014_164430`: 104 (the session started with the clock already past the limit)
+- `600_20261015_162902`: 55
+- `600_20261019_155908`: 9
+
+Only the newline was cut, so nothing else is missing.
+
+**Sketch of approach.** Do not edit the bundles in place. Either (a) teach the
+offline reader to split a line right after `TONE_OFF,1` when what follows starts
+with digits and a comma, or (b) write a repaired copy of each
+`serial_<id>.csv` next to the original (with a note in the manifest), then
+re-run `sync_fit` on those five bundles. Find candidates with the pattern
+`TONE_OFF,1\d`.
+
+**Evaluation / acceptance.** After repair, the five captures parse with zero
+unparsed lines, each glued line becomes exactly two valid lines, and the
+`TONE_OFF` count matches the `CUE,OFF` count in each bundle.
+
+**Effort / risk.** Small. Risk is editing raw data by mistake; keep originals
+untouched.
+
+**ADR needed?** Only if option (b) changes the bundle layout.
 
 ## Completed
 
