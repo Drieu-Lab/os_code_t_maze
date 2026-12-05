@@ -16,7 +16,7 @@ provenance-labelled channels**, never summed (see the registry below).
 
 | Artifact | Repo / location | Written by | schema_version | ADR |
 | --- | --- | --- | --- | --- |
-| `animals.json` | resources · `records/animal/` | Records Manager GUI (Roster) or hand-edited | 4 | 0075, 0161, 0186, 0191 |
+| `animals.json` | resources · `records/animal/` | Records Manager GUI (Roster) or hand-edited | 5 | 0075, 0161, 0186, 0191, 0242 |
 | `daily_log.csv` | resources · `records/animal/` | Records Manager GUI (Daily) or `build_daily_log.py` (from the Entry sheet) | 5 (comment line) | 0076, 0100, 0104, 0160, 0208 |
 | `session_annotations.csv` | resources · `records/animal/` | Records Manager GUI (Sessions) or `build_session_training_log.py --import-annotations` | 1 (comment line) | 0082 / 0085 |
 | `records_changes.csv` | resources · `records/animal/` | appended by every records write path (Records Manager saves; builders' `--export` / `--import-annotations`) | 1 (comment line) | 0155 |
@@ -41,14 +41,14 @@ machine without `TMAZE_RECORDINGS_ARCHIVES` set it sees the rig folder alone. Th
 file is plain JSON (`{"primary": path|null, "archives": [path, ...]}`), so a
 mirror reader there is a small addition when needed.
 
-## `animals.json` (v4)
+## `animals.json` (v5)
 
 Canonical animal identity — the join key between recordings and husbandry.
 
 - `schema_version` — layout version (a GUI save writes the current one, but
   never lowers a newer one already in the file; ADR-0242).
 - `animals[]` — `{id, aliases[], date_of_birth, high_tone_is_left, reward_ul,
-  daily_water_ml}`:
+  daily_water_ml, cohort, active, implanted, tracker_profile}`:
   - `id` + `aliases` — the canonical id plus any loose spellings that normalize
     to it (ADR-0075).
   - `date_of_birth` (v2, ADR-0161) — `YYYY-MM-DD`, or `""` when not yet
@@ -64,12 +64,24 @@ Canonical animal identity — the join key between recordings and husbandry.
     derived from `daily_water_ml` under the session cap (ADR-0190); with both
     `null` the rig keeps the pulse width from `host/phase3.json`. The Stop
     summary measures earned water against `daily_water_ml`.
+  - `cohort` (v5, ADR-0242) — a free label such as `"cohort1"`; `""` = unset.
+  - `active` (v5) — `true` by default. `false` marks a
+    [retired rat](glossary.md#retired-rat): it stays in the file so old
+    sessions and `dlc_offline` still resolve it, but the Records Manager leaves
+    it out of the "not logged today" alarms and the Daily dropdowns (its
+    toolbar "Show retired" box brings it back, in grey, never as an alarm), and
+    Session Start warns when it is used.
+  - `implanted` (default `false`) and `tracker_profile` (default `null`) (v5) —
+    reserved for the ephys block; not shown on the Roster form, and kept when a
+    rat is edited there.
 
-  An older file (v1-v3) still loads, with the missing fields blank/`null`.
+  An older file (v1-v4) still loads, with the missing fields at their defaults.
 
   A save keeps any per-animal key the code does not know, unchanged (ADR-0242).
-  This lets a newer schema add fields (v5's `cohort`, `active`, ... from WP-1D)
-  without an older copy of the code deleting them when it saves the Roster.
+  This lets a newer schema add fields without an older copy of the code
+  deleting them when it saves the Roster. Renaming a rat on the Roster form
+  keeps its other fields and adds the old id to its aliases; rows already in
+  `daily_log.csv` / `session_annotations.csv` keep the old id.
 
 ## `daily_log.csv` (v5)
 

@@ -378,6 +378,9 @@ class RecordsManager:
         # Toolbar buttons that must be greyed out while a build runs (QoL -
         # busy-state toolbar); filled in by _build_ui.
         self._toolbar_buttons: List[ttk.Button] = []
+        # Retired rats (animals.json active: false; ADR-0242) are left out of
+        # the daily views unless the toolbar's "Show retired" box is ticked.
+        self.show_retired = bool(self._load_prefs().get("show_retired", False))
         self._load_data()
         self._build_ui()
         self._refresh_all()
@@ -405,8 +408,12 @@ class RecordsManager:
             "annot": file_mtime(self.annot_path),
             "animals": file_mtime(self.animals_path),
         }
-        self.roster = animals.load_records(self.animals_path)  # [{id, aliases, date_of_birth}]
-        self.animal_ids = [r["id"] for r in self.roster] or ["600", "601", "602"]
+        self.roster = animals.load_records(self.animals_path)
+        # Every rat (Sessions filter, trace colours) vs the rats the daily views
+        # list (Dashboard, Daily form + filter, span dialog).
+        self.all_animal_ids = [r["id"] for r in self.roster] or ["600", "601", "602"]
+        self.animal_ids = (animals.active_ids(self.roster, self.show_retired)
+                           if self.roster else list(self.all_animal_ids))
         self.daily_rows = daily_log.load_rows(self.daily_path)
         self.daily = daily_log.DailyLog(self.daily_rows)
         self.annot_rows = session_annotations.load_rows(self.annot_path)
@@ -498,6 +505,10 @@ class RecordsManager:
         if not self.operators:
             ttk.Label(bar, text="(none in host/operators.json)",
                       foreground="#9C0006").pack(side="left", padx=(4, 0))
+        self.show_retired_var = tk.BooleanVar(value=self.show_retired)
+        ttk.Checkbutton(bar, text="Show retired", variable=self.show_retired_var,
+                        command=self._on_toggle_retired).pack(side="left",
+                                                              padx=(14, 0))
         # Commit records: put the four records files into the resources repo's
         # git history (only those files; never pushes; ADR-0155). The label
         # beside it says how many logged edits are not yet committed.
@@ -928,7 +939,10 @@ class RecordsManager:
                  "date_of_birth": str(r.get("date_of_birth", "") or ""),
                  # Water budget (animals.json v4, ADR-0191); blank = unset.
                  "daily_water_ml": _num_label(r.get("daily_water_ml")),
-                 "reward_ul": _num_label(r.get("reward_ul"))}
+                 "reward_ul": _num_label(r.get("reward_ul")),
+                 # Cohort + retired status (animals.json v5, ADR-0242).
+                 "cohort": str(r.get("cohort", "") or ""),
+                 "active": "false" if r.get("active") is False else "true"}
                 for r in records]
 
     # ---- guarded writes (ADR-0155) ---------------------------------------
@@ -1326,7 +1340,7 @@ class RecordsManager:
         ttk.Label(filt, text="Show rat").pack(side="left")
         self.s_filter = tk.StringVar(value="All")
         self.s_filter_box = ttk.Combobox(
-            filt, textvariable=self.s_filter, values=["All"] + self.animal_ids,
+            filt, textvariable=self.s_filter, values=["All"] + self.all_animal_ids,
             state="readonly", width=10)
         self.s_filter_box.pack(side="left", padx=(4, 0))
         self.s_filter_box.bind("<<ComboboxSelected>>",
@@ -1428,8 +1442,8 @@ class RecordsManager:
     def _sync_sessions_filter(self) -> None:
         """Keep the Show-rat filter's options in step with the roster; if the
         selected rat is gone, fall back to All."""
-        self.s_filter_box["values"] = ["All"] + self.animal_ids
-        if self.s_filter.get().strip() not in ("All", *self.animal_ids):
+        self.s_filter_box["values"] = ["All"] + self.all_animal_ids
+        if self.s_filter.get().strip() not in ("All", *self.all_animal_ids):
             self.s_filter.set("All")
 
     def _session_rows_filtered(self) -> List[Dict[str, str]]:
@@ -1960,11 +1974,13 @@ class RecordsManager:
         left = ttk.Frame(tab)
         left.pack(side="left", fill="both", expand=True)
         ttk.Label(left, text="Rats (id  |  aliases  |  date of birth  |  cue  |  "
-                             "water budget)").pack(side="top", anchor="w")
+                             "water budget  |  cohort  |  status)").pack(
+            side="top", anchor="w")
         rwrap = ttk.Frame(left)
         rwrap.pack(side="top", fill="both", expand=True)
         self.r_tree = ttk.Treeview(
-            rwrap, columns=("id", "aliases", "dob", "age", "cue", "water", "reward"),
+            rwrap, columns=("id", "aliases", "dob", "age", "cue", "water", "reward",
+                            "cohort", "status"),
             show="headings", height=14)
         self.r_tree.heading("id", text="id")
         self.r_tree.heading("aliases", text="aliases (comma-separated)")
@@ -1973,6 +1989,8 @@ class RecordsManager:
         self.r_tree.heading("cue", text="cue (high tone)")
         self.r_tree.heading("water", text="daily water (mL)")
         self.r_tree.heading("reward", text="reward (uL)")
+        self.r_tree.heading("cohort", text="cohort")
+        self.r_tree.heading("status", text="status")
         self.r_tree.column("id", width=70, anchor="center")
         self.r_tree.column("aliases", width=200, anchor="w")
         self.r_tree.column("dob", width=100, anchor="center")
@@ -1980,6 +1998,8 @@ class RecordsManager:
         self.r_tree.column("cue", width=100, anchor="center")
         self.r_tree.column("water", width=100, anchor="center")
         self.r_tree.column("reward", width=80, anchor="center")
+        self.r_tree.column("cohort", width=80, anchor="center")
+        self.r_tree.column("status", width=70, anchor="center")
         self._grid_tree_with_scrollbars(rwrap, self.r_tree)
         self.r_tree.bind("<<TreeviewSelect>>", self._load_selected_roster)
 
@@ -2031,20 +2051,35 @@ class RecordsManager:
             row=8, column=1, sticky="w")
         ttk.Label(right, text="explicit per-reward volume; overrides the derived one",
                   foreground="#555").grid(row=9, column=1, sticky="w")
+        # Cohort + retired status (animals.json v5, ADR-0242). Unticking Active
+        # keeps the rat for old sessions but drops it from the daily checks.
+        ttk.Label(right, text="cohort").grid(row=10, column=0, sticky="e", pady=3)
+        self.r_cohort = tk.StringVar()
+        ttk.Entry(right, textvariable=self.r_cohort, width=14).grid(
+            row=10, column=1, sticky="w")
+        self.r_active = tk.BooleanVar(value=True)
+        ttk.Checkbutton(right, text="Active (untick when the rat retires)",
+                        variable=self.r_active).grid(row=11, column=1, sticky="w")
+        # The rat loaded into the form: what "Rename selected" renames.
+        self._roster_selected_id = ""
         ttk.Button(right, text="Add / update",
-                   command=self._roster_add).grid(row=10, column=0, columnspan=2,
+                   command=self._roster_add).grid(row=12, column=0, columnspan=2,
                                                    sticky="we", pady=(6, 2))
+        ttk.Button(right, text="Rename selected to the id above...",
+                   command=self._roster_rename).grid(row=13, column=0,
+                                                     columnspan=2, sticky="we",
+                                                     pady=(0, 2))
         ttk.Button(right, text="Remove selected",
-                   command=self._roster_remove).grid(row=11, column=0, columnspan=2,
+                   command=self._roster_remove).grid(row=14, column=0, columnspan=2,
                                                       sticky="we")
-        ttk.Separator(right).grid(row=12, column=0, columnspan=2, sticky="we", pady=8)
+        ttk.Separator(right).grid(row=15, column=0, columnspan=2, sticky="we", pady=8)
         ttk.Button(right, text="Save roster -> animals.json",
-                   command=self._roster_save).grid(row=13, column=0, columnspan=2,
+                   command=self._roster_save).grid(row=16, column=0, columnspan=2,
                                                     sticky="we")
         ttk.Label(right, foreground="#555", wraplength=180,
                   text=("Edits stay in this window until you Save. Save validates "
                         "ids/aliases/dates/numbers before writing.")).grid(
-            row=14, column=0, columnspan=2, sticky="we", pady=(8, 0))
+            row=17, column=0, columnspan=2, sticky="we", pady=(8, 0))
 
     def _refresh_roster(self) -> None:
         self.r_tree.delete(*self.r_tree.get_children())
@@ -2058,47 +2093,99 @@ class RecordsManager:
                 str(rec.get("date_of_birth", "") or ""), age,
                 _cue_label(rec.get("high_tone_is_left")),
                 _num_label(rec.get("daily_water_ml")),
-                _num_label(rec.get("reward_ul"))))
+                _num_label(rec.get("reward_ul")),
+                str(rec.get("cohort", "") or ""),
+                "retired" if animals.marked_retired(rec) else "active"))
 
     def _load_selected_roster(self, _event=None) -> None:
         sel = self.r_tree.selection()
         if not sel:
             return
-        rid, aliases, dob, _age, cue, water, reward = self.r_tree.item(
-            sel[0], "values")
+        (rid, aliases, dob, _age, cue, water, reward, cohort,
+         status) = self.r_tree.item(sel[0], "values")
+        self._roster_selected_id = rid
         self.r_id.set(rid)
         self.r_aliases.set(aliases)
         self.r_dob.set(dob)
         self.r_cue.set(cue or _CUE_DEFAULT)
         self.r_water.set(water)
         self.r_reward.set(reward)
+        self.r_cohort.set(cohort)
+        self.r_active.set(status != "retired")
 
-    def _roster_add(self) -> None:
+    def _roster_form_record(self) -> Optional[dict]:
+        """The rat described by the form boxes, or None (after saying why) when
+        the id is blank or a date / number is invalid."""
         rid = self.r_id.get().strip()
         if not rid:
             messagebox.showwarning("Missing id", "Enter a rat id.")
-            return
+            return None
         aliases = [a.strip() for a in self.r_aliases.get().split(",") if a.strip()]
         dob = self.r_dob.get().strip()
         staged = animals.normalize_records([{
             "id": rid, "aliases": aliases, "date_of_birth": dob,
             "high_tone_is_left": _cue_value(self.r_cue.get()),
             "daily_water_ml": _num_value(self.r_water.get()),
-            "reward_ul": _num_value(self.r_reward.get())}])
+            "reward_ul": _num_value(self.r_reward.get()),
+            "cohort": self.r_cohort.get().strip(),
+            "active": bool(self.r_active.get())}])
         # Check the date + numbers here too so a typo is caught at Add rather
         # than at Save, when several staged edits would be refused together.
         errors = animals.validate_records(staged)
         if errors:
             messagebox.showwarning("Check the entry", "\n".join(errors))
+            return None
+        return staged[0]
+
+    def _stage_roster(self, roster: list, rid: str, what: str) -> None:
+        """Validate the whole edited roster, then keep it (unsaved)."""
+        errors = animals.validate_records(roster)
+        if errors:
+            messagebox.showwarning("Check the entry", "\n".join(errors))
             return
-        old = next((r for r in self.roster if r["id"] == rid), None)
-        if old is not None:
-            staged[0] = animals.carry_unknown_fields(old, staged[0])
-        self.roster = [r for r in self.roster if r["id"] != rid]
-        self.roster.append(staged[0])
-        self.roster.sort(key=lambda r: r["id"])
+        self.roster = roster
+        self._roster_selected_id = rid
         self._refresh_roster()
-        self._set_status(f"{rid} staged - Save roster to write animals.json.")
+        self._set_status(f"{what} staged - Save roster to write animals.json.")
+
+    def _roster_add(self) -> None:
+        """Update the rat with the form's id, or add it as a new rat. Never
+        renames, so copying a rat's row under a new id adds a rat."""
+        rec = self._roster_form_record()
+        if rec is not None:
+            self._stage_roster(animals.apply_roster_edit(self.roster, rec),
+                               rec["id"], rec["id"])
+
+    def _roster_rename(self) -> None:
+        """Rename the selected rat to the form's id after a confirmation whose
+        default is No (docs/decisions/0242)."""
+        old_id = self._roster_selected_id
+        if not old_id or not any(r["id"] == old_id for r in self.roster):
+            messagebox.showwarning("Rename", "Select the rat to rename first.")
+            return
+        rec = self._roster_form_record()
+        if rec is None:
+            return
+        rid = rec["id"]
+        if rid == old_id:
+            messagebox.showwarning(
+                "Rename", "Type the new id in the id box first.")
+            return
+        if any(r["id"] == rid for r in self.roster):
+            messagebox.showwarning(
+                "Rename", f"'{rid}' is already a rat in the roster.")
+            return
+        if not messagebox.askyesno(
+                "Rename rat?",
+                f"Rename '{old_id}' to '{rid}'?\n\n"
+                f"'{old_id}' becomes an alias, so its old sessions still find "
+                "this rat. Rows already in the daily log and the session "
+                "annotations keep the old id; they are not rewritten.\n\n"
+                "To add a new rat instead, press No and use Add / update.",
+                default=messagebox.NO, icon=messagebox.WARNING):
+            return
+        self._stage_roster(animals.apply_roster_edit(self.roster, rec, old_id),
+                           rid, f"{old_id} -> {rid}")
 
     def _roster_remove(self) -> None:
         sel = self.r_tree.selection()
@@ -2106,6 +2193,8 @@ class RecordsManager:
             return
         rid = self.r_tree.item(sel[0], "values")[0]
         self.roster = [r for r in self.roster if r["id"] != rid]
+        if self._roster_selected_id == rid:
+            self._roster_selected_id = ""
         self._refresh_roster()
         self._set_status(f"{rid} staged for removal - Save roster to apply.")
 
@@ -2208,7 +2297,7 @@ class RecordsManager:
     def _rat_color(self, aid: str) -> str:
         """Stable trace colour for a rat, keyed on its roster position."""
         try:
-            idx = self.animal_ids.index(aid)
+            idx = self.all_animal_ids.index(aid)
         except ValueError:
             idx = abs(hash(aid))
         return _RAT_PALETTE[idx % len(_RAT_PALETTE)]
@@ -2279,14 +2368,20 @@ class RecordsManager:
         # destroyed); the combined chart repopulates this per refresh.
         self._dash_canvases = []
         # The To date is the "as of" anchor for each rat's current status.
-        missing = dashboard.not_logged_today(self.daily, self.animal_ids, end)
+        # Retired rats never raise the not-logged alarm, even when shown
+        # (ADR-0242).
+        on_duty = (animals.active_ids(self.roster) if self.roster
+                   else list(self.animal_ids))
+        missing = dashboard.not_logged_today(self.daily, on_duty, end)
         for aid in self.animal_ids:
             self._dashboard_status_row(self.dash_strip, aid, end,
-                                       missing.get(aid))
+                                       missing.get(aid),
+                                       retired=aid not in on_duty)
         self._trend_chart_combined(self.dash_body, start, end)
 
     def _dashboard_status_row(self, parent, aid: str, date: str,
-                              missing: Optional[str]) -> None:
+                              missing: Optional[str],
+                              retired: bool = False) -> None:
         """One compact row per rat: a show/hide toggle + colour swatch (matching
         its trace) followed by today's welfare status and water intake."""
         row = ttk.Frame(parent)
@@ -2296,6 +2391,10 @@ class RecordsManager:
                         command=self._refresh_dashboard).pack(side="left")
         tk.Label(row, text="  ", background=colour).pack(side="left", padx=(0, 4))
         ttk.Label(row, text=f"Rat {aid}", width=9).pack(side="left")
+        if retired:
+            ttk.Label(row, text="retired (not on the daily checks)",
+                      foreground="#888").pack(side="left")
+            return
 
         status = dashboard.weight_status(self.daily, aid, date)
         pct_val = status["pct_baseline"]
@@ -2844,6 +2943,18 @@ class RecordsManager:
         self._refresh_all()
         self.rig_tab.reload()
         self._set_status("Reloaded from disk.")
+
+    def _on_toggle_retired(self) -> None:
+        """Show or hide retired rats in the daily views (ADR-0242). Only the
+        lists change; the records on disk are not touched."""
+        self.show_retired = bool(self.show_retired_var.get())
+        self._save_prefs(show_retired=self.show_retired)
+        self.animal_ids = (animals.active_ids(self.roster, self.show_retired)
+                           if self.roster else list(self.all_animal_ids))
+        self.d_animal["values"] = self.animal_ids
+        self._sync_filter_values()
+        self._refresh_daily_table()
+        self._refresh_dashboard()
 
     def _on_ctrl_s(self) -> None:
         """Ctrl+S: save whichever tab is in front (Daily form, else nothing)."""

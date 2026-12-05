@@ -69,6 +69,10 @@ class TestAnimalsMissingDob(unittest.TestCase):
         self.assertEqual(records_audit.animals_missing_dob(None), [])
         self.assertEqual(records_audit.animals_missing_dob(AnimalRegistry([])), [])
 
+    def test_retired_rat_is_not_flagged_for_a_missing_birth_date(self):
+        reg = AnimalRegistry([{"id": "600", "active": False}, {"id": "701"}])
+        self.assertEqual(records_audit.animals_missing_dob(reg), ["701"])
+
     def test_wired_into_report_with_stable_key(self):
         reg = AnimalRegistry([{"id": "600"}])
         sections = records_audit.build_report([], [], [], None, reg)

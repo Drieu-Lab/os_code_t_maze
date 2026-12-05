@@ -1,0 +1,150 @@
+"""Records Manager Roster buttons and the "Show retired" toggle, without a
+window (docs/decisions/0242). Headless:
+python -m unittest test_records_manager_roster."""
+
+import unittest
+from unittest import mock
+
+from tmaze.core.records import animals
+from tmaze.ui import records_manager as RM
+
+
+class _Var:
+    def __init__(self, value=""):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+
+
+class FakeManager:
+    """Just the attributes the roster and toggle methods touch."""
+
+    _roster_form_record = RM.RecordsManager._roster_form_record
+    _stage_roster = RM.RecordsManager._stage_roster
+    _roster_add = RM.RecordsManager._roster_add
+    _roster_rename = RM.RecordsManager._roster_rename
+    _on_toggle_retired = RM.RecordsManager._on_toggle_retired
+
+    def __init__(self):
+        self.roster = animals.normalize_records([
+            {"id": "600", "aliases": ["Rat 600"], "reward_ul": 70.0,
+             "implanted": True},
+            {"id": "601", "active": False}])
+        self._roster_selected_id = ""
+        self.r_id, self.r_aliases, self.r_dob = _Var(), _Var(), _Var()
+        self.r_cue = _Var(RM._CUE_DEFAULT)
+        self.r_water, self.r_reward, self.r_cohort = _Var(), _Var(), _Var()
+        self.r_active = _Var(True)
+        self.status = ""
+        self.prefs = {}
+        self.show_retired = False
+        self.show_retired_var = _Var(False)
+        self.all_animal_ids = ["600", "601"]
+        self.d_animal = {}
+
+    def select(self, rid):
+        """What clicking a row does: load it into the form."""
+        rec = next(r for r in self.roster if r["id"] == rid)
+        self._roster_selected_id = rid
+        self.r_id.set(rid)
+        self.r_aliases.set(", ".join(rec["aliases"]))
+        self.r_reward.set(RM._num_label(rec.get("reward_ul")))
+        self.r_active.set(not animals.marked_retired(rec))
+
+    def ids(self):
+        return [r["id"] for r in self.roster]
+
+    def _refresh_roster(self):
+        pass
+
+    def _set_status(self, text):
+        self.status = text
+
+    def _save_prefs(self, **kw):
+        self.prefs.update(kw)
+
+    def _sync_filter_values(self):
+        pass
+
+    def _refresh_daily_table(self):
+        pass
+
+    def _refresh_dashboard(self):
+        pass
+
+
+class TestRosterButtons(unittest.TestCase):
+    def setUp(self):
+        self.m = FakeManager()
+        patcher = mock.patch.object(RM, "messagebox")
+        self.box = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_add_with_a_new_id_on_a_selected_rat_adds_a_rat(self):
+        self.m.select("600")
+        self.m.r_id.set("701")
+        self.m.r_aliases.set("")
+        self.m._roster_add()
+        self.assertEqual(self.m.ids(), ["600", "601", "701"])
+        self.box.askyesno.assert_not_called()
+        new = next(r for r in self.m.roster if r["id"] == "701")
+        self.assertEqual(new["reward_ul"], 70.0)      # copied from the form
+        self.assertIs(new["implanted"], False)        # hidden field not copied
+
+    def test_add_with_the_same_id_updates_and_keeps_hidden_fields(self):
+        self.m.select("600")
+        self.m.r_reward.set("60")
+        self.m._roster_add()
+        rec = next(r for r in self.m.roster if r["id"] == "600")
+        self.assertEqual(rec["reward_ul"], 60.0)
+        self.assertIs(rec["implanted"], True)
+
+    def test_rename_asks_with_no_as_the_default(self):
+        self.box.askyesno.return_value = True
+        self.m.select("600")
+        self.m.r_id.set("700")
+        self.m._roster_rename()
+        self.assertEqual(self.box.askyesno.call_args.kwargs["default"],
+                         self.box.NO)
+        self.assertEqual(self.m.ids(), ["601", "700"])
+        rec = next(r for r in self.m.roster if r["id"] == "700")
+        self.assertIn("600", rec["aliases"])
+        self.assertIs(rec["implanted"], True)
+        self.assertIn("600 -> 700", self.m.status)
+
+    def test_declined_rename_changes_nothing(self):
+        self.box.askyesno.return_value = False
+        self.m.select("600")
+        self.m.r_id.set("700")
+        self.m._roster_rename()
+        self.assertEqual(self.m.ids(), ["600", "601"])
+
+    def test_rename_refuses_without_a_selection_or_onto_an_existing_rat(self):
+        self.m.r_id.set("700")
+        self.m._roster_rename()
+        self.m.select("600")
+        self.m.r_id.set("601")
+        self.m._roster_rename()
+        self.box.askyesno.assert_not_called()
+        self.assertEqual(self.m.ids(), ["600", "601"])
+
+
+class TestShowRetiredToggle(unittest.TestCase):
+    def test_toggle_lists_retired_rats_and_saves_the_pref(self):
+        m = FakeManager()
+        m.show_retired_var.set(True)
+        m._on_toggle_retired()
+        self.assertEqual(m.d_animal["values"], ["600", "601"])
+        self.assertEqual(m.prefs, {"show_retired": True})
+        m.show_retired_var.set(False)
+        m._on_toggle_retired()
+        self.assertEqual(m.d_animal["values"], ["600"])
+        self.assertEqual(m.prefs, {"show_retired": False})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,7 +20,8 @@ import json
 from tmaze.core.records import RecordsFileError, file_mtime
 from tmaze.core.records.animals import (
     ANIMALS_SCHEMA_VERSION, AnimalRegistry, animals_json_path,
-    carry_unknown_fields, load_records,
+    KNOWN_FIELDS, active_ids, apply_roster_edit, carry_hidden_fields,
+    load_records,
     load_records_for_write, load_registry, normalize_records, parse_registry,
     resources_root, validate_records, write_records)
 
@@ -125,11 +126,15 @@ class TestRosterEditing(unittest.TestCase):
             {"id": "", "aliases": ["x"]},                     # dropped (blank id)
             {"id": "601"},                                     # no aliases key
         ])
+        v5 = {"cohort": "", "active": True, "implanted": False,
+              "tracker_profile": None}
         self.assertEqual(recs, [
             {"id": "600", "aliases": ["Rat 600", "R600"], "date_of_birth": "",
-             "high_tone_is_left": None, "daily_water_ml": None, "reward_ul": None},
+             "high_tone_is_left": None, "daily_water_ml": None, "reward_ul": None,
+             **v5},
             {"id": "601", "aliases": [], "date_of_birth": "",
-             "high_tone_is_left": None, "daily_water_ml": None, "reward_ul": None},
+             "high_tone_is_left": None, "daily_water_ml": None, "reward_ul": None,
+             **v5},
         ])
 
     def test_validate_ok(self):
@@ -498,7 +503,8 @@ class TestUnknownKeyPassthrough(unittest.TestCase):
         self.assertEqual(doc["animals"], _V5_SAMPLE["animals"][:1] + [
             {"id": "701", "aliases": [], "date_of_birth": "",
              "high_tone_is_left": None, "daily_water_ml": None,
-             "reward_ul": None, "cohort": "cohort2", "active": True}])
+             "reward_ul": None, "cohort": "cohort2", "active": True,
+             "implanted": False, "tracker_profile": None}])
         self.assertEqual(doc["_schema"], {"note": "hand note"})
 
     def test_known_fields_still_coerced_and_validated(self):
@@ -514,23 +520,40 @@ class TestUnknownKeyPassthrough(unittest.TestCase):
                               path)
             self.assertEqual(self._read(path), _V5_SAMPLE)    # untouched
 
-    def test_carry_unknown_fields_on_edit(self):
+    def test_carry_hidden_fields_on_edit(self):
         old = load_records_from(_V5_SAMPLE)[0]
         edited = normalize_records([{"id": "600", "aliases": ["Rat 600"],
-                                     "reward_ul": 65}])[0]
-        merged = carry_unknown_fields(old, edited)
+                                     "reward_ul": 65, "cohort": "c1",
+                                     "active": True}])[0]
+        merged = carry_hidden_fields(old, edited)
         self.assertEqual(merged["reward_ul"], 65.0)            # edit wins
         self.assertIsNone(merged["daily_water_ml"])            # not resurrected
-        self.assertEqual(merged["cohort"], "cohort1")
-        self.assertIs(merged["active"], False)
+        self.assertEqual(merged["cohort"], "c1")               # on the form
+        self.assertIs(merged["active"], True)
+        self.assertIs(merged["implanted"], True)               # not on the form
         self.assertEqual(merged["future"], {"nested": [1, 2]})
-        self.assertNotIn("cohort", edited)                     # input unchanged
+        self.assertNotIn("future", edited)                     # input unchanged
+
+    def test_v5_file_through_v4_style_writer_keeps_fields(self):
+        # Code without the v5 fields (KNOWN_FIELDS patched back to the v4 set)
+        # still writes them back unchanged: the WP-1D0 guarantee.
+        from unittest import mock
+        from tmaze.core.records import animals as A
+        v4_known = KNOWN_FIELDS[:6]
+        with mock.patch.object(A, "KNOWN_FIELDS", v4_known), \
+                mock.patch.object(A, "V5_DEFAULTS", {}), \
+                tempfile.TemporaryDirectory() as d:
+            path = self._write_sample(d)
+            write_records(load_records(path), path)
+            doc = self._read(path)
+        self.assertEqual(doc["animals"][0], _V5_SAMPLE["animals"][0])
+        self.assertEqual(doc["schema_version"], 5)
 
     def test_newer_schema_version_is_not_lowered(self):
         with tempfile.TemporaryDirectory() as d:
-            path = self._write_sample(d)
+            path = self._write_sample(d, dict(_V5_SAMPLE, schema_version=6))
             write_records(load_records(path), path)
-            self.assertEqual(self._read(path)["schema_version"], 5)
+            self.assertEqual(self._read(path)["schema_version"], 6)
 
     def test_older_or_garbage_version_stamps_current(self):
         for old in (1, 3, ANIMALS_SCHEMA_VERSION, "9", True, None):
@@ -540,6 +563,133 @@ class TestUnknownKeyPassthrough(unittest.TestCase):
                 write_records(load_records(path), path)
                 self.assertEqual(self._read(path)["schema_version"],
                                  ANIMALS_SCHEMA_VERSION, msg=repr(old))
+
+
+class TestSchemaV5(unittest.TestCase):
+    """cohort / active + the reserved ephys fields (ADR-0242 part 2)."""
+
+    def test_v4_file_gets_defaults_and_is_written_as_v5(self):
+        doc = {"schema_version": 4, "animals": [
+            {"id": "600", "aliases": ["Rat 600"], "reward_ul": 70.0}]}
+        rec = load_records_from(doc)[0]
+        self.assertEqual(rec["cohort"], "")
+        self.assertIs(rec["active"], True)
+        self.assertIs(rec["implanted"], False)
+        self.assertIsNone(rec["tracker_profile"])
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "animals.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            write_records(load_records(path), path)
+            with open(path, "r", encoding="utf-8") as fh:
+                out = json.load(fh)
+        self.assertEqual(out["schema_version"], 5)
+        self.assertIn("cohort", out["_schema"]["note"])
+
+    def test_v4_stock_note_is_refreshed(self):
+        from tmaze.core.records.animals import _V4_NOTE
+        doc = {"_schema": {"note": _V4_NOTE}, "schema_version": 4,
+               "animals": [{"id": "600"}]}
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "animals.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            write_records(load_records(path), path)
+            with open(path, "r", encoding="utf-8") as fh:
+                out = json.load(fh)
+        self.assertIn("active = false marks a retired rat", out["_schema"]["note"])
+
+    def test_normalize_coerces_blanks_and_trims(self):
+        rec = normalize_records([{"id": "600", "cohort": " cohort1 ",
+                                  "active": "", "tracker_profile": ""}])[0]
+        self.assertEqual(rec["cohort"], "cohort1")
+        self.assertIs(rec["active"], True)
+        self.assertIsNone(rec["tracker_profile"])
+
+    def test_validate_rejects_wrong_types(self):
+        for bad in ({"active": "false"}, {"active": 0}, {"implanted": "yes"},
+                    {"cohort": 1}, {"tracker_profile": 3}):
+            errs = validate_records(normalize_records([dict(id="600", **bad)]))
+            self.assertTrue(errs, msg=repr(bad))
+        self.assertEqual(validate_records(normalize_records([
+            {"id": "600", "cohort": "cohort1", "active": False,
+             "implanted": True, "tracker_profile": "tether_v1"}])), [])
+
+    def test_registry_retired_and_cohort(self):
+        reg = AnimalRegistry(normalize_records([
+            {"id": "600", "aliases": ["Rat 600"], "cohort": "cohort1",
+             "active": False},
+            {"id": "701", "cohort": "cohort2"}]))
+        self.assertTrue(reg.is_retired("Rat 600"))
+        self.assertFalse(reg.is_retired("701"))
+        self.assertFalse(reg.is_retired("999"))                # unknown
+        self.assertEqual(reg.normalize("rat 600"), "600")      # still resolves
+        self.assertEqual(reg.ids(), ["600", "701"])
+        self.assertEqual(reg.cohort("600"), "cohort1")
+        self.assertEqual(reg.cohort("999"), "")
+
+    def test_hand_typed_text_false_counts_as_retired(self):
+        records = normalize_records([
+            {"id": "600", "active": "false"}, {"id": "601", "active": "true"},
+            {"id": "602"}])
+        self.assertTrue(AnimalRegistry(records).is_retired("600"))
+        self.assertFalse(AnimalRegistry(records).is_retired("601"))
+        self.assertEqual(active_ids(records), ["601", "602"])
+        self.assertTrue(validate_records(records))       # still refused on save
+
+    def test_active_ids(self):
+        roster = normalize_records([
+            {"id": "600", "active": False}, {"id": "601"}, {"id": "701"}])
+        self.assertEqual(active_ids(roster), ["601", "701"])
+        self.assertEqual(active_ids(roster, show_retired=True),
+                         ["600", "601", "701"])
+
+
+class TestApplyRosterEdit(unittest.TestCase):
+    """The Roster form's Add / update, including a rename (ADR-0242)."""
+
+    def setUp(self):
+        self.roster = normalize_records([
+            {"id": "600", "aliases": ["Rat 600"], "implanted": True,
+             "tracker_profile": "tether_v1", "future": 1},
+            {"id": "601"}])
+
+    def _form(self, **kw):
+        base = {"id": "600", "aliases": ["Rat 600"], "cohort": "cohort1"}
+        base.update(kw)
+        return normalize_records([base])[0]
+
+    def test_update_keeps_hidden_fields(self):
+        out = apply_roster_edit(self.roster, self._form(cohort="c1"))
+        rec = next(r for r in out if r["id"] == "600")
+        self.assertEqual(rec["cohort"], "c1")
+        self.assertIs(rec["implanted"], True)
+        self.assertEqual(rec["tracker_profile"], "tether_v1")
+        self.assertEqual(rec["future"], 1)
+        self.assertEqual(len(out), 2)
+
+    def test_add_new_rat(self):
+        out = apply_roster_edit(self.roster, self._form(id="701", aliases=[]))
+        self.assertEqual([r["id"] for r in out], ["600", "601", "701"])
+        self.assertIs(next(r for r in out if r["id"] == "701")["implanted"], False)
+
+    def test_rename_replaces_and_keeps_old_id_as_alias(self):
+        out = apply_roster_edit(self.roster, self._form(id="610"), old_id="600")
+        self.assertEqual([r["id"] for r in out], ["601", "610"])
+        rec = out[1]
+        self.assertEqual(rec["aliases"], ["Rat 600", "600"])
+        self.assertIs(rec["implanted"], True)
+        self.assertEqual(validate_records(out), [])
+        self.assertEqual(AnimalRegistry(out).normalize("600"), "610")
+
+    def test_rename_onto_an_existing_rat_is_caught_by_validation(self):
+        out = apply_roster_edit(self.roster, self._form(id="601"), old_id="600")
+        self.assertTrue(validate_records(out))
+
+    def test_input_roster_not_mutated(self):
+        before = json.dumps(self.roster, sort_keys=True)
+        apply_roster_edit(self.roster, self._form(id="610"), old_id="600")
+        self.assertEqual(json.dumps(self.roster, sort_keys=True), before)
 
 
 def load_records_from(doc):

@@ -103,6 +103,16 @@ class TestSignal2(unittest.TestCase):
         out = dashboard.not_logged_today(self.log, ["600"], "2026-07-01")
         self.assertEqual(out, {})
 
+    def test_retired_rat_raises_no_alarm(self):
+        # The Records Manager passes only active rats (ADR-0242): a retired rat
+        # with no row today is not reported, an active one still is.
+        from tmaze.core.records.animals import active_ids, normalize_records
+        roster = normalize_records([{"id": "600", "active": False},
+                                    {"id": "701"}])
+        out = dashboard.not_logged_today(self.log, active_ids(roster),
+                                         "2026-07-03")
+        self.assertEqual(out, {"701": "not logged"})
+
 
 class TestSignal3(unittest.TestCase):
     def test_registry_filter_and_collect(self):

@@ -226,10 +226,14 @@ def animals_missing_dob(registry: Optional[Any]) -> List[str]:
     """Canonical ids in ``animals.json`` with no ``date_of_birth`` recorded
     (schema v2, ADR-0161). Empty when the registry is unavailable. Age is
     derived from this one field for every session and welfare row, so a blank
-    means every age downstream is unknown for that rat."""
+    means every age downstream is unknown for that rat. A retired rat
+    (``active: false``, ADR-0242) is skipped: its history is closed, so the
+    flag would never be acted on."""
     if registry is None or not getattr(registry, "available", False):
         return []
-    return [aid for aid in registry.ids() if not registry.date_of_birth(aid)]
+    retired = getattr(registry, "is_retired", lambda _aid: False)
+    return [aid for aid in registry.ids()
+            if not registry.date_of_birth(aid) and not retired(aid)]
 
 
 def short_sessions(rows: Sequence[dict],

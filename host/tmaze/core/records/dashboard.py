@@ -144,6 +144,10 @@ def not_logged_today(log: daily_log.DailyLog, animal_ids: List[str],
     (ADR-0100). A day with *no row at all* still reads as "not logged" - the
     operator marks the weekend (e.g. via the Records Manager span helper) so the
     ad-lib rows exist to suppress the alarm.
+
+    Pass only the rats on the daily checks: retired rats (``animals.json``
+    ``active: false``) are left out by the caller via ``animals.active_ids``
+    (ADR-0242).
     """
     out: Dict[str, str] = {}
     for aid in animal_ids:

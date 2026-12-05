@@ -90,6 +90,10 @@ class AnimalRegistry:
         # non-numeric == unset.
         self._daily_water: Dict[str, float] = {}
         self._reward_ul: Dict[str, float] = {}
+        # Cohort label + retired rats (v5, ADR-0242). Retired rats stay in the
+        # registry so old sessions and dlc_offline still resolve them.
+        self._cohort: Dict[str, str] = {}
+        self._retired: set = set()
         for rec in (animals or []):
             aid = str(rec.get("id", "")).strip()
             if not aid or aid in self._ids:
@@ -107,6 +111,11 @@ class AnimalRegistry:
             ru = _positive_number(rec.get(REWARD_UL_FIELD))
             if ru is not None:
                 self._reward_ul[aid] = ru
+            cohort = rec.get(COHORT_FIELD)
+            if isinstance(cohort, str) and cohort.strip():
+                self._cohort[aid] = cohort.strip()
+            if marked_retired(rec):
+                self._retired.add(aid)
             # The canonical id always maps to itself; aliases fill in only if they
             # don't collide with an already-claimed key (first entry wins).
             self._by_key[_key(aid)] = aid
@@ -174,6 +183,18 @@ class AnimalRegistry:
         if aid is None:
             return None
         return self._reward_ul.get(aid)
+
+    def cohort(self, raw: str) -> str:
+        """The animal's cohort label (v5), or "" when unset / unrecognised."""
+        aid = self.normalize(raw)
+        return self._cohort.get(aid, "") if aid is not None else ""
+
+    def is_retired(self, raw: str) -> bool:
+        """True only for a recognised animal marked ``active: false`` (v5,
+        ADR-0242). An unknown id or an older file without the field is not
+        retired."""
+        aid = self.normalize(raw)
+        return aid is not None and aid in self._retired
 
     def age_days(self, raw: str, on_date) -> Optional[int]:
         """Whole days from the animal's date of birth to ``on_date`` (a
@@ -261,9 +282,12 @@ def load_registry(path: Optional[str] = None) -> AnimalRegistry:
 # ``daily_water_ml`` (the daily target: the rig derives the reward from it under
 # the session cap, ADR-0190, when ``reward_ul`` is unset, and reports earned /
 # supplement against it either way); each a positive number or ``null`` (unset
-# = fall back to the next source, ending at phase3.json). An older file still
-# loads (missing field == unset); a write stamps the current version.
-ANIMALS_SCHEMA_VERSION = 4
+# = fall back to the next source, ending at phase3.json). v5 (ADR-0242): adds
+# ``cohort`` (a label, "" = unset) and ``active`` (false = retired: kept for old
+# joins but left out of the daily alarms and dropdowns), and reserves
+# ``implanted`` / ``tracker_profile`` for the ephys block. An older file still
+# loads (missing field == its default); a write stamps the current version.
+ANIMALS_SCHEMA_VERSION = 5
 DOB_FIELD = "date_of_birth"
 # The per-animal cue->side mapping (v3, ADR-0186): True = HIGH tone means LEFT,
 # False = HIGH means RIGHT, None = unset (fall back to phase3.json's value).
@@ -272,13 +296,27 @@ HIGH_TONE_FIELD = "high_tone_is_left"
 # (explicit) -> daily_water_ml (derived volume) -> phase3.json / GUI pulse width.
 DAILY_WATER_FIELD = "daily_water_ml"
 REWARD_UL_FIELD = "reward_ul"
+# The v5 fields (ADR-0242) and the value a missing / blank cell takes.
+COHORT_FIELD = "cohort"
+ACTIVE_FIELD = "active"
+IMPLANTED_FIELD = "implanted"
+TRACKER_PROFILE_FIELD = "tracker_profile"
+V5_DEFAULTS: Dict[str, object] = {
+    COHORT_FIELD: "", ACTIVE_FIELD: True,
+    IMPLANTED_FIELD: False, TRACKER_PROFILE_FIELD: None}
 # The ordered, human-facing set of optional per-animal fields (for the Roster
 # editor + the writer); ``id`` and ``aliases`` are always present.
-OPTIONAL_FIELDS = (DOB_FIELD, HIGH_TONE_FIELD, DAILY_WATER_FIELD, REWARD_UL_FIELD)
+OPTIONAL_FIELDS = (DOB_FIELD, HIGH_TONE_FIELD, DAILY_WATER_FIELD,
+                   REWARD_UL_FIELD) + tuple(V5_DEFAULTS)
 # Every per-animal key this code understands. Any OTHER key (e.g. a field a newer
 # schema added) is carried through a read -> write untouched, so an older copy of
 # the code saving the Roster never deletes it (see docs/decisions/0242).
 KNOWN_FIELDS = ("id", "aliases") + OPTIONAL_FIELDS
+# The fields the Records Manager's Roster form edits. Editing a rat there keeps
+# every other field of its entry (the reserved ephys fields, unknown keys).
+ROSTER_FORM_FIELDS = ("id", "aliases", DOB_FIELD, HIGH_TONE_FIELD,
+                      DAILY_WATER_FIELD, REWARD_UL_FIELD, COHORT_FIELD,
+                      ACTIVE_FIELD)
 
 
 def coerce_number(value: object) -> object:
@@ -309,6 +347,28 @@ def coerce_high_tone(value: object) -> Optional[bool]:
         return None
     return value  # not a bool: kept for validate_records to flag
 
+
+def marked_retired(rec: Dict[str, object]) -> bool:
+    """Whether an animal entry says ``active: false``. A hand-typed text
+    ``"false"`` / ``"no"`` / ``"0"`` counts too, so a typo in quotes still
+    silences the daily alarms; :func:`validate_records` rejects the text form
+    at the next save (ADR-0242)."""
+    value = rec.get(ACTIVE_FIELD)
+    if isinstance(value, str):
+        return value.strip().lower() in ("false", "no", "0")
+    return value is False
+
+
+def coerce_v5(value: object, default: object) -> object:
+    """Normalise a raw v5 cell: ``None`` / ``""`` -> ``default``, a string is
+    trimmed, anything else is passed through UNCHANGED so
+    :func:`validate_records` can reject a wrong type before a write."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, str):
+        return value.strip() or default
+    return value
+
 # The v1 note verbatim, so a write can recognise and refresh it rather than
 # leaving a stale description in an upgraded file (a hand-edited note is kept).
 _V1_NOTE = (
@@ -320,10 +380,8 @@ _V1_NOTE = (
     "the records builders."
 )
 
-# Restored if an existing file has no ``_schema`` block, so a GUI-written file
-# stays self-documenting.
-_DEFAULT_SCHEMA = {
-    "note": (
+# The v4 stock note verbatim (the live file carries it), refreshed the same way.
+_V4_NOTE = (
         "Canonical animal identity (ADR-0075, ADR-0161, ADR-0186, ADR-0191). Each "
         "entry is {id, aliases, date_of_birth, high_tone_is_left, daily_water_ml, "
         "reward_ul}; the id is the lab's rat number used to key session recordings "
@@ -341,6 +399,35 @@ _DEFAULT_SCHEMA = {
         "still owed. Both null = the rig uses phase3.json's pulse_ms. This is the "
         "single source of truth for animal identity, read by the rig at Session "
         "Start and by the records builders."
+)
+_STOCK_NOTES = (_V1_NOTE, _V4_NOTE)
+
+# Restored if an existing file has no ``_schema`` block (or a stock note from an
+# older version), so a GUI-written file stays self-documenting.
+_DEFAULT_SCHEMA = {
+    "note": (
+        "Canonical animal identity (ADR-0075, ADR-0161, ADR-0186, ADR-0191, "
+        "ADR-0242). Each entry is {id, aliases, date_of_birth, high_tone_is_left, "
+        "daily_water_ml, reward_ul, cohort, active, implanted, tracker_profile}; "
+        "the id is the lab's rat number used to key session recordings to "
+        "husbandry records. Aliases match loosely (case-, space- and "
+        "punctuation-insensitive), so 'Rat 600' resolves to '600'. date_of_birth "
+        "is YYYY-MM-DD or \"\" when not yet recorded (the records audit lists "
+        "those). high_tone_is_left is the cue->side mapping: true = HIGH tone "
+        "means LEFT, false = HIGH means RIGHT, null = unset (the rig uses "
+        "phase3.json's value). reward_ul is an explicit per-correct-trial reward "
+        "volume (uL) - when set it is what the rig arms. daily_water_ml is the "
+        "animal's daily water target (mL): when reward_ul is null the rig derives "
+        "the reward from it under the Phase 3 session cap (uL = daily_water_ml*"
+        "1000*water_at_chance_fraction/(max_trials*0.5)), and either way the "
+        "Stop summary reports the water earned against it plus the supplement "
+        "still owed. Both null = the rig uses phase3.json's pulse_ms. cohort is a "
+        "free label (\"\" = unset). active = false marks a retired rat: it stays "
+        "here so old sessions still resolve, but the daily alarms and dropdowns "
+        "leave it out. implanted (default false) and tracker_profile (default "
+        "null) are reserved for the ephys block. This is the single source of "
+        "truth for animal identity, read by the rig at Session Start and by the "
+        "records builders."
     )
 }
 
@@ -352,8 +439,10 @@ def load_records(path: Optional[str] = None) -> List[Dict[str, object]]:
     Unlike :func:`load_registry`, this keeps each animal's aliases so the GUI can
     show and edit them. Each entry is normalised to ``{"id": str,
     "aliases": [str, ...], "date_of_birth": str, "high_tone_is_left":
-    bool|None, "daily_water_ml": float|None, "reward_ul": float|None}``
-    ("" / None when not recorded), plus any unknown keys the file holds.
+    bool|None, "daily_water_ml": float|None, "reward_ul": float|None,
+    "cohort": str, "active": bool, "implanted": bool, "tracker_profile":
+    str|None}`` ("" / None / the v5 default when not recorded), plus any
+    unknown keys the file holds.
     """
     p = path or animals_json_path()
     try:
@@ -430,6 +519,8 @@ def normalize_records(
             HIGH_TONE_FIELD: coerce_high_tone(rec.get(HIGH_TONE_FIELD)),
             DAILY_WATER_FIELD: coerce_number(rec.get(DAILY_WATER_FIELD)),
             REWARD_UL_FIELD: coerce_number(rec.get(REWARD_UL_FIELD))}
+        for key, default in V5_DEFAULTS.items():
+            entry[key] = coerce_v5(rec.get(key), default)
         for key, value in rec.items():
             if key not in KNOWN_FIELDS:
                 entry[key] = value
@@ -437,19 +528,54 @@ def normalize_records(
     return out
 
 
-def carry_unknown_fields(existing: Dict[str, object],
-                         edited: Dict[str, object]) -> Dict[str, object]:
-    """``edited`` plus every key of ``existing`` outside :data:`KNOWN_FIELDS`
-    that ``edited`` does not set itself.
+def active_ids(records: List[Dict[str, object]],
+               show_retired: bool = False) -> List[str]:
+    """The ids for the daily views: every rat not marked ``active: false``,
+    or every rat when ``show_retired`` (v5, ADR-0242). File order is kept."""
+    return [str(r.get("id", "")) for r in records or []
+            if str(r.get("id", "")).strip()
+            and (show_retired or not marked_retired(r))]
 
-    The Roster editor rebuilds an animal from its form boxes, which only hold
-    the known fields; this keeps the fields it cannot show when one animal is
-    edited (docs/decisions/0242)."""
+
+def carry_hidden_fields(existing: Dict[str, object],
+                        edited: Dict[str, object]) -> Dict[str, object]:
+    """``edited`` with every field of ``existing`` outside
+    :data:`ROSTER_FORM_FIELDS` copied over.
+
+    The Roster editor rebuilds an animal from its form boxes; this keeps the
+    fields it does not show (the reserved ephys fields, keys a newer schema
+    added) when one animal is edited (docs/decisions/0242)."""
     merged = dict(edited)
     for key, value in (existing or {}).items():
-        if key not in KNOWN_FIELDS and key not in merged:
+        if key not in ROSTER_FORM_FIELDS:
             merged[key] = value
     return merged
+
+
+def apply_roster_edit(roster: List[Dict[str, object]], edited: Dict[str, object],
+                      old_id: Optional[str] = None) -> List[Dict[str, object]]:
+    """The roster with ``edited`` (one animal rebuilt from the Roster form)
+    applied, sorted by id. Does not validate - :func:`validate_records` does.
+
+    The entry it replaces is the one with ``old_id`` (the rat selected in the
+    form) when that rat exists, else the one with ``edited``'s id. Its hidden
+    fields are kept (:func:`carry_hidden_fields`). When the id changed, the old
+    id is added to the aliases, so sessions recorded under it still resolve to
+    this rat (docs/decisions/0242)."""
+    new_id = str(edited.get("id", "")).strip()
+    old_id = (old_id or "").strip()
+    target = old_id if any(r.get("id") == old_id for r in roster or []) else new_id
+    old = next((r for r in roster or [] if r.get("id") == target), None)
+    merged = carry_hidden_fields(old, edited) if old is not None else dict(edited)
+    if old is not None and target != new_id:
+        aliases = list(merged.get("aliases") or [])
+        if _key(target) not in {_key(a) for a in aliases}:
+            aliases.append(target)
+        merged["aliases"] = aliases
+    out = [r for r in roster or [] if r.get("id") != target]
+    out.append(merged)
+    out.sort(key=lambda r: str(r.get("id", "")))
+    return out
 
 
 def validate_records(records: List[Dict[str, object]],
@@ -501,6 +627,15 @@ def validate_records(records: List[Dict[str, object]],
                 errors.append(f"'{aid}': {fld} must be a number ({unit}) or blank")
             elif not val > 0:
                 errors.append(f"'{aid}': {fld} must be > 0 {unit} (or blank)")
+        # v5 fields (ADR-0242); a wrong type survives normalize to be flagged here.
+        if not isinstance(rec.get(COHORT_FIELD, ""), str):
+            errors.append(f"'{aid}': cohort must be text or blank")
+        for fld in (ACTIVE_FIELD, IMPLANTED_FIELD):
+            if not isinstance(rec.get(fld, False), bool):    # missing = default
+                errors.append(f"'{aid}': {fld} must be true or false")
+        tp = rec.get(TRACKER_PROFILE_FIELD)
+        if tp is not None and not isinstance(tp, str):
+            errors.append(f"'{aid}': tracker_profile must be text or blank")
         k = _key(aid)
         if k in id_keys:
             other = id_keys[k]
@@ -542,7 +677,7 @@ def validate_records(records: List[Dict[str, object]],
 
 def _read_meta(path: str) -> Dict[str, object]:
     """The ``_schema`` note to carry into a write: an existing hand-edited note
-    is preserved; the stock v1 note (or no note) becomes the current default so
+    is preserved; an older stock note (or no note) becomes the current default so
     an upgraded file describes its own layout. ``schema_version`` is the
     current :data:`ANIMALS_SCHEMA_VERSION` - a write produces a current-layout
     file, never a v1 file with v2 fields in it - unless the file already
@@ -555,7 +690,8 @@ def _read_meta(path: str) -> Dict[str, object]:
             raw = json.load(fh)
         if isinstance(raw, dict):
             existing = raw.get("_schema")
-            if isinstance(existing, dict) and existing.get("note") != _V1_NOTE:
+            if (isinstance(existing, dict)
+                    and existing.get("note") not in _STOCK_NOTES):
                 schema = existing
             old = raw.get("schema_version")
             if (isinstance(old, int) and not isinstance(old, bool)

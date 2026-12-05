@@ -527,6 +527,13 @@ reference** — the operator eyeballs the debug overlay to confirm the LED-deriv
 board ROI lands inside the marker corners. A repeatable placement scheme is
 deferred (FW-0059). See ADR-0153.
 
+### Retired rat
+A rat marked `active: false` in `animals.json`, usually because its cohort has
+finished. It is not deleted: old sessions and the offline DeepLabCut tool still
+look it up by id. It is only left out of the daily checks (the Records Manager's
+"not logged today" alarms and Daily dropdowns), and Session Start warns if it is
+used. Untick "Active" on the Roster tab to retire a rat (ADR-0242).
+
 ### Rig log
 The list of notes about the rig or lab environment rather than one session or one
 rat: bugs to fix, hardware problems, environment changes, procedure changes,

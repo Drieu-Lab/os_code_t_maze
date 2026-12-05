@@ -4162,9 +4162,10 @@ which decides which tone means left, leaves no line in the change log. Found
 while checking WP-1D0.
 
 **Sketch of approach.** Add `high_tone_is_left` (as the same label the Roster
-table shows) to `_roster_as_rows`. WP-1D adds `cohort` / `active` to the same
-list, so do both together, or move the row-flattening into the `animals` core
-so the list of logged fields sits next to `KNOWN_FIELDS`.
+table shows) to `_roster_as_rows`. WP-1D already added `cohort` / `active` to
+the same list (2026-12-05); the cue mapping is still the one roster field the
+log misses. Optionally move the row-flattening into the `animals` core so the
+list of logged fields sits next to `KNOWN_FIELDS`.
 
 **Evaluation / acceptance.** A headless test: changing only a rat's cue mapping
 produces one change-log line for that field.
