@@ -31,6 +31,7 @@ import threading
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
+from tmaze.core.camera_health import block_id_step
 from tmaze.core.dlc_head import HEAD_PART
 from tmaze.core.recent_tally import RecentTally, TallySnapshot
 
@@ -153,8 +154,9 @@ class TaskPositionSelector:
         """This frame's point. ``block_id`` is the camera frame the tracker ran
         on; ``com`` the tracker's point (``com_of``); ``sample`` the newest DLC
         answer (a ``dlc_head.DlcHeadSample``) or None. A sample counts as fresh
-        when its ``block_id`` is 0..max_lag_frames behind this frame's; without
-        block ids it never does (the task then stays on the CoM)."""
+        when its ``block_id`` is 0..max_lag_frames behind this frame's, counted
+        across the camera counter's 65535 -> 1 wrap (ADR-0241); without block
+        ids it never does (the task then stays on the CoM)."""
         with self._lock:
             if not self._enabled:
                 point = _com_point(com, SRC_COM)
@@ -177,8 +179,8 @@ class TaskPositionSelector:
             return None
         if not sample.valid:
             return None
-        lag = int(block_id) - int(sample.block_id)
-        if lag < 0 or lag > self.max_lag_frames:
+        lag = block_id_step(sample.block_id, block_id)
+        if lag > self.max_lag_frames:
             return None
         x, y, lik = sample.points[HEAD_PART]
         if not (_finite(x) and _finite(y)):

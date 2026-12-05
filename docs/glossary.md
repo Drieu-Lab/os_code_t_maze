@@ -126,6 +126,15 @@ the thin layer around a core that wires it to the screen, camera, or serial port
 (the `*_view.py` files). Keep logic in cores, not shells. See
 [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
+### Counter wraparound
+A counter with a fixed number of digits starts again from the beginning when it
+runs out, like a car odometer. The camera's frame number (`cam_block_id`) counts
+1..65535 and then starts again at 1, about every 44 minutes at 25 fps, and it
+does not restart when a recording starts, so any session can contain one. Code
+that compares two frame numbers must count across the restart (modular
+arithmetic), or "frame 1 after frame 65535" looks like going back in time
+(ADR-0241).
+
 ### Credential
 A fact about *where the animal is in the current trip* that something must have
 earned before it is allowed to happen — "this trip left the hub up the stem"

@@ -64,6 +64,17 @@ class TestSelector(unittest.TestCase):
         sel = on(max_lag_frames=2)   # an answer "from the future" is not trusted
         self.assertEqual(sel.select(9, 0.0, None, sample(10)).source, TP.SRC_COM_FALLBACK)
 
+    def test_lag_across_the_counter_wrap(self):
+        # The camera counts 1..65535 and then starts again at 1 (ADR-0241).
+        self.assertEqual(on().select(1, 0.0, None, sample(65535)).source, TP.SRC_DLC)
+        self.assertEqual(on(max_lag_frames=2).select(2, 0.0, None, sample(65535)).source,
+                         TP.SRC_DLC)
+        self.assertEqual(on(max_lag_frames=2).select(3, 0.0, None, sample(65535)).source,
+                         TP.SRC_COM_FALLBACK)
+        # An answer "from the future" across the wrap is still not trusted.
+        self.assertEqual(on().select(65535, 0.0, None, sample(1)).source,
+                         TP.SRC_COM_FALLBACK)
+
     def test_untrusted_or_unkeyed_is_not_fresh(self):
         for s, bid in ((sample(10, lik=0.3, status=DH.STATUS_LOW), 10),
                        (DH.DlcHeadSample(10, DH.STATUS_SKIPPED), 10),

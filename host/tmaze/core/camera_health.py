@@ -8,6 +8,18 @@ from __future__ import annotations
 
 from typing import Dict, Mapping, Optional, Tuple
 
+# The camera's BlockID counts 1..65535 and then starts again at 1 (GigE Vision
+# 1.x reserves 0), so frame-number arithmetic is modulo 65535; see
+# docs/decisions/0241.
+CAM_BLOCK_ID_MODULUS = 65535
+
+
+def block_id_step(older: int, newer: int) -> int:
+    """Frames from ``older`` forward to ``newer`` across the 65535 -> 1 wrap
+    (0..65534). A ``newer`` that is really behind ``older`` comes out near
+    65534, so callers treat large steps as "not ahead"."""
+    return (int(newer) - int(older)) % CAM_BLOCK_ID_MODULUS
+
 
 def fps_measured(saved_frames: int,
                  first_host_unix_s: Optional[float],
@@ -71,14 +83,16 @@ def account_block_gap(last_block: Optional[int],
 
     Edge cases: a missing BlockID (``None``) can't be reasoned about, so the
     tally is untouched; the first delivered frame seeds ``last_block`` with no
-    drop; a BlockID at or below ``last_block`` (a duplicate, out-of-order, or a
-    counter wrap) keeps the running maximum and counts nothing, so the tally can
-    never go negative.
+    drop; the 65535 -> 1 counter wrap is an ordinary step forward (ADR-0241); a
+    duplicate or an out-of-order BlockID (one that is behind ``last_block``,
+    i.e. more than half the counter range "ahead") keeps ``last_block`` and
+    counts nothing, so the tally can never go negative.
     """
     if block_id is None:
         return last_block, 0
     if last_block is None:
         return block_id, 0
-    if block_id > last_block:
-        return block_id, block_id - last_block - 1
+    step = block_id_step(last_block, block_id)
+    if 0 < step < CAM_BLOCK_ID_MODULUS // 2:
+        return block_id, step - 1
     return last_block, 0

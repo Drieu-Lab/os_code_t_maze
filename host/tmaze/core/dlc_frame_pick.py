@@ -10,8 +10,9 @@ near-copies of each other. Frames where no body part is found are left out:
 they are mostly not the rat (an operator's hand, the rat being lifted out).
 
 Also ``unwrap_block_ids``: the camera's ``cam_block_id`` counts to 65535 and
-starts again at 0, so in a session longer than 65,536 frames (~44 min at
-25 fps) the same id appears twice. Joining the two files on the raw id pairs
+starts again at 1 (docs/decisions/0241), and it does not restart with the
+recording, so a session can cross a restart at any point and one longer than
+65,535 frames (~44 min at 25 fps) holds the same id twice. Joining the two files on the raw id pairs
 frames ~44 min apart; join on the unwrapped id instead.
 """
 

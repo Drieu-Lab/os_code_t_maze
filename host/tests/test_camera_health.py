@@ -14,7 +14,17 @@ from __future__ import annotations
 
 import unittest
 
-from tmaze.core.camera_health import account_block_gap, fps_measured, recording_deltas
+from tmaze.core.camera_health import (account_block_gap, block_id_step, fps_measured,
+                                      recording_deltas)
+
+
+class TestBlockIdStep(unittest.TestCase):
+    def test_steps(self):
+        self.assertEqual(block_id_step(10, 12), 2)
+        self.assertEqual(block_id_step(10, 10), 0)
+        self.assertEqual(block_id_step(65535, 1), 1)
+        self.assertEqual(block_id_step(65534, 2), 3)
+        self.assertEqual(block_id_step(12, 10), 65533)   # behind = a huge step
 
 
 class TestAccountBlockGap(unittest.TestCase):
@@ -45,6 +55,16 @@ class TestAccountBlockGap(unittest.TestCase):
         # A lower BlockID (out-of-order / counter wrap) must not yield a negative
         # drop or rewind last_block.
         self.assertEqual(account_block_gap(10, 7), (10, 0))
+
+    def test_counter_wrap_is_a_step_forward(self):
+        # The BlockID counts 1..65535 then starts again at 1 (ADR-0241); before
+        # the fix last_block froze at 65535 and drops went uncounted afterwards.
+        self.assertEqual(account_block_gap(65535, 1), (1, 0))
+        self.assertEqual(account_block_gap(65534, 2), (2, 2))   # 65535 and 1 lost
+        self.assertEqual(account_block_gap(1, 3), (3, 1))       # counting continues
+
+    def test_out_of_order_across_the_wrap_counts_nothing(self):
+        self.assertEqual(account_block_gap(1, 65535), (1, 0))
 
     def test_incomplete_grab_does_not_double_count(self):
         # Walk a good frame, then an INCOMPLETE grab (still a delivered buffer,
