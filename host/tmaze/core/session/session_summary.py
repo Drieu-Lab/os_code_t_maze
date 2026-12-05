@@ -35,7 +35,7 @@ Additions widen the summary to be self-contained:
     above; ``manual_water`` is the rare OPERATOR reward (the GUI "Solenoid test"
     button). They are disjoint and therefore additive - the day's reward intake is
     ``estimated_water + manual_water``. The shell attributes operator dispenses at
-    their source and passes their pulse widths as ``manual_pulses_ms``; it does NOT
+    their source and passes their ``(port, pulse_ms)`` as ``manual_pulses``; it does NOT
     read them off the wire, because the firmware echoes task and operator fires
     identically as ``REWARD,MANUAL`` and so the wire cannot tell them apart
     (docs/decisions/0084, supersedes 0078).
@@ -63,11 +63,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from tmaze.core.timeutil import now_iso
-from typing import Any, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from tmaze.core.cue_command import (
     FAST_LABEL, SLOW_LABEL, STIM_AM_NOISE, format_rate)
 from tmaze.core.reward import reward_volume
+from tmaze.core.reward.reward_calibration import (
+    liquid_label, normalize_liquid, normalize_port)
 
 if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
     from tmaze.core.behavior_stats import BehaviorSnapshot
@@ -93,7 +95,11 @@ if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
 # it fired, which limit ended the session and when (docs/decisions/0190) - and
 # ``water_target`` - the earned water against the animal's daily target and the
 # supplement still owed (docs/decisions/0191); both None when not applicable.
-SCHEMA_VERSION = 8
+# v9 adds ``reward_liquid`` + ``reward_port`` - the liquid in the line and the
+# task reward port - and computes both water figures on THAT curve (operator
+# pulses each at their own port) instead of always assuming 10% sucrose at the
+# center port (docs/decisions/0238). A v8 summary was computed on that assumption.
+SCHEMA_VERSION = 9
 
 # Both inputs are measured from the Phase 3 arm edge, not Session Start (see the
 # module docstring + docs/future-work.md FW-0028); recorded so a reader knows what
@@ -115,6 +121,11 @@ class SessionSummary:
     animal: str
     t0: Dict[str, Any]
     t_end: Optional[Dict[str, Any]]
+    # The reward liquid in the line (canonical token, e.g. "sucrose_10pct") and
+    # the task reward port ("center"/"left"/"right"); both water figures are
+    # computed on this (port, liquid) calibration curve (docs/decisions/0238).
+    reward_liquid: str
+    reward_port: str
     cued: Optional["Phase3Stats"] = None
     locomotor: Optional["BehaviorSnapshot"] = None
     seed: Optional[int] = None
@@ -127,12 +138,13 @@ class SessionSummary:
     # timestamped entries (session_notes.NoteEntry dicts; docs/decisions/0074);
     # [] when none were recorded.
     notes: List[Dict[str, Any]] = field(default_factory=list)
-    # Pulse widths (ms) of the OPERATOR reward dispenses (the GUI "Solenoid test"
-    # reward button) fired during the session. The shell collects these at their
-    # source (docs/decisions/0084) - NOT off the wire, since task and operator
-    # fires echo identically as REWARD,MANUAL - and this core totals them into the
-    # ``manual_water`` figure. [] when none occurred.
-    manual_pulses_ms: List[float] = field(default_factory=list)
+    # ``(port, pulse_ms)`` of each OPERATOR reward dispense (the GUI "Solenoid
+    # test" reward button) fired during the session. The shell collects these at
+    # their source (docs/decisions/0084) - NOT off the wire, since task and
+    # operator fires echo identically as REWARD,MANUAL - and this core totals them
+    # into the ``manual_water`` figure, each on its own port's curve
+    # (docs/decisions/0238). [] when none occurred.
+    manual_pulses: List[Tuple[str, float]] = field(default_factory=list)
     # Count of trials whose start stamp precedes session_t0 - i.e. run while Phase
     # 3 was armed BEFORE Session Start (docs/decisions/0066; review finding L7).
     # None when unknown (no rows / no anchor); 0 in the normal arm-then-Start flow.
@@ -201,7 +213,7 @@ class SessionSummary:
                 w = _as_float(width_str)
                 if w <= 0 or count <= 0:
                     continue
-                total_ul += reward_volume.reward_volume_ul(w) * count
+                total_ul += self._task_pulse_ul(w) * count
                 pulses += count
             if pulses == 0:
                 return None
@@ -226,7 +238,7 @@ class SessionSummary:
         if pulse_ms <= 0:
             return None
         pulses = rewarded + topups
-        per_pulse = reward_volume.reward_volume_ul(pulse_ms)
+        per_pulse = self._task_pulse_ul(pulse_ms)
         return {
             "ul": round(per_pulse * pulses, 1),
             "pulses": pulses,
@@ -251,11 +263,19 @@ class SessionSummary:
         REWARD,MANUAL - so it double-counted; v5 attributes at the source instead.)
         Always returns a definite figure (``0`` pulses / ``0.0`` uL when no manual
         dispenses occurred), unlike ``estimated_water`` which is None when it
-        can't be computed."""
+        can't be computed. Each pulse is converted on ITS port's curve for the
+        session's liquid (docs/decisions/0238)."""
         total = 0.0
-        for ms in self.manual_pulses_ms:
-            total += reward_volume.reward_volume_ul(ms)
-        return {"ul": round(total, 1), "pulses": len(self.manual_pulses_ms)}
+        for port, ms in self.manual_pulses:
+            total += reward_volume.reward_volume_ul(
+                ms, port=port, liquid=self.reward_liquid)
+        return {"ul": round(total, 1), "pulses": len(self.manual_pulses)}
+
+    def _task_pulse_ul(self, pulse_ms: float) -> float:
+        """Volume (uL) of one task reward pulse on the session's (port, liquid)
+        curve (docs/decisions/0238)."""
+        return reward_volume.reward_volume_ul(
+            pulse_ms, port=self.reward_port, liquid=self.reward_liquid)
 
     # -------------------------------------------------------------- JSON
     def as_dict(self) -> Dict[str, Any]:
@@ -277,6 +297,8 @@ class SessionSummary:
             "duration_s": self.duration_s,
             "generated_iso": self.generated_iso,
             "cued_task": _stats_dict(self.cued),
+            "reward_liquid": self.reward_liquid,
+            "reward_port": self.reward_port,
             "estimated_water": self.estimated_water,
             "manual_water": self.manual_water,
             "water_target": self.water_target,
@@ -329,6 +351,8 @@ class SessionSummary:
         lines.append("Cued task")
         lines.append("-" * 40)
         lines.extend(_cued_lines(self.cued, _cue_words(self.tones)))
+        lines.append(f"  Reward:      {liquid_label(self.reward_liquid)} "
+                     f"at the {self.reward_port} port")
         lines.append(f"  Water (est): {_water_str(self.estimated_water)}")
         manual = self.manual_water
         if manual["pulses"]:
@@ -350,14 +374,15 @@ class SessionSummary:
 
 
 def build_summary(*, session_id: str, animal: str,
-                  t0: Dict[str, Any], t_end: Optional[Dict[str, Any]] = None,
+                  t0: Dict[str, Any], reward_liquid: str, reward_port,
+                  t_end: Optional[Dict[str, Any]] = None,
                   cued: Optional["Phase3Stats"] = None,
                   locomotor: Optional["BehaviorSnapshot"] = None,
                   seed: Optional[int] = None,
                   tones: Optional[Dict[str, Any]] = None,
                   params: Optional[Dict[str, Any]] = None,
                   notes: Optional[List[Dict[str, Any]]] = None,
-                  manual_pulses_ms: Optional[List[float]] = None,
+                  manual_pulses: Optional[List[Tuple[Any, float]]] = None,
                   pre_start_trials: Optional[int] = None,
                   session_cap: Optional[Dict[str, Any]] = None,
                   water_target: Optional[Dict[str, Any]] = None,
@@ -365,19 +390,25 @@ def build_summary(*, session_id: str, animal: str,
     """Build a :class:`SessionSummary` from the session metadata + the two frozen
     stat readouts, plus the folded task ``params``, the operator ``notes``
     (an ordered list of timestamped entry dicts; docs/decisions/0074), and the
-    ``manual_pulses_ms`` widths of any OPERATOR reward dispenses the shell
-    collected at their source (docs/decisions/0084). Pure: it stores and formats
-    the inputs (deriving only the session-level scalars ``duration_s`` /
+    ``manual_pulses`` ``(port, pulse_ms)`` of any OPERATOR reward dispenses the
+    shell collected at their source (docs/decisions/0084). Pure: it stores and
+    formats the inputs (deriving only the session-level scalars ``duration_s`` /
     ``estimated_water`` / ``manual_water``); it recomputes none of the stats
     cores' measures.
+    ``reward_liquid`` (free text, e.g. the Session panel's "10% sucrose") and
+    ``reward_port`` (label or firmware index) are REQUIRED and normalized; they
+    pick the calibration curve both water figures use (docs/decisions/0238).
     ``generated_iso`` defaults to now (the moment the summary was built)."""
     return SessionSummary(
         session_id=session_id, animal=animal, t0=t0, t_end=t_end,
+        reward_liquid=normalize_liquid(reward_liquid),
+        reward_port=normalize_port(reward_port),
         cued=cued, locomotor=locomotor, seed=seed,
         tones=dict(tones) if tones else {},
         params=dict(params) if params else {},
         notes=list(notes) if notes else [],
-        manual_pulses_ms=list(manual_pulses_ms) if manual_pulses_ms else [],
+        manual_pulses=[(normalize_port(p), float(ms))
+                       for p, ms in (manual_pulses or [])],
         pre_start_trials=pre_start_trials,
         session_cap=dict(session_cap) if session_cap else None,
         water_target=dict(water_target) if water_target else None,

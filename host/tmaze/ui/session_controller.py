@@ -281,14 +281,14 @@ class SessionControlView:
         # Open handle for the per-session filtered serial file (None when idle).
         self._serial_file = None
         self._serial_path: Optional[str] = None
-        # Pulse widths (ms) of the OPERATOR GUI-button reward dispenses (the
+        # (port, pulse width ms) of the OPERATOR GUI-button reward dispenses (the
         # "Solenoid test" reward spout) fired while a session is active; totalled
         # into the summary's manual_water on Stop. Collected at the source via
         # note_operator_reward() rather than parsed from the wire, because the
         # firmware echoes task and operator fires identically as REWARD,MANUAL, so
         # the wire cannot tell them apart (docs/decisions/0084, supersedes 0078).
         # Reset at each Start.
-        self._operator_pulses_ms: list = []
+        self._operator_pulses: list = []
         # Operator notes for the current session as timestamped, editable entries
         # (docs/decisions/0074). The log buffers entries even before Start (so a
         # note jotted while setting up is not lost); on Start it is bound to a
@@ -415,9 +415,11 @@ class SessionControlView:
         except Exception:
             pass
 
-    def note_operator_reward(self, ms: float) -> None:
+    def note_operator_reward(self, ms: float, port=2) -> None:
         """Record one OPERATOR reward dispense (the "Solenoid test" reward-spout
-        button) fired at its pulse width ``ms``, so the summary's manual_water
+        button) fired at its pulse width ``ms`` on ``port`` (firmware index or
+        label; the summary converts it on that port's curve, docs/decisions/0238)
+        - called only once the command reached the wire - so the summary's manual_water
         totals only operator-triggered water - disjoint from and additive with
         the task estimate (docs/decisions/0084).
 
@@ -430,11 +432,11 @@ class SessionControlView:
         Also drops an ``auto:manual_reward`` marker on the note timeline (source=
         "auto"; docs/decisions/0111), so each manual boost is recoverable with its
         timestamp + trial linkage - distinct from and additive with the manual_water
-        volume total (which is what _operator_pulses_ms feeds; ADR-0084)."""
+        volume total (which is what _operator_pulses feeds; ADR-0084)."""
         if self._active:
-            self._operator_pulses_ms.append(float(ms))
+            self._operator_pulses.append((port, float(ms)))
             self._add_auto_note(session_notes.AUTO_MANUAL_REWARD,
-                                f"manual reward {float(ms):.0f} ms")
+                                f"manual reward {float(ms):.0f} ms (port {port})")
 
     def close(self) -> None:
         self._closed = True
@@ -1528,7 +1530,7 @@ class SessionControlView:
         # note_operator_reward() accumulates their pulse widths at the source (the
         # Solenoid-test button) and the summary totals them into manual_water on
         # Stop (docs/decisions/0084).
-        self._operator_pulses_ms = []
+        self._operator_pulses = []
         self._active = True
         self._start_btn.configure(text="Stop session")
         self._resolve_paths()   # first pass + schedules the poll
@@ -1897,7 +1899,9 @@ class SessionControlView:
                 t0=self._manifest.t0, t_end=self._manifest.t_end,
                 cued=cued, locomotor=locomotor, seed=seed, tones=tones,
                 params=params, notes=notes,
-                manual_pulses_ms=self._operator_pulses_ms,
+                reward_liquid=self._reward_type_var.get(),
+                reward_port=self._reward_port(),
+                manual_pulses=self._operator_pulses,
                 pre_start_trials=self._pre_start_trial_count(),
                 session_cap=self._session_cap_block(),
                 water_target=self._water_target_block())
@@ -1974,6 +1978,18 @@ class SessionControlView:
             return self._phase3.water_target()
         except Exception:
             return None
+
+    def _reward_port(self):
+        """The task reward port for the summary's water figures
+        (docs/decisions/0238): Phase 3's configured ``reward.port``; the center
+        port (index 2, the reward well; docs/decisions/0007) when Phase 3 is
+        unavailable."""
+        if self._phase3 is not None and hasattr(self._phase3, "reward_port"):
+            try:
+                return self._phase3.reward_port()
+            except Exception:
+                pass
+        return 2
 
     def _pre_start_trial_count(self):
         """How many Phase 3 trials started BEFORE session_t0 (review finding L7):

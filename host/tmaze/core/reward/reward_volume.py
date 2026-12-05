@@ -130,14 +130,16 @@ def _interp(curve: Dict[int, float], x: float) -> float:
     return max(0.0, float(vol))
 
 
-def reward_volume_ul(dur_ms: float | int | None, port: str = "center",
-                     liquid: str = DEFAULT_REWARD_LIQUID) -> float:
+def reward_volume_ul(dur_ms: float | int | None, *, port: str | int,
+                     liquid: str) -> float:
     """Dispensed volume (uL) for one reward pulse of ``dur_ms`` ms at ``port``.
 
     Uses the measured curve for ``(port, liquid)`` (see :func:`_curve_for` for the
     fallback chain). Returns ``0.0`` for a missing or non-positive duration, and
     never a negative volume. ``port``/``liquid`` are normalized, so an index
-    (0/1/2) or a free-typed liquid name is accepted.
+    (0/1/2) or a free-typed liquid name is accepted. Both are REQUIRED: a silent
+    default once made every caller assume 10% sucrose at the center port
+    whatever was actually in the line (docs/decisions/0238).
     """
     if dur_ms is None:
         return 0.0
@@ -182,14 +184,15 @@ def _inverse_interp(curve: Dict[int, float], target_ul: float) -> float:
     return x0 + (x1 - x0) * (target_ul - y0) / (y1 - y0)
 
 
-def pulse_ms_for_volume(target_ul: float, port: str = "center",
-                        liquid: str = DEFAULT_REWARD_LIQUID) -> float:
+def pulse_ms_for_volume(target_ul: float, *, port: str | int,
+                        liquid: str) -> float:
     """Pulse width (ms, un-rounded) that dispenses ``target_ul`` at ``port``.
 
     The inverse of :func:`reward_volume_ul` over the same measured curve and
     fallback chain, so the two round-trip. Returns ``0.0`` for a non-positive
     target and never a negative width. Callers that need a typeable value apply
-    :func:`round_pulse_ms` (docs/decisions/0191).
+    :func:`round_pulse_ms` (docs/decisions/0191). ``port``/``liquid`` are
+    required, as for :func:`reward_volume_ul` (docs/decisions/0238).
     """
     try:
         ul = float(target_ul)

@@ -14,16 +14,35 @@ Run from host/:  python -m unittest test_session_summary
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import tempfile
 import unittest
 from types import SimpleNamespace
 
 from tmaze.core.phase3 import phase3_stats
 from tmaze.core.reward import reward_volume
+from tmaze.core.reward.reward_calibration import CalibrationPoint, write_points
 from tmaze.core.session import session_summary
 from tmaze.core.behavior_stats import BehaviorStats
 from tmaze.core.phase3.phase3_log import Phase3Log
 from tmaze.core.phase3.phase3_task import CORRECT, INCORRECT
 from tmaze.core.phase3.trial_sequence import TrialConfig, TrialSequence
+
+# Cohort 1's reward: the Session panel's "10% sucrose" at the center port. The
+# summary requires both (docs/decisions/0238); tests that don't care use these.
+_LIQUID = "10% sucrose"
+_PORT = "center"
+
+
+def _build(**kw):
+    kw.setdefault("reward_liquid", _LIQUID)
+    kw.setdefault("reward_port", _PORT)
+    return session_summary.build_summary(**kw)
+
+
+def _ul(ms, port=_PORT, liquid=_LIQUID):
+    return reward_volume.reward_volume_ul(ms, port=port, liquid=liquid)
 
 
 # ---- deterministic Phase 3 cued stats (mirrors test_phase3_stats helpers) ----
@@ -93,7 +112,7 @@ _T_END = {"wall": 1123.0, "mono": 128.0, "iso": "2026-07-31T12:02:03.000"}
 class TestBuildSummary(unittest.TestCase):
     def test_metadata_and_duration(self):
         cued, _ = _cued_stats()
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="RAT600_20260731_120000", animal="RAT600",
             t0=_T0, t_end=_T_END, cued=cued, locomotor=_locomotor_snapshot(),
             seed=123, tones={"high_tone_is_left": True,
@@ -105,7 +124,7 @@ class TestBuildSummary(unittest.TestCase):
         self.assertEqual(summ.scope, session_summary.SCOPE)
 
     def test_duration_none_without_end(self):
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=None)
         self.assertIsNone(summ.duration_s)
 
@@ -114,7 +133,7 @@ class TestRenderJson(unittest.TestCase):
     def test_json_carries_both_groups_verbatim(self):
         cued, _ = _cued_stats()
         loco = _locomotor_snapshot()
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
             cued=cued, locomotor=loco, seed=7)
         data = json.loads(summ.render_json())
@@ -132,7 +151,7 @@ class TestRenderJson(unittest.TestCase):
         self.assertEqual(data["locomotion"]["nonstem_choices"], 1)
 
     def test_json_none_groups(self):
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END)
         data = json.loads(summ.render_json())
         self.assertIsNone(data["cued_task"])
@@ -149,7 +168,7 @@ class TestRenderJson(unittest.TestCase):
 class TestTaskParams(unittest.TestCase):
     def test_params_folded_into_json_and_text(self):
         cued, _ = _cued_stats()
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
             cued=cued, params=_PARAMS)
         data = json.loads(summ.render_json())
@@ -163,7 +182,7 @@ class TestTaskParams(unittest.TestCase):
         self.assertIn("pulse 250 ms", text)
 
     def test_missing_params_placeholder(self):
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END)
         self.assertIn("(no task params)", summ.render_text())
 
@@ -171,7 +190,7 @@ class TestTaskParams(unittest.TestCase):
 class TestEstimatedWater(unittest.TestCase):
     def test_water_from_rewarded_pulses(self):
         cued, _ = _cued_stats()                       # 3 rewarded, 0 top-ups
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
             cued=cued, params=_PARAMS)
         water = summ.estimated_water
@@ -179,14 +198,14 @@ class TestEstimatedWater(unittest.TestCase):
         self.assertEqual(water["pulses"], 3)
         self.assertEqual(water["rewarded"], 3)
         self.assertEqual(water["topups"], 0)
-        self.assertAlmostEqual(water["ul"], reward_volume.reward_volume_ul(250) * 3)
+        self.assertAlmostEqual(water["ul"], _ul(250) * 3)
         data = json.loads(summ.render_json())
         self.assertEqual(data["estimated_water"]["pulses"], 3)
         self.assertIn("Water (est):", summ.render_text())
 
     def test_water_counts_topups(self):
         cued, _ = _cued_stats(topups=2)               # 3 rewarded + 2 top-ups
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
             cued=cued, params=_PARAMS)
         water = summ.estimated_water
@@ -195,16 +214,16 @@ class TestEstimatedWater(unittest.TestCase):
         # estimated_water["ul"] is rounded to 1 dp (session_summary), so compare
         # against the same rounding rather than the raw product.
         self.assertAlmostEqual(water["ul"],
-                               round(reward_volume.reward_volume_ul(250) * 5, 1))
+                               round(_ul(250) * 5, 1))
 
     def test_water_none_without_cued_or_pulse(self):
         # No cued stats -> no estimate.
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END, params=_PARAMS)
         self.assertIsNone(summ.estimated_water)
         # Cued present but no pulse param -> no estimate.
         cued, _ = _cued_stats()
-        summ2 = session_summary.build_summary(
+        summ2 = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END, cued=cued)
         self.assertIsNone(summ2.estimated_water)
         self.assertIn("Water (est): --", summ2.render_text())
@@ -230,13 +249,13 @@ class TestEstimatedWaterPerWidth(unittest.TestCase):
 
     def test_per_width_sum_is_exact(self):
         cued = self._cued_widths()
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
             cued=cued, params=_PARAMS)
         water = summ.estimated_water
-        expected = (reward_volume.reward_volume_ul(500)
-                    + reward_volume.reward_volume_ul(400)
-                    + 2 * reward_volume.reward_volume_ul(300))
+        expected = (_ul(500)
+                    + _ul(400)
+                    + 2 * _ul(300))
         self.assertEqual(water["pulses"], 4)          # 2 primes + 2 top-ups
         self.assertAlmostEqual(water["ul"], round(expected, 1))
         # The per-width breakdown is exposed, and pulse_ms lists the widths - NOT
@@ -249,12 +268,12 @@ class TestEstimatedWaterPerWidth(unittest.TestCase):
 
 class TestManualWater(unittest.TestCase):
     # manual_water totals OPERATOR reward dispenses (the GUI button), passed as
-    # manual_pulses_ms by the shell which collects them at their source; it is
+    # (port, ms) manual_pulses by the shell which collects them at their source; it is
     # disjoint from and additive with the task estimate (docs/decisions/0084).
     def test_zero_when_no_operator_pulses(self):
         # A session with no operator dispenses still reports a definite zero (so
         # the day's intake reconciles), unlike estimated_water's None.
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END)
         self.assertEqual(summ.manual_water, {"ul": 0.0, "pulses": 0})
         # No manual line clutters the text when there were no operator pulses.
@@ -262,11 +281,11 @@ class TestManualWater(unittest.TestCase):
 
     def test_totals_operator_pulses_at_their_widths(self):
         # Two operator-fired pulses (250 ms + 300 ms) summed at their own widths.
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
-            manual_pulses_ms=[250.0, 300.0])
-        expected = (reward_volume.reward_volume_ul(250)
-                    + reward_volume.reward_volume_ul(300))
+            manual_pulses=[("center", 250.0), (2, 300.0)])
+        expected = (_ul(250)
+                    + _ul(300))
         self.assertEqual(summ.manual_water["pulses"], 2)
         self.assertAlmostEqual(summ.manual_water["ul"], round(expected, 1))
         data = json.loads(summ.render_json())
@@ -277,9 +296,9 @@ class TestManualWater(unittest.TestCase):
         # Operator water is a separate channel: the task estimate does not change,
         # and both appear side by side (docs/decisions/0084).
         cued, _ = _cued_stats()
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
-            cued=cued, params=_PARAMS, manual_pulses_ms=[300.0])
+            cued=cued, params=_PARAMS, manual_pulses=[("center", 300.0)])
         self.assertEqual(summ.estimated_water["pulses"], 3)   # unchanged
         self.assertEqual(summ.manual_water["pulses"], 1)
         text = summ.render_text()
@@ -291,19 +310,68 @@ class TestManualWater(unittest.TestCase):
         # (docs/decisions/0084). Task = 3 primes @ 250 ms; operator = one 300 ms
         # button press; neither figure includes the other.
         cued, _ = _cued_stats()
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
-            cued=cued, params=_PARAMS, manual_pulses_ms=[300.0])
+            cued=cued, params=_PARAMS, manual_pulses=[("center", 300.0)])
         task_ul = summ.estimated_water["ul"]
         operator_ul = summ.manual_water["ul"]
-        self.assertAlmostEqual(task_ul, reward_volume.reward_volume_ul(250) * 3)
-        self.assertAlmostEqual(operator_ul, round(reward_volume.reward_volume_ul(300), 1))
+        self.assertAlmostEqual(task_ul, _ul(250) * 3)
+        self.assertAlmostEqual(operator_ul, round(_ul(300), 1))
         # Additive: the total is exactly task + operator, with no overlap. Each
         # channel is rounded to 1 dp independently (session_summary), so the
         # expected total sums those rounded components.
         self.assertAlmostEqual(task_ul + operator_ul,
-                               round(reward_volume.reward_volume_ul(250) * 3, 1)
-                               + round(reward_volume.reward_volume_ul(300), 1))
+                               round(_ul(250) * 3, 1)
+                               + round(_ul(300), 1))
+
+
+class TestRewardLiquidAndPort(unittest.TestCase):
+    """v9 (docs/decisions/0238): both water figures use the liquid actually in
+    the line and the reward port, and the summary records which."""
+
+    def setUp(self):
+        # A temp curve where water and sucrose clearly differ, so the test
+        # doesn't depend on which liquids the rig has measured.
+        self._dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self._dir, True)
+        path = os.path.join(self._dir, "cal.csv")
+        write_points(path, [
+            CalibrationPoint("center", "water", 300, 60.0),
+            CalibrationPoint("center", "sucrose_10pct", 300, 45.0),
+        ])
+        reward_volume.reload_calibration(path)
+        self.addCleanup(reward_volume.reload_calibration)
+        self.addCleanup(setattr, reward_volume, "_CALIBRATION_PATH", None)
+
+    def test_records_normalized_liquid_and_port(self):
+        summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      reward_liquid="H2O", reward_port=2)
+        data = json.loads(summ.render_json())
+        self.assertEqual(data["schema_version"], 9)
+        self.assertEqual(data["reward_liquid"], "water")
+        self.assertEqual(data["reward_port"], "center")
+        self.assertIn("Reward:      water at the center port", summ.render_text())
+
+    def test_estimated_water_follows_the_liquid(self):
+        cued, _ = _cued_stats()            # 3 primes at the 250 ms config width
+        sucrose = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                         cued=cued, params=_PARAMS, reward_liquid="10% sucrose")
+        water = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                       cued=cued, params=_PARAMS, reward_liquid="water")
+        self.assertAlmostEqual(sucrose.estimated_water["ul"], 3 * 45.0 * 250 / 300)
+        self.assertAlmostEqual(water.estimated_water["ul"], 3 * 60.0 * 250 / 300)
+
+    def test_manual_water_uses_each_pulses_port(self):
+        # A left-port operator pulse has no curve of its own, so it falls back to
+        # the in-code bench point (60 uL / 300 ms) - not the center sucrose curve.
+        summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      reward_liquid="10% sucrose",
+                      manual_pulses=[("center", 300.0), (0, 300.0)])
+        self.assertEqual(summ.manual_water, {"ul": 105.0, "pulses": 2})
+
+    def test_liquid_and_port_are_required(self):
+        with self.assertRaises(TypeError):
+            session_summary.build_summary(session_id="s", animal="a", t0=_T0)
 
 
 def _note_entries():
@@ -325,14 +393,14 @@ def _note_entries():
 class TestNotes(unittest.TestCase):
     def test_notes_are_structured_list_in_json(self):
         entries = _note_entries()
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END, notes=entries)
         data = json.loads(summ.render_json())
         self.assertEqual(data["schema_version"], session_summary.SCHEMA_VERSION)
         self.assertEqual(data["notes"], entries)          # verbatim list
 
     def test_notes_render_timestamped_list(self):
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END,
             notes=_note_entries())
         text = summ.render_text()
@@ -346,7 +414,7 @@ class TestNotes(unittest.TestCase):
         self.assertIn("Tags: lift-backs x1", text)
 
     def test_notes_placeholder_when_blank(self):
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END)
         self.assertIn("(none)", summ.render_text())
 
@@ -354,7 +422,7 @@ class TestNotes(unittest.TestCase):
 class TestRenderText(unittest.TestCase):
     def test_text_has_both_sections_and_values(self):
         cued, _ = _cued_stats()
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
             cued=cued, locomotor=_locomotor_snapshot(), seed=7,
             tones={"high_tone_is_left": True,
@@ -373,7 +441,7 @@ class TestRenderText(unittest.TestCase):
         """When the mapping came from animals.json (ADR-0186), the tone line notes
         it so the summary shows the per-animal override, not just the value."""
         cued, _ = _cued_stats()
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
             cued=cued, locomotor=_locomotor_snapshot(), seed=7,
             tones={"high_tone_is_left": True, "high_tone_hz": 8000,
@@ -381,7 +449,7 @@ class TestRenderText(unittest.TestCase):
         text = summ.render_text()
         self.assertIn("per-animal: animals.json", text)
         # The default (config) source adds no such note.
-        plain = session_summary.build_summary(
+        plain = _build(
             session_id="s2", animal="RAT600", t0=_T0, t_end=_T_END,
             cued=cued, locomotor=_locomotor_snapshot(), seed=7,
             tones={"high_tone_is_left": True, "high_tone_hz": 8000,
@@ -392,7 +460,7 @@ class TestRenderText(unittest.TestCase):
         """An AM-noise run shows its modulation rates as FAST / SLOW in place of
         the unused tones (docs/decisions/0222)."""
         cued, _ = _cued_stats()
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
             cued=cued, locomotor=_locomotor_snapshot(), seed=7,
             tones={"high_tone_is_left": False, "high_tone_hz": 8000,
@@ -405,7 +473,7 @@ class TestRenderText(unittest.TestCase):
         self.assertNotIn("8000", text)
 
     def test_text_placeholders_when_empty(self):
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=None)
         text = summ.render_text()
         self.assertIn("(no cued-task data)", text)
@@ -427,7 +495,7 @@ class TestPreStartTrials(unittest.TestCase):
                 ["2026-07-31T11:00:00.000"], None), 0)
 
     def test_json_and_text_flag_pre_start(self):
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END, pre_start_trials=2)
         self.assertEqual(summ.as_dict()["pre_start_trials"], 2)
         self.assertGreaterEqual(summ.schema_version, 7)   # v7 introduced the field
@@ -435,7 +503,7 @@ class TestPreStartTrials(unittest.TestCase):
 
     def test_text_silent_when_zero_or_none(self):
         for val in (0, None):
-            summ = session_summary.build_summary(
+            summ = _build(
                 session_id="s", animal="a", t0=_T0, t_end=_T_END,
                 pre_start_trials=val)
             self.assertNotIn("before Session Start", summ.render_text())
@@ -445,10 +513,10 @@ class TestSessionCapAndWaterTarget(unittest.TestCase):
     """v8 (docs/decisions/0190/0191): the cap block + the daily-water target."""
 
     def test_absent_blocks_are_none_and_silent(self):
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END)
         d = summ.as_dict()
-        self.assertEqual(d["schema_version"], 8)
+        self.assertGreaterEqual(d["schema_version"], 8)   # v8 introduced the blocks
         self.assertIsNone(d["session_cap"])
         self.assertIsNone(d["water_target"])
         text = summ.render_text()
@@ -458,7 +526,7 @@ class TestSessionCapAndWaterTarget(unittest.TestCase):
     def test_cap_not_reached(self):
         cap = {"enabled": True, "max_trials": 120, "max_minutes": 45.0,
                "reached": None}
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END, session_cap=cap)
         self.assertEqual(summ.as_dict()["session_cap"], cap)
         text = summ.render_text()
@@ -468,12 +536,12 @@ class TestSessionCapAndWaterTarget(unittest.TestCase):
         cap = {"enabled": True, "max_trials": 120, "max_minutes": 45.0,
                "reached": {"reason": "time", "iso": "x", "trial_index": 90,
                            "completed": 90, "elapsed_s": 2700.0}}
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END, session_cap=cap)
         self.assertIn("REACHED on time: 90 trials in 45:00", summ.render_text())
 
     def test_cap_off(self):
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END,
             session_cap={"enabled": False, "max_trials": 120,
                          "max_minutes": 45.0, "reached": None})
@@ -482,7 +550,7 @@ class TestSessionCapAndWaterTarget(unittest.TestCase):
     def test_water_target_line(self):
         target = {"daily_water_ml": 8.0, "earned_ml": 5.5, "fraction": 0.688,
                   "supplement_ml": 2.5}
-        summ = session_summary.build_summary(
+        summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END, water_target=target)
         self.assertEqual(summ.as_dict()["water_target"], target)
         self.assertIn("Water target: earned 5.50 mL = 69% of 8.0 mL target, "

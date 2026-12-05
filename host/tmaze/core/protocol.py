@@ -228,6 +228,17 @@ def reward_info(line: str) -> Optional[Tuple[bool, Optional[int]]]:
     return reward_info_from(parse(line))
 
 
+def reward_port_from(p: Optional[ParsedLine]) -> Optional[str]:
+    """The port field of a pre-parsed REWARD line as sent - ``"CENTER"`` for the
+    automatic "REWARD,CENTER,<dur_ms>", the firmware port index (e.g. ``"0"``)
+    for "REWARD,<port>,MANUAL,<dur_ms>" - else None. Raw text: the caller
+    normalizes it (``reward_calibration.normalize_port``) to pick the volume
+    curve (docs/decisions/0238)."""
+    if p is None or p.type != "REWARD" or not p.fields:
+        return None
+    return p.fields[0].strip() or None
+
+
 # --------------------------------- CUE lines ---------------------------------
 
 def _cue_rate(text: str) -> Optional[Union[int, float]]:

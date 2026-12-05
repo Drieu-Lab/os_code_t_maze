@@ -166,6 +166,16 @@ class TestReward(unittest.TestCase):
         self.assertIsNone(reward_info("500,SOL,2,1,150"))
         self.assertIsNone(reward_info("500,REWARD"))
 
+    def test_reward_port(self):
+        # The raw port field, so the tally can pick the right volume curve
+        # (docs/decisions/0238).
+        port = protocol.reward_port_from
+        self.assertEqual(port(parse("500,REWARD,CENTER,150")), "CENTER")
+        self.assertEqual(port(parse("500,REWARD,0,MANUAL,80")), "0")
+        self.assertIsNone(port(parse("500,REWARD")))
+        self.assertIsNone(port(parse("500,SOL,2,1,150")))
+        self.assertIsNone(port(None))
+
 
 class TestCue(unittest.TestCase):
     def test_on_choice_and_return(self):

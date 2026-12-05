@@ -91,7 +91,8 @@ from tmaze.core.phase3.phase3_task import (
     ABANDONED, CORRECT, INCORRECT, UNCUED, Phase3Config, Phase3Task)
 from tmaze.core.reward.reward_dispenser import WellDispenser
 from tmaze.core.reward.reward_volume import (
-    format_volume, pulse_ms_for_volume, reward_volume_ul, round_pulse_ms)
+    DEFAULT_REWARD_LIQUID, format_volume, pulse_ms_for_volume, reward_volume_ul,
+    round_pulse_ms)
 from tmaze.core.rig_config import load_rig_config
 from tmaze.paths import host_dir
 from tmaze.ui.trial_ribbon_view import (
@@ -324,6 +325,12 @@ class Phase3ControlView(VisionActuator):
         # via set_session_context; stamped into the log header on rebind (ADR-0124).
         self._session_t0: Optional[dict] = None
         self._active_cue: Optional[str] = None
+        # A CUE_OFF that did not reach the wire (docs/decisions/0238): None, or
+        # ``(trial_index, log_stop)`` of the stop still owed. While set, the tone
+        # may still be playing, so _active_cue stays flagged and every frame
+        # resends CUE_OFF BEFORE any new cue - the firmware ignores CUE_ON while a
+        # tone plays. Actuation-thread only, like _active_cue.
+        self._cue_off_pending: Optional[tuple] = None
         # Operator controls (Rig-view buttons; docs/decisions/0058). ``_paused`` is
         # a plain Tk-thread bool (button + poll both run on the Tk thread) folded
         # into the atomic snapshot for the actuation thread. ``_restart_count``
@@ -832,6 +839,10 @@ class Phase3ControlView(VisionActuator):
         self._fw_resets = 0                  # ...nor firmware reboots (ADR-0184)
         self._reward_ul = 0.0
         self._active_cue = None
+        # A CUE_OFF still owed from the previous run keeps retrying (the tone may
+        # still be sounding), but its stop stamp belongs to the old run's table.
+        if self._cue_off_pending is not None:
+            self._cue_off_pending = (self._cue_off_pending[0], False)
         self._pending_cue_ack_index = None
         self._pending_return_cue_ack_index = None
         self._pending_reward_ack_index = None
@@ -1027,6 +1038,56 @@ class Phase3ControlView(VisionActuator):
             f"{kind} cue send failed (not on the wire) - no cue this trip",
             trial_index, iso)
 
+    def _cue_off(self, trial_index: Optional[int] = None,
+                 iso: Optional[str] = None, *, log_stop: bool = False) -> bool:
+        """Send ``CUE_OFF`` and return whether it reached the wire.
+
+        On success the cue is cleared and, with ``log_stop``, its stop stamp is
+        logged at ``iso``. On failure the tone may still be sounding, so
+        ``_active_cue`` stays flagged and ``_cue_off_pending`` makes every frame
+        resend it before any new cue (``_retry_cue_off``); the stop stamp is
+        then logged when the retry succeeds. One ``auto:send_failed`` note per
+        failure episode (docs/decisions/0238). With no cue flagged the command is
+        a belt-and-braces silence and a failure needs no retry. ``trial_index`` /
+        ``iso`` default to the current trial and now."""
+        if trial_index is None:
+            trial_index = self._task.index if self._task is not None else 0
+        if iso is None:
+            iso = _now_iso()
+        if self._send_cmd("CUE_OFF"):
+            if log_stop:
+                if self._active_cue == CHOICE:
+                    self._log_call(lambda: self._log.choice_cue_stopped(
+                        trial_index, iso))
+                elif self._active_cue == RETURN:
+                    self._log_call(lambda: self._log.return_cue_stopped(
+                        trial_index, iso))
+            self._active_cue = None
+            self._cue_off_pending = None
+            return True
+        if self._active_cue is None:
+            return False
+        if self._cue_off_pending is None:
+            self._send_fails += 1
+            self._emit_intervention(
+                AUTO_SEND_FAILED,
+                f"CUE_OFF send failed (not on the wire) - {self._active_cue} "
+                "cue may still be sounding; retrying every frame",
+                trial_index, iso)
+            self._cue_off_pending = (trial_index, log_stop)
+        elif log_stop:
+            self._cue_off_pending = (self._cue_off_pending[0], True)
+        return False
+
+    def _retry_cue_off(self) -> bool:
+        """Resend a CUE_OFF that failed earlier (docs/decisions/0238); True when
+        this retry got through and logged an owed stop stamp (so the caller
+        persists the table). A no-op returning False when nothing is owed."""
+        if self._cue_off_pending is None:
+            return False
+        idx, log_stop = self._cue_off_pending
+        return self._cue_off(idx, log_stop=log_stop) and log_stop
+
     def _supersede_trial(self, index: int, edit: str, tag: str, text: str,
                          iso: str) -> None:
         """Archive-not-erase a trial edit (Repeat / Back): preserve the animal's
@@ -1060,8 +1121,11 @@ class Phase3ControlView(VisionActuator):
     def _silence_and_rearm(self) -> None:
         """Cut any sounding tone and reset the per-trip cue/gate state, so the next
         trial's cue waits for a fresh up-the-stem excursion from the hub."""
-        self._send_cmd("CUE_OFF")
-        self._active_cue = None
+        self._cue_off()
+        if self._cue_off_pending is not None:
+            # Keep retrying the silence, but the owed stop stamp belonged to the
+            # interrupted attempt; it must not land on the re-run row.
+            self._cue_off_pending = (self._cue_off_pending[0], False)
         self._choice_cue_on_iso = None
         self._pending_cue_ack_index = None
         self._pending_return_cue_ack_index = None
@@ -1234,12 +1298,18 @@ class Phase3ControlView(VisionActuator):
             else:
                 self._arm_session(snap)
         elif not snap.gate_open and self._gate_was_open:
-            self._send_cmd("CUE_OFF")
+            self._cue_off()
             self._send_cmd("CUE,BEAM")       # restore firmware autonomy
             self._gate.reset()
-            self._active_cue = None
             self._publish_state(armed=False)  # keep the last table, mark disarmed
         self._gate_was_open = snap.gate_open
+
+        # A CUE_OFF that failed on an earlier frame is resent FIRST, whatever the
+        # arm/pause state, so a stuck tone is silenced before any new cue (the
+        # firmware ignores CUE_ON while a tone plays; docs/decisions/0238).
+        if self._retry_cue_off():
+            self._write_log()
+            self._publish_state(armed=snap.gate_open)
 
         if not snap.gate_open or self._task is None or self._seq is None:
             self._publish_status(snap)
@@ -1264,8 +1334,7 @@ class Phase3ControlView(VisionActuator):
         # and clicks Stop as usual (the recording is not auto-closed, ADR-0060).
         if snap.paused or self._cap_reached is not None:
             if self._active_cue is not None:
-                self._send_cmd("CUE_OFF")
-                self._active_cue = None
+                self._cue_off()
             self._gate.reset()
             self._publish_status(snap)
             return
@@ -1325,7 +1394,10 @@ class Phase3ControlView(VisionActuator):
             # excursion (docs/decisions/0150).
             cmd = self._cue_cmd("CHOICE", self._seq.choice_cue(idx), freq)
             if cmd is not None:
-                sent = self._send_cmd(cmd)
+                # Never start a cue while a CUE_OFF is still owed: the old tone
+                # may be sounding and the firmware would ignore this CUE_ON
+                # (docs/decisions/0238).
+                sent = self._cue_off_pending is None and self._send_cmd(cmd)
                 # Record the cue as sounding ONLY when the command reached the wire
                 # (docs/decisions/0173). A dropped send stamps nothing: no onset row,
                 # no firmware-ack wait, and _choice_cue_on_iso stays None so the trip
@@ -1354,7 +1426,7 @@ class Phase3ControlView(VisionActuator):
             # than a full-volume bare "CUE_ON,RETURN" (docs/decisions/0150).
             cmd = self._cue_cmd("RETURN", cue, freq)
             if cmd is not None:
-                sent = self._send_cmd(cmd)
+                sent = self._cue_off_pending is None and self._send_cmd(cmd)
                 # Same rule as CHOICE (docs/decisions/0173): log the return cue only
                 # when it reached the wire; a dropped send records nothing and just
                 # notes the failure.
@@ -1369,14 +1441,11 @@ class Phase3ControlView(VisionActuator):
                     self._note_send_failed("RETURN", idx, iso)
                 changed = True
         elif d.stopped:
-            self._send_cmd("CUE_OFF")
-            if self._active_cue == CHOICE:
-                self._log_call(lambda: self._log.choice_cue_stopped(idx, iso))
+            # The stop stamp is logged only once CUE_OFF reaches the wire; a
+            # failed send keeps the cue flagged and retries (docs/decisions/0238).
+            had_cue = self._active_cue in (CHOICE, RETURN)
+            if self._cue_off(idx, iso, log_stop=True) and had_cue:
                 changed = True
-            elif self._active_cue == RETURN:
-                self._log_call(lambda: self._log.return_cue_stopped(idx, iso))
-                changed = True
-            self._active_cue = None
 
         # WHAT/score: fold the task frame -> reward + advancement.
         if task_frame is not None:
@@ -1549,8 +1618,7 @@ class Phase3ControlView(VisionActuator):
             "max_trials": cap.max_trials, "max_minutes": cap.max_minutes,
         }
         if self._active_cue is not None:
-            self._send_cmd("CUE_OFF")
-            self._active_cue = None
+            self._cue_off(trial_index, iso)
         self._gate.reset()
         limit = (f"{cap.max_trials} normal trials"
                  if status.reason == session_cap.REASON_TRIALS
@@ -1939,17 +2007,33 @@ class Phase3ControlView(VisionActuator):
         """Route a dispenser ``FireReward`` (prime or top-up) through the shared
         dispatcher; return whether it actually fired (the global backstop may
         suppress it) and accumulate the dispensed volume. Falls back to a direct
-        R<port> send (no backstop, assumed fired) if no dispatcher is wired.
-        ADR-0054/0068."""
+        R<port> send (no backstop; fired only if the send reached the wire) if no
+        dispatcher is wired. ADR-0054/0068/0238."""
         if self._dispatcher is None:
-            self._send_cmd(f"R{fire.port}1,{fire.ms}")
-            self._reward_ul += reward_volume_ul(fire.ms)
+            if not self._send_cmd(f"R{fire.port}1,{fire.ms}"):
+                self._note_reward_send_failed(fire)
+                return False
+            self._reward_ul += reward_volume_ul(
+                fire.ms, port=fire.port, liquid=self._reward_liquid())
             return True
         rec = self._dispatcher.fire(fire.port, fire.ms,
                                     reason=f"phase3_{fire.reason}", rule_id="phase3")
         if rec.fired:
             self._reward_ul += rec.volume_ul
+        elif rec.suppressed_reason == "send_failed":
+            self._note_reward_send_failed(fire)
         return rec.fired
+
+    def _note_reward_send_failed(self, fire) -> None:
+        """A reward command did not reach the wire (docs/decisions/0238): nothing
+        is counted, so bump the status-line counter and leave an
+        ``auto:send_failed`` note saying why this trial has no reward."""
+        self._send_fails += 1
+        self._emit_intervention(
+            AUTO_SEND_FAILED,
+            f"Reward {fire.reason} send failed (not on the wire) - "
+            f"R{fire.port}1,{fire.ms} not delivered, no water counted",
+            self._task.index if self._task is not None else 0, _now_iso())
 
     # ---------------------------------------------------------------- gating
     def _tracking_running(self) -> bool:
@@ -2734,7 +2818,8 @@ class Phase3ControlView(VisionActuator):
         top-up fields (ADR-0019/0069). Runs on the Tk thread (spinbox command +
         poll), so it never touches the actuation thread's tallies."""
         pulse_ms, source, daily = self._resolve_reward_pulse()
-        per = reward_volume_ul(pulse_ms)
+        per = reward_volume_ul(pulse_ms, port=self.reward_port(),
+                               liquid=self._reward_liquid())
         pulses = 1 + self._current_max_topups()
         text = (f"\u2248 {format_volume(per)}/pulse  \u00b7  up to {pulses} pulses/trial "
                 f"= {format_volume(per * pulses)}")
@@ -2742,7 +2827,7 @@ class Phase3ControlView(VisionActuator):
         # with the width the rig will actually arm with.
         if source != session_cap.SOURCE_CONFIG:
             what = (f"daily {daily:g} mL" if source == session_cap.SOURCE_DAILY_WATER
-                    else f"reward_ul {reward_volume_ul(pulse_ms):.0f} uL")
+                    else f"reward_ul {per:.0f} uL")
             text += (f"   [per-animal: {what} in animals.json -> {pulse_ms} ms; "
                      f"the Pulse field is ignored]")
         self._reward_vol_var.set(text)
@@ -2917,10 +3002,24 @@ class Phase3ControlView(VisionActuator):
             return field_ms, session_cap.SOURCE_CONFIG, daily
         if ul is None:
             return field_ms, session_cap.SOURCE_CONFIG, daily
-        ms = pulse_ms_for_volume(ul, port=int(self._config["reward"]["port"]))
+        ms = pulse_ms_for_volume(ul, port=self.reward_port(),
+                                 liquid=self._reward_liquid())
         if ms <= 0.0:
             return field_ms, session_cap.SOURCE_CONFIG, daily
         return round_pulse_ms(ms), source, daily
+
+    def reward_port(self) -> int:
+        """The task reward port (firmware index) from the armed config - the
+        curve the water figures are read on (docs/decisions/0238)."""
+        return int(self._config["reward"]["port"])
+
+    def _reward_liquid(self) -> str:
+        """The liquid in the line: the shared dispatcher's active liquid (pushed
+        from the Session panel's "Reward" field; ADR-0091), or the default with
+        no dispatcher wired (headless/standalone). docs/decisions/0238."""
+        if self._dispatcher is not None:
+            return self._dispatcher.active_liquid
+        return DEFAULT_REWARD_LIQUID
 
     def resolved_reward_policy(self) -> dict:
         """The reward volume policy the run is armed under (docs/decisions/0191),

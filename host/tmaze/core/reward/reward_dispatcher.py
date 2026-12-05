@@ -150,13 +150,16 @@ class RewardDispatcher:
         """Hand ``cmd`` to the injected serial send. Returns True when the pulse
         reached the wire (or there is no wire configured - ``send is None`` is a
         deliberate headless no-op that counts as delivered), and False when the
-        send raised. A serial hiccup never propagates (it must not break the
-        actuation thread), but it IS reported so ``fire`` can record the truth
-        (ADR-0122)."""
+        send raised OR returned ``False``. ``RigClient.send`` never raises on a
+        dropped socket - it returns False - so that return must be honoured too
+        (docs/decisions/0238). A send returning ``None`` (a fire-and-forget
+        callable) counts as delivered. A serial hiccup never propagates (it must
+        not break the actuation thread), but it IS reported so ``fire`` can record
+        the truth (ADR-0122)."""
         if self._send is None:
             return True
         try:
-            self._send(cmd)
+            result = self._send(cmd)
         except Exception:
             return False
-        return True
+        return result is not False

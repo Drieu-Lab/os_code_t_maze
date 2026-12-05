@@ -5,7 +5,7 @@ Connects to the rig broker (rig_broker.py) via RigClient and hosts a set of
 modules in a tabbed notebook. The first module is a live maze illustration
 (rig_view.RigView). The rig/firmware controls live at the bottom of the Rig view
 tab: a "Solenoid test" bar fires R<port><sol>,<ms> commands (the pulse width is
-configurable, default DEFAULT_PULSE_MS) so you can map each solenoid by watching
+configurable, default MANUAL_PULSE_MS) so you can map each solenoid by watching
 which physical valve clicks and which marker flashes in Rig view, an "Audio cue
 test" bar plays host-driven tones (CUE_ON / CUE_OFF) through the speakers so they
 can be checked without running a trial, a "Training
@@ -58,6 +58,7 @@ from tmaze.ui.camera_view import (CameraView, DEFAULT_OUTPUT_DIR, ORIENTATION,
                          UNDISTORT_ALPHA, CALIBRATION_PATH)
 from tmaze.core.reward.reward_volume import (reward_volume_ul, format_volume,
                            DEFAULT_REWARD_PULSE_MS)
+from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID
 from tmaze.core.rig_config import load_rig_config, RigConfig
 from tmaze.io.rig_process import find_rig_pids, rig_session_id, taskkill
 from tmaze.core.line_router import LineRouter
@@ -190,7 +191,6 @@ except Exception as e:  # pragma: no cover
 # ================= CONFIG =================
 BROKER_HOST = "127.0.0.1"
 BROKER_PORT = 5555
-DEFAULT_PULSE_MS = 150   # matches REWARD_PULSE_MS in firmware/common/rig_config.h
 
 # Audio-cue speaker-test tones. The HIGH/LOW frequencies mirror the Phase 3
 # choice tones and the clamp range guards the DAC; all four match
@@ -216,9 +216,15 @@ MODE_LABELS = {"FREEROAM": "Free Roam", "FULLTASK": "Full task"}
 
 
 class RewardTally:
-    """Running reward-volume total for the current session (see ADR-0019)."""
+    """Running reward-volume total for the current session (see ADR-0019).
 
-    def __init__(self) -> None:
+    Counts the firmware's REWARD echoes, so a command that never reached the
+    Due adds nothing. Each pulse is converted on the curve for its port and the
+    liquid currently in the line (``liquid_getter``, normally the shared
+    dispatcher's active liquid; docs/decisions/0238)."""
+
+    def __init__(self, liquid_getter=None) -> None:
+        self._liquid_getter = liquid_getter
         self._totals = {"pulses": 0, "ul": 0.0,
                         "auto_pulses": 0, "auto_ul": 0.0,
                         "man_pulses": 0, "man_ul": 0.0}
@@ -231,8 +237,16 @@ class RewardTally:
             self._totals[k] = 0 if k.endswith("pulses") else 0.0
         self._render()
 
-    def add(self, dur_ms: int, manual: bool) -> None:
-        vol = reward_volume_ul(dur_ms)
+    def _liquid(self) -> str:
+        if self._liquid_getter is None:
+            return DEFAULT_REWARD_LIQUID
+        try:
+            return self._liquid_getter() or DEFAULT_REWARD_LIQUID
+        except Exception:
+            return DEFAULT_REWARD_LIQUID
+
+    def add(self, dur_ms: int, manual: bool, port) -> None:
+        vol = reward_volume_ul(dur_ms, port=port, liquid=self._liquid())
         self._totals["pulses"] += 1
         self._totals["ul"] += vol
         prefix = "man" if manual else "auto"
@@ -310,15 +324,44 @@ def build_mode_controls(parent: tk.Misc, client: RigClient,
     tip(mode_lbl, "mode.label")
 
 
+def fire_solenoid(send, port: int, sol: int, ms: int, *, reward_sol: int,
+                  on_reward_fire=None) -> bool:
+    """Send ``R<port><sol>,<ms>`` and, ONLY if it reached the wire, attribute a
+    reward-spout fire (``sol == reward_sol``) to ``on_reward_fire(port, ms)``.
+
+    Returns whether the command was sent. ``RigClient.send`` returns False on a
+    dropped broker socket instead of raising, so an unchecked send used to count
+    operator water that never left the valve (docs/decisions/0238). The port is
+    not constrained: any reward-spout fire is operator water, and the central
+    port is the reward well (docs/decisions/0007, 0084)."""
+    try:
+        sent = send(f"R{port}{sol},{ms}") is not False
+    except Exception:
+        sent = False
+    if sent and sol == reward_sol and on_reward_fire is not None:
+        try:
+            on_reward_fire(port, ms)
+        except Exception:
+            pass
+    return sent
+
+
+# Starting width of the Solenoid-test pulse box (also used for drain/rinse):
+# Cohort 1's task reward (70 uL of 10% sucrose at the center port, phase3.json),
+# so one default reward-spout click is one reward. docs/decisions/0238.
+MANUAL_PULSE_MS = 365
+
+
 def build_solenoid_panel(parent: tk.Misc, client: RigClient,
                          on_reward_fire=None) -> None:
     """Solenoid mapping helper: fire R<port><sol> and watch Rig view markers.
 
-    ``on_reward_fire`` (callable(ms)) is notified whenever the operator fires the
-    REWARD SPOUT here (sol == the reward solenoid index), so the Session panel can
-    attribute that operator-triggered water at its source - the firmware echoes it
-    identically to task reward on the wire, so this is the only place the two can
-    be told apart (docs/decisions/0084)."""
+    ``on_reward_fire`` (callable(port, ms)) is notified whenever the operator
+    fires the REWARD SPOUT here (sol == the reward solenoid index) and the command
+    reached the wire, so the Session panel can attribute that operator-triggered
+    water at its source - the firmware echoes it identically to task reward on
+    the wire, so this is the only place the two can be told apart
+    (docs/decisions/0084, 0238)."""
     reward_sol = _RIG_CFG.reward_sol_index if _RIG_CFG.reward_sol_index is not None else 1
 
     sol_frame = ttk.LabelFrame(
@@ -326,25 +369,23 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient,
         text="Solenoid test  -  fire R<port><sol>, watch the valve and its marker")
     sol_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
 
-    pulse_var = tk.StringVar(value=str(DEFAULT_PULSE_MS))
+    pulse_var = tk.StringVar(value=str(MANUAL_PULSE_MS))
+    send_status_var = tk.StringVar(value="")
 
     def send_sol(port: int, sol: int) -> None:
         raw = pulse_var.get().strip()
         try:
             ms = int(raw)
         except ValueError:
-            ms = DEFAULT_PULSE_MS
+            ms = MANUAL_PULSE_MS
         ms = max(1, min(5000, ms))
         pulse_var.set(str(ms))
-        client.send(f"R{port}{sol},{ms}")
-        # Attribute an operator reward-spout fire at its source (docs/decisions/
-        # 0084). The port is not constrained: any reward-spout fire is operator
-        # water, and the central port is the reward well (docs/decisions/0007).
-        if sol == reward_sol and on_reward_fire is not None:
-            try:
-                on_reward_fire(ms)
-            except Exception:
-                pass
+        if fire_solenoid(client.send, port, sol, ms, reward_sol=reward_sol,
+                         on_reward_fire=on_reward_fire):
+            send_status_var.set("")
+        else:
+            send_status_var.set(f"R{port}{sol} NOT SENT (broker link down) - "
+                                "no pulse, no water counted")
 
     headers = ("", "reward", "reward", "reward", "drain", "rinse")
     header_tips = (None, "sol.header.reward", "sol.header.reward",
@@ -372,6 +413,8 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient,
     tip(pulse_spin, "sol.pulse")
     ttk.Label(sol_frame, text="per click (<= 5000)", font=("TkDefaultFont", 8)).grid(
         row=4, column=3, columnspan=3, sticky="w", pady=(6, 4))
+    ttk.Label(sol_frame, textvariable=send_status_var, foreground="#c00000").grid(
+        row=5, column=0, columnspan=6, sticky="w", padx=6, pady=(0, 4))
 
 
 def build_cue_panel(parent: tk.Misc, client: RigClient) -> None:
@@ -836,7 +879,12 @@ def main() -> int:
 
     # Current training mode, reflected from the firmware's 0,MODE,<name> lines.
     mode_var = tk.StringVar(value="Mode: (unknown)")
-    reward_tally = RewardTally()
+    # The tally scores each echoed pulse on the liquid the Session panel's
+    # "Reward" field pushed into the shared dispatcher (docs/decisions/0238).
+    def active_liquid():
+        disp = dispatcher_ref.get("disp")
+        return disp.active_liquid if disp is not None else None
+    reward_tally = RewardTally(liquid_getter=active_liquid)
     lick_tally = LickTally(N_LICK, _RIG_CFG)
 
     # Connect to the broker (must exist before wiring callbacks).
@@ -867,7 +915,8 @@ def main() -> int:
         elif info.reward is not None:
             manual, dur = info.reward
             reward_tally.add(
-                dur if dur is not None else DEFAULT_REWARD_PULSE_MS, manual)
+                dur if dur is not None else DEFAULT_REWARD_PULSE_MS, manual,
+                port=protocol.reward_port_from(info.parsed))
         router.dispatch(info)
 
     client.on_line_stamped(on_line)
@@ -889,10 +938,10 @@ def main() -> int:
     # the Session panel at their source, so its manual_water counts operator water
     # only and stays disjoint from the task estimate (docs/decisions/0084). The
     # session is resolved lazily via session_ref (built below) at click time.
-    def on_operator_reward(ms: int) -> None:
+    def on_operator_reward(port: int, ms: int) -> None:
         s = session_ref.get("session")
         if s is not None and hasattr(s, "note_operator_reward"):
-            s.note_operator_reward(ms)
+            s.note_operator_reward(ms, port=port)
     build_solenoid_panel(rig_controls_left, client,
                          on_reward_fire=on_operator_reward)
     build_cue_panel(rig_controls_left, client)

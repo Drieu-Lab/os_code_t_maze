@@ -60,7 +60,9 @@ class TestBackstop(unittest.TestCase):
         self.assertEqual(sent, ["R21,300"])            # on-wire framing unchanged
         self.assertEqual(rec.port, 2)
         self.assertEqual(rec.pulse_ms, 300)
-        self.assertAlmostEqual(rec.volume_ul, reward_volume_ul(300))
+        self.assertAlmostEqual(
+            rec.volume_ul,
+            reward_volume_ul(300, port=2, liquid=DEFAULT_REWARD_LIQUID))
         self.assertGreater(rec.volume_ul, 0.0)
 
     def test_second_fire_within_interval_is_suppressed(self):
@@ -138,6 +140,30 @@ class TestBackstop(unittest.TestCase):
         # And now the backstop is armed again: an immediate second fire drops.
         clock.advance(0.2)
         self.assertFalse(disp.fire(2, 300, reason="topup", rule_id="center").fired)
+
+    def test_send_returning_false_reports_not_fired(self):
+        # RigClient.send never raises on a dropped broker socket - it returns
+        # False. That must count as "no reward delivered" exactly like a raise:
+        # fired=False, 0 uL, and the backstop timer not advanced (ADR-0238).
+        clock = _Clock()
+        disp = RewardDispatcher(lambda _cmd: False, min_interval_ms=500,
+                                clock=clock)
+        rec = disp.fire(2, 300, reason="prime", rule_id="center")
+        self.assertFalse(rec.fired)
+        self.assertEqual(rec.suppressed_reason, "send_failed")
+        self.assertEqual(rec.volume_ul, 0.0)
+        self.assertEqual(
+            disp.fire(2, 300, reason="prime", rule_id="center").suppressed_reason,
+            "send_failed")
+
+    def test_send_returning_none_counts_as_fired(self):
+        # A fire-and-forget send (returns None, e.g. list.append) is delivered.
+        disp = RewardDispatcher(lambda _cmd: None, min_interval_ms=0)
+        self.assertTrue(disp.fire(2, 300, reason="prime", rule_id="c").fired)
+
+    def test_send_returning_true_counts_as_fired(self):
+        disp = RewardDispatcher(lambda _cmd: True, min_interval_ms=0)
+        self.assertTrue(disp.fire(2, 300, reason="prime", rule_id="c").fired)
 
 
 class TestRulesAndPhase3Parity(unittest.TestCase):

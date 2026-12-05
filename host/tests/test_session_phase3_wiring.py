@@ -1016,7 +1016,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._pulse_var.set("470")               # the field is ignored
 
         pulse_ms, source, daily = self.phase3._resolve_reward_pulse()
-        want = rv.round_pulse_ms(rv.pulse_ms_for_volume(8000.0 / 120.0, port=2))
+        want = rv.round_pulse_ms(rv.pulse_ms_for_volume(8000.0 / 120.0, port=2, liquid=rv.DEFAULT_REWARD_LIQUID))
         self.assertEqual(pulse_ms, want)
         self.assertNotEqual(pulse_ms, 470)
         self.assertEqual(source, "animals.json:daily_water_ml")
@@ -1056,7 +1056,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "daily_water_ml": 8.0, "reward_ul": 70.0}])
         pulse_ms, source, daily = self.phase3._resolve_reward_pulse()
-        self.assertEqual(pulse_ms, rv.round_pulse_ms(rv.pulse_ms_for_volume(70.0, port=2)))
+        self.assertEqual(pulse_ms, rv.round_pulse_ms(rv.pulse_ms_for_volume(70.0, port=2, liquid=rv.DEFAULT_REWARD_LIQUID)))
         self.assertEqual(pulse_ms, 365)
         self.assertEqual(source, "animals.json:reward_ul")
         self.assertEqual(daily, 8.0)                    # target kept for the readout
@@ -1065,7 +1065,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "reward_ul": 60.0}])
         pulse_ms, source, daily = self.phase3._resolve_reward_pulse()
-        self.assertEqual(pulse_ms, rv.round_pulse_ms(rv.pulse_ms_for_volume(60.0, port=2)))
+        self.assertEqual(pulse_ms, rv.round_pulse_ms(rv.pulse_ms_for_volume(60.0, port=2, liquid=rv.DEFAULT_REWARD_LIQUID)))
         self.assertEqual(source, "animals.json:reward_ul")
         self.assertIsNone(daily)
         self.assertIsNone(self.phase3.water_target())   # no target -> no block
@@ -1187,6 +1187,179 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3._correct + self.phase3._incorrect, 0)
         self.assertEqual(self.phase3._reward_count, 0)
         self.assertEqual(self.phase3._task.index, 0)
+
+    # ------------------------- send-failure guards (docs/decisions/0238)
+    def _flaky_sends(self, fails):
+        """A send double that records every command and reports failure for the
+        ones ``fails(cmd)`` picks (``RigClient.send`` returns False on a dropped
+        broker socket rather than raising)."""
+        sends = []
+
+        def _send(cmd):
+            sends.append(cmd)
+            return not fails(cmd)
+        self.phase3._send = _send
+        return sends
+
+    def test_failed_cue_off_keeps_cue_flagged_and_retries_before_new_cue(self):
+        """A CUE_OFF that does not reach the wire must not mark the tone off: the
+        cue stays flagged, one auto:send_failed note is raised, every frame
+        resends CUE_OFF, no new CUE_ON goes out meanwhile (the firmware would
+        ignore it while a tone plays), and the stop stamp is logged when the
+        retry finally gets through."""
+        events = []
+        self.phase3._on_intervention = events.append
+        link = {"off_ok": True}
+        sends = self._flaky_sends(
+            lambda cmd: cmd == "CUE_OFF" and not link["off_ok"])
+        self._open_gate()
+        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
+        self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM,
+                            entered=CENTRAL_STEM, exited=HUB, valid=True,
+                            confidence=1.0))
+        self.assertIsNotNone(self.phase3._active_cue, "choice cue should be on")
+        cue_ons = sum(s.startswith("CUE_ON") for s in sends)
+
+        # The rat enters the arm (the cue window ends) while CUE_OFF fails.
+        link["off_ok"] = False
+        self._feed(RatState(zone=LEFT_CHOICE, entered=LEFT_CHOICE, valid=True,
+                            confidence=1.0))
+        self.assertIn("CUE_OFF", sends, "the cue window should have ended")
+        self.assertIsNotNone(self.phase3._active_cue)
+        self.assertIsNotNone(self.phase3._cue_off_pending)
+        self.assertIsNone(self.phase3._log._rows[0].choice_cue_off_iso)
+        notes = [e for e in events if e["tag"] == AUTO_SEND_FAILED]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("CUE_OFF", notes[0]["text"])
+
+        # Still down: the next frames resend CUE_OFF (one note per episode) and
+        # no new cue is started, even on a fresh hub -> stem departure.
+        offs_before = sends.count("CUE_OFF")
+        self._feed(RatState(zone=HUB, substate=IN_WELL, entered=HUB,
+                            exited=LEFT_CHOICE, loop_completed=True,
+                            loop_side="left", valid=True, confidence=1.0))
+        self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM,
+                            entered=CENTRAL_STEM, exited=HUB, valid=True,
+                            confidence=1.0))
+        self.assertGreater(sends.count("CUE_OFF"), offs_before)
+        self.assertEqual(sum(s.startswith("CUE_ON") for s in sends), cue_ons)
+        failed = [e["text"] for e in events if e["tag"] == AUTO_SEND_FAILED]
+        self.assertEqual(sum("CUE_OFF" in t for t in failed), 1)
+        # The withheld CHOICE cue is noted as not sent, like any dropped cue.
+        self.assertTrue(any(t.startswith("CHOICE cue") for t in failed), failed)
+
+        # The link recovers: the retry silences the tone and logs the owed stop.
+        link["off_ok"] = True
+        self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM, valid=True,
+                            confidence=1.0))
+        self.assertIsNone(self.phase3._cue_off_pending)
+        self.assertIsNone(self.phase3._active_cue)
+        self.assertIsNotNone(self.phase3._log._rows[0].choice_cue_off_iso)
+
+    def test_repeat_during_owed_cue_off_does_not_stamp_the_rerun_row(self):
+        """Repeat while a failed CUE_OFF is still being retried: the silence keeps
+        being retried, but the owed stop stamp belonged to the interrupted
+        attempt and must not land on the re-run row."""
+        link = {"off_ok": True}
+        self._flaky_sends(lambda cmd: cmd == "CUE_OFF" and not link["off_ok"])
+        self._open_gate()
+        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
+        self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM,
+                            entered=CENTRAL_STEM, exited=HUB, valid=True,
+                            confidence=1.0))
+        link["off_ok"] = False
+        self._feed(RatState(zone=LEFT_CHOICE, entered=LEFT_CHOICE, valid=True,
+                            confidence=1.0))
+        self.assertIsNotNone(self.phase3._cue_off_pending)
+
+        self.phase3._publish_snapshot()
+        self.phase3._process_command("repeat", self.phase3._act_snapshot)
+        self.assertIsNotNone(self.phase3._cue_off_pending, "silence still owed")
+
+        link["off_ok"] = True
+        self._feed(RatState(zone=LEFT_CHOICE, valid=True, confidence=1.0))
+        self.assertIsNone(self.phase3._cue_off_pending)
+        self.assertIsNone(self.phase3._active_cue)
+        self.assertTrue(all(r.choice_cue_off_iso is None
+                            for r in self.phase3._log._rows))
+
+    def test_operator_rewards_reach_the_summary_on_their_own_ports(self):
+        """The manual-water chain past the solenoid button: each operator pulse
+        is recorded with its port and the summary converts it on that port's
+        curve for the session's liquid (docs/decisions/0238)."""
+        from tmaze.core.reward import reward_volume as rv
+        self._arm()
+        self._start_session()
+        self.session.note_operator_reward(300, port=2)
+        self.session.note_operator_reward(300, port=0)
+        self.assertEqual(self.session._operator_pulses, [(2, 300.0), (0, 300.0)])
+        self.session._write_session_summary()
+        path = os.path.join(self.session._session_dir, "summary",
+                            f"session_summary_{self.session._session_id}.json")
+        with open(path, encoding="utf-8") as fh:
+            summary = json.load(fh)
+        liquid = self.session._reward_type_var.get()
+        expected = (rv.reward_volume_ul(300, port=2, liquid=liquid)
+                    + rv.reward_volume_ul(300, port=0, liquid=liquid))
+        self.assertEqual(summary["manual_water"],
+                         {"ul": round(expected, 1), "pulses": 2})
+        self.assertEqual(summary["reward_port"], "center")
+        self.assertEqual(summary["reward_liquid"], rv.normalize_liquid(liquid))
+
+    def _assert_one_reward_send_failed_note(self, events):
+        notes = [e["text"] for e in events if e["tag"] == AUTO_SEND_FAILED]
+        self.assertEqual(len(notes), 1, notes)
+        self.assertTrue(notes[0].startswith("Reward "), notes)
+        self.assertEqual(self.phase3._send_fails, 1)
+
+    def test_failed_reward_send_logs_no_reward_without_dispatcher(self):
+        """The no-dispatcher fallback must not count a reward whose R command
+        failed (0 rewards, 0 uL, no reward stamp), and says so in a note."""
+        events = []
+        self.phase3._on_intervention = events.append
+        self._flaky_sends(lambda cmd: cmd.startswith("R"))
+        self._open_gate()
+        self._run_correct_trial()
+        self.assertEqual(self.phase3._correct, 1)
+        self.assertEqual(self.phase3._reward_count, 0)
+        self.assertEqual(self.phase3._reward_ul, 0.0)
+        self.assertIsNone(self.phase3._log._rows[0].reward_cmd_iso)
+        self._assert_one_reward_send_failed_note(events)
+
+    def test_failed_reward_send_logs_no_reward_through_dispatcher(self):
+        """Through the shared dispatcher (the rig's real path), a send that returns
+        False is a failed reward: 0 rewards, 0 uL, no reward stamp, one note."""
+        from tmaze.core.reward.reward_dispatcher import RewardDispatcher
+        events = []
+        self.phase3._on_intervention = events.append
+        self._flaky_sends(lambda cmd: False)
+        self.phase3._dispatcher = RewardDispatcher(lambda _cmd: False,
+                                                   min_interval_ms=0)
+        self._open_gate()
+        self._run_correct_trial()
+        self.assertEqual(self.phase3._correct, 1)
+        self.assertEqual(self.phase3._reward_count, 0)
+        self.assertEqual(self.phase3._reward_ul, 0.0)
+        self.assertIsNone(self.phase3._log._rows[0].reward_cmd_iso)
+        self._assert_one_reward_send_failed_note(events)
+
+    def test_delivered_reward_is_counted_on_the_active_liquid(self):
+        """Control for the two tests above, and the liquid threading: a delivered
+        prime is counted at the dispatcher's active liquid (water here)."""
+        from tmaze.core.reward import reward_volume as rv
+        from tmaze.core.reward.reward_dispatcher import RewardDispatcher
+        self._flaky_sends(lambda cmd: False)
+        disp = RewardDispatcher(lambda _cmd: True, min_interval_ms=0)
+        disp.set_active_liquid("water")
+        self.phase3._dispatcher = disp
+        self._open_gate()
+        self._run_correct_trial()
+        self.assertEqual(self.phase3._reward_count, 1)
+        row = self.phase3._log._rows[0]
+        self.assertIsNotNone(row.reward_cmd_iso)
+        self.assertAlmostEqual(
+            self.phase3._reward_ul,
+            rv.reward_volume_ul(float(row.prime_ms), port=2, liquid="water"))
 
     # ---------------------------------------- firmware reset (S8, ADR-0184)
     def test_firmware_reboot_is_detected_and_reasserts_cue_vision(self):

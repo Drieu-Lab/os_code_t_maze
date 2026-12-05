@@ -44,15 +44,15 @@ class _CalFile(unittest.TestCase):
 class TestSinglePoint(_CalFile):
     def test_proportional_when_one_point(self):
         self.load([CalibrationPoint("center", "water", 300, 60.0)])
-        self.assertAlmostEqual(rv.reward_volume_ul(300, liquid="water"), 60.0)
-        self.assertAlmostEqual(rv.reward_volume_ul(150, liquid="water"), 30.0)
-        self.assertAlmostEqual(rv.reward_volume_ul(600, liquid="water"), 120.0)
+        self.assertAlmostEqual(rv.reward_volume_ul(300, port="center", liquid="water"), 60.0)
+        self.assertAlmostEqual(rv.reward_volume_ul(150, port="center", liquid="water"), 30.0)
+        self.assertAlmostEqual(rv.reward_volume_ul(600, port="center", liquid="water"), 120.0)
 
     def test_nonpositive_and_none(self):
         self.load([CalibrationPoint("center", "water", 300, 60.0)])
-        self.assertEqual(rv.reward_volume_ul(0, liquid="water"), 0.0)
-        self.assertEqual(rv.reward_volume_ul(-10, liquid="water"), 0.0)
-        self.assertEqual(rv.reward_volume_ul(None, liquid="water"), 0.0)
+        self.assertEqual(rv.reward_volume_ul(0, port="center", liquid="water"), 0.0)
+        self.assertEqual(rv.reward_volume_ul(-10, port="center", liquid="water"), 0.0)
+        self.assertEqual(rv.reward_volume_ul(None, port="center", liquid="water"), 0.0)
 
 
 class TestMultiPoint(_CalFile):
@@ -62,13 +62,13 @@ class TestMultiPoint(_CalFile):
             CalibrationPoint("center", "water", 300, 60.0),
             CalibrationPoint("center", "water", 500, 90.0),
         ])
-        self.assertAlmostEqual(rv.reward_volume_ul(100, liquid="water"), 20.0)
+        self.assertAlmostEqual(rv.reward_volume_ul(100, port="center", liquid="water"), 20.0)
         # Between 300 and 500: halfway -> (60+90)/2 = 75.
-        self.assertAlmostEqual(rv.reward_volume_ul(400, liquid="water"), 75.0)
+        self.assertAlmostEqual(rv.reward_volume_ul(400, port="center", liquid="water"), 75.0)
         # Below the first point extrapolates along the first segment (slope 0.2).
-        self.assertAlmostEqual(rv.reward_volume_ul(50, liquid="water"), 10.0)
+        self.assertAlmostEqual(rv.reward_volume_ul(50, port="center", liquid="water"), 10.0)
         # Above the last point extrapolates along the last segment (slope 0.15).
-        self.assertAlmostEqual(rv.reward_volume_ul(600, liquid="water"), 105.0)
+        self.assertAlmostEqual(rv.reward_volume_ul(600, port="center", liquid="water"), 105.0)
 
 
 class TestPerLiquidAndPort(_CalFile):
@@ -78,14 +78,14 @@ class TestPerLiquidAndPort(_CalFile):
             CalibrationPoint("center", "sucrose_10pct", 300, 45.0),
         ])
         self.assertAlmostEqual(
-            rv.reward_volume_ul(300, liquid="sucrose_10pct"), 45.0)
-        self.assertAlmostEqual(rv.reward_volume_ul(300, liquid="water"), 60.0)
+            rv.reward_volume_ul(300, port="center", liquid="sucrose_10pct"), 45.0)
+        self.assertAlmostEqual(rv.reward_volume_ul(300, port="center", liquid="water"), 60.0)
 
     def test_liquid_fallback_to_water(self):
         # Only water measured; asking for sucrose falls back to the water curve.
         self.load([CalibrationPoint("center", "water", 300, 60.0)])
         self.assertAlmostEqual(
-            rv.reward_volume_ul(300, liquid="sucrose_10pct"), 60.0)
+            rv.reward_volume_ul(300, port="center", liquid="sucrose_10pct"), 60.0)
 
     def test_port_index_accepted(self):
         self.load([CalibrationPoint("center", "water", 300, 60.0)])
@@ -105,8 +105,10 @@ class TestMissingFile(_CalFile):
     def test_missing_file_uses_incode_fallback(self):
         missing = os.path.join(self.dir, "nope.csv")
         rv.reload_calibration(missing)
-        self.assertAlmostEqual(rv.reward_volume_ul(300), 60.0)
-        self.assertAlmostEqual(rv.reward_volume_ul(150), 30.0)
+        self.assertAlmostEqual(
+            rv.reward_volume_ul(300, port="center", liquid="sucrose_10pct"), 60.0)
+        self.assertAlmostEqual(
+            rv.reward_volume_ul(150, port="center", liquid="sucrose_10pct"), 30.0)
 
 
 class TestInverse(_CalFile):
@@ -116,8 +118,8 @@ class TestInverse(_CalFile):
 
     def test_single_point_is_proportional(self):
         self.load([CalibrationPoint("center", "water", 300, 60.0)])
-        self.assertAlmostEqual(rv.pulse_ms_for_volume(30.0, liquid="water"), 150.0)
-        self.assertAlmostEqual(rv.pulse_ms_for_volume(120.0, liquid="water"), 600.0)
+        self.assertAlmostEqual(rv.pulse_ms_for_volume(30.0, port="center", liquid="water"), 150.0)
+        self.assertAlmostEqual(rv.pulse_ms_for_volume(120.0, port="center", liquid="water"), 600.0)
 
     def test_multi_point_round_trips(self):
         self.load([
@@ -126,21 +128,21 @@ class TestInverse(_CalFile):
             CalibrationPoint("center", "water", 500, 90.0),
         ])
         # Measured points come back exactly; interior targets land on the segment.
-        self.assertAlmostEqual(rv.pulse_ms_for_volume(60.0, liquid="water"), 300.0)
-        self.assertAlmostEqual(rv.pulse_ms_for_volume(75.0, liquid="water"), 400.0)
+        self.assertAlmostEqual(rv.pulse_ms_for_volume(60.0, port="center", liquid="water"), 300.0)
+        self.assertAlmostEqual(rv.pulse_ms_for_volume(75.0, port="center", liquid="water"), 400.0)
         # Outside the measured range extrapolates along the end segments.
-        self.assertAlmostEqual(rv.pulse_ms_for_volume(10.0, liquid="water"), 50.0)
-        self.assertAlmostEqual(rv.pulse_ms_for_volume(105.0, liquid="water"), 600.0)
+        self.assertAlmostEqual(rv.pulse_ms_for_volume(10.0, port="center", liquid="water"), 50.0)
+        self.assertAlmostEqual(rv.pulse_ms_for_volume(105.0, port="center", liquid="water"), 600.0)
         # Round trip through the forward lookup for arbitrary targets.
         for target in (25.0, 47.5, 66.7, 88.0):
-            ms = rv.pulse_ms_for_volume(target, liquid="water")
-            self.assertAlmostEqual(rv.reward_volume_ul(ms, liquid="water"), target)
+            ms = rv.pulse_ms_for_volume(target, port="center", liquid="water")
+            self.assertAlmostEqual(rv.reward_volume_ul(ms, port="center", liquid="water"), target)
 
     def test_nonpositive_target(self):
         self.load([CalibrationPoint("center", "water", 300, 60.0)])
-        self.assertEqual(rv.pulse_ms_for_volume(0.0, liquid="water"), 0.0)
-        self.assertEqual(rv.pulse_ms_for_volume(-5.0, liquid="water"), 0.0)
-        self.assertEqual(rv.pulse_ms_for_volume("abc", liquid="water"), 0.0)
+        self.assertEqual(rv.pulse_ms_for_volume(0.0, port="center", liquid="water"), 0.0)
+        self.assertEqual(rv.pulse_ms_for_volume(-5.0, port="center", liquid="water"), 0.0)
+        self.assertEqual(rv.pulse_ms_for_volume("abc", port="center", liquid="water"), 0.0)
 
     def test_round_pulse_ms(self):
         self.assertEqual(rv.round_pulse_ms(351.4), 350)
@@ -160,15 +162,72 @@ class TestRealCalibration(unittest.TestCase):
         rv.reload_calibration()
 
     def test_seventy_ul_is_about_365_ms(self):
-        ms = rv.pulse_ms_for_volume(70.0, liquid="sucrose_10pct")
+        ms = rv.pulse_ms_for_volume(70.0, port="center", liquid="sucrose_10pct")
         self.assertEqual(rv.round_pulse_ms(ms), 365)
         # 8 / 9 / 6 mL per day over 120 trials (docs/decisions/0191 worked example).
         self.assertEqual(rv.round_pulse_ms(
-            rv.pulse_ms_for_volume(8000 / 120, liquid="sucrose_10pct")), 350)
+            rv.pulse_ms_for_volume(8000 / 120, port="center", liquid="sucrose_10pct")), 350)
         self.assertEqual(rv.round_pulse_ms(
-            rv.pulse_ms_for_volume(75.0, liquid="sucrose_10pct")), 390)
+            rv.pulse_ms_for_volume(75.0, port="center", liquid="sucrose_10pct")), 390)
         self.assertEqual(rv.round_pulse_ms(
-            rv.pulse_ms_for_volume(50.0, liquid="sucrose_10pct")), 275)
+            rv.pulse_ms_for_volume(50.0, port="center", liquid="sucrose_10pct")), 275)
+
+
+class TestPortAndLiquidRequired(_CalFile):
+    """ADR-0238: the lookups no longer default to "center, 10% sucrose", so a
+    caller can't silently ignore the liquid actually in the line."""
+
+    def test_missing_port_or_liquid_is_an_error(self):
+        self.load([CalibrationPoint("center", "water", 300, 60.0)])
+        with self.assertRaises(TypeError):
+            rv.reward_volume_ul(300)                               # type: ignore[call-arg]
+        with self.assertRaises(TypeError):
+            rv.reward_volume_ul(300, liquid="water")               # type: ignore[call-arg]
+        with self.assertRaises(TypeError):
+            rv.pulse_ms_for_volume(60.0, port="center")            # type: ignore[call-arg]
+
+    def test_water_and_sucrose_diverge(self):
+        self.load([
+            CalibrationPoint("center", "water", 100, 25.0),
+            CalibrationPoint("center", "water", 500, 125.0),
+            CalibrationPoint("center", "sucrose_10pct", 100, 11.0),
+            CalibrationPoint("center", "sucrose_10pct", 500, 97.0),
+        ])
+        water = rv.reward_volume_ul(300, port="center", liquid="water")
+        sucrose = rv.reward_volume_ul(300, port="center", liquid="10% sucrose")
+        self.assertAlmostEqual(water, 75.0)
+        self.assertAlmostEqual(sucrose, 54.0)
+        # And the inverse: the same 70 uL needs a longer pulse of sucrose.
+        self.assertLess(rv.pulse_ms_for_volume(70.0, port=2, liquid="water"),
+                        rv.pulse_ms_for_volume(70.0, port=2, liquid="sucrose_10pct"))
+
+
+class TestCohort1Parity(unittest.TestCase):
+    """ADR-0238 acceptance: Cohort 1 runs "10% sucrose" at the center port, which
+    is exactly what the old default arguments assumed - so threading the real
+    (port, liquid) through changes none of its numbers. Checked against the
+    committed host/reward_calibration.csv, pinned to the values the old
+    default-argument calls produced."""
+
+    def setUp(self):
+        rv._CALIBRATION_PATH = None
+        rv.reload_calibration()
+
+    def test_session_panel_label_matches_old_default(self):
+        # The Session panel stores the label "10% sucrose"; normalized it is the
+        # old DEFAULT_REWARD_LIQUID, and port index 2 is "center".
+        for ms, ul in ((50, 3.8333), (150, 21.0), (250, 44.3333),
+                       (300, 55.6667), (365, 69.9667), (500, 97.0)):
+            self.assertAlmostEqual(
+                rv.reward_volume_ul(ms, port=2, liquid="10% sucrose"), ul,
+                places=3)
+            self.assertAlmostEqual(
+                rv.reward_volume_ul(ms, port="center", liquid=rv.DEFAULT_REWARD_LIQUID),
+                rv.reward_volume_ul(ms, port=2, liquid="10% sucrose"))
+
+    def test_per_animal_seventy_ul_still_arms_365_ms(self):
+        self.assertEqual(rv.round_pulse_ms(
+            rv.pulse_ms_for_volume(70.0, port=2, liquid="10% sucrose")), 365)
 
 
 if __name__ == "__main__":

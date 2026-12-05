@@ -283,3 +283,4 @@ The chain of records is the audit trail.
 | [0235](0235-rig-wide-notes-log.md) | A rig-wide notes log in the resources repo, linked to sessions by period | Accepted | 2026-12-03 |
 | [0236](0236-snapshot-carries-excursions.md) | The published Phase 3 snapshot carries the excursion log | Accepted | 2026-12-03 |
 | [0237](0237-metrics-tab-mirrors-progress-dashboard.md) | The live Metrics tab mirrors the offline progress dashboard | Accepted | 2026-12-03 |
+| [0238](0238-reward-send-guards-and-active-liquid.md) | Count only rewards that were sent, and convert pulses on the liquid actually in the line | Accepted | 2026-12-04 |
