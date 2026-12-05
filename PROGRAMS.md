@@ -100,6 +100,7 @@ planned.
 
 | Program | Description | Command |
 |---------|-------------|---------|
+| `dev_preflight.ps1` | Dev worktree only: sets the isolation variables and the `drieu_t_maze` interpreter in the current shell, then checks branch, scratch folders, `tmaze` location and a clean tree. | `. .\host\dev_preflight.ps1 [-AllowDirty]` (dot-sourced, from the repo root) |
 | `run_tests.bat` | Runs every host unit test under `host/tests/` (headless; OpenCV tests skip without OpenCV). | `run_tests.bat` (from `host/`) or `python -m unittest discover -s tests -t .` |
 | one test module | Runs a single host test file. | `python -m unittest tests.test_<name>` (from `host/`) |
 | firmware `run_tests.bat` | Compiles and runs the firmware task-logic tests on the PC; needs `g++` on PATH. | `run_tests.bat` (from `firmware/cue-guided-task/test/`) |

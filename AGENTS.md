@@ -79,6 +79,9 @@ live checkout only moves forward at a planned merge ("gate").
 - **Open `os_code_t_maze_dev.code-workspace`.** Its records folder is the
   scratch clone `../_dev_scratch/os_code_t_maze_resources`, so the live records
   are not in the window.
+- **Run the preflight in every shell:** `. .\host\dev_preflight.ps1` from the
+  repo root (dot-sourced; add `-AllowDirty` for a later shell mid-package). It
+  does everything in this and the next bullet and stops if a check fails.
 - **Set three environment variables in every shell** before running anything:
   ```
   $env:PYTHONPATH = "c:\Users\Celine\Documents\git_repos\os_code_t_maze_dev\host"
