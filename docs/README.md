@@ -7,7 +7,22 @@
   tracker, the maze-state estimator, the task-event layer, and the rules
   engine, and how they chain together.
 - [`maze_state_validation.md`](maze_state_validation.md) - the beam-vs-vision
-  agreement / latency validation harness for the maze-state estimator.
+    agreement / latency validation harness for the maze-state estimator.
+- [`mapping-session-runbook.md`](mapping-session-runbook.md) - how to record the
+  board-LED mapping session that `sync_fit --map` builds `host/led_map.json` from.
+
+## Reference
+
+- [`glossary.md`](glossary.md) - plain-language definitions of the recurring
+  technical terms.
+- [`records-schema.md`](records-schema.md) - every animal/session records file,
+  what writes it, and its schema version.
+- [`derivatives_format.md`](derivatives_format.md) - the derived-data folder
+  (results computed after recording, e.g. DeepLabCut).
+- [`decisions/`](decisions/) - the ADRs: why key choices were made.
+- [`future-work.md`](future-work.md) - deferred code changes (`FW-NNNN`).
+- [`design/`](design/) - longer design notes and reviews (cross-stream sync,
+  data format).
 
 ## Notes
 
@@ -28,10 +43,12 @@ thing this repo has to `rqt_graph`, since it isn't a ROS system).
   current.
 - `render_graph.py` - renders `architecture.dot` to an image.
 
+The rendered image is not committed; render it when you need it.
+
 ## Install Graphviz
 
-In your conda env (e.g. `drieu_t_maze`), the easiest path gets both the
-Graphviz binaries and the Python bindings:
+The `drieu_t_maze` env already has it. In another conda env, the easiest path
+gets both the Graphviz binaries and the Python bindings:
 
 ```
 conda install -c conda-forge graphviz python-graphviz
@@ -50,12 +67,19 @@ python docs/render_graph.py --open          # render then open the image
 
 The script uses the `dot` CLI if it's on PATH, otherwise falls back to the
 `graphviz` Python package; if neither is found it prints install instructions.
+In `drieu_t_maze`, `dot.exe` is in the env's `Library\bin` folder, which is on
+PATH once the env is activated.
 
 ## Legend
 
-- **ellipse** - a running process / node
+- **ellipse** - a running process
+- **rounded box** - a module inside `experiment_control` (same process)
 - **3D box** - a hardware device (not a process)
-- **solid orange edge** - USB serial link (protocol v2, newline-delimited ASCII)
+- **folder** - files on disk (session bundle, records repo, derived data)
+- **solid orange edge** - USB serial link (protocol v11, newline-delimited ASCII)
 - **bold blue edge** - TCP fan-out on `localhost:5555` (the telemetry "bus")
-- **dashed edge** - in-process Python function call (or a command back to the Due)
+- **purple edge** - a command back to the Due through the broker, or a program
+  started from the Records Manager
+- **dashed edge** - in-process call, helper-process link, or file read/write
 - **dotted edge** - hardware TTL signal to Open Ephys (parallel to the serial wire)
+- **grey dashed node** - legacy or optional program

@@ -1,0 +1,29 @@
+{
+  // Dev worktree only (see AGENTS.md "Working in the dev worktree"). Open this
+  // file from os_code_t_maze_dev instead of os_code_t_maze.code-workspace: the
+  // records folder below is the SCRATCH clone, so the live animal records repo
+  // is not in the window. On the live checkout, use os_code_t_maze.code-workspace.
+  "folders": [
+    {
+      "name": "os_code_t_maze_dev (code, dev worktree)",
+      "path": "."
+    },
+    {
+      "name": "os_code_t_maze_resources (SCRATCH copy for dev runs)",
+      "path": "../_dev_scratch/os_code_t_maze_resources"
+    }
+  ],
+  "settings": {
+    // Advisory only (see CONTRIBUTING.md / pyproject.toml): if the Ruff
+    // extension (charliermarsh.ruff) is installed it will format + organize
+    // imports on save using the repo's lenient config. Nothing is enforced;
+    // remove or ignore this if you prefer manual formatting.
+    "[python]": {
+      "editor.defaultFormatter": "charliermarsh.ruff",
+      "editor.formatOnSave": false,
+      "editor.codeActionsOnSave": {
+        "source.organizeImports": "never"
+      }
+    }
+  }
+}

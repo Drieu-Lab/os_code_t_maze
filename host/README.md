@@ -1,19 +1,20 @@
 # host - PC-side rig control & monitoring
 
-Python tools that talk to the Arduino Due over a shared serial broker.
+Python tools that talk to the Arduino Due over a shared serial broker, record
+each session into a self-describing folder (a *session bundle*), and process
+those bundles afterwards.
 
 ## Install
 
-From an environment with Python 3 (the lab uses a conda env, e.g. `drieu_t_maze`):
+From an environment with Python 3 (the lab uses the conda env `drieu_t_maze`):
 
 ```
 pip install -r requirements.txt   # runtime deps
 pip install -e .                  # the tmaze package, editable, from the repo root
 ```
 
-The PC tools are an installable package **`tmaze`** (source under `host/tmaze/`,
-layered `core / io / vision / ui / tools`; see
-[ADR-0083](../docs/decisions/0083-host-tools-become-tmaze-package.md)). The
+The PC tools are an installable package **`tmaze`** (source under `host/tmaze/`;
+see [ADR-0083](../docs/decisions/0083-host-tools-become-tmaze-package.md)). The
 editable install makes `import tmaze` and `python -m tmaze...` work from any
 directory; run it once per machine (including each rig PC after a pull). The
 `test_*` suite lives in `host/tests/`.
@@ -21,35 +22,37 @@ directory; run it once per machine (including each rig PC after a pull). The
 ## Architecture
 
 ```
-Arduino Due  <--USB serial-->  tmaze.io.rig_broker  <--TCP localhost:5555-->  N clients
+Arduino Due  <--USB serial (protocol v11)-->  tmaze.io.rig_broker  <--TCP localhost:5555-->  GUIs
 ```
 
-- `tmaze.io.rig_broker` - owns the Due's COM port and exposes its byte stream on
-  TCP `localhost:5555`. Run this first.
-- `tmaze.io.rig_io` - `RigClient`, the shared TCP client used by the GUIs.
-- `tmaze.ui.maze_gui` - live monitor for body sensors, lick sensors, and solenoids.
-- `tmaze.ui.lick_tuner` - real-time traces for tuning the lick-detector amplifiers.
-- `tmaze.ui.experiment_control` - extensible experiment-control GUI; modules fill
-  tabs (the first tab shows the maze schematic beside the camera). Add modules
-  via the TABS registry.
-- `tmaze.ui.rig_view` - the maze-illustration module used by `experiment_control`.
-- `tmaze.ui.camera_view` - the camera module (beside the schematic): live Basler
-  preview + recording (free-run), rotated to match the schematic. A **Format**
-  dropdown picks per recording between lossless FFV1 (`.mkv`, bit-exact, large)
-  and compressed H.264 (`.mp4`, lossy, ~25-100x smaller, with a CRF quality
-  spinbox); see docs/decisions/0013. Needs `pypylon` (pip only), `numpy`,
-  `pillow`, OpenCV (pip `opencv-python` or conda-forge `py-opencv` - install only
-  one), and `av` (PyAV) for recording (preview works without `av`; recording is
-  disabled until it's installed). Degrades to a message if a preview dep or the
-  camera is unavailable. Close Pylon Viewer first - only one app can grab the
-  camera at a time.
-- `tools/test_sensors_licks.py` - legacy standalone test that opens the serial
-  port directly (does **not** use the broker); handy for quick bring-up.
+- `tmaze.io.rig_broker` owns the Due's COM port and shares its byte stream on
+  TCP `localhost:5555`. It starts first.
+- `tmaze.ui.experiment_control` is the main rig GUI, a broker client. Its tabs:
+  - **Rig view**: the maze illustration beside the Basler camera, the Session
+    panel (one click starts the camera, the Phase 3 task log and the serial
+    capture into one session bundle; ADR-0048), the trial controls, and
+    **Quit rig**.
+  - **Setup**: Tracking (the markerless rat tracker), Maze state (zones), and
+    Cue calibration.
+  - **Task**: the Rules engine (shaping phases) or the host-owned Phase 3 cued
+    task, one at a time (ADR-0046, 0053).
+  - **Metrics**: live within-session trace plots and the choice raster.
+- `tmaze.ui.lick_tuner` shows real-time traces for tuning the lick-detector
+  amplifiers.
+- `tmaze.ui.records_manager` is the animal and session records GUI. It writes to
+  the sibling `os_code_t_maze_resources` repo (see
+  [`docs/records-schema.md`](../docs/records-schema.md)).
+- Offline tools (`sync_fit`, `dlc_offline`, `build_session_registry`,
+  `offline_track`, ...) read finished bundles. See
+  [`PROGRAMS.md`](../PROGRAMS.md) for every command.
+- `tmaze.ui.maze_gui` and `tools/test_sensors_licks.py` are **legacy** bring-up
+  tools; don't copy their style.
 
 ## Run
 
-The simplest path on Windows is the launcher, which starts the broker and both
-GUIs (run it from an Anaconda Prompt with the rig's conda env activated):
+The normal path on Windows is the launcher, which starts the broker, the Lick
+Tuner and Experiment Control. Run it from `host/` in an Anaconda Prompt with the
+rig's conda env activated:
 
 ```
 start_rig.bat            REM defaults to COM3, the Due's Programming port
@@ -58,26 +61,122 @@ start_rig.bat COM5       REM override the serial port
 
 The console lives on the Programming port because the Native USB port wedges
 ~1030 s after the host opens it (see [ADR-0065](../docs/decisions/0065-console-on-the-programming-port.md)).
-Two consequences worth knowing at the bench: opening the port **resets the board**,
-so starting the broker begins a fresh firmware session with a new trial sequence,
-and firmware uploads need the "Arduino Due (Programming Port)" board entry.
+Opening the port **resets the board**, so starting the broker begins a fresh
+firmware session, and firmware uploads need the "Arduino Due (Programming Port)"
+board entry. To start the pieces by hand, see [`PROGRAMS.md`](../PROGRAMS.md).
 
-Or start the pieces manually (from any directory once `pip install -e .` has run):
+## Module map
 
-```
-python -m tmaze.io.rig_broker --port COM3    # terminal 1
-python -m tmaze.ui.maze_gui                  # terminal 2
-python -m tmaze.ui.lick_tuner                # terminal 3
-python -m tmaze.ui.experiment_control        # terminal 4 (maze illustration)
-python -m tmaze.io.rig_logger                # optional: standalone full-stream backup log
-```
+One line per module, grouped by layer. The layers follow the "pure core + thin
+shell" rule in [`CONTRIBUTING.md`](../CONTRIBUTING.md): `core/` is stdlib-only
+and tested without hardware; `io/`, `vision/` and `ui/` talk to serial, OpenCV
+and Tk. Each module's docstring has the details.
 
-`rig_logger` is no longer launched by `start_rig.bat` (the session bundle now
-captures the full serial stream itself; see
-[ADR-0178](../docs/decisions/0178-full-verbatim-per-session-serial-capture.md) /
-[ADR-0179](../docs/decisions/0179-retire-rig-logger-from-the-session-launch.md)).
-Run it by hand only if you want the separate backup file.
+### `core/` - pure logic
 
-`experiment_control` is a broker client like the GUIs above, so the broker must
-be running first. It is built to grow: additional modules (reward control, trial
-monitor, ...) are added as notebook tabs.
+| Module | What it is for |
+|--------|----------------|
+| `protocol.py` | The one parser for the firmware's `<ms>,<TYPE>,<payload>` serial lines (ADR-0024). |
+| `line_router.py` | Fans each serial line out to the modules and resets them on a MODE switch. |
+| `rig_config.py` | Reads the pin map from `firmware/common/rig_config.h` (ADR-0021). |
+| `serial_liveness.py` | Decides when a quiet serial port is probed or declared dead (ADR-0062). |
+| `maze_state.py` | Tracker position -> discrete maze zone, direction and loops (ADR-0025). |
+| `task_events.py` | Maze state -> task vocabulary (`well_arrived`, `choice_entered`, ...) (ADR-0026). |
+| `task_position.py` | Which point (body or DLC head) the task uses as the rat's position (ADR-0230). |
+| `cue_gate.py` | When the vision-triggered cue turns on and off (ADR-0045). |
+| `cue_command.py`, `cue_calibration.py` | Which cue stimulus plays, its firmware command, and per-cue volume/frequency calibration. |
+| `rules_engine.py` | Position-based reward rules for the shaping phases (ADR-0023, 0026). |
+| `behavior_stats.py` | Live Phase 2a training readout. |
+| `camera_health.py`, `disk_space.py` | Camera frame-drop accounting and the free-disk-space display. |
+| `provenance.py`, `timeutil.py`, `recent_tally.py` | Session provenance (code, env, firmware), ISO time stamps, and rolling event counts. |
+| `derivatives.py` | Rules of the derived-data folder (ADR-0226). |
+| `dlc_best.py`, `dlc_frame_pick.py` | One rat's track from DeepLabCut candidates (ADR-0229), and which frames to label next (ADR-0231). |
+| `dlc_head.py`, `dlc_head_protocol.py` | DLC-Live head preview samples and the rig <-> helper messages (ADR-0224). |
+| `head_filter.py`, `head_columns.py`, `head_eval.py` | Live head-point filtering, its sidecar columns, and scoring against labels (ADR-0219, 0220). |
+| `offline_track.py`, `offline_workbench.py`, `legacy_import.py` | Pure decisions behind offline re-tracking, the workbench, and legacy imports (ADR-0211, 0214, 0217). |
+
+| `core/phase3/` | What it is for |
+|--------|----------------|
+| `trial_sequence.py` | Seeded trial schedule and cue identity, a port of the firmware's generator (ADR-0046, 0047). |
+| `phase3_task.py` | The Phase 3 trial state machine: scoring, reward, advancing (ADR-0046). |
+| `phase3_config.py` | Reads and checks `host/phase3.json`. |
+| `phase3_log.py`, `phase3_log_reader.py` | The per-session trial table, and rebuilding it from a recorded CSV (ADR-0047, 0117). |
+| `excursion_log.py` | One row per outbound trip, stem and non-stem (ADR-0109). |
+| `debias.py`, `alternation.py`, `probe_blocks.py`, `intervention_stack.py` | Closed-loop side-bias and alternation corrections, unrewarded probe blocks, and how they combine (ADR-0115, 0134). |
+| `session_cap.py` | The session cap and the daily-water reward rule (ADR-0190, 0191). |
+| `phase3_stats.py`, `phase3_traces.py`, `phase3_ribbon.py`, `trace_viewport.py` | Live stats, Metrics-tab traces, the trial ribbon, and the zoomable time window (ADR-0051, 0052, 0114, 0116). |
+| `bundle_format.py` | The bundle's self-describing data contract, `config/format.json`. |
+
+| `core/session/` | What it is for |
+|--------|----------------|
+| `session_log.py` | The session manifest `session_<id>.json` (ADR-0048). |
+| `session_config.py`, `session_meta.py` | The per-session config snapshot and sticky metadata (ADR-0079). |
+| `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |
+| `session_summary.py`, `session_notes.py`, `session_timer.py` | Behavioural summary, operator notes log, and session timer (ADR-0071, 0074). |
+| `session_registry.py` | The cross-session index `session_registry.csv` (ADR-0081). |
+| `session_detail.py` | One session as shown in the Records Manager. |
+| `bundle_audit.py`, `bundle_audit_inputs.py` | Read-only integrity checks inside each bundle (ADR-0204). |
+
+| `core/records/` | What it is for |
+|--------|----------------|
+| `animals.py` | Animal identity (`animals.json`) and the resources-repo path resolver (ADR-0075). |
+| `daily_log.py`, `animal_state.py` | The daily husbandry table and the pre-session state frozen into each bundle (ADR-0076, 0077). |
+| `dashboard.py` | Welfare signals: % baseline, below-80% flag, water by source (ADR-0087, 0207). |
+| `session_annotations.py`, `note_tags.py`, `session_ignore.py` | Per-session notes, the intervention-tag list, and sessions excluded from the records. |
+| `operators.py`, `records_changelog.py`, `records_git.py`, `records_edits.py` | Who may edit, the per-field change log, Commit records, and the edit decisions (ADR-0155). |
+| `records_audit.py`, `records_audit_ack.py` | The records integrity checks and acknowledged findings (ADR-0097, 0105). |
+| `rig_log.py` | The rig-wide notes log (ADR-0235). |
+
+| `core/reward/` | What it is for |
+|--------|----------------|
+| `reward_calibration.py`, `reward_volume.py` | Measured pulse -> volume curves per liquid (ADR-0091). |
+| `reward_dispatcher.py`, `reward_dispenser.py` | The one seam that sends reward, and the well-reward rule (ADR-0068). |
+
+| `core/sync/` | What it is for |
+|--------|----------------|
+| `spans.py`, `matching.py`, `clockfit.py`, `pipeline.py` | Board-LED blinks vs serial events -> a video-to-Arduino clock fit (ADR-0153). |
+| `led_map.py`, `board_layout.py`, `event_frames.py`, `exclusive.py`, `typical_rate.py` | The LED map, LEDs per channel, LED-change frames, one-active groups, and the typical drift rate (ADR-0196, 0201, 0209). |
+
+### `io/` - serial, TCP and processes
+
+| Module | What it is for |
+|--------|----------------|
+| `rig_broker.py` | Owns the COM port; TCP fan-out on `localhost:5555`. |
+| `rig_io.py` | `RigClient`, the shared TCP client the GUIs use. |
+| `rig_logger.py` | Optional standalone full-stream backup log. |
+| `rig_process.py` | Quit rig: finds and closes what `start_rig.bat` opened (ADR-0016). |
+| `vision_actuator.py` | Shared actuation thread for the vision-driven task controllers (ADR-0043). |
+| `dlc_head_client.py` | The rig's side of the DLC-Live head preview (ADR-0224). |
+| `derivatives_io.py` | Reads and writes the derived-data folder (ADR-0226). |
+
+### `vision/` - OpenCV
+
+| Module | What it is for |
+|--------|----------------|
+| `tracker.py` | `RatTracker`, the markerless position tracker (ADR-0017). |
+| `track_worker.py`, `maze_pipeline.py` | Hands frames off the grab thread, and the shared maze-state pipeline. |
+| `calibration.py` | Lens-distortion correction (ADR-0015). |
+| `head_point.py`, `head_learned.py`, `head_live.py` | Head point from blob shape, the learned models, and running them live (ADR-0219). |
+| `led_detector.py`, `led_event_map.py` | Finding the board LEDs in a video, and each channel's LEDs from its events (ADR-0153, 0196). |
+| `offline_tracker.py`, `video_player.py` | Re-tracking a recorded video, and the workbench's player (ADR-0211, 0215). |
+
+### `ui/` - Tk windows and tabs
+
+| Module | What it is for |
+|--------|----------------|
+| `experiment_control.py` | The main rig GUI; its `TABS` list builds the tabs below. |
+| `rig_view.py`, `camera_view.py`, `behavior_view.py`, `trial_control_bar.py` | Rig view: maze illustration, Basler camera, behaviour readout, trial buttons. |
+| `session_controller.py`, `rig_note_dialog.py` | The Session panel (start/stop the bundle) and the Rig note... popup. |
+| `tracker_view.py`, `maze_state_view.py`, `cue_calibration_view.py` | Setup sub-tabs. |
+| `task_view.py`, `rules_view.py`, `phase3_controller.py`, `trial_ribbon_view.py` | Task tab: the controller selector, the Rules and Phase 3 controllers, the trial ribbon. |
+| `phase3_traces_view.py`, `phase3_choice_raster_view.py`, `metrics_style.py` | Metrics tab. |
+| `records_manager.py`, `rig_log_tab.py` | Records Manager and its Rig log tab. |
+| `offline_workbench.py` | Offline tracker workbench window. |
+| `lick_tuner.py`, `maze_gui.py` | Lick tuning; legacy sensor monitor. |
+| `gui_deps.py`, `preview.py`, `still_frame_editor.py`, `zone_overlay.py`, `tooltips.py`, `tooltip_text.py` | Shared helpers: optional imports, previews, still-frame editors, zone drawing, tooltips. |
+
+### `tools/` - runnables
+
+Each is listed with its command in [`PROGRAMS.md`](../PROGRAMS.md).
+`dlc_offline_worker.py` is the per-video worker `dlc_offline` starts in the
+`DEEPLABCUT` env; it is not run by hand.

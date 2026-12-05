@@ -16,10 +16,11 @@ provenance-labelled channels**, never summed (see the registry below).
 
 | Artifact | Repo / location | Written by | schema_version | ADR |
 | --- | --- | --- | --- | --- |
-| `animals.json` | resources · `records/animal/` | Records Manager GUI (Roster) or hand-edited | 2 | 0075, 0161 |
-| `daily_log.csv` | resources · `records/animal/` | Records Manager GUI (Daily) or `build_daily_log.py` (from the Entry sheet) | 4 (comment line) | 0076, 0100, 0104, 0160 |
+| `animals.json` | resources · `records/animal/` | Records Manager GUI (Roster) or hand-edited | 4 | 0075, 0161, 0186, 0191 |
+| `daily_log.csv` | resources · `records/animal/` | Records Manager GUI (Daily) or `build_daily_log.py` (from the Entry sheet) | 5 (comment line) | 0076, 0100, 0104, 0160, 0208 |
 | `session_annotations.csv` | resources · `records/animal/` | Records Manager GUI (Sessions) or `build_session_training_log.py --import-annotations` | 1 (comment line) | 0082 / 0085 |
 | `records_changes.csv` | resources · `records/animal/` | appended by every records write path (Records Manager saves; builders' `--export` / `--import-annotations`) | 1 (comment line) | 0155 |
+| `rig_log.jsonl` | resources · `records/rig/` | Records Manager GUI (Rig log tab) or Experiment Control's **Rig note...** button (core `rig_log.py`) | 1 (first line) | 0235 |
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
 | `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 1 | 0079 |
 | `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 5 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235 |
@@ -40,17 +41,30 @@ machine without `TMAZE_RECORDINGS_ARCHIVES` set it sees the rig folder alone. Th
 file is plain JSON (`{"primary": path|null, "archives": [path, ...]}`), so a
 mirror reader there is a small addition when needed.
 
-## `animals.json` (v2)
+## `animals.json` (v4)
 
 Canonical animal identity — the join key between recordings and husbandry.
 
 - `schema_version` — layout version (a GUI save always writes the current one).
-- `animals[]` — `{id, aliases[], date_of_birth}`: the canonical id plus any loose
-  spellings that normalize to it (ADR-0075), and the animal's birth date as
-  `YYYY-MM-DD` or `""` when not yet recorded (v2, ADR-0161). A v1 file (no
-  `date_of_birth`) still loads with the field blank. Age is never stored: derive
-  it with `AnimalRegistry.age_days(id, on_date)`. The records audit's
-  `missing_date_of_birth` section lists rats whose date is blank.
+- `animals[]` — `{id, aliases[], date_of_birth, high_tone_is_left, reward_ul,
+  daily_water_ml}`:
+  - `id` + `aliases` — the canonical id plus any loose spellings that normalize
+    to it (ADR-0075).
+  - `date_of_birth` (v2, ADR-0161) — `YYYY-MM-DD`, or `""` when not yet
+    recorded. Age is never stored: derive it with
+    `AnimalRegistry.age_days(id, on_date)`. The records audit's
+    `missing_date_of_birth` section lists rats whose date is blank.
+  - `high_tone_is_left` (v3, ADR-0186) — the rat's cue->side mapping, three
+    states: `true` (HIGH tone = LEFT), `false` (HIGH = RIGHT), or `null` (unset:
+    the rig uses `host/phase3.json`'s value). The resolved value and its source
+    are recorded in each bundle.
+  - `reward_ul` and `daily_water_ml` (v4, ADR-0191) — the rat's water budget.
+    An explicit `reward_ul` (uL per correct trial) wins; otherwise the reward is
+    derived from `daily_water_ml` under the session cap (ADR-0190); with both
+    `null` the rig keeps the pulse width from `host/phase3.json`. The Stop
+    summary measures earned water against `daily_water_ml`.
+
+  An older file (v1-v3) still loads, with the missing fields blank/`null`.
 
 ## `daily_log.csv` (v5)
 
@@ -131,7 +145,7 @@ registry, preserves the row's existing `animal`/`date` rather than blanking them
 ## `records_changes.csv` (v1)
 
 The append-only [change log](glossary.md#change-log-records) for the three
-records files above (ADR-0155). A leading `# schema_version=1` comment line,
+records files above (ADR-0155) and the rig log (ADR-0235). A leading `# schema_version=1` comment line,
 then one line per changed **field**:
 
 `ts, operator, source, file, key, field, old, new`.
@@ -147,10 +161,11 @@ line per non-blank field. Never rewritten or sorted; readers drop a partial
 trailing line. It describes the records, it is not one: if it disagrees with a
 records file, the file wins. Core: `tmaze.core.records.records_changelog`.
 
-**Git history.** The four records files (`daily_log.csv`,
-`session_annotations.csv`, `animals.json`, `records_changes.csv`) are tracked in
-the resources repo. The Records Manager's **Commit records** button
-(`tmaze.core.records.records_git`) stages exactly those four, refuses if anything
+**Git history.** The five records files (`daily_log.csv`,
+`session_annotations.csv`, `animals.json`, `records_changes.csv`, and
+`records/rig/rig_log.jsonl` since ADR-0235) are tracked in the resources repo.
+The Records Manager's **Commit records** button
+(`tmaze.core.records.records_git`) stages exactly those five, refuses if anything
 else is already staged, builds the message from the change-log entries not yet
 in `HEAD` (the log is append-only, so "not yet committed" is just the tail past
 the committed copy - no clock comparison), and commits with the machine's git

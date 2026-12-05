@@ -132,7 +132,7 @@ earned before it is allowed to happen — "this trip left the hub up the stem"
 (`left_hub_via_stem`), or "this trip has run out via the stem" (`outbound_used_stem`).
 Distinct from a [gate](#gate), which is about the rig being ready; a credential is
 about the animal's route. They all come from one place, the task-event layer
-(`host/task_events.py`), so the two tones and the reward cannot disagree about
+(`host/tmaze/core/task_events.py`), so the two tones and the reward cannot disagree about
 what a trip is. See ADR-0026, ADR-0061, ADR-0067.
 
 ### DAC
@@ -642,7 +642,7 @@ closed automatically. Fixing the number of *opportunities* per session is what
 makes the water a rat earns depend on its strategy (an alternating rat is right
 half the time, so it earns half of what a cue-following rat does). Checked only
 at a **trial boundary**, so a trial already under way finishes normally. See
-ADR-0190 and [water target](#water-target).
+ADR-0190 and [water target](#water-target-daily-water).
 
 ### Session registry
 One table that folds *every* recording into rows so sessions can be compared and
@@ -734,3 +734,11 @@ value each [DAC](#dac) sample from a [PRNG](#pseudo-random-number-generator-prng
 rather than playing a stored recording, so it never repeats. Shaped by
 [amplitude modulation](#amplitude-modulation-sam) it is the alternative to a pure
 tone as a cue. See ADR-0221.
+
+### Worktree
+A second working folder for the same git repository, checked out on a different
+branch. The rig uses one so code being changed (`os_code_t_maze_dev`, branch
+`handover/implementation`) sits beside the code that runs daily sessions
+(`os_code_t_maze`), and neither disturbs the other. Both share one history, so a
+finished change reaches the live folder by a merge, not a copy. See "Working in
+the dev worktree" in [`AGENTS.md`](../AGENTS.md).

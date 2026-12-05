@@ -4,12 +4,16 @@
 // or directly with Graphviz: dot -Tpng docs/architecture.dot -o docs/architecture.png
 //
 // Conventions (mirrors rqt_graph intuition):
-//   ellipse  = a running process / node
-//   3d box   = a hardware device (not a process)
-//   solid edge   = USB serial link (protocol v2, newline-delimited ASCII)
-//   bold edge    = TCP fan-out on localhost:5555 (the "topic" bus)
-//   dashed edge  = in-process Python function call
-//   dotted edge  = hardware TTL signal (parallel to serial, not on the wire)
+//   ellipse      = a running process / node
+//   box          = a module inside experiment_control (same process)
+//   3d box       = a hardware device (not a process)
+//   folder       = files on disk
+//   solid orange = USB serial link (protocol v11, newline-delimited ASCII)
+//   bold blue    = TCP fan-out on localhost:5555 (the telemetry "bus")
+//   purple       = commands back to the Due through the broker
+//   dashed       = in-process call, helper link, or file read/write
+//   dotted       = hardware TTL signal (parallel to serial, not on the wire)
+//   grey dashed node = legacy / optional
 
 digraph os_code_t_maze {
     rankdir=LR;
@@ -26,69 +30,133 @@ digraph os_code_t_maze {
         style="rounded,filled";
         color="#cccccc";
         fillcolor="#f5f5f5";
-        fontname="Helvetica";
 
-        due  [label="Arduino Due\n(cue-guided-task / tmaze_test)",
+        due  [label="Arduino Due\ncue-guided-task.ino\n(beams, licks, valves, DAC cues)",
               shape=box3d, style=filled, fillcolor="#ffe0b2"];
         oe   [label="Open Ephys\n(acquisition)",
               shape=box3d, style=filled, fillcolor="#ffe0b2"];
+        cam  [label="Basler acA1300-60gc\n(GigE camera)",
+              shape=box3d, style=filled, fillcolor="#ffe0b2"];
     }
 
-    // ---- Host: the broker bus ----
+    // ---- Host: the serial owner / TCP bus ----
     subgraph cluster_bus {
         label="serial owner / TCP bus";
         style="rounded,filled";
         color="#90caf9";
         fillcolor="#e3f2fd";
 
-        broker [label="rig_broker.py\nTCP :5555",
+        broker [label="rig_broker\nCOM3 (Programming port)\nTCP :5555",
                 shape=ellipse, style=filled, fillcolor="#bbdefb"];
     }
 
-    // ---- Host: broker clients (GUIs) ----
-    subgraph cluster_clients {
-        label="broker clients (RigClient over TCP)";
+    // ---- Host: experiment_control and its modules ----
+    subgraph cluster_exp {
+        label="experiment_control (main rig GUI, one process)";
         style="rounded,filled";
         color="#a5d6a7";
         fillcolor="#e8f5e9";
 
-        maze   [label="maze_gui.py\nsensors / licks / solenoids",
-                shape=ellipse, style=filled, fillcolor="#c8e6c9"];
-        lick   [label="lick_tuner.py\nlick-amp tuning traces",
-                shape=ellipse, style=filled, fillcolor="#c8e6c9"];
-        exp    [label="experiment_control.py\ntabbed experiment shell",
-                shape=ellipse, style=filled, fillcolor="#c8e6c9"];
-        view   [label="rig_view.RigView\nmaze illustration",
-                shape=ellipse, style=filled, fillcolor="#dcedc8"];
+        exp      [label="experiment_control\nTk window + line router",
+                  shape=ellipse, style=filled, fillcolor="#c8e6c9"];
+        camview  [label="camera_view\npreview + recording",
+                  shape=box, style="rounded,filled", fillcolor="#dcedc8"];
+        tracker  [label="tracker + maze_state\n(Setup tab)",
+                  shape=box, style="rounded,filled", fillcolor="#dcedc8"];
+        task     [label="Task tab\nPhase 3 controller / Rules",
+                  shape=box, style="rounded,filled", fillcolor="#dcedc8"];
+        session  [label="Session panel\nstart/stop the bundle",
+                  shape=box, style="rounded,filled", fillcolor="#dcedc8"];
+        views    [label="Rig view + Metrics\n(read-only displays)",
+                  shape=box, style="rounded,filled", fillcolor="#dcedc8"];
     }
 
-    // ---- Legacy / standalone ----
+    // ---- Host: other broker clients ----
+    lick   [label="lick_tuner\nlick-amp tuning traces",
+            shape=ellipse, style=filled, fillcolor="#c8e6c9"];
+    logger [label="rig_logger\n(optional backup log)",
+            shape=ellipse, style="filled,dashed", fillcolor="#eeeeee"];
+    maze   [label="maze_gui\n(legacy monitor)",
+            shape=ellipse, style="filled,dashed", fillcolor="#eeeeee"];
     legacy [label="tools/test_sensors_licks.py\n(legacy, direct serial)",
             shape=ellipse, style="filled,dashed", fillcolor="#eeeeee"];
 
+    // ---- Helper process (separate conda env) ----
+    dlc [label="dlc_head_server\nDLC-Live helper\n(dlclivegui env, optional)",
+         shape=ellipse, style=filled, fillcolor="#f8bbd0"];
+
+    // ---- Files on disk ----
+    bundle  [label="session bundle\nphase3_recordings/<session_id>/\nvideo, task, serial, config, summary, sync",
+             shape=folder, style=filled, fillcolor="#fff9c4"];
+    records [label="os_code_t_maze_resources\nanimals.json, daily_log.csv,\nrig_log.jsonl, ...",
+             shape=folder, style=filled, fillcolor="#fff9c4"];
+    derived [label="derived-data folder\n(DLC results)",
+             shape=folder, style=filled, fillcolor="#fff9c4"];
+
+    // ---- Offline / records programs ----
+    subgraph cluster_offline {
+        label="after the session";
+        style="rounded,filled";
+        color="#ce93d8";
+        fillcolor="#f3e5f5";
+
+        recman  [label="records_manager\nrecords GUI",
+                 shape=ellipse, style=filled, fillcolor="#e1bee7"];
+        syncfit [label="sync_fit\nvideo <-> Arduino clock fit",
+                 shape=ellipse, style=filled, fillcolor="#e1bee7"];
+        dlcoff  [label="dlc_offline\nfull DeepLabCut\n(DEEPLABCUT env)",
+                 shape=ellipse, style=filled, fillcolor="#e1bee7"];
+        registry [label="build_session_registry\nsession_registry.csv",
+                 shape=ellipse, style=filled, fillcolor="#e1bee7"];
+    }
+
     // ===== Edges =====
 
-    // USB serial (protocol v2) between Due and broker
+    // USB serial between Due and broker
     due -> broker [dir=both, color="#e65100", penwidth=1.6,
-                   label="USB serial 115200\nprotocol v2 lines"];
+                   label="USB serial 115200\nprotocol v11 lines"];
 
-    // TCP fan-out bus: broker -> every client (telemetry)
-    broker -> maze [color="#1565c0", penwidth=2.2, label="TCP :5555\nS,L,TRIAL,CHOICE,..."];
-    broker -> lick [color="#1565c0", penwidth=2.2, label="TCP :5555\nL edges"];
-    broker -> exp  [color="#1565c0", penwidth=2.2, label="TCP :5555\nall lines"];
+    // TCP fan-out: broker -> every client
+    broker -> exp    [color="#1565c0", penwidth=2.2, label="TCP :5555\nall lines"];
+    broker -> lick   [color="#1565c0", penwidth=2.2, label="L edges"];
+    broker -> logger [color="#1565c0", penwidth=1.4, style=dashed, label="all lines"];
+    broker -> maze   [color="#1565c0", penwidth=1.4, style=dashed, label="S, L, ..."];
 
-    // Commands back to the Due (only maze_gui sends today)
-    maze -> broker [color="#6a1b9a", penwidth=1.4, style=dashed,
-                    label="R** solenoid cmds"];
+    // Commands back to the Due, through the broker
+    exp -> broker [color="#6a1b9a", penwidth=1.6,
+                   label="CUE_ON / CUE_OFF,\nR<port><sol>,<ms>, MODE, PING"];
 
-    // In-process function call inside experiment_control
-    exp -> view [color="#2e7d32", penwidth=1.2, style=dashed, label="apply(line)"];
+    // Inside experiment_control
+    cam -> camview     [color="#455a64", penwidth=1.4, label="frames (pypylon)"];
+    camview -> tracker [color="#2e7d32", style=dashed, label="frames"];
+    tracker -> task    [color="#2e7d32", style=dashed, label="zone / direction"];
+    exp -> task        [color="#2e7d32", style=dashed, label="serial lines"];
+    task -> views      [color="#2e7d32", style=dashed, label="Phase 3 snapshot"];
+    session -> camview [color="#2e7d32", style=dashed, label="start / stop"];
+    session -> task    [color="#2e7d32", style=dashed, label="arm into task/"];
+    tracker -> dlc     [dir=both, color="#ad1457", style=dashed,
+                        label="crops / head points\n127.0.0.1:5560"];
+
+    // Session output
+    camview -> bundle [color="#827717", style=dashed, label="video + sidecar"];
+    task    -> bundle [color="#827717", style=dashed, label="trial + excursion CSVs"];
+    session -> bundle [color="#827717", style=dashed, label="manifest, serial capture,\nconfig snapshot, summary"];
+    session -> records [color="#827717", style=dashed, label="reads animal + daily row"];
+
+    // After the session
+    bundle  -> syncfit  [dir=both, color="#827717", style=dashed, label="reads; writes sync/"];
+    bundle  -> registry [color="#827717", style=dashed, label="scans"];
+    recman  -> registry [color="#6a1b9a", style=dashed, label="Generate files"];
+    recman  -> records  [dir=both, color="#827717", style=dashed, label="edits + Commit records"];
+    recman  -> dlcoff   [color="#6a1b9a", style=dashed, label="Run DLC"];
+    bundle  -> dlcoff   [color="#827717", style=dashed, label="video"];
+    dlcoff  -> derived  [color="#827717", style=dashed, label="writes"];
 
     // Legacy direct serial path (bypasses broker)
     due -> legacy [dir=both, color="#9e9e9e", penwidth=1.2, style=dashed,
-                   label="direct serial COM3\n(bypasses broker)"];
+                   label="direct serial\n(bypasses broker)"];
 
     // Hardware TTL signalling, parallel to the serial wire
     due -> oe [color="#455a64", penwidth=1.2, style=dotted,
-               label="TTL pins 4-7\n(events / sweep)"];
+               label="TTL pins 4-7\n(choice, return arm,\ntone on, tone off)"];
 }

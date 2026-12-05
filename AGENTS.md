@@ -60,7 +60,42 @@ This project spans **two sibling folders**:
 
 To get both folders auto-loaded in one Cursor window, open
 [`os_code_t_maze.code-workspace`](os_code_t_maze.code-workspace) (a multi-root
-workspace) instead of opening this folder alone.
+workspace) instead of opening this folder alone. In the dev worktree, open
+[`os_code_t_maze_dev.code-workspace`](os_code_t_maze_dev.code-workspace) instead
+(see below).
+
+## Working in the dev worktree
+
+Daily rat sessions run from the **live checkout** `os_code_t_maze` (branch
+`restructure-tmaze`). Implementation work happens in a separate
+[worktree](docs/glossary.md#worktree) next to it, `os_code_t_maze_dev` (branch
+`handover/implementation`), so unfinished code never runs on a live animal. The
+live checkout only moves forward at a planned merge ("gate").
+
+- **Never edit the live checkout** or the live records repo
+  `os_code_t_maze_resources` from a dev task. From the dev worktree, the path
+  `../os_code_t_maze_resources` used throughout this file points at the **live**
+  records; read it for context only.
+- **Open `os_code_t_maze_dev.code-workspace`.** Its records folder is the
+  scratch clone `../_dev_scratch/os_code_t_maze_resources`, so the live records
+  are not in the window.
+- **Set three environment variables in every shell** before running anything:
+  ```
+  $env:PYTHONPATH = "c:\Users\Celine\Documents\git_repos\os_code_t_maze_dev\host"
+  $env:OS_CODE_T_MAZE_RESOURCES = "c:\Users\Celine\Documents\git_repos\_dev_scratch\os_code_t_maze_resources"
+  $env:TMAZE_RECORDINGS_DIR = "c:\Users\Celine\Documents\git_repos\_dev_scratch\recordings"
+  ```
+  The first makes every program (including helpers started from another
+  folder) use the dev code; the other two send records edits and test bundles
+  to scratch copies. The dev worktree's git-ignored `host/rig_prefs.json` also
+  points `recordings_base` at the scratch recordings folder (that file outranks
+  the variable).
+- **Check before any run:** `python -c "import tmaze; print(tmaze.__file__)"`
+  must print a path inside `os_code_t_maze_dev`. Use the `drieu_t_maze`
+  interpreter (`C:\Users\Celine\anaconda3\envs\drieu_t_maze\python.exe`, or
+  activate the env); a plain `python` on PATH may be a different Python.
+- **Hardware:** only dry-run on the rig with the live rig GUI closed, with dummy
+  animal `000`, launched from `os_code_t_maze_dev\host\start_rig.bat`.
 
 ## AI-assisted change rules — keep code understandable
 
@@ -127,7 +162,13 @@ includes:
 - Changes to an existing program's run command, flags, or defaults.
 
 Match the existing table format, keep descriptions to one line, and show the
-exact command (noting the directory it should be run from).
+exact command (noting the directory it should be run from). Put the entry in
+the workflow table it belongs to: **Daily Rig Operation** (used every session),
+**Setup & Calibration** (bench and setup tools, firmware sketches), **Offline
+Post-Processing** (programs that read finished bundles), or **Developer /
+Tests**. Options and behaviour details go in the program's `--help` and its
+ADR, not in `PROGRAMS.md`. A library module (not runnable) gets a line in the
+module map in [`host/README.md`](host/README.md) instead.
 
 ## Record non-obvious decisions as ADRs
 

@@ -41,7 +41,7 @@ core, not in a widget's callback.
 ### 2. Keep cores small; a growing shell is a smell
 Comprehension debt concentrates in the big files — the largest shells
 (`records_manager`, `phase3_controller`, `session_controller`) are now
-2,000–3,200 lines each. When a shell file grows because you put logic in it, that's the
+2,000–3,600 lines each. When a shell file grows because you put logic in it, that's the
 signal to extract the logic into a tested core, not to add another 200 lines to
 the widget. Prefer many small, single-purpose modules over a few large ones.
 
@@ -129,10 +129,13 @@ the right cluster — `reward` / `phase3` / `session` / `records` / `sync`) if i
 pure and headless-testable; else `tools/` if it is a standalone runnable. Cores
 must not import `io` / `vision` / `ui`; the boundary is enforced by
 [`host/tests/test_architecture.py`](host/tests/test_architecture.py). Offline,
-cross-session analysis of recorded bundles does not go in this repo at all — it
+cross-session analysis of recorded bundles is not added to this repo — it
 lives in the separate `drieu_lab_analysis` repo, which depends on the bundle
 format rather than on this code
 ([ADR-0142](docs/decisions/0142-analysis-core-decoupling-data-contract.md)).
+`drieu_lab_analysis` is **not part of the handover**, so a new experimenter
+won't have it; a standalone guide to the bundle files and example readers in
+Python and MATLAB that do not need it are planned.
 
 ### A learning path for new coders
 Read in this order — each is a small, pure, tested module, so you can understand
@@ -141,7 +144,12 @@ the system without any hardware:
 1. [`tmaze/core/protocol.py`](host/tmaze/core/protocol.py) + [`tests/test_protocol.py`](host/tests/test_protocol.py) — the serial line format.
 2. [`tmaze/core/maze_state.py`](host/tmaze/core/maze_state.py) + [`tests/test_maze_state.py`](host/tests/test_maze_state.py) — position → discrete maze state.
 3. [`tmaze/core/task_events.py`](host/tmaze/core/task_events.py) + [`tests/test_task_events.py`](host/tests/test_task_events.py) — maze state → task vocabulary.
-4. [`tmaze/core/rules_engine.py`](host/tmaze/core/rules_engine.py) + [`tests/test_rules_engine.py`](host/tests/test_rules_engine.py) / [`tests/test_well_reward.py`](host/tests/test_well_reward.py) — when a reward fires.
+4. [`tmaze/core/rules_engine.py`](host/tmaze/core/rules_engine.py) + [`tests/test_rules_engine.py`](host/tests/test_rules_engine.py) / [`tests/test_well_reward.py`](host/tests/test_well_reward.py) — when a reward fires in the shaping phases.
+5. [`tmaze/core/phase3/trial_sequence.py`](host/tmaze/core/phase3/trial_sequence.py) + [`tests/test_trial_sequence.py`](host/tests/test_trial_sequence.py) — the seeded Phase 3 trial schedule and which cue each trial plays.
+6. [`tmaze/core/cue_gate.py`](host/tmaze/core/cue_gate.py) + [`tests/test_cue_gate.py`](host/tests/test_cue_gate.py) — when the cue turns on and off as the rat moves.
+7. [`tmaze/core/phase3/phase3_task.py`](host/tmaze/core/phase3/phase3_task.py) + [`tests/test_phase3_task.py`](host/tests/test_phase3_task.py) — the Phase 3 trial state machine: scoring, reward, advancing.
+
+[`host/README.md`](host/README.md) has a one-line map of every module.
 
 Only then open the shells (`tmaze/vision/tracker.py`, `tmaze/ui/camera_view.py`,
 `tmaze/ui/tracker_view.py`) — they are large and mix Tk + threading + OpenCV.
