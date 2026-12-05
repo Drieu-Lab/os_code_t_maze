@@ -275,6 +275,10 @@ REWARD_UL_FIELD = "reward_ul"
 # The ordered, human-facing set of optional per-animal fields (for the Roster
 # editor + the writer); ``id`` and ``aliases`` are always present.
 OPTIONAL_FIELDS = (DOB_FIELD, HIGH_TONE_FIELD, DAILY_WATER_FIELD, REWARD_UL_FIELD)
+# Every per-animal key this code understands. Any OTHER key (e.g. a field a newer
+# schema added) is carried through a read -> write untouched, so an older copy of
+# the code saving the Roster never deletes it (see docs/decisions/0242).
+KNOWN_FIELDS = ("id", "aliases") + OPTIONAL_FIELDS
 
 
 def coerce_number(value: object) -> object:
@@ -349,7 +353,7 @@ def load_records(path: Optional[str] = None) -> List[Dict[str, object]]:
     show and edit them. Each entry is normalised to ``{"id": str,
     "aliases": [str, ...], "date_of_birth": str, "high_tone_is_left":
     bool|None, "daily_water_ml": float|None, "reward_ul": float|None}``
-    ("" / None when not recorded).
+    ("" / None when not recorded), plus any unknown keys the file holds.
     """
     p = path or animals_json_path()
     try:
@@ -394,13 +398,15 @@ def load_records_for_write(path: Optional[str] = None) -> List[Dict[str, object]
 
 def normalize_records(
         records: List[Dict[str, object]]) -> List[Dict[str, object]]:
-    """Trim ids, drop blank/duplicate aliases, coerce to
-    ``{id, aliases, date_of_birth, high_tone_is_left}``.
+    """Trim ids, drop blank/duplicate aliases, coerce the :data:`KNOWN_FIELDS`.
 
     Blank ids are dropped. Alias order is preserved (first occurrence wins).
     A missing ``date_of_birth`` (v1 file) becomes ``""``; a missing/blank
     ``high_tone_is_left`` (v1/v2 file) becomes ``None`` (unset). Neither VALUE
     is checked here - :func:`validate_records` does that.
+
+    Keys outside :data:`KNOWN_FIELDS` are kept unchanged, after the known ones
+    and in their original order (docs/decisions/0242).
     """
     out: List[Dict[str, object]] = []
     for rec in records or []:
@@ -418,12 +424,32 @@ def normalize_records(
                 if a and a not in seen:
                     seen.add(a)
                     aliases.append(a)
-        out.append({"id": aid, "aliases": aliases,
-                    DOB_FIELD: str(rec.get(DOB_FIELD, "") or "").strip(),
-                    HIGH_TONE_FIELD: coerce_high_tone(rec.get(HIGH_TONE_FIELD)),
-                    DAILY_WATER_FIELD: coerce_number(rec.get(DAILY_WATER_FIELD)),
-                    REWARD_UL_FIELD: coerce_number(rec.get(REWARD_UL_FIELD))})
+        entry: Dict[str, object] = {
+            "id": aid, "aliases": aliases,
+            DOB_FIELD: str(rec.get(DOB_FIELD, "") or "").strip(),
+            HIGH_TONE_FIELD: coerce_high_tone(rec.get(HIGH_TONE_FIELD)),
+            DAILY_WATER_FIELD: coerce_number(rec.get(DAILY_WATER_FIELD)),
+            REWARD_UL_FIELD: coerce_number(rec.get(REWARD_UL_FIELD))}
+        for key, value in rec.items():
+            if key not in KNOWN_FIELDS:
+                entry[key] = value
+        out.append(entry)
     return out
+
+
+def carry_unknown_fields(existing: Dict[str, object],
+                         edited: Dict[str, object]) -> Dict[str, object]:
+    """``edited`` plus every key of ``existing`` outside :data:`KNOWN_FIELDS`
+    that ``edited`` does not set itself.
+
+    The Roster editor rebuilds an animal from its form boxes, which only hold
+    the known fields; this keeps the fields it cannot show when one animal is
+    edited (docs/decisions/0242)."""
+    merged = dict(edited)
+    for key, value in (existing or {}).items():
+        if key not in KNOWN_FIELDS and key not in merged:
+            merged[key] = value
+    return merged
 
 
 def validate_records(records: List[Dict[str, object]],
@@ -517,10 +543,13 @@ def validate_records(records: List[Dict[str, object]],
 def _read_meta(path: str) -> Dict[str, object]:
     """The ``_schema`` note to carry into a write: an existing hand-edited note
     is preserved; the stock v1 note (or no note) becomes the current default so
-    an upgraded file describes its own layout. ``schema_version`` is always the
+    an upgraded file describes its own layout. ``schema_version`` is the
     current :data:`ANIMALS_SCHEMA_VERSION` - a write produces a current-layout
-    file, never a v1 file with v2 fields in it."""
+    file, never a v1 file with v2 fields in it - unless the file already
+    carries a HIGHER version: that is kept, because the newer fields survive
+    the write (docs/decisions/0242) and the label must not claim otherwise."""
     schema = _DEFAULT_SCHEMA
+    version = ANIMALS_SCHEMA_VERSION
     try:
         with open(path, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
@@ -528,9 +557,13 @@ def _read_meta(path: str) -> Dict[str, object]:
             existing = raw.get("_schema")
             if isinstance(existing, dict) and existing.get("note") != _V1_NOTE:
                 schema = existing
+            old = raw.get("schema_version")
+            if (isinstance(old, int) and not isinstance(old, bool)
+                    and old > version):
+                version = old
     except (OSError, ValueError):
         pass
-    return {"_schema": schema, "schema_version": ANIMALS_SCHEMA_VERSION}
+    return {"_schema": schema, "schema_version": version}
 
 
 def write_records(records: List[Dict[str, object]],
@@ -541,7 +574,9 @@ def write_records(records: List[Dict[str, object]],
     Raises ``ValueError`` (without touching disk) if :func:`validate_records`
     finds a problem, so a bad edit can't corrupt the identity source of truth.
     Preserves a hand-edited ``_schema`` note of an existing file (refreshing the
-    stock one) and stamps the current ``schema_version`` (see :func:`_read_meta`).
+    stock one) and stamps the current ``schema_version``, never lowering a newer
+    one (see :func:`_read_meta`). Per-animal keys this code does not know are
+    written back unchanged (:func:`normalize_records`; docs/decisions/0242).
     Writes to a temp file then ``os.replace``.
 
     ``expect_mtime``: the file's :func:`tmaze.core.records.file_mtime` when the

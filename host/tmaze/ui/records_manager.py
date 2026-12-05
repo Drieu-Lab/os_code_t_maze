@@ -2091,6 +2091,9 @@ class RecordsManager:
         if errors:
             messagebox.showwarning("Check the entry", "\n".join(errors))
             return
+        old = next((r for r in self.roster if r["id"] == rid), None)
+        if old is not None:
+            staged[0] = animals.carry_unknown_fields(old, staged[0])
         self.roster = [r for r in self.roster if r["id"] != rid]
         self.roster.append(staged[0])
         self.roster.sort(key=lambda r: r["id"])

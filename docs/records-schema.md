@@ -45,7 +45,8 @@ mirror reader there is a small addition when needed.
 
 Canonical animal identity — the join key between recordings and husbandry.
 
-- `schema_version` — layout version (a GUI save always writes the current one).
+- `schema_version` — layout version (a GUI save writes the current one, but
+  never lowers a newer one already in the file; ADR-0242).
 - `animals[]` — `{id, aliases[], date_of_birth, high_tone_is_left, reward_ul,
   daily_water_ml}`:
   - `id` + `aliases` — the canonical id plus any loose spellings that normalize
@@ -65,6 +66,10 @@ Canonical animal identity — the join key between recordings and husbandry.
     summary measures earned water against `daily_water_ml`.
 
   An older file (v1-v3) still loads, with the missing fields blank/`null`.
+
+  A save keeps any per-animal key the code does not know, unchanged (ADR-0242).
+  This lets a newer schema add fields (v5's `cohort`, `active`, ... from WP-1D)
+  without an older copy of the code deleting them when it saves the Roster.
 
 ## `daily_log.csv` (v5)
 

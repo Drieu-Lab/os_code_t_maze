@@ -138,6 +138,7 @@ criteria).
 | [FW-0088](#fw-0088-give-the-rigs-head-direction-the-analysis-convention) | Give the rig's live `head_dir_deg` (image axes, clockwise, 0 = image right) the analysis convention (counter-clockwise, 0 = along the stem hub -> junction) | `core/head_columns.py`, bundle format, `drieu_lab_analysis` | Proposed |
 | [FW-0089](#fw-0089-check-the-head-driven-task-against-recorded-sessions) | Check the head-driven task (ADR-0230) on recorded sessions: head vs CoM zone entries, how often the fallback is used, and make the analysis `cue_latency` replay read the sidecar's `task_*` point | `drieu_lab_analysis` (`cue_latency`, a `_dlc_head.csv` reader) | Proposed |
 | [FW-0090](#fw-0090-feed-rig-log-notes-into-the-analysis-timeline) | Feed rig-log notes (ADR-0235) into the analysis repo's `phase3_timeline.json` as cited sources, and maybe bridge open bugs to `docs/notes/Bugs.md` | `drieu_lab_analysis` timeline, `core/records/rig_log.py` | Proposed |
+| [FW-0091](#fw-0091-log-cue-side-edits-to-the-roster-in-the-records-change-log) | Log cue-side (`high_tone_is_left`) edits to the roster in `records_changes.csv` | `ui/records_manager.py` (`_roster_as_rows`) | Proposed |
 
 ## Entries
 
@@ -4141,6 +4142,36 @@ drifting; citing the note id rather than copying its text keeps one source.
 
 **ADR needed?** Yes in the analysis repo, if its timeline gains a new source
 type for rig notes.
+
+### FW-0091: Log cue-side edits to the roster in the records change log
+
+- **Status:** Proposed
+- **Date added:** 2026-12-05
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/records_manager.py` (`_roster_as_rows`)
+- **Related ADRs:** [ADR-0155](decisions/0155-records-history-tracked-csvs-and-change-log.md),
+  [ADR-0186](decisions/0186-per-animal-cue-side-mapping.md),
+  [ADR-0242](decisions/0242-animals-json-v5-and-forward-compatible-writer.md)
+
+**Motivation / context.** A Roster save writes one line per changed cell to
+`records_changes.csv` (ADR-0155). The rows it compares come from
+`_roster_as_rows`, which lists id, aliases, date of birth and the two water
+numbers but not `high_tone_is_left`. So a change to a rat's cue->side mapping,
+which decides which tone means left, leaves no line in the change log. Found
+while checking WP-1D0.
+
+**Sketch of approach.** Add `high_tone_is_left` (as the same label the Roster
+table shows) to `_roster_as_rows`. WP-1D adds `cohort` / `active` to the same
+list, so do both together, or move the row-flattening into the `animals` core
+so the list of logged fields sits next to `KNOWN_FIELDS`.
+
+**Evaluation / acceptance.** A headless test: changing only a rat's cue mapping
+produces one change-log line for that field.
+
+**Effort / risk.** Small. No risk to the roster itself; the change log only
+gains lines.
+
+**ADR needed?** No.
 
 ## Completed
 

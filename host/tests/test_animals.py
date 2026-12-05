@@ -19,7 +19,8 @@ import json
 
 from tmaze.core.records import RecordsFileError, file_mtime
 from tmaze.core.records.animals import (
-    ANIMALS_SCHEMA_VERSION, AnimalRegistry, animals_json_path, load_records,
+    ANIMALS_SCHEMA_VERSION, AnimalRegistry, animals_json_path,
+    carry_unknown_fields, load_records,
     load_records_for_write, load_registry, normalize_records, parse_registry,
     resources_root, validate_records, write_records)
 
@@ -446,6 +447,108 @@ class TestLoadRecordsForWrite(unittest.TestCase):
                 fh.write('{"not_animals": 1}')
             with self.assertRaises(RecordsFileError):
                 load_records_for_write(path)
+
+
+# A v5-shaped roster (the fields WP-1D will add) as an older writer sees it.
+_V5_SAMPLE = {
+    "_schema": {"note": "hand note"},
+    "schema_version": 5,
+    "animals": [
+        {"id": "600", "aliases": ["Rat 600"], "date_of_birth": "2026-01-15",
+         "high_tone_is_left": True, "daily_water_ml": 8.0, "reward_ul": 70.0,
+         "cohort": "cohort1", "active": False, "implanted": True,
+         "tracker_profile": None, "future": {"nested": [1, 2]}},
+        {"id": "701", "aliases": [], "cohort": "cohort2", "active": True},
+    ],
+}
+
+
+class TestUnknownKeyPassthrough(unittest.TestCase):
+    """The writer keeps per-animal keys it does not know (ADR-0242), so older
+    code saving the Roster never deletes fields a newer schema added."""
+
+    def _write_sample(self, d, doc=_V5_SAMPLE):
+        path = os.path.join(d, "animals.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        return path
+
+    def _read(self, path):
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_unknown_keys_written_and_read_back_intact(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "animals.json")
+            write_records([{"id": "600", "cohort": "cohort1", "active": False,
+                            "implanted": False, "tracker_profile": "maze_v2",
+                            "future": {"nested": [1, 2]}}], path)
+            rec = load_records(path)[0]
+            self.assertEqual(rec["cohort"], "cohort1")
+            self.assertIs(rec["active"], False)
+            self.assertIs(rec["implanted"], False)
+            self.assertEqual(rec["tracker_profile"], "maze_v2")
+            self.assertEqual(rec["future"], {"nested": [1, 2]})
+
+    def test_v5_file_roundtrip_keeps_every_field(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = self._write_sample(d)
+            write_records(load_records(path), path)
+            doc = self._read(path)
+        self.assertEqual(doc["animals"], _V5_SAMPLE["animals"][:1] + [
+            {"id": "701", "aliases": [], "date_of_birth": "",
+             "high_tone_is_left": None, "daily_water_ml": None,
+             "reward_ul": None, "cohort": "cohort2", "active": True}])
+        self.assertEqual(doc["_schema"], {"note": "hand note"})
+
+    def test_known_fields_still_coerced_and_validated(self):
+        recs = normalize_records([{"id": " 600 ", "reward_ul": "70",
+                                   "cohort": "c1"}])
+        self.assertEqual(recs[0]["id"], "600")
+        self.assertEqual(recs[0]["reward_ul"], 70.0)
+        self.assertEqual(recs[0]["cohort"], "c1")
+        with tempfile.TemporaryDirectory() as d:
+            path = self._write_sample(d)
+            with self.assertRaises(ValueError):
+                write_records([{"id": "600", "reward_ul": -1, "cohort": "c1"}],
+                              path)
+            self.assertEqual(self._read(path), _V5_SAMPLE)    # untouched
+
+    def test_carry_unknown_fields_on_edit(self):
+        old = load_records_from(_V5_SAMPLE)[0]
+        edited = normalize_records([{"id": "600", "aliases": ["Rat 600"],
+                                     "reward_ul": 65}])[0]
+        merged = carry_unknown_fields(old, edited)
+        self.assertEqual(merged["reward_ul"], 65.0)            # edit wins
+        self.assertIsNone(merged["daily_water_ml"])            # not resurrected
+        self.assertEqual(merged["cohort"], "cohort1")
+        self.assertIs(merged["active"], False)
+        self.assertEqual(merged["future"], {"nested": [1, 2]})
+        self.assertNotIn("cohort", edited)                     # input unchanged
+
+    def test_newer_schema_version_is_not_lowered(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = self._write_sample(d)
+            write_records(load_records(path), path)
+            self.assertEqual(self._read(path)["schema_version"], 5)
+
+    def test_older_or_garbage_version_stamps_current(self):
+        for old in (1, 3, ANIMALS_SCHEMA_VERSION, "9", True, None):
+            with tempfile.TemporaryDirectory() as d:
+                path = self._write_sample(
+                    d, {"schema_version": old, "animals": [{"id": "600"}]})
+                write_records(load_records(path), path)
+                self.assertEqual(self._read(path)["schema_version"],
+                                 ANIMALS_SCHEMA_VERSION, msg=repr(old))
+
+
+def load_records_from(doc):
+    """``load_records`` on an in-memory document (via a temp file)."""
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "animals.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        return load_records(path)
 
 
 if __name__ == "__main__":

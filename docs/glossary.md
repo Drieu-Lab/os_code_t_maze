@@ -244,6 +244,12 @@ The program running *on the microcontroller* (the Arduino/Due in the rig), as
 opposed to the "host" software running on the PC. It reads sensors and drives
 valves/tones in real time. See [`firmware/README.md`](../firmware/README.md).
 
+### Forward-compatible
+Older code that safely handles data written by newer code: it keeps fields it
+does not understand instead of deleting them. The `animals.json` roster writer
+is forward-compatible, so a rig still on older code (before a gate, or after a
+rollback) does not erase newer per-rat fields when it saves. See ADR-0242.
+
 ### FSM (finite state machine)
 A way of describing behavior as a set of named **states** with defined
 transitions between them (e.g. the tracker's `ACQUIRING → TRACKING → COASTING →
