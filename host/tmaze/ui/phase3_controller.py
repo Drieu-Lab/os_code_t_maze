@@ -91,7 +91,7 @@ from tmaze.core.session.session_notes import (
 from tmaze.core.phase3.phase3_task import (
     ABANDONED, CORRECT, INCORRECT, UNCUED, Phase3Config, Phase3Task)
 from tmaze.core.reward.reward_dispenser import WellDispenser
-from tmaze.core.reward import reward_volume
+from tmaze.core.reward import reward_calibration, reward_volume
 from tmaze.core.reward.reward_volume import (
     DEFAULT_REWARD_LIQUID, format_volume, pulse_ms_for_volume, reward_volume_ul,
     round_pulse_ms)
@@ -270,7 +270,9 @@ class Phase3ControlView(VisionActuator):
         self._animals_path = animals_path
         self._arm_stamps: dict = {}
         self._was_armed = False
-        self._roster_error = ""     # set at arm when animals.json is unreadable
+        # Set at arm when animals.json / reward_calibration.csv is unreadable.
+        self._roster_error = ""
+        self._calib_error = ""
         # Auto-event sink (docs/decisions/0111): a thread-safe callable(event: dict)
         # the Session controller attaches (set_intervention_sink) to receive an
         # operator-intervention record whenever a trial-control override fires on
@@ -2544,14 +2546,14 @@ class Phase3ControlView(VisionActuator):
             "to work." if on else "")
 
     def _refresh_arm_warnings(self) -> None:
-        """At arm: the red line under the cue row. Names an animals.json that
-        could not be read, and any cue tone with no gain entry in
-        cue_calibration.json (it would play at the uncalibrated full volume;
-        tone runs only, the AM noise cue has its own single level).
-        Non-blocking (ADR-0248)."""
+        """The red line under the cue row (Tk poll + arm). Names an
+        animals.json or reward_calibration.csv that could not be read at the
+        last arm, and any cue tone with no gain entry in cue_calibration.json
+        (it would play at the uncalibrated full volume; tone runs only, the AM
+        noise cue has its own single level). Non-blocking (ADR-0248)."""
         if not hasattr(self, "_arm_warn_var"):
             return
-        lines = [self._roster_error] if self._roster_error else []
+        lines = [e for e in (self._roster_error, self._calib_error) if e]
         if not self._current_stimulus().is_am:
             s = self._config.get("sequence", {})
             missing = cue_calibration.uncalibrated_tones(
@@ -2562,7 +2564,10 @@ class Phase3ControlView(VisionActuator):
                     f"\u26a0 No volume calibration for {hz} in "
                     "cue_calibration.json: the tone plays at full volume. "
                     "Calibrate it in Setup.")
-        self._arm_warn_var.set("\n".join(lines))
+        text = "\n".join(lines)
+        if text == self._arm_warn_var.get():
+            return
+        self._arm_warn_var.set(text)
         if lines:
             self._arm_warn.pack(side=tk.TOP, anchor="w", pady=(2, 0))
         else:
@@ -2941,6 +2946,7 @@ class Phase3ControlView(VisionActuator):
             self._sync_stimulus_lock()
             self._status_var.set(self._status_text)
             self._refresh_reward_readout()
+            self._refresh_arm_warnings()
             self._refresh_probe_start()
             self._refresh_progress()
         except tk.TclError:
@@ -3022,11 +3028,25 @@ class Phase3ControlView(VisionActuator):
                        "phase3.json. ")
                     + "Fix the file, then untick and re-tick Arm.")
             paths["animals.json"] = path
+        cal_path = str(reward_volume.calibration_path())
+        self._calib_error = ""
         try:
             reward_volume.reload_calibration()
+            skipped = reward_calibration.count_skipped_rows(cal_path)
         except Exception:
-            pass
-        paths["reward_calibration.csv"] = str(reward_volume.calibration_path())
+            self._calib_error = (
+                "\u26a0 reward_calibration.csv could not be read; still using "
+                "the curve read before. Fix the file, then untick and re-tick "
+                "Arm.")
+        else:
+            if skipped:
+                self._calib_error = (
+                    f"\u26a0 {skipped} row{'s' if skipped != 1 else ''} of "
+                    "reward_calibration.csv could not be read and "
+                    f"{'were' if skipped != 1 else 'was'} skipped, so reward "
+                    "widths may be off. Fix the file, then untick and re-tick "
+                    "Arm.")
+        paths["reward_calibration.csv"] = cal_path
         self._arm_stamps = stamp_files(paths)
         self._refresh_arm_warnings()
 

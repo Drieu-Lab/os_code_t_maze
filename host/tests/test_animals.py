@@ -245,8 +245,14 @@ class TestArmStamps(unittest.TestCase):
         self.assertEqual(changed_since(self.stamps), [])
 
     def test_edited_file_is_reported(self):
+        write_records([{"id": "600"}, {"id": "601"}], self.path)
         self._bump(self.path)
         self.assertEqual(changed_since(self.stamps), ["animals.json"])
+
+    def test_resaved_file_with_the_same_bytes_is_not_reported(self):
+        write_records([{"id": "600"}], self.path)
+        self._bump(self.path)
+        self.assertEqual(changed_since(self.stamps), [])
 
     def test_deleted_file_is_reported(self):
         os.remove(self.path)
@@ -666,9 +672,10 @@ class TestSchemaV5(unittest.TestCase):
     def test_hand_typed_text_false_counts_as_retired(self):
         records = normalize_records([
             {"id": "600", "active": "false"}, {"id": "601", "active": "true"},
-            {"id": "602"}])
+            {"id": "602"}, {"id": "603", "active": 0}])
         self.assertTrue(AnimalRegistry(records).is_retired("600"))
         self.assertFalse(AnimalRegistry(records).is_retired("601"))
+        self.assertTrue(AnimalRegistry(records).is_retired("603"))
         self.assertEqual(active_ids(records), ["601", "602"])
         self.assertTrue(validate_records(records))       # still refused on save
 

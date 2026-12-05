@@ -13,6 +13,7 @@ docs/decisions/0155 (records history) for why the guards exist.
 from __future__ import annotations
 
 import csv
+import hashlib
 import os
 import re
 from dataclasses import dataclass, field
@@ -187,15 +188,29 @@ def check_unchanged(path: str, expect_mtime) -> None:
         "change. Reload, then re-apply your edit.")
 
 
-def stamp_files(paths: Dict[str, str]) -> Dict[str, Tuple[str, Optional[int]]]:
-    """``{name: (path, mtime)}`` for each ``{name: path}``: what a reader saw
-    when it loaded the files (an absent file stamps ``None``). Phase 3 takes
-    one at arm (ADR-0248)."""
-    return {name: (path, file_mtime(path)) for name, path in paths.items()}
+def file_digest(path: str) -> Optional[str]:
+    """SHA-256 of the file's bytes, or None if it can't be read."""
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return None
 
 
-def changed_since(stamps: Dict[str, Tuple[str, Optional[int]]]) -> List[str]:
+FileStamp = Tuple[str, Optional[int], Optional[str]]
+
+
+def stamp_files(paths: Dict[str, str]) -> Dict[str, FileStamp]:
+    """``{name: (path, mtime, digest)}`` for each ``{name: path}``: what a
+    reader saw when it loaded the files (an absent file stamps ``None``,
+    ``None``). Phase 3 takes one at arm (ADR-0248)."""
+    return {name: (path, file_mtime(path), file_digest(path))
+            for name, path in paths.items()}
+
+
+def changed_since(stamps: Dict[str, FileStamp]) -> List[str]:
     """The names in ``stamps`` whose file was changed, created or deleted
-    since it was stamped, in stamp order."""
-    return [name for name, (path, mtime) in stamps.items()
-            if file_mtime(path) != mtime]
+    since it was stamped, in stamp order. A file saved again with the same
+    bytes (a save that changed nothing) is not a change."""
+    return [name for name, (path, mtime, digest) in stamps.items()
+            if file_mtime(path) != mtime and file_digest(path) != digest]

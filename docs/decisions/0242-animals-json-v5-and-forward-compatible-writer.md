@@ -110,8 +110,10 @@ optional per-animal fields:
     old id to its aliases. "Add / update" never renames, so copying a Cohort 1
     row under a new id adds a rat (owner's choice after the WP-1D review: a
     one-click rename would leave the old id's daily-log rows orphaned).
-  - A hand-typed text `"false"` / `"no"` / `"0"` for `active` counts as
-    retired (`marked_retired`) until the next save rejects it.
+  - A hand-typed text `"false"` / `"no"` / `"0"` or a number `0` for
+    `active` counts as retired (`marked_retired`) until the next save rejects
+    it. The Records Manager's daily views follow the roster as saved, not the
+    Roster tab's unsaved edits.
   - `records_audit` skips the missing-date-of-birth check for retired rats.
   - `active_ids` feeds the Records Manager's daily views and alarms; a
     "Show retired" toolbar box shows retired rats in grey, never as an alarm.

@@ -34,6 +34,7 @@ class FakeManager:
             {"id": "600", "aliases": ["Rat 600"], "reward_ul": 70.0,
              "implanted": True},
             {"id": "601", "active": False}])
+        self.saved_roster = list(self.roster)
         self._roster_selected_id = ""
         self.r_id, self.r_aliases, self.r_dob = _Var(), _Var(), _Var()
         self.r_cue = _Var(RM._CUE_DEFAULT)
@@ -144,6 +145,12 @@ class TestShowRetiredToggle(unittest.TestCase):
         m._on_toggle_retired()
         self.assertEqual(m.d_animal["values"], ["600"])
         self.assertEqual(m.prefs, {"show_retired": False})
+
+    def test_daily_lists_follow_the_saved_roster_not_unsaved_edits(self):
+        m = FakeManager()
+        m.roster = [dict(r, active=False) for r in m.roster]   # staged only
+        m._on_toggle_retired()
+        self.assertEqual(m.d_animal["values"], ["600"])
 
 
 if __name__ == "__main__":

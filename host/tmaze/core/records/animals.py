@@ -350,12 +350,14 @@ def coerce_high_tone(value: object) -> Optional[bool]:
 
 def marked_retired(rec: Dict[str, object]) -> bool:
     """Whether an animal entry says ``active: false``. A hand-typed text
-    ``"false"`` / ``"no"`` / ``"0"`` counts too, so a typo in quotes still
-    silences the daily alarms; :func:`validate_records` rejects the text form
-    at the next save (ADR-0242)."""
+    ``"false"`` / ``"no"`` / ``"0"`` or a number ``0`` counts too, so a typo
+    still silences the daily alarms; :func:`validate_records` rejects those
+    forms at the next save (ADR-0242)."""
     value = rec.get(ACTIVE_FIELD)
     if isinstance(value, str):
         return value.strip().lower() in ("false", "no", "0")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value == 0
     return value is False
 
 

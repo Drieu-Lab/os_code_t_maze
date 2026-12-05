@@ -43,14 +43,18 @@ uncalibrated loudness without any warning.
 
 1. **Re-read at arm only.** When the Phase 3 Arm checkbox goes from unticked
    to ticked, the tab re-reads `animals.json` and `reward_calibration.csv` and
-   records each file's modification time (a *stamp*,
-   `core.records.stamp_files`). Everything this arm publishes (cue mapping,
-   reward width, the trial header) comes from those copies.
+   records each file's modification time and a fingerprint of its contents
+   (a *stamp*, `core.records.stamp_files`). Everything this arm publishes
+   (cue mapping, reward width, the trial header) comes from those copies.
 2. **Block Start if either file changed since arm.** `_start_session` asks the
    tab `files_changed_since_arm()` (`core.records.changed_since`: a file that
-   was edited, deleted or newly created counts as changed). If anything
-   changed, Start stops before it creates a session folder, shows "re-arm
-   Phase 3 first", and names the file. Unticking and re-ticking Arm clears it.
+   was edited, deleted or newly created counts as changed; a file saved again
+   with the same contents does not). If anything changed, Start stops before
+   it creates a session folder, shows "re-arm Phase 3 first", and names the
+   file. Unticking and re-ticking Arm clears it. Once the recording has
+   stopped, that re-arm starts a fresh run (ADR-0210), so the content check
+   keeps a Roster save that changed nothing from costing a stop-restart its
+   run.
 3. **One roster for both panels.** The session panel checks the typed animal id
    against the tab's armed roster (`armed_registry()`), not its own copy read
    at startup, so a rat added before arm is recognised at Start. A rat marked
@@ -60,17 +64,19 @@ uncalibrated loudness without any warning.
    `animals.json` (`reward_ul` or `daily_water_ml`), the `Pulse (ms)` box is
    disabled and a label beside it names the source. It is editable again when
    the width comes from `phase3.json`.
-5. **Uncalibrated tone warning.** At arm, if the stimulus is a tone and a cue
+5. **Uncalibrated tone warning.** If the stimulus is a tone and a cue
    frequency has no gain entry in `cue_calibration.json`, a red line on the
    Phase 3 tab names the frequency, like the existing reward-calibration
-   warning. It does not block arming.
-
-6. **An unreadable roster keeps the last good one.** If `animals.json` exists
-   but can't be read at arm (a typo, a merge-conflict marker), the tab keeps
-   the roster read at the previous arm and the red line says so. If there is
-   no earlier roster, it says the rewards and cue sides come from
-   `phase3.json`. A missing file is still allowed (ADR-0075) and shows no
-   warning.
+   warning. The tab's regular refresh keeps it up to date, so it doesn't
+   wait for the next arm. It does not block arming.
+6. **Unreadable files are named.** If `animals.json` exists but can't be read
+   at arm (a typo, a merge-conflict marker), the tab keeps the roster read at
+   the previous arm and the red line says so. If there is no earlier roster,
+   it says the rewards and cue sides come from `phase3.json`. A missing file
+   is still allowed (ADR-0075) and shows no warning. Likewise, an unreadable
+   `reward_calibration.csv` keeps the previous curve, and rows it had to skip
+   (a typo in a number) are counted on the red line, because a skipped row
+   silently changes the curve.
 7. **No re-read during a recording.** Unticking and re-ticking Arm while a
    recording runs resumes the same run (ADR-0210), so it does not re-read
    either file. The run's volume tally and its Stop-time water target keep
@@ -116,5 +122,10 @@ re-read.
   `test_unreadable_roster_at_arm_keeps_the_previous_one_and_warns`,
   `test_re_arming_during_a_recording_does_not_reload`), plus the Pulse-lock
   and uncalibrated-tone tests.
-- WP-1D review (2026-12-05) asked for items 6 and 7.
+- WP-1D review (2026-12-05) asked for items 6 and 7. The second review asked
+  for the content check in item 2, the calibration part of item 6 and the
+  live tone warning in item 5 (`test_roster_saved_again_unchanged_does_not_block_start`,
+  `test_unusable_reward_calibration_rows_are_named_at_arm`,
+  `test_tone_warning_follows_the_calibration_without_an_arm`;
+  `test_reward_calibration.py` `test_skipped_rows_are_counted`).
 - Refs ADR-0242 (v5 `active` field).

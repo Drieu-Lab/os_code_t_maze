@@ -19,6 +19,7 @@ from tmaze.core.reward.reward_calibration import (
     DEFAULT_REWARD_LIQUID,
     SCHEMA_VERSION,
     CalibrationPoint,
+    count_skipped_rows,
     liquid_label,
     load_calibration,
     ml_to_ul,
@@ -158,6 +159,19 @@ class TestCsvRoundTrip(unittest.TestCase):
         self.assertEqual(len(pts), 1)
         self.assertEqual(pts[0].port, "center")
         self.assertEqual(pts[0].liquid, "sucrose_10pct")
+
+    def test_skipped_rows_are_counted(self):
+        # Phase 3 warns at arm when a row is unusable (ADR-0248).
+        with open(self.path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(f"# schema_version={SCHEMA_VERSION}\n")
+            fh.write("port,liquid,pulse_ms,volume_ul,n_pulses,measured_ul,"
+                     "date,operator,notes\n")
+            fh.write("center,water,300,60,50,3000,,,\n")
+            fh.write("center,water,3OO,60,50,3000,,,\n")    # letter O typo
+            fh.write("center,water,150,,50,,,,\n")          # no volume
+        self.assertEqual(len(read_points(self.path)), 1)
+        self.assertEqual(count_skipped_rows(self.path), 2)
+        self.assertEqual(count_skipped_rows(os.path.join(self.dir, "no.csv")), 0)
 
 
 if __name__ == "__main__":

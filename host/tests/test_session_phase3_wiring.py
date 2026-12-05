@@ -295,6 +295,15 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self.session._manifest.provenance["reward_policy"]["source"],
             "animals.json:reward_ul")
 
+    def test_roster_saved_again_unchanged_does_not_block_start(self):
+        roster = [{"id": "600", "reward_ul": 70.0}]
+        self._roster_file(roster)
+        self._arm()
+        self._roster_file(roster)                    # same bytes, newer time
+        self.assertEqual(self.phase3.files_changed_since_arm(), [])
+        self._start_session()
+        self.assertIsNotNone(self.session._manifest)
+
     def test_start_is_blocked_when_the_reward_calibration_changed(self):
         import unittest.mock as mock
         from tmaze.core.reward import reward_volume
@@ -306,6 +315,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.addCleanup(reward_volume.reload_calibration)
         self.addCleanup(_p.stop)
         self._open_gate()
+        with open(csv_path, "a", encoding="utf-8") as fh:
+            fh.write("center,water,350,70,10,700,2026-12-05,XX,new point\n")
         bumped = os.stat(csv_path).st_mtime_ns + 1_000_000_000
         os.utime(csv_path, ns=(bumped, bumped))
         self.assertEqual(self.phase3.files_changed_since_arm(),
@@ -313,6 +324,41 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.session._start_session()
         self.assertIsNone(self.session._manifest)
         self.assertIn("reward_calibration.csv", self.session._status_var.get())
+
+    def test_unusable_reward_calibration_rows_are_named_at_arm(self):
+        import unittest.mock as mock
+        from tmaze.core.reward import reward_volume
+        csv_path = os.path.join(self.recordings, "reward_calibration_test.csv")
+        shutil.copyfile(reward_volume.calibration_path(), csv_path)
+        with open(csv_path, "a", encoding="utf-8") as fh:
+            fh.write("center,water,3OO,60,10,600,2026-12-05,XX,typo\n")
+        _p = mock.patch.object(reward_volume, "calibration_path",
+                               return_value=csv_path)
+        _p.start()
+        self.addCleanup(reward_volume.reload_calibration)
+        self.addCleanup(_p.stop)
+        self._open_gate()
+        self.assertIn("1 row of reward_calibration.csv",
+                      self.phase3._arm_warn_var.get())
+
+    def test_tone_warning_follows_the_calibration_without_an_arm(self):
+        from tmaze.core import cue_calibration as cc
+        cal = os.path.join(self.recordings, "cue_calibration_test.json")
+        s = self.phase3._config["sequence"]
+        cc.save_calibration(cal, {}, {})
+        cc.reload_calibration(cal)
+
+        def _restore():
+            cc._GAINS_PATH = None
+            cc.reload_calibration()
+        self.addCleanup(_restore)
+        self.phase3._refresh_arm_warnings()
+        self.assertIn(f"{s['high_tone_hz']} Hz", self.phase3._arm_warn_var.get())
+        cc.save_calibration(cal, {s["high_tone_hz"]: 90,
+                                  s["low_tone_hz"]: 80}, {})
+        cc.reload_calibration(cal)
+        self.phase3._refresh_arm_warnings()
+        self.assertEqual(self.phase3._arm_warn_var.get(), "")
 
     def test_new_reward_calibration_changes_the_width_at_the_next_arm(self):
         import csv

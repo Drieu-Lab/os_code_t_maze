@@ -168,12 +168,25 @@ def read_points(path) -> List[CalibrationPoint]:
 
     Tolerant like the other core readers: a missing file yields an empty list,
     and comment lines (``# ...``, including the schema-version line) and blank or
-    unparseable rows are skipped rather than raising.
+    unparseable rows are skipped rather than raising
+    (:func:`count_skipped_rows` reports how many).
     """
+    return _parse_points(path)[0]
+
+
+def count_skipped_rows(path) -> int:
+    """How many data rows of ``path`` :func:`read_points` could not use (0 for
+    a missing file). Phase 3 warns at arm when this is not 0, because a skipped
+    row silently changes the curve (docs/decisions/0248)."""
+    return _parse_points(path)[1]
+
+
+def _parse_points(path) -> Tuple[List[CalibrationPoint], int]:
     p = Path(path)
     if not p.exists():
-        return []
+        return [], 0
     points: List[CalibrationPoint] = []
+    skipped = 0
     with p.open("r", encoding="utf-8", newline="") as fh:
         rows = [ln for ln in fh if not ln.lstrip().startswith("#")]
     reader = csv.DictReader(rows)
@@ -184,6 +197,7 @@ def read_points(path) -> List[CalibrationPoint]:
             pulse_ms = int(float(row["pulse_ms"]))
             volume_ul = float(row["volume_ul"])
         except (KeyError, TypeError, ValueError):
+            skipped += 1
             continue
         points.append(CalibrationPoint(
             port=port, liquid=liquid, pulse_ms=pulse_ms, volume_ul=volume_ul,
@@ -193,7 +207,7 @@ def read_points(path) -> List[CalibrationPoint]:
             operator=(row.get("operator") or "").strip(),
             notes=(row.get("notes") or "").strip(),
         ))
-    return points
+    return points, skipped
 
 
 def write_points(path, points: Iterable[CalibrationPoint]) -> None:

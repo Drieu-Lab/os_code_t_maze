@@ -409,6 +409,9 @@ class RecordsManager:
             "animals": file_mtime(self.animals_path),
         }
         self.roster = animals.load_records(self.animals_path)
+        # The roster as on disk: the daily views follow it, not the Roster
+        # tab's unsaved edits in self.roster.
+        self.saved_roster = list(self.roster)
         # Every rat (Sessions filter, trace colours) vs the rats the daily views
         # list (Dashboard, Daily form + filter, span dialog).
         self.all_animal_ids = [r["id"] for r in self.roster] or ["600", "601", "602"]
@@ -2370,7 +2373,7 @@ class RecordsManager:
         # The To date is the "as of" anchor for each rat's current status.
         # Retired rats never raise the not-logged alarm, even when shown
         # (ADR-0242).
-        on_duty = (animals.active_ids(self.roster) if self.roster
+        on_duty = (animals.active_ids(self.saved_roster) if self.saved_roster
                    else list(self.animal_ids))
         missing = dashboard.not_logged_today(self.daily, on_duty, end)
         for aid in self.animal_ids:
@@ -2949,8 +2952,9 @@ class RecordsManager:
         lists change; the records on disk are not touched."""
         self.show_retired = bool(self.show_retired_var.get())
         self._save_prefs(show_retired=self.show_retired)
-        self.animal_ids = (animals.active_ids(self.roster, self.show_retired)
-                           if self.roster else list(self.all_animal_ids))
+        self.animal_ids = (animals.active_ids(self.saved_roster,
+                                              self.show_retired)
+                           if self.saved_roster else list(self.all_animal_ids))
         self.d_animal["values"] = self.animal_ids
         self._sync_filter_values()
         self._refresh_daily_table()
