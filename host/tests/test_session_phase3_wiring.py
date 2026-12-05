@@ -1596,6 +1596,155 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._refresh_probe_start()
         self.assertIn("disabled by operator", self.phase3._probe_start_var.get())
 
+    # ------------------- excursion labels + session_t0 (docs/decisions/0239)
+    def _excursion_text(self):
+        with open(self.phase3.current_excursion_path(), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_scored_trial_writes_a_scored_excursion(self):
+        from tmaze.core.phase3.excursion_log import OUTCOME_SCORED, parse_csv
+        self._arm()
+        self._start_session()
+        self._run_full_trial("left")
+        rows = parse_csv(self._excursion_text())
+        self.assertEqual([(r.type, r.outcome, r.linked_trial) for r in rows],
+                         [("up-stem", OUTCOME_SCORED, 1)])
+        self.assertEqual(self.phase3.published_state().excursions, rows)
+
+    def test_uncued_trip_writes_an_uncued_excursion(self):
+        """Choice cue switched off: the real task scores the trip UNCUED, and
+        the excursion row says so, linked to the trial that re-runs."""
+        from tmaze.core.phase3.excursion_log import OUTCOME_UNCUED, parse_csv
+        self.phase3._choice_var.set(False)
+        self._arm()
+        self._start_session()
+        self._run_full_trial("left")
+        self.assertEqual(self.phase3._uncued, 1)
+        rows = parse_csv(self._excursion_text())
+        self.assertEqual([(r.type, r.outcome, r.linked_trial) for r in rows],
+                         [("up-stem", OUTCOME_UNCUED, 1)])
+        self.assertEqual(self.phase3.published_state().excursions, rows)
+
+    def test_real_phase3_close_sends_cue_off_before_the_link_drops(self):
+        """shutdown_rig with the REAL Phase3ControlView.close(): after a session
+        has armed the gate, CUE_OFF goes out while the broker link is still up."""
+        from tmaze.ui.experiment_control import shutdown_rig
+        events = []
+        link = {"up": True}
+
+        def send(cmd):
+            events.append((cmd, link["up"]))
+            return link["up"]
+
+        def stop_client():
+            link["up"] = False
+            events.append(("client.stop",))
+        self._arm()
+        self._start_session()
+        self.phase3._send = send
+        shutdown_rig([self.phase3], stop_client,
+                     stop_active_session=self.session.stop_active_session)
+        self.assertFalse(self.session.is_active())
+        self.assertIn(("CUE_OFF", True), events)
+        self.assertLess(events.index(("CUE_OFF", True)),
+                        events.index(("client.stop",)))
+
+    def test_stem_commit_that_is_not_a_trial_is_denied(self):
+        """A divider hop / backwards lap uses the stem but the task scores
+        nothing: the row is up-stem / denied with no trial, in the file AND in
+        the snapshot the Metrics tab reads (ADR-0236)."""
+        from types import SimpleNamespace
+        from tmaze.core.phase3.excursion_log import OUTCOME_DENIED, parse_csv
+        self._arm()
+        self._start_session()
+        frame = SimpleNamespace(choice_committed="left", outbound_used_stem=True,
+                                now=1.0)
+        self.phase3._append_excursion(frame, None, 0, "2026-12-04T12:00:00")
+        (row,) = parse_csv(self._excursion_text())
+        self.assertEqual((row.type, row.outcome, row.linked_trial),
+                         ("up-stem", OUTCOME_DENIED, None))
+        snap_row = self.phase3.published_state().excursions[-1]
+        self.assertEqual((snap_row.outcome, snap_row.linked_trial),
+                         (OUTCOME_DENIED, None))
+
+    def test_excursion_file_carries_session_t0_after_arm_then_start(self):
+        self._arm()
+        self._start_session()
+        t0 = self.session._manifest.t0
+        self.assertIn(f"# session_t0_iso={t0['iso']} ", self._excursion_text())
+
+    def test_excursion_t0_stamped_when_rebind_path_is_unchanged(self):
+        """The early-return rebind branch (path already right) stamps it too."""
+        self._arm()
+        self._start_session()
+        self.phase3._excursion_log.session_t0 = None
+        self.phase3._write_excursion_log()
+        self.phase3._rebind_session_output(self.phase3._act_snapshot)
+        t0 = self.session._manifest.t0
+        self.assertIn(f"# session_t0_iso={t0['iso']} ", self._excursion_text())
+
+    # --------------------- pre-session weight before t0 (docs/decisions/0239)
+    def _no_daily_rows(self):
+        import unittest.mock as mock
+        from tmaze.core.records.daily_log import DailyLog
+        p = mock.patch("tmaze.ui.session_controller.daily_log.load",
+                       return_value=DailyLog([]))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _session_dirs(self):
+        return [d for d in os.listdir(self.recordings)
+                if os.path.isdir(os.path.join(self.recordings, d))]
+
+    def test_declined_weight_starts_nothing_and_writes_nothing(self):
+        from tmaze.ui.session_controller import ABORT_START
+        self._no_daily_rows()
+        self.session._ask_weight = lambda _animal: ABORT_START
+        self._arm()
+        self.session._start_session()
+        self.assertEqual(self._session_dirs(), [])
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(self.session._session_id, "")
+        self.assertIsNone(self.session._manifest)
+        self.assertIsNone(self.session.session_timing().start_ts)
+        self.assertIsNone(self.phase3.current_log_path())
+
+    def test_weight_is_asked_before_the_session_exists(self):
+        import unittest.mock as mock
+        from tmaze.ui import session_controller as sc
+        self._no_daily_rows()
+        order = []
+
+        def ask(_animal):
+            order.append(("weight", list(self._session_dirs()),
+                          self.session.session_timing().start_ts))
+            return 312.0
+        real_snapshot = sc.clock_snapshot
+
+        def spy_snapshot():
+            order.append(("t0",))
+            return real_snapshot()
+        self.session._ask_weight = ask
+        self._arm()
+        with mock.patch.object(sc, "clock_snapshot", spy_snapshot):
+            session_dir = self._start_session()
+        self.assertEqual(order[0], ("weight", [], None))
+        self.assertEqual(order[1], ("t0",))
+        with open(os.path.join(session_dir, "config", "animal_state.json"),
+                  encoding="utf-8") as fh:
+            state = json.load(fh)
+        self.assertEqual(state["source"], "start_dialog")
+        self.assertEqual(state["pre_session_weight_g"], 312.0)
+
+    def test_start_without_weight_still_records_a_manual_state(self):
+        self._no_daily_rows()
+        self._arm()
+        session_dir = self._start_session()          # setUp's ask_weight -> None
+        self.assertTrue(self.session.is_active())
+        with open(os.path.join(session_dir, "config", "animal_state.json"),
+                  encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["source"], "manual")
+
 
 if __name__ == "__main__":
     unittest.main()

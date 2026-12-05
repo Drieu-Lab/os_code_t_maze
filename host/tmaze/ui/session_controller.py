@@ -178,6 +178,12 @@ _DISK_FG_OK = "#555"
 # Map a recorded video extension to the codec label recorded in the manifest.
 _CODEC_BY_EXT = {".mkv": "ffv1", ".mp4": "h264"}
 
+# Returned by the pre-session weight prompt (or an injected ``ask_weight``) when
+# the operator declines to start without a weight: Start stops before anything
+# is created or timed (docs/decisions/0239). ``None`` still means "start, no
+# weight".
+ABORT_START = object()
+
 
 def _hms(iso: Optional[str]) -> str:
     """Time-of-day (HH:MM:SS) from an ISO stamp for the notes list; the raw value
@@ -356,6 +362,19 @@ class SessionControlView:
         for the Phase 3 stats panel's session clock (docs/decisions/0060). Runs on
         the Tk thread like the rest of this panel, so no locking is needed."""
         return self._session_timer.snapshot(time.time())
+
+    def is_active(self) -> bool:
+        """Whether a session is recording (the mode bar locks Free Roam while
+        it is; docs/decisions/0239)."""
+        return self._active
+
+    def stop_active_session(self) -> None:
+        """Stop a recording session, if any, the way the Stop button does. The
+        rig's shutdown calls this BEFORE the other modules close, so the summary
+        and end anchor are written while the camera and Phase 3 still run
+        (docs/decisions/0239)."""
+        if self._active:
+            self._stop_session()
 
     def apply(self, info) -> None:
         """Two jobs per serial line: (1) record handshake provenance - the last
@@ -1263,23 +1282,42 @@ class SessionControlView:
             return slug, f"animal id {raw!r} not in registry (using {slug!r})"
         return slug, None
 
-    def _write_animal_state(self, config_dir: str, animal: str,
-                            date: str) -> Optional[str]:
-        """Freeze the pre-session animal state into config/animal_state.json and
-        register it as its own manifest stream (docs/decisions/0077).
+    def _collect_pre_session_state(self, animal: str, date: str):
+        """Look up today's husbandry row and, if it has no weight, ask for one -
+        BEFORE Start mints the session, starts its clock or touches disk, so the
+        prompt can't push ``t0`` ahead of the video and a declined Start leaves
+        nothing behind (docs/decisions/0239).
 
-        Prefill order: today's daily-table row (source=daily_table) -> a weight
-        typed into a small Start dialog, with the baseline recovered from the
-        animal's most recent daily row (source=start_dialog) -> a minimal record
-        (source=manual) if the operator skips. The stream is always written so a
-        bundle uniformly carries it. Returns a short status note, or None.
-        """
+        Returns ``(table, row, weight)`` for :meth:`_write_animal_state`, or
+        :data:`ABORT_START` if the operator chose not to start. ``row`` is set
+        only when today's row has a weight; ``weight`` is the typed value or None
+        (skip)."""
         table = daily_log.load()          # best-effort; empty if resources absent
         row = table.for_date(animal, date)
         # Only prefill from the daily table when today's row actually has a
         # weight; a present-but-weightless row falls through to the Start weight
         # dialog rather than freezing an empty pre_session_weight (#4).
         if daily_log.row_has_weight(row):
+            return table, row, None
+        weight = self._ask_pre_session_weight(animal)
+        if weight is ABORT_START:
+            return ABORT_START
+        return table, None, weight
+
+    def _write_animal_state(self, config_dir: str, animal: str, date: str,
+                            pre) -> Optional[str]:
+        """Freeze the pre-session animal state into config/animal_state.json and
+        register it as its own manifest stream (docs/decisions/0077).
+
+        ``pre`` is what :meth:`_collect_pre_session_state` gathered before Start.
+        Prefill order: today's daily-table row (source=daily_table) -> a weight
+        typed into a small Start dialog, with the baseline recovered from the
+        animal's most recent daily row (source=start_dialog) -> a minimal record
+        (source=manual) if the operator skips. The stream is always written so a
+        bundle uniformly carries it. Returns a short status note, or None.
+        """
+        table, row, weight = pre
+        if row is not None:
             # Derive hours-since-water from the most recent parseable water-off
             # across the animal's daily rows (usually the previous evening; the
             # session start is ~now, at Start). ADR-0101 / FW-0029.
@@ -1296,7 +1334,6 @@ class SessionControlView:
             recent = table.latest_for(animal, on_or_before=date,
                                       having="baseline_g")
             baseline = recent.get("baseline_g") if recent else None
-            weight = self._ask_pre_session_weight(animal)
             if weight is not None:
                 state = animal_state.from_weight(
                     self._session_id, animal, date, weight, baseline_g=baseline)
@@ -1317,20 +1354,34 @@ class SessionControlView:
             self._manifest.set_stream(ANIMAL_STATE_STREAM_KEY, path)
         return note
 
-    def _ask_pre_session_weight(self, animal: str) -> Optional[float]:
-        """Ask for the pre-session weight (g) when the daily table has no row for
-        today. Uses the injected ``ask_weight`` provider if one was given (a
+    def _ask_pre_session_weight(self, animal: str):
+        """Ask for the pre-session weight (g) when the daily table has no weight
+        for today. Uses the injected ``ask_weight`` provider if one was given (a
         headless caller/test supplies a non-interactive one so Start never blocks);
-        otherwise pops the operator-facing modal. Cancel/blank returns None (the
-        operator can skip). Best-effort: any Tk error (e.g. headless) skips it."""
+        otherwise pops the operator-facing modal.
+
+        Returns the weight, None (start without a weight), or
+        :data:`ABORT_START`. A blank/Cancel answer asks whether to start without
+        a weight: Yes -> None, No -> ABORT_START (docs/decisions/0239).
+        Best-effort: any Tk error (e.g. headless) starts without a weight."""
         if self._ask_weight is not None:
             return self._ask_weight(animal)
         try:
-            return simpledialog.askfloat(
+            weight = simpledialog.askfloat(
                 "Pre-session weight",
                 f"Pre-session weight (g) for {animal}?\n"
-                "(No daily-log row for today - Cancel to skip.)",
+                "(No weight in the daily log for today.)",
                 parent=self.frame, minvalue=0.0)
+            if weight is not None:
+                return weight
+            if messagebox.askyesno(
+                    "Pre-session weight",
+                    f"No weight entered for {animal}.\n\n"
+                    "Start the session without a weight?\n"
+                    "(No = don't start; nothing is recorded.)",
+                    parent=self.frame):
+                return None
+            return ABORT_START
         except tk.TclError:
             return None
 
@@ -1400,8 +1451,15 @@ class SessionControlView:
 
         raw_animal = (self._animal_text() or self._learned_animal or "").strip()
         animal, id_warning = self._resolve_animal_id(raw_animal)
-        stamp = time.strftime("%Y%m%d_%H%M%S")
         session_date = time.strftime("%Y-%m-%d")   # husbandry-join key (docs/decisions/0077)
+        # Any weight prompt runs HERE, before the session id, clock, folders and
+        # t0 exist: typing a weight must not skew t0, and declining to start
+        # must leave nothing on disk (docs/decisions/0239).
+        pre_state = self._collect_pre_session_state(animal, session_date)
+        if pre_state is ABORT_START:
+            self._set_status("Start cancelled (no pre-session weight)")
+            return
+        stamp = time.strftime("%Y%m%d_%H%M%S")
         self._session_id = f"{animal}_{stamp}"
         # Start the session clock now that the session is committed; its span
         # drives the Phase 3 stats panel's session line (docs/decisions/0060).
@@ -1477,9 +1535,10 @@ class SessionControlView:
         if id_warning:
             notes.append(id_warning)
         # Freeze the pre-session animal state into the bundle as its own manifest
-        # stream: prefill from the daily husbandry table, else prompt for a weight,
-        # else write a minimal record so the stream always exists (ADR-0077).
-        state_note = self._write_animal_state(config_dir, animal, session_date)
+        # stream: prefill from the daily husbandry table, else the weight asked
+        # above, else a minimal record so the stream always exists (ADR-0077).
+        state_note = self._write_animal_state(
+            config_dir, animal, session_date, pre_state)
         if state_note:
             notes.append(state_note)
         # Capture the sticky human-side metadata (trainer/stage/reward type) into

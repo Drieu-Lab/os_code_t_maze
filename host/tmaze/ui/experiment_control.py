@@ -9,7 +9,7 @@ configurable, default MANUAL_PULSE_MS) so you can map each solenoid by watching
 which physical valve clicks and which marker flashes in Rig view, an "Audio cue
 test" bar plays host-driven tones (CUE_ON / CUE_OFF) through the speakers so they
 can be checked without running a trial, a "Training
-mode" bar switches the firmware between Free Roam and the Full task, and a
+mode" bar switches the firmware to Free Roam (locked during a session), and a
 "Session" panel (bottom-right, under the behavior readout) starts/stops recording
 everything (camera + Phase 3) under one shared session id + manifest (ADR-0048).
 Both the
@@ -45,6 +45,7 @@ import os
 import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
+from typing import Callable, Optional
 
 from tmaze.core import protocol
 from tmaze.core import cue_calibration
@@ -294,34 +295,87 @@ class LickTally:
             self.vars[i].set(f"{self._name(i)}: {self._counts[i]}")
 
 
+# How often (ms) the mode bar re-checks whether a session is recording, to grey
+# out Free Roam (docs/decisions/0239).
+MODE_LOCK_POLL_MS = 500
+
+
+def mode_switch_allowed(session_active: Callable[[], bool]) -> bool:
+    """A MODE switch restarts the Due's session clock without logging a reset,
+    so it is refused while a session is recording (docs/decisions/0239)."""
+    try:
+        return not session_active()
+    except Exception:
+        return True
+
+
 def build_mode_controls(parent: tk.Misc, client: RigClient,
-                        mode_var: tk.StringVar) -> None:
-    """Training-mode switch bar (Free Roam / Full task)."""
+                        mode_var: tk.StringVar,
+                        session_active: Callable[[], bool] = lambda: False) -> None:
+    """Training-mode bar: the Free Roam switch + the current mode. The
+    deprecated Full task button is gone (firmware/PROTOCOL.md; ADR-0239), and
+    Free Roam is locked while a session is recording."""
     mode_frame = ttk.LabelFrame(
-        parent,
-        text="Training mode  -  switch the firmware between Free Roam and the Full task")
+        parent, text="Training mode  -  switch the firmware to Free Roam")
     mode_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
 
-    def confirm_and_send_mode(label: str, cmd: str) -> None:
+    def confirm_and_send_free() -> None:
+        if not mode_switch_allowed(session_active):
+            messagebox.showwarning(
+                "Switch training mode",
+                "Stop the session first.\n\nSwitching mode restarts the Due's "
+                "clock, which would break this session's timing.")
+            return
         if messagebox.askyesno(
                 "Switch training mode",
-                f"Switch to {label}?\n\nThis (re)starts the session on the Due "
-                "(a new trial sequence is generated for the Full task)."):
-            client.send(cmd)
+                "Switch to Free Roam?\n\nThis (re)starts the session on the Due."):
+            client.send("MODE,FREE")
 
-    free_btn = ttk.Button(
-        mode_frame, text="Free Roam",
-        command=lambda: confirm_and_send_mode("Free Roam", "MODE,FREE"))
+    free_btn = ttk.Button(mode_frame, text="Free Roam",
+                          command=confirm_and_send_free)
     free_btn.grid(row=0, column=0, padx=4, pady=4)
     tip(free_btn, "mode.free")
-    full_btn = ttk.Button(
-        mode_frame, text="Full task",
-        command=lambda: confirm_and_send_mode("Full task", "MODE,FULL"))
-    full_btn.grid(row=0, column=1, padx=4, pady=4)
-    tip(full_btn, "mode.full")
     mode_lbl = ttk.Label(mode_frame, textvariable=mode_var)
-    mode_lbl.grid(row=0, column=2, sticky="w", padx=(12, 4), pady=4)
+    mode_lbl.grid(row=0, column=1, sticky="w", padx=(12, 4), pady=4)
     tip(mode_lbl, "mode.label")
+
+    def refresh_lock() -> None:
+        try:
+            free_btn.configure(state=(tk.NORMAL if mode_switch_allowed(session_active)
+                                      else tk.DISABLED))
+            mode_frame.after(MODE_LOCK_POLL_MS, refresh_lock)
+        except tk.TclError:
+            pass                              # window closed
+    refresh_lock()
+
+
+def shutdown_rig(modules, stop_client: Callable[[], None], *,
+                 stop_active_session: Optional[Callable[[], None]] = None,
+                 kill_others: Optional[Callable[[], None]] = None) -> None:
+    """Shut the rig down in the one safe order (docs/decisions/0239):
+
+    1. stop a recording session (summary + end anchor while everything runs);
+    2. module closers (Phase 3 sends CUE_OFF / CUE,BEAM, the camera finalizes);
+    3. disconnect from the broker - only now, so step 2's commands reach the Due;
+    4. kill the other rig processes (Quit rig only).
+
+    A step that raises is reported and the next one still runs."""
+    def run(label, fn):
+        try:
+            fn()
+        except Exception as exc:
+            print(f"[experiment_control] shutdown: {label} failed: {exc}",
+                  file=sys.stderr, flush=True)
+
+    if stop_active_session is not None:
+        run("stop session", stop_active_session)
+    for module in modules:
+        closer = getattr(module, "close", None)
+        if callable(closer):
+            run(type(module).__name__, closer)
+    run("broker disconnect", stop_client)
+    if kill_others is not None:
+        run("kill rig processes", kill_others)
 
 
 def fire_solenoid(send, port: int, sol: int, ms: int, *, reward_sol: int,
@@ -699,17 +753,17 @@ def main() -> int:
         modules.append(module)
         router.add_module(module)
 
-    def on_close() -> None:
-        client.stop()
-        # Let modules release any resources (e.g. the Camera tab's threads and
-        # camera, finalizing an in-progress recording) before the GUI tears down.
-        for module in modules:
-            closer = getattr(module, "close", None)
-            if callable(closer):
-                try:
-                    closer()
-                except Exception:
-                    pass
+    def stop_active_session() -> None:
+        s = session_ref.get("session")
+        if s is not None and hasattr(s, "stop_active_session"):
+            s.stop_active_session()
+
+    def on_close(kill_others=None) -> None:
+        # Session stop, then module closers (CUE_OFF, recording finalized), and
+        # only then the broker link and other rig processes (ADR-0239).
+        shutdown_rig(modules, client.stop,
+                     stop_active_session=stop_active_session,
+                     kill_others=kill_others)
         root.destroy()
 
     def quit_rig() -> None:
@@ -717,25 +771,24 @@ def main() -> int:
         sid = rig_session_id()
         if sid:
             scope = ("all rig windows started by start_rig.bat\n"
-                     "(serial broker, session logger, lick tuner, and this "
-                     "control GUI)")
+                     "(serial broker, lick tuner, and this control GUI)")
         else:
             scope = ("the running rig windows it can find\n"
-                     "(serial broker, session logger, lick tuner, and this "
-                     "control GUI)")
+                     "(serial broker, lick tuner, and this control GUI)")
         if not messagebox.askyesno(
                 "Quit rig",
                 f"Close {scope}?\n\nThis stops recording and releases the "
                 "serial port and camera."):
             return
-        # Kill the other session processes first (broker/logger run in their own
-        # cmd windows; /T in taskkill closes those windows too), then close this
-        # GUI cleanly so the camera recording is finalized.
-        me = os.getpid()
-        for pid in find_rig_pids(sid):
-            if pid != me:
-                taskkill(pid)
-        on_close()
+
+        # The broker runs in its own cmd window (/T in taskkill closes it too).
+        # Killed LAST, after this GUI's closers have sent CUE_OFF through it.
+        def kill_others() -> None:
+            me = os.getpid()
+            for pid in find_rig_pids(sid):
+                if pid != me:
+                    taskkill(pid)
+        on_close(kill_others)
 
     # Tab registry: (tab title, [factory(parent) -> module, ...]). Modules listed
     # together share one tab, packed left-to-right. The first tab puts the live
@@ -932,7 +985,11 @@ def main() -> int:
         root.destroy()
         return 1
 
-    build_mode_controls(rig_controls_left, client, mode_var)
+    def session_active() -> bool:
+        s = session_ref.get("session")
+        return bool(s.is_active()) if s is not None and hasattr(s, "is_active") \
+            else False
+    build_mode_controls(rig_controls_left, client, mode_var, session_active)
 
     # Attribute operator reward-spout feeds (the Solenoid-test reward button) to
     # the Session panel at their source, so its manual_water counts operator water

@@ -18,7 +18,8 @@ import unittest
 from datetime import datetime, timedelta
 
 from tmaze.core.phase3.excursion_log import (
-    OUTCOME_DENIED, OUTCOME_SCORED, TYPE_NON_STEM, TYPE_UP_STEM, ExcursionLog)
+    OUTCOME_DENIED, OUTCOME_SCORED, OUTCOME_UNCUED, TYPE_NON_STEM, TYPE_UP_STEM,
+    ExcursionLog)
 from tmaze.core.phase3.phase3_log import Phase3Log
 from tmaze.core.phase3.phase3_task import CORRECT, INCORRECT
 from tmaze.core.phase3.phase3_traces import (
@@ -477,6 +478,44 @@ class TestNonstemGapsAndCumulative(unittest.TestCase):
         r = build_traces(self._log().snapshot(
             4, armed=True, excursions=_excursions(self.EVENTS[:1]).rows))
         self.assertEqual(r.nonstem_cum, [0, 0, 0, 0])
+
+    def test_denied_stem_and_uncued_rows_leave_crediting_unchanged(self):
+        """ADR-0239 rows: a stem trip that was not a trial (up-stem / denied,
+        no trial) and an uncued trip (linked to the trial that re-runs) must not
+        move any non-stem trip to a different trial."""
+        ex = _excursions(self.EVENTS[:2])
+        ex.append(iso=_iso(50), type=TYPE_UP_STEM, side="left",
+                  outcome=OUTCOME_DENIED)                       # divider hop
+        for typ, side, linked, sec in self.EVENTS[2:6]:
+            ex.append(iso=_iso(sec), type=typ, side=side, linked_trial=linked,
+                      outcome=(OUTCOME_SCORED if typ == TYPE_UP_STEM
+                               else OUTCOME_DENIED))
+        ex.append(iso=_iso(160), type=TYPE_UP_STEM, side="right",
+                  outcome=OUTCOME_UNCUED, linked_trial=4)
+        typ, side, linked, sec = self.EVENTS[6]
+        ex.append(iso=_iso(sec), type=typ, side=side, linked_trial=linked,
+                  outcome=OUTCOME_SCORED)
+        r = build_traces(self._log().snapshot(4, armed=True, excursions=ex.rows))
+        base = self._res()
+        self.assertEqual(r.nonstem_gaps, base.nonstem_gaps)
+        self.assertEqual(r.nonstem_cum, base.nonstem_cum)
+
+    def test_non_stem_trip_before_an_unscored_stem_trip_goes_to_the_next_trial(self):
+        """ADR-0239: a stem trip the task did not score (here a second commit
+        after trial 3, before its return lap) has no trial, so it no longer cuts
+        off crediting: the non-stem trip just before it is credited to trial 4,
+        the next real trial (proto-1 files credited it to trial 3)."""
+        ex = _excursions(self.EVENTS[:4])                  # ... trial 3 at 125 s
+        ex.append(iso=_iso(126), type=TYPE_NON_STEM, side="right",
+                  outcome=OUTCOME_DENIED)
+        ex.append(iso=_iso(127), type=TYPE_UP_STEM, side="left",
+                  outcome=OUTCOME_DENIED)                  # unscored stem trip
+        ex.append(iso=_iso(185), type=TYPE_UP_STEM, side="left",
+                  outcome=OUTCOME_SCORED, linked_trial=4)
+        gaps = build_traces(self._log().snapshot(
+            4, armed=True, excursions=ex.rows)).nonstem_gaps
+        self.assertEqual([(g.trial, g.n, g.side) for g in gaps],
+                         [(2, 1, "LEFT"), (4, 1, "RIGHT")])
 
 
 if __name__ == "__main__":

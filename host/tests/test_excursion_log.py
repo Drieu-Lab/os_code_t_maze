@@ -15,8 +15,10 @@ from __future__ import annotations
 import unittest
 
 from tmaze.core.phase3.excursion_log import (
-    COLUMNS, ExcursionLog, ExcursionRow, OUTCOME_DENIED, OUTCOME_SCORED,
-    TYPE_NON_STEM, TYPE_UP_STEM, parse_csv)
+    COLUMNS, EXCURSION_PROTO, ExcursionLog, ExcursionRow, OUTCOME_DENIED,
+    OUTCOME_SCORED, OUTCOME_UNCUED, TYPE_NON_STEM, TYPE_UP_STEM, classify,
+    parse_csv)
+from tmaze.core.phase3.phase3_task import CORRECT, INCORRECT, UNCUED
 
 
 def _log():
@@ -72,12 +74,48 @@ class TestAppend(unittest.TestCase):
         self.assertEqual(len(rows), 1)
 
 
+class TestClassify(unittest.TestCase):
+    """Rows follow the task's decision, not just the route (ADR-0239). Trial
+    index 4 (0-based) is trial 5 in the file."""
+
+    def test_scored_trial(self):
+        for outcome in (CORRECT, INCORRECT):
+            self.assertEqual(classify(True, outcome, 4),
+                             (TYPE_UP_STEM, OUTCOME_SCORED, 5))
+
+    def test_uncued_trip_links_the_trial_that_reruns(self):
+        self.assertEqual(classify(True, UNCUED, 4),
+                         (TYPE_UP_STEM, OUTCOME_UNCUED, 5))
+
+    def test_stem_trip_that_was_not_a_trial_is_denied(self):
+        # Divider hop / backwards lap / second commit: the task scored nothing.
+        self.assertEqual(classify(True, None, 4),
+                         (TYPE_UP_STEM, OUTCOME_DENIED, None))
+
+    def test_trial_outcome_is_always_an_up_stem_row(self):
+        self.assertEqual(classify(False, CORRECT, 0)[0], TYPE_UP_STEM)
+        self.assertEqual(classify(False, UNCUED, 0)[0], TYPE_UP_STEM)
+
+    def test_non_stem_trip_is_denied(self):
+        self.assertEqual(classify(False, None, 4),
+                         (TYPE_NON_STEM, OUTCOME_DENIED, None))
+
+
 class TestRenderCsv(unittest.TestCase):
     def test_header_and_columns_present(self):
         text = _log().render_csv()
         lines = text.splitlines()
         self.assertTrue(lines[0].startswith("# phase3_excursions animal=RAT600"))
         self.assertIn("session_id=600_20260723_120000", lines[0])
+        self.assertIn(f"proto={EXCURSION_PROTO}", lines[0])
+        self.assertEqual(EXCURSION_PROTO, 2)
+
+    def test_session_t0_line_when_anchored(self):
+        log = _log()
+        log.session_t0 = {"iso": "2026-07-23T12:00:00", "wall": 1.5, "mono": 2.5}
+        lines = log.render_csv().splitlines()
+        self.assertIn("# session_t0_iso=2026-07-23T12:00:00 session_t0_wall=1.5 "
+                      "session_t0_mono=2.5", lines)
         # The clock caveat and the column row are both present.
         self.assertTrue(any("host actuation-decision" in ln for ln in lines))
         self.assertIn(",".join(COLUMNS), lines)
@@ -115,6 +153,14 @@ class TestParseCsv(unittest.TestCase):
                    side="left", outcome=OUTCOME_SCORED, linked_trial=1,
                    sched_state="NORMAL", bias=0.25, cue_dwell_s=1.5)
         log.append(iso="2026-07-23T12:00:05", type=TYPE_NON_STEM, side="right",
+                   outcome=OUTCOME_DENIED)
+        self.assertEqual(parse_csv(log.render_csv()), log.rows)
+
+    def test_uncued_and_denied_stem_rows_round_trip(self):
+        log = _log()
+        log.append(iso="t1", type=TYPE_UP_STEM, side="left",
+                   outcome=OUTCOME_UNCUED, linked_trial=2)
+        log.append(iso="t2", type=TYPE_UP_STEM, side="right",
                    outcome=OUTCOME_DENIED)
         self.assertEqual(parse_csv(log.render_csv()), log.rows)
 

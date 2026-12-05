@@ -15,9 +15,12 @@ individual event rather than only an end-of-session tally. It mirrors
 ``render_csv`` the thin controller writes to disk (see docs/decisions/0109).
 
 One row is appended per ``task_events.choice_committed`` edge (fires once per
-outbound trip, any route). ``type`` = whether the trip went up the stem; a stem
-trip is ``scored`` and carries its 1-based ``linked_trial`` (join back to the
-trial CSV); a non-stem trip is ``denied`` with a blank ``linked_trial``.
+outbound trip, any route). ``type`` = whether the trip went up the stem;
+``outcome`` = what the task decided on that edge (:func:`classify`;
+docs/decisions/0239): a scored trial carries its 1-based ``linked_trial`` (join
+back to the trial CSV), an uncued trial trip carries the trial that re-runs, and
+anything that was not a trial (every non-stem trip, and a stem trip that was
+not a genuine trial) is ``denied`` with a blank ``linked_trial``.
 
 Reconciliation caveat (docs/decisions/0109): these events come from
 ``phase3_controller``'s own ``TaskEvents`` (the fast actuation-thread view). The
@@ -37,12 +40,21 @@ import io
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from tmaze.core.phase3.phase3_task import CORRECT, INCORRECT, UNCUED
+
 # Excursion type + outcome vocabularies (kept as named constants so callers and
 # tests agree on the exact tokens written to the CSV).
 TYPE_UP_STEM = "up-stem"
 TYPE_NON_STEM = "non-stem"
 OUTCOME_SCORED = "scored"
 OUTCOME_DENIED = "denied"
+# A genuine trial trip committed with no CHOICE cue that trip: the trial table
+# archives it as UNCUED and re-runs the same planned trial (docs/decisions/0171).
+OUTCOME_UNCUED = "uncued"
+
+# Header version. 2 = outcome taken from the task's own decision
+# (docs/decisions/0239); 1-files marked every stem-touching trip "scored".
+EXCURSION_PROTO = 2
 
 # task_events reports the committed side lowercase ("left"/"right"); normalize to
 # the uppercase arm labels the trial CSV uses so the two files join cleanly.
@@ -60,8 +72,8 @@ COLUMNS = (
 class ExcursionRow:
     """One outbound excursion, captured by value.
 
-    ``linked_trial`` is the 1-based trial index for a scored stem trip and None
-    for a denied non-stem trip. ``bias`` / ``cue_dwell_s`` are the closed-loop
+    ``linked_trial`` is the 1-based trial index for a scored or uncued trip and
+    None for a denied one. ``bias`` / ``cue_dwell_s`` are the closed-loop
     directional bias at the moment of commit and the relative cue-zone dwell of
     the linked trial (docs/decisions/0108); both blank when unavailable.
     """
@@ -70,11 +82,39 @@ class ExcursionRow:
     mono: Optional[float]
     type: str            # TYPE_UP_STEM | TYPE_NON_STEM
     side: str            # LEFT | RIGHT
-    outcome: str         # OUTCOME_SCORED | OUTCOME_DENIED
+    outcome: str         # OUTCOME_SCORED | OUTCOME_UNCUED | OUTCOME_DENIED
     linked_trial: Optional[int]
     sched_state: Optional[str]
     bias: Optional[float]
     cue_dwell_s: Optional[float]
+
+
+def classify(outbound_used_stem: bool, outcome: Optional[str],
+             trial_index: int) -> Tuple[str, str, Optional[int]]:
+    """``(type, outcome, linked_trial)`` for one excursion row.
+
+    ``type`` is the route (did the trip use the stem); ``outcome`` is what the
+    task decided on the same commit edge (``Phase3Decision.outcome``), so this
+    file agrees with the trial table (docs/decisions/0239). ``trial_index`` is
+    the 0-based trial in progress; ``linked_trial`` is 1-based.
+
+    - CORRECT / INCORRECT: a scored trial -> ``scored`` + its trial.
+    - UNCUED: a real trial trip with no cue -> ``uncued`` + the trial that re-runs.
+    - no outcome on a stem trip (divider hop, backwards lap, a second commit
+      before the return lap, plan complete): not a trial -> ``denied``, blank.
+    - a non-stem trip: ``denied``, blank.
+
+    A trial outcome always means an up-stem trip (the trial credential is a hub
+    departure up the stem), even if the descriptive ``outbound_used_stem`` flag
+    disagrees, so a scored row is never typed ``non-stem``.
+    """
+    is_trial = outcome in (CORRECT, INCORRECT, UNCUED)
+    kind = TYPE_UP_STEM if (outbound_used_stem or is_trial) else TYPE_NON_STEM
+    if outcome in (CORRECT, INCORRECT):
+        return kind, OUTCOME_SCORED, trial_index + 1
+    if outcome == UNCUED:
+        return kind, OUTCOME_UNCUED, trial_index + 1
+    return kind, OUTCOME_DENIED, None
 
 
 def _fmt(value: Optional[object], *, decimals: Optional[int] = None) -> str:
@@ -127,7 +167,7 @@ class ExcursionLog:
     def _header_comment(self) -> List[str]:
         lines = [
             f"# phase3_excursions animal={self.animal} "
-            f"session_id={self.session_id} proto=1",
+            f"session_id={self.session_id} proto={EXCURSION_PROTO}",
         ]
         # Canonical session anchor, matching the trial CSV's block (L9,
         # docs/decisions/0124/0182), so the excursions file self-anchors too.
@@ -141,9 +181,11 @@ class ExcursionLog:
             "# note: iso is a host actuation-decision time (serial latency ~ms); "
             "mono is the host monotonic clock (seconds). see docs/decisions/0109",
             "# note: one row per outbound excursion (task_events.choice_committed); "
-            "type=up-stem is a scored trial (linked_trial set), type=non-stem is a "
-            "denied trip (linked_trial blank). cue_dwell_s is a relative host-clock "
-            "dwell, not a reaction time (docs/decisions/0108)",
+            "type is the route (up-stem / non-stem); outcome is the task's decision: "
+            "scored (a trial, linked_trial set), uncued (a trial trip with no cue; "
+            "linked_trial = the trial that re-runs), denied (not a trial, "
+            "linked_trial blank). see docs/decisions/0239. cue_dwell_s is a "
+            "relative host-clock dwell, not a reaction time (docs/decisions/0108)",
         ]
         return lines
 

@@ -80,7 +80,7 @@ from tmaze.core.phase3.session_cap import SessionCapConfig
 from tmaze.core.phase3.trial_sequence import (
     GEN_BALANCED, GEN_DEBIAS_BLOCKS, GEN_INTERVENTION_BLOCKS)
 from tmaze.core.phase3.excursion_log import (
-    ExcursionLog, OUTCOME_DENIED, OUTCOME_SCORED, TYPE_NON_STEM, TYPE_UP_STEM)
+    ExcursionLog, OUTCOME_SCORED, classify as classify_excursion)
 from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
 from tmaze.core.session.session_notes import (
     AUTO_ALT_END, AUTO_ALT_START, AUTO_BACK, AUTO_CAP_REACHED, AUTO_DEBIAS_END,
@@ -1184,6 +1184,7 @@ class Phase3ControlView(VisionActuator):
                 self._write_log()
             elif source_changed:
                 self._write_log()
+            self._stamp_excursion_t0(snap.session_t0)
             return
         self._restart_count = 0
         self._log.session_id = snap.session_id   # the header's correlation id
@@ -1197,9 +1198,20 @@ class Phase3ControlView(VisionActuator):
         # any rows appended between arm and Start (ADR-0109; mirrors _log rebind).
         if self._excursion_log is not None:
             self._excursion_log.session_id = snap.session_id
+            if snap.session_t0:
+                self._excursion_log.session_t0 = snap.session_t0
             self._excursion_path = self._excursion_path_for(new_path)
             self._write_excursion_log()
         self._publish_state(armed=snap.gate_open)
+
+    def _stamp_excursion_t0(self, session_t0: Optional[dict]) -> None:
+        """Give the excursion file the same canonical anchor as the trial CSV
+        once Start has captured it (docs/decisions/0124, 0239)."""
+        log = self._excursion_log
+        if log is None or not session_t0 or log.session_t0 == session_t0:
+            return
+        log.session_t0 = session_t0
+        self._write_excursion_log()
 
     def _restart_session(self, snap: _Phase3Snapshot) -> None:
         """Regenerate the session from the seed at trial 1 into a FRESH data file
@@ -1531,9 +1543,9 @@ class Phase3ControlView(VisionActuator):
                     self._probe_correct += 1
             # One excursion-log row per outbound trip (stem + non-stem), on the
             # once-per-excursion choice_committed edge (ADR-0109). Done after the
-            # score fold so a scored stem trip's choice_time (this frame's iso) is
-            # available for the relative cue-zone dwell.
-            self._append_excursion(task_frame, idx, iso)
+            # score fold so the row carries this tick's decision (ADR-0239) and a
+            # scored trip's choice_time is available for the cue-zone dwell.
+            self._append_excursion(task_frame, dec.outcome, idx, iso)
 
         # Session cap (docs/decisions/0190): evaluated only at a TRIAL BOUNDARY -
         # no cue sounding, no scored choice awaiting its return lap, and the rat
@@ -1789,25 +1801,26 @@ class Phase3ControlView(VisionActuator):
         starts. Used by the Session controller's manifest (ADR-0109)."""
         return self._excursion_path
 
-    def _append_excursion(self, task_frame, idx: int, iso: str) -> None:
+    def _append_excursion(self, task_frame, outcome: Optional[str], idx: int,
+                          iso: str) -> None:
         """Append one outbound-excursion row on the choice_committed edge and
-        persist the log (ADR-0109). ``type``/``outcome`` come from
-        ``outbound_used_stem`` (a stem trip is a scored trial with a
-        ``linked_trial``; a non-stem trip is a denied trip). A scored trip also
-        carries the relative cue-zone dwell (choice_time - cue_on; ADR-0108)."""
+        persist the log (ADR-0109). ``outcome`` is this tick's
+        ``Phase3Decision.outcome``; ``classify_excursion`` turns it and the
+        route into ``type``/``outcome``/``linked_trial`` so the row agrees with
+        the trial table (docs/decisions/0239). A scored trip also carries the
+        relative cue-zone dwell (choice_time - cue_on; ADR-0108)."""
         if self._excursion_log is None or task_frame is None:
             return
         side = task_frame.choice_committed
         if side is None:                 # not a commit edge this tick
             return
-        stem = bool(task_frame.outbound_used_stem)
-        linked = (idx + 1) if stem else None
-        cue_dwell = self._cue_dwell_for(iso) if stem else None
+        kind, result, linked = classify_excursion(
+            bool(task_frame.outbound_used_stem), outcome, idx)
+        cue_dwell = self._cue_dwell_for(iso) if result == OUTCOME_SCORED else None
         sched_state, bias = self._decision_context(idx)
         self._excursion_log.append(
             iso=iso, mono=getattr(task_frame, "now", None),
-            type=(TYPE_UP_STEM if stem else TYPE_NON_STEM), side=side,
-            outcome=(OUTCOME_SCORED if stem else OUTCOME_DENIED),
+            type=kind, side=side, outcome=result,
             linked_trial=linked, sched_state=sched_state, bias=bias,
             cue_dwell_s=cue_dwell)
         self._write_excursion_log()

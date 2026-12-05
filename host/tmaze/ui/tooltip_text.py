@@ -122,9 +122,8 @@ TIPS: Dict[str, Entry] = {
 
     # ---- experiment_control.py: training mode ----
     "mode.free": "Switch the firmware to Free Roam (no cues/trials); refill the "
-                 "central well manually. Restarts the session.",
-    "mode.full": "Switch the firmware to the Full cued task (generates a new "
-                 "trial sequence). Restarts the session.",
+                 "central well manually. Restarts the Due's clock, so it is "
+                 "disabled while a session is recording.",
     "mode.label": "Current training mode, reflected from the firmware.",
 
     # ---- experiment_control.py: reward dispensed ----
