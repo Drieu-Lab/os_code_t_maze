@@ -1,0 +1,272 @@
+# Operator runbook
+
+How to run a training day on the T-maze rig, from switching it on to committing
+the records, and what to do when something goes wrong. Written for the person at
+the rig; no coding needed. Button and dialog names are quoted exactly as they
+appear on screen.
+
+- What each settings file does and which one wins when two disagree:
+  [`config-reference.md`](config-reference.md).
+- Every program and its command: [`../PROGRAMS.md`](../PROGRAMS.md).
+- Words like *arm*, *Free Roam*, *bundle*, *gate*: [`glossary.md`](glossary.md).
+
+## Before you start
+
+- The rig PC is on, the Due is plugged in, and the camera is powered.
+- No rat is on the maze until the checklist says so.
+- **Roster or reward-calibration changes come before the rat, not during.** Don't
+  save Roster changes in the Records Manager, and don't run `reward_calibrate`,
+  while a rat is on the maze. The rig reads both files when you arm Phase 3; a
+  change after that blocks the next **Start session** until you re-arm (see the
+  warnings table), and re-arming after a Stop restarts the trial sequence.
+- Never use the legacy `maze_gui` window to give water during a session: the
+  session does not count that water.
+
+## Daily checklist
+
+### 1. Start the rig
+
+1. Open an **Anaconda Prompt**, then:
+   ```
+   conda activate drieu_t_maze
+   cd C:\Users\Celine\Documents\git_repos\os_code_t_maze\host
+   start_rig.bat
+   ```
+   (`start_rig.bat COM5` if the Due is on another port; COM3 is the Due's
+   Programming port.)
+2. Three windows open: **Rig Broker**, **Lick Tuner** and **T-Maze Experiment
+   Control**.
+   - "Experiment Control - broker not reachable": the broker did not start.
+     Close everything and run `start_rig.bat` again.
+   - "Experiment Control - settings files": a settings file could not be read.
+     Each line says what the rig does instead. Fix the file (see "A settings
+     file is broken" below) and restart, or carry on only if the fallback is
+     acceptable for today.
+
+### 2. Tracking (Setup tab -> Tracking)
+
+1. Empty maze: **Grab background** (and **Save background...** if the maze or
+   lighting changed).
+2. **Load model...** for the rat model if it isn't loaded, then **Enable
+   tracking**.
+3. Optional: **Track head (DLC-Live)** and **Use head for task (CoM fallback)**.
+4. Leave the camera's **Load .pfs...** alone. It is locked while recording, and
+   the rig works with its built-in camera settings.
+
+### 3. Firmware mode (Rig view)
+
+1. In the **Training mode** bar, click **Free Roam** and confirm. The label must
+   read `Mode: Free Roam`.
+2. Optional checks with no rat: fire a valve in **Solenoid test**, play a cue in
+   **Audio cue test**.
+
+### 4. Task setup (Task tab)
+
+1. **Animal ID:** type the rat's id (an alias such as "Rat 600" is accepted).
+2. **Controller:** pick the kind of session:
+   - **Phase 3 Cued**: the cued left/right task.
+   - **Rules Shaping**: the Phase 1 / 2a / 2b shaping rules.
+3. **Phase 3 Cued:** tick **Arm Phase 3**.
+   - Read the red line under the controls, if there is one. It names any file
+     that could not be read (`phase3.json`, `animals.json`,
+     `reward_calibration.csv`) or a tone with no speaker calibration. Fix it
+     before the rat goes in.
+   - If the **Pulse (ms)** box is greyed with `set by animals.json (...)`, the
+     reward size comes from the rat's roster entry. That is expected.
+   - Check the cap readout (`cap N normal trials / M min`).
+4. **Rules Shaping:** pick the **Phase:** profile, then tick **Arm rules**.
+
+### 5. Session panel (Rig view, bottom right)
+
+1. **Trainer:** your initials. **Reward:** the liquid in the reservoir
+   (`10% sucrose` or `water`). The reward volume calculation uses this value.
+2. Check the bold **Mode:** readout matches what you picked on the Task tab.
+3. Check **Disk: ... GB free** is not red.
+
+### 6. Run the session
+
+1. Put the rat on the maze and press **Start session**.
+2. If no weight was entered today, a **Pre-session weight** box asks for it.
+   Type the weight. Cancel asks "Start the session without a weight?". The
+   session clock starts only after this box closes.
+3. The status line reads `ACTIVE <session id>`. Anything in `[...]` after it is
+   a warning (for example a retired rat, or `rules not armed`).
+4. **Notes...** for anything about this rat and session. **Rig note...** for
+   things about the rig itself (see "Rig notes" below).
+5. When the cap is reached the maze view shows `CAP REACHED` and the button
+   turns into **STOP SESSION - cap reached**. The task stops cueing and
+   rewarding on its own.
+
+### 7. Stop
+
+1. Press **Stop session** (or **STOP SESSION - cap reached**), then take the rat
+   out. Stop waits a few seconds for the video to finish writing.
+2. There is no summary pop-up. The water earned, the daily target and the
+   supplement owed are written to `summary/session_summary_<id>.txt` in the
+   session folder. For Phase 3 they are also in the cap-reached note.
+3. Give the home-cage supplement and enter it in the Records Manager (step 9).
+
+### 8. Next rat
+
+- Change **Animal ID**.
+- Phase 3 stays armed after Stop. Re-arm only if a Start refusal asks you to.
+- Rules Shaping: Stop unticks **Arm rules**; tick it again.
+- Repeat from step 5.
+
+### 9. End of day
+
+In Experiment Control, click **Quit rig (close all windows)** and confirm. This
+stops any session, silences the cue, and closes the broker and Lick Tuner.
+Closing the window with its X also stops cleanly, but leaves the other two
+windows open.
+
+Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
+
+1. **Operator:** pick your initials (the list is `host/operators.json`).
+2. **Daily entry** tab, for each rat: **Weight (g)**, **Bottle water (mL)**
+   (water given outside the task only), **Supp. water (mL)** / **Supp. access
+   (min)**, **Notes**, then **Save row**. Task and manual water (**Task mL**,
+   **Man mL**) come from the sessions; don't type them.
+3. **Fit pending sessions** (lines up video and Arduino clocks for new sessions).
+4. **Generate files** (rebuilds the session list and the Excel workbooks).
+5. **Integrity check**: read anything new.
+6. **Commit records** (it saves only the records files and never pushes), then
+   push them the same day, from an Anaconda Prompt:
+   ```
+   git -C C:\Users\Celine\Documents\git_repos\os_code_t_maze_resources push
+   ```
+7. Optional, overnight: **Run DLC**. It refuses to run while the rig GUI is open.
+
+## Warnings and refusals
+
+| You see | What to do |
+|---|---|
+| **Session - Phase 3 not armed** | Task tab, tick **Arm Phase 3**, press Start again. |
+| **Session - rig not in Free Roam** | Rig view, click **Free Roam**, press Start again. |
+| **Session - re-arm Phase 3 first** | `animals.json` or `reward_calibration.csv` changed since you armed. Untick and re-tick **Arm Phase 3**, check the Pulse and cue side, press Start. |
+| **Session - rules not armed** | No = don't start, go tick **Arm rules**. Yes = start anyway; no reward until you tick it. |
+| **Pre-session weight** | Enter today's weight, or confirm starting without one. |
+| **Arm Phase 3**: "phase3.json could not be used" | A typo or unknown key in `host/phase3.json`. Fix it, press **Reload phase3.json**, arm again. |
+| **Controller** / **Switch training mode**: "Stop the session first." | You tried to change the controller or the firmware mode mid-session. Stop first. |
+| **Storage**: "Can't change the recordings folder while a session is running." | Change it between sessions. |
+| Camera: "The video writer has stopped - not recording." | Stop the session, restart Experiment Control. |
+| Camera: "Stop the recording before loading a .pfs file." | Don't load camera settings while recording. |
+| Status bar: `Broker disconnected, retrying...` | Usually recovers on its own in a few seconds. If not, see "The Due stops responding". |
+
+## When something goes wrong
+
+### The Due stops responding
+
+- The **Rig Broker** window prints `DUE NOT RESPONDING ... will reopen` and
+  reopens the port by itself. If the message keeps coming back, press the
+  **RESET** button on the Due.
+- If the Due reboots mid-session, Phase 3 recovers on its own; its status line
+  shows `fw_reset:N` and the session notes record it. Mention it in **Notes...**.
+
+### Camera drops frames
+
+The camera status line shows `src-drop`, `q-drop` and `net:` counts. If they
+climb during a session, check the camera's network cable and finish the
+session. Note it with **Rig note...**. Never run `dlc_offline` (**Run DLC**)
+while the rig is in use.
+
+### A settings file is broken
+
+The start-up "settings files" list or the red arm line names it. For a file
+tracked in git (most of `host/*.json`), see what changed and undo it:
+
+```
+cd C:\Users\Celine\Documents\git_repos\os_code_t_maze
+git diff host/phase3.json
+git checkout -- host/phase3.json
+```
+
+Then press **Reload phase3.json** (or restart the rig). Which files are safe to
+edit is in [`config-reference.md`](config-reference.md#how-safe-is-an-edit).
+
+### Re-flash or roll back the firmware
+
+Rig GUI and broker closed (**Quit rig**). From the repo root:
+
+```
+.\firmware\flash_due.ps1 -Port COM3 -InputFile <saved .bin>
+```
+
+- Every build is kept under `firmware\builds\<date>_<commit>\` with a README
+  holding its re-flash command. The trusted rollback is the `8e7651b` build in
+  `_dev_scratch\firmware_builds\rollback_8e7651b_proto11\build\`, with a copy on
+  `Z:\Ravi\code_backup_temp`.
+- After any flash, run a short session with animal `000` before a real rat.
+- **If the Due is back on `8e7651b`:** that firmware garbles serial lines once
+  its clock passes 2 h 46 min. Press **Free Roam** before each rat (it restarts
+  the Due's clock) until the current firmware is flashed again.
+
+### Roll back the rig code after a gate
+
+A *gate* is the planned moment new code reaches this checkout; each one leaves a
+tag named `pre-gate-<n>` (`pre-gate-1a` exists, Gate 1b will create
+`pre-gate-1b`). To go back, with the rig closed:
+
+```
+cd C:\Users\Celine\Documents\git_repos\os_code_t_maze
+git status
+git switch --detach pre-gate-1b
+```
+
+- `git status` must be clean first. If it isn't, ask the code owner before
+  continuing.
+- This runs the older code without deleting anything. To return to the current
+  code: `git switch restructure-tmaze`.
+- Run a short `000` session before a real rat.
+- While rolled back:
+  - **Don't run Fit pending sessions or `sync_fit` on sessions recorded after
+    the gate.** The older `sync_fit` rewrites the session file and drops the
+    newer session labels (mode, group, test).
+  - **After rolling back to `pre-gate-1a`, don't save the Roster.** That code
+    deletes roster fields it doesn't know (cohort, active).
+  - Run **Generate files** once; the session list is rebuilt in the older
+    format.
+- Firmware does not need re-flashing for a code rollback.
+
+## Bench and test sessions
+
+Until the Bench/Test switch arrives, use animal id **`000`** for every dry run,
+flash check or demo. Afterwards, add the session id to the `ignore` list in
+`host/session_ignore.json` and commit it in the code repo:
+
+```json
+{"schema_version": 1, "ignore": ["000_20261205_143607", "..."]}
+```
+
+Ignored sessions stay on disk but are left out of the session list, the
+integrity check, `sync_fit --all`, DLC and the training log.
+
+## Where Cohort 2 recordings go
+
+Two settings, one for where the rig *writes* and one for where the Records
+Manager *looks*:
+
+1. **Where the rig writes:** Experiment Control, Session panel, **Storage...**,
+   **Browse...** to the new cohort folder, for example
+   `Z:\Ravi\<your cohort folder>`. Sessions go to
+   `<that folder>\phase3_recordings`. This is saved in `host/rig_prefs.json` on
+   this PC only.
+2. **Where the Records Manager looks:** Records Manager, **Browse...** next to
+   **Recordings:** (leave it following the rig's folder), and **Archives...** to
+   keep `Z:\Ravi\phase3_recordings` listed as the read-only Cohort 1 archive.
+   This is saved in `host/recordings_roots.json`; commit that file in the code
+   repo.
+3. Derived data (DeepLabCut output) goes to the folder in
+   `host/derivatives_root.json` (`Z:\Ravi\derivatives` today). Change it by
+   editing that file and committing it.
+
+## Rig notes
+
+- **Rig note...** (Session panel): anything about the rig rather than one rat,
+  such as a hardware change, the room, bedding, noise, a procedure change, or a
+  bug to fix. Leave **Rats** blank for all rats. It is saved to the records
+  repo's rig log, and if a session is running its notes get a marker too.
+- **Rig log** tab (Records Manager): review, edit and resolve those notes. Mark
+  a bug **resolved** when it is fixed. **Commit records** includes the rig log.
+- A note about one rat in one session goes in **Notes...** instead.
+- Details: [ADR-0235](decisions/0235-rig-wide-notes-log.md).

@@ -30,6 +30,11 @@ This project spans **two sibling folders**:
   - [`docs/glossary.md`](docs/glossary.md) — plain-language definitions of the
     recurring technical terms (thread, lock, hot path, pure core, snapshot, …).
     Point to it (or gloss briefly) when you use jargon; add new recurring terms.
+  - [`docs/operator-runbook.md`](docs/operator-runbook.md) — the daily rig
+    procedure as the operator sees it (checklist, warnings, recovery, rollback),
+    and [`docs/config-reference.md`](docs/config-reference.md) — every settings
+    file and which one wins. Update them when a change alters what the operator
+    clicks or sees, or how a settings file is read.
   - [`docs/notes/`](docs/notes/) — the human-owned **capture inbox** (raw bug /
     idea jottings). Read it for context and triage it (see "Triage the capture
     inbox" below); don't treat it as authoritative.

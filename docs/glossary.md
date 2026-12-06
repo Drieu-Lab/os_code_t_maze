@@ -30,6 +30,14 @@ falls all the way to silence. See ADR-0221. In Phase 3 the faster rate is
 called FAST and the slower SLOW on screen, while the data still records them as
 HIGH and LOW (FAST takes the HIGH tone's side; ADR-0222).
 
+### Arm (arming)
+Switching a task on so it is ready to act, without starting a recording. Ticking
+**Arm Phase 3** or **Arm rules** on the Task tab arms that task; arming Phase 3
+also re-reads the roster and the reward calibration, so the cue side and reward
+size are fixed at that moment. A session can only record a Phase 3 run once
+Phase 3 is armed. See ADR-0060 and ADR-0248, and
+[`operator-runbook.md`](operator-runbook.md).
+
 ### Behavioural mode (mode decomposition)
 A named *style* of behaving that an animal falls into for a stretch of trials —
 e.g. *disengaged*, *side-bias* (keeps picking one arm), *alternating* (keeps
@@ -259,6 +267,14 @@ does not understand instead of deleting them. The `animals.json` roster writer
 is forward-compatible, so a rig still on older code (before a gate, or after a
 rollback) does not erase newer per-rat fields when it saves. See ADR-0242.
 
+### Free Roam
+The firmware mode the rig runs in for every session today: the Due reports beams
+and licks and opens valves and plays cues only when the PC tells it to (the PC
+runs the task). Selected with the **Free Roam** button on the Rig view, which is
+locked while a session records because switching restarts the Due's
+[session clock](#session-clock). The older firmware-run "Full task" mode is no
+longer offered. See ADR-0239 and ADR-0245.
+
 ### FSM (finite state machine)
 A way of describing behavior as a set of named **states** with defined
 transitions between them (e.g. the tracker's `ACQUIRING → TRACKING → COASTING →
@@ -270,6 +286,11 @@ A condition that must be true before something is allowed to happen. The
 "actuation gate" folds together several safety checks — armed, firmware in the
 right mode, tracking running, calibration present — into one `gate_open`
 true/false. Nothing fires while the gate is closed. See ADR-0043.
+
+A second sense, in the handover work: a *switchover gate* is the planned moment
+new code from the [worktree](#worktree) is merged into the live checkout the rig
+runs from, after a dry run. Each one leaves a `pre-gate-<n>` tag to roll back
+to (see [`operator-runbook.md`](operator-runbook.md)).
 
 ### Handshake
 A short exchange of messages by which two parties agree to switch modes or hand

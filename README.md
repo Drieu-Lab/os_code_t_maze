@@ -65,7 +65,11 @@ Programs then run as `python -m tmaze.<layer>.<name>` from any directory, or use
 `host/start_rig.bat` to launch the broker and GUIs together. See
 [`PROGRAMS.md`](PROGRAMS.md) for every program and its exact command, and
 [`host/README.md`](host/README.md) for installing dependencies and launching the
-rig. Open a `firmware/` sketch in the Arduino IDE to flash the Due.
+rig. The task firmware is flashed with `firmware\flash_due.ps1` (see
+[`firmware/README.md`](firmware/README.md)).
+
+Running the rig day to day? Follow [`docs/operator-runbook.md`](docs/operator-runbook.md);
+every settings file is described in [`docs/config-reference.md`](docs/config-reference.md).
 
 New to the code? Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before changing host
 code, and [`docs/glossary.md`](docs/glossary.md) for plain-language definitions of

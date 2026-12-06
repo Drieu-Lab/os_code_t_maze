@@ -114,7 +114,7 @@ except Exception:  # pragma: no cover
 # ================================== CONFIG ===================================
 _HERE = str(host_dir())   # host/ - the per-rig config lives beside the package (ADR-0083)
 RULES_PATH = os.path.join(_HERE, "rules.json")       # versioned example config
-SCALE_PATH = os.path.join(_HERE, "rig_scale.json")   # per-rig scale (gitignored)
+SCALE_PATH = os.path.join(_HERE, "rig_scale.json")   # per-rig scale (versioned, ADR-0072)
 RULE_LOG_SUBDIR = "track_logs"                        # shared with track logs
 
 POLL_INTERVAL_MS = 100        # gate-snapshot publish + status refresh (Tk)

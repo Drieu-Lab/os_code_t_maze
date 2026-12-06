@@ -31,7 +31,8 @@ The library modules behind these programs are mapped in
 ## Daily Rig Operation
 
 Start the serial **broker** first; the GUIs are its TCP clients. `start_rig.bat`
-does this for you.
+does this for you. The click-by-click day is in
+[`docs/operator-runbook.md`](docs/operator-runbook.md).
 
 | Program | Description | Command |
 |---------|-------------|---------|
@@ -98,9 +99,9 @@ Cross-session behavioural analysis (bundle reader, strategy signals, choice
 model, notebooks, Parquet/NWB export) is not added to this repo; it lives in the
 separate `drieu_lab_analysis` repo, which depends only on the bundle format
 ([ADR-0142](docs/decisions/0142-analysis-core-decoupling-data-contract.md)).
-`drieu_lab_analysis` is **not part of the handover**. A standalone guide to the
-bundle files and example readers in Python and MATLAB that do not need it are
-planned.
+`drieu_lab_analysis` is **not part of the handover**. To read bundles without it,
+use [`docs/bundle-data-dictionary.md`](docs/bundle-data-dictionary.md) and the
+two `examples/load_bundle_minimal` readers above.
 
 ## Developer / Tests
 

@@ -2,6 +2,9 @@
 
 ## Guides
 
+- [`operator-runbook.md`](operator-runbook.md) - running a training day on the
+  rig: the daily checklist, end-of-day records, warnings, recovery and
+  rollback, bench tests, where recordings go.
 - [`how-tracking-and-rules-work.md`](how-tracking-and-rules-work.md) - a
   plain-language, no-coding walkthrough of the camera pipeline: the blob
   tracker, the maze-state estimator, the task-event layer, and the rules
@@ -18,6 +21,8 @@
 - [`bundle-data-dictionary.md`](bundle-data-dictionary.md) - how to read a
   recorded session folder without the rig code: every file, its clock, and the
   traps; with tested Python/MATLAB examples in [`../examples/`](../examples/).
+- [`config-reference.md`](config-reference.md) - every settings file: what it
+  controls, how safe an edit is, and which file wins when two disagree.
 - [`records-schema.md`](records-schema.md) - every animal/session records file,
   what writes it, and its schema version.
 - [`derivatives_format.md`](derivatives_format.md) - the derived-data folder

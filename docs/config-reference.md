@@ -1,0 +1,219 @@
+# Config reference
+
+Every settings file the rig reads: what it controls, how to change it, what
+happens when it is broken, and which file wins when two disagree. This describes
+the code as of Gate 1b (December 2026). For the daily procedure see
+[`operator-runbook.md`](operator-runbook.md); for the records files' columns and
+schema versions see [`records-schema.md`](records-schema.md).
+
+Paths are relative to the code repo unless they start with `resources:` (the
+sibling records repo `os_code_t_maze_resources`, found through the
+`OS_CODE_T_MAZE_RESOURCES` environment variable, else the folder next to this
+repo). "In the bundle" means a copy is saved in each session's `config/` folder,
+so the session records the settings it ran with.
+
+## How safe is an edit?
+
+| Level | Files | Before the next live rat |
+|---|---|---|
+| **Safe any time** (through the GUI where one exists) | `resources:records/animal/animals.json` (Roster tab), `host/operators.json`, `host/note_tags.json`, `host/session_ignore.json`, `host/rig_log_categories.json`; in `host/phase3.json`: `session_cap`, `reward.max_topups`, `cue.stimulus`, `probe_blocks.windows`; geometry and cue calibration through their Setup tabs (`zones.json`, `roi_polygon.json`, `landmarks.json`, `rig_scale.json`, `cue_calibration.json`) | Nothing extra. Arm again so the rig re-reads the roster. |
+| **Test first** | `host/phase3.json` (`sequence.*`, `debias_blocks`, `alternation_blocks`, tone / AM rates: re-calibrate the speakers if a frequency changes), `host/rules.json`, `host/reward_calibration.csv` (measure with `reward_calibrate`), `host/dlc_head.json`, `host/recordings_roots.json`, `host/derivatives_root.json` | Run `host\run_tests.bat`, then a short session with animal `000` on the empty maze. |
+| **Developer review** | `firmware/common/rig_config.h` and the firmware, `host/led_board_layout.json`, `host/dlc_offline.json`, any Python file | A code change with review, then a gate (see [`../AGENTS.md`](../AGENTS.md)). |
+
+## Which setting wins
+
+1. **Reward size (pulse width, ms)**, decided when Phase 3 is armed:
+   1. the rat's `reward_ul` in `animals.json`, converted to a pulse width with
+      the calibration curve;
+   2. else the rat's `daily_water_ml`, spread over the session cap
+      (ADR-0191);
+   3. else the Phase 3 tab's **Pulse (ms)** box (saved as
+      `phase3.json` `reward.pulse_ms`).
+
+   The curve used is the one for `phase3.json` `reward.port` and the Session
+   panel's **Reward** liquid, falling back to the same port with water.
+   `animals.json` and `reward_calibration.csv` are re-read at every arm, and
+   **Start session** is refused if either changed since (ADR-0248). When the
+   roster sets the reward, the Pulse box is greyed with `set by animals.json`.
+2. **Which side the high tone means:** the rat's `high_tone_is_left` in
+   `animals.json` when it is `true` or `false`; when it is `null`,
+   `phase3.json` `sequence.high_tone_is_left`. Read at arm. The bundle's
+   `config/phase3.json` records the value used and where it came from.
+3. **The sound sent to the speaker:** the tone frequencies or AM rates in
+   `phase3.json`, then `cue_calibration.json` (the frequency actually commanded
+   and the volume per tone), then the firmware's limits in `rig_config.h`
+   (500-20000 Hz, gain 0-100 %, AM 1-128 Hz). A tone missing from the
+   calibration plays at full volume and is named on the red arm line.
+4. **Minimum gap between rewards:** Phase 3 uses `phase3.json`
+   `reward.min_interval_ms` (500 ms when absent). Rules Shaping uses
+   `rules.json` (`defaults.global_min_interval_ms` or the profile's own value).
+   Neither affects the other (ADR-0243).
+5. **Where sessions are written:** `recordings_base` in `host/rig_prefs.json`
+   (set with **Storage...**), else the `TMAZE_RECORDINGS_DIR` environment
+   variable, else `C:\Users\Celine\Documents\t-maze_recordings`. Bundles go in
+   its `phase3_recordings` subfolder.
+6. **Where the Records Manager looks for sessions:** `primary` in
+   `host/recordings_roots.json` (`null` = the rig's write folder), plus its
+   `archives` list (replaced by `TMAZE_RECORDINGS_ARCHIVES` when that is set).
+   **Derived data:** `TMAZE_DERIVATIVES_DIR`, else `host/derivatives_root.json`.
+7. **Trainer and Reward defaults on the Session panel:** the last values used,
+   kept in `host/rig_prefs.json`, else `host/session_meta.json`. **Start session
+   does not write any git-tracked file** (ADR-0243).
+
+## When a file is broken
+
+Since ADR-0243 a settings file that exists but can't be read is never ignored
+silently:
+
+- Experiment Control lists it at start-up ("Experiment Control - settings
+  files"), with what the rig does instead.
+- A broken or mistyped `host/phase3.json` (an unknown key is a typo) stops
+  Phase 3 from arming and saving. The Phase 3 tab says why.
+- The red line on the Phase 3 tab names an unreadable `animals.json` (the rig
+  keeps the roster it had) or `reward_calibration.csv`, and any skipped rows.
+- A file that is simply missing usually means "use the defaults" (noted in each
+  entry below).
+
+## The files
+
+### Task
+
+**`host/phase3.json`** (tracked; in the bundle). The Phase 3 cued task: reward,
+cues, trial sequence, session cap.
+- Edit: the Phase 3 tab's controls and **Save settings** for the reward pulse,
+  top-ups, reward-incorrect, cue switches, cue type and sequence generator.
+  Everything else (`reward.port`, `reward.min_interval_ms`, `cue.am_fast_hz` /
+  `am_slow_hz`, tone frequencies, `sequence.*` limits, `high_tone_is_left`,
+  `seed`, `probe_blocks`, `session_cap`) by hand, then **Reload phase3.json** and
+  arm again.
+- Strict: unknown keys are refused (they are usually typos). The bundle copy may
+  also hold `reward.pulse_ms_field` / `pulse_ms_source` and
+  `sequence.high_tone_is_left_field` / `_source`, which record the value used
+  and its source; they are allowed only there.
+- Start never rewrites this file. The bundle copy is built from the tab's live
+  values. A tab change during a session is logged as an `auto:config_edit` note.
+- `reward.port` other than center is untested: the lick top-ups only watch the
+  center port.
+
+**`host/rules.json`** (tracked; in the bundle, as the rules that ran). The
+Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.
+- Edit: the Rules editor on the Task tab (**Save to rules.json**, which
+  disarms) or by hand, then **Reload rules.json**.
+- Broken: the Rules tab has no profiles and the start-up list names the file.
+
+**`host/cue_calibration.json`** (tracked; in the bundle). Per-tone volume
+(`gain_pct`) and the frequency actually commanded, plus the noise volume.
+- Edit: Setup tab, **Cue calibration**.
+- Missing: every tone at 100 % and its nominal frequency. Broken: the last good
+  values are kept and the file is listed at start-up.
+
+**`host/reward_calibration.csv`** (tracked; **not** in the bundle; the bundle
+records the resolved pulse width and its source instead). Measured dispensed volume per
+pulse width, per port and liquid.
+- Edit: `python -m tmaze.tools.reward_calibrate` (never with a rat on the maze).
+- Bad rows are skipped and named on the red arm line. Re-read at every arm.
+
+**`resources:records/animal/animals.json`** (records repo; not in the bundle;
+the rat's resolved values go into `config/animal_state.json` and the trial file
+header). The roster: ids and aliases, date of birth, cohort, `active` (untick
+when retired: hidden from daily alarms and dropdowns), per-rat cue side
+(`high_tone_is_left`), `daily_water_ml`, `reward_ul`; `implanted` and
+`tracker_profile` are reserved for the ephys work. Schema v5, columns in
+[`records-schema.md`](records-schema.md).
+- Edit: Records Manager, **Roster** tab, then **Commit records**. Older rig code
+  keeps fields it doesn't know (ADR-0242), except code from before Gate 1a.
+- Read at Session Start (id check) and at every Phase 3 arm.
+
+### Maze geometry and tracking
+
+All tracked and in the bundle; tied to the overhead camera's position, so
+redo them if the camera or maze moves.
+
+- **`host/zones.json`**: maze zone outlines. Setup tab, **Maze state**.
+- **`host/roi_polygon.json`**: the area the tracker searches. Setup tab,
+  **Tracking**.
+- **`host/landmarks.json`**: wells and beam positions. Setup tab, **Tracking**.
+- **`host/rig_scale.json`**: centimetres per pixel. Rules tab, **Save scale**.
+
+The rat appearance model and background images are saved by hand from the
+Tracking tab (git-ignored `host/ratmodels/`); the model in use is copied into
+the bundle.
+
+### Clock sync (board LEDs)
+
+- **`host/led_map.json`** (tracked; in the bundle): where each board LED is in
+  the image. Built by `python -m tmaze.tools.sync_fit <bundle> --map` from a
+  mapping session ([`mapping-session-runbook.md`](mapping-session-runbook.md));
+  rebuild if the board or camera moves.
+- **`host/led_board_search.json`** (tracked): the area searched for the board.
+  Tracking tab, **Define LED board region**.
+- **`host/led_board_layout.json`** (tracked): how many LEDs each beam and lick
+  lights. Hand-edit only when the board is rewired (developer review).
+- **`host/sync_clock_rate.json`** (tracked): the typical camera-vs-Arduino
+  clock drift, written by the sync tools and used to steady short sessions.
+  Missing: each session uses its own estimate.
+
+### DeepLabCut
+
+- **`host/dlc_head.json`** (tracked): the live head-tracking helper (which
+  Python, which model, crop, likelihood cut-off). Hand-edit. Required when
+  **Track head (DLC-Live)** is ticked.
+- **`host/dlc_offline.json`** (tracked): the offline DeepLabCut run (Python
+  environments, `config.yaml` on `Z:\`, how often to check the rig is closed).
+  Hand-edit; unknown keys are dropped.
+
+Both hold paths under `C:\Users\Celine` and `Z:\Ravi`; moving to another PC
+or account means editing them.
+
+### Storage
+
+- **`host/rig_prefs.json`** (**git-ignored**, this PC only): where the rig
+  writes (`recordings_base`), the low-disk warning (`low_disk_warn_gb`, 40 GB
+  default), and the remembered Trainer / Reward. Edit with **Storage...** on
+  the Session panel. Unreadable: defaults are used, it is listed at start-up,
+  and the rig won't overwrite it.
+- **`host/recordings_roots.json`** (tracked): where the Records Manager and the
+  offline tools look for sessions: `primary` (`null` = the rig's write folder)
+  and read-only `archives` (`Z:\Ravi\phase3_recordings`, Cohort 1). Edit with
+  the Records Manager's **Browse...** / **Archives...**, then commit.
+- **`host/derivatives_root.json`** (tracked): the derived-data folder
+  (`Z:\Ravi\derivatives`). Hand-edit and commit. Missing with no
+  `TMAZE_DERIVATIVES_DIR`: the DLC tools stop with an error.
+
+### Records and sessions
+
+- **`host/operators.json`** (tracked): initials allowed to save records. Empty
+  or missing: the Records Manager won't save.
+- **`host/session_meta.json`** (tracked): fallback Trainer / Reward defaults.
+  Never written by Start; each bundle gets its own `config/session_meta.json`.
+- **`host/note_tags.json`** (tracked): the tag list for session notes; edit in
+  the Notes window (**Manage tags**).
+- **`host/session_ignore.json`** (tracked): session ids left out of the
+  session list, integrity check, `sync_fit --all`, DLC and the training log
+  (bench and test runs). Hand-edit, commit.
+- **`host/rig_log_categories.json`** (created the first time someone edits the
+  list; commit it then): the rig-note categories. Records Manager, **Rig log**
+  tab, **Edit categories...**. Missing: the built-in list (bug, rig hardware,
+  environment, procedure, observation).
+- **`host/records_manager.json`** (git-ignored): the Records Manager's own
+  window preferences. Written automatically.
+
+### Camera and machine
+
+- **`host/camera_default_acA1300-60gc_21758384.pfs`** (tracked): a saved Basler
+  camera setup. Not loaded automatically; **Load .pfs...** on the camera panel
+  (locked while recording). The network tuning is applied by the code after
+  any load.
+- Set in the code, not in a file (a code change to alter): camera IP / MAC and
+  the image rotation (`host/tmaze/ui/camera_view.py`), video encoder threads
+  (`H264_THREADS = 4`, ADR-0240), and the processor cores the rig programs stay
+  off (`AVOID_CPUS = (10, 11)` in `host/tmaze/core/cpu_policy.py`, ADR-0240).
+
+### Firmware
+
+**`firmware/common/rig_config.h`** (tracked; not in the bundle, but the
+bundle's `format.json` and serial file record the firmware's protocol and
+commit). Pin map, debounce times, the firmware's own reward default, cue
+limits, the serial protocol version. A change needs a re-flash
+(`firmware\flash_due.ps1`) and developer review. The host reads the same file
+for its pin names, so it must match what is on the Due.
