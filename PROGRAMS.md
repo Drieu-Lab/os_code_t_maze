@@ -89,6 +89,8 @@ Arduino IDE (board **Arduino Due (Programming Port)**, ADR-0065). See
 | `head_point_dataset` | Builds training/test data for the learned head-point models. | `python -m tmaze.tools.head_point_dataset --recordings-root <phase3_recordings> --predictions <folder> --dlc-project <dlc_project> --out <dir>` |
 | `train_head_net` | Trains the learned head-point models; runs in the `DEEPLABCUT` env without installing `tmaze`. | `cd host` then `python -m tmaze.tools.train_head_net --data <dataset_dir> --out <models_dir>` |
 | `led_sync_prototype` | Exploratory board-LED sync probe that seeded `sync_fit`; writes only to `--out`. | `python -m tmaze.tools.led_sync_prototype <bundle_dir> --out <folder>` |
+| `examples/load_bundle_minimal.py` | Stand-alone bundle reader for analysts (no `tmaze` import); prints a summary and handles every trap in `docs/bundle-data-dictionary.md`. | `python examples/load_bundle_minimal.py <bundle_dir>` (from the repo root, any Python 3.8+) |
+| `examples/load_bundle_minimal.m` | MATLAB twin of the reader above (R2020b+, no toolboxes). | `matlab -batch "addpath('examples'); load_bundle_minimal('<bundle_dir>');"` (from the repo root) |
 
 ### Offline analysis
 
@@ -109,4 +111,5 @@ planned.
 | one test module | Runs a single host test file. | `python -m unittest tests.test_<name>` (from `host/`) |
 | firmware `run_tests.bat` | Compiles and runs the firmware task-logic and serial-line tests on the PC; needs `g++` (MSYS2). | `run_tests.bat` (from `firmware/cue-guided-task/test/`) |
 | `tools/make_golden_bundle.py` | Regenerates the committed golden session bundle under `host/tests/fixtures/` (FW-0050). | `python -m tools.make_golden_bundle [--out DIR]` (from `host/`) |
+| `tools/trim_real_bundle.py` | Cuts a real bundle down to a small no-video test fixture (`host/tests/fixtures/real_trimmed/`); only reads the source. | `python -m tools.trim_real_bundle <bundle_dir> --sync-dir <folder> [--out DIR]` (from `host/`) |
 | `docs/render_graph.py` | Renders the architecture diagram `docs/architecture.dot` to an image; needs Graphviz. | `python docs/render_graph.py --open` (from the repo root) |

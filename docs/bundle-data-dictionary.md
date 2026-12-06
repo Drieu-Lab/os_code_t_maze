@@ -1,0 +1,195 @@
+# Bundle data dictionary
+
+How to read a recorded session without the rig code: what each file in a
+[session bundle](glossary.md#session-bundle) holds, which clock its times are
+on, and the seven traps that give quietly wrong numbers if you miss them.
+
+Two tested starting points do every step below and import nothing from the rig
+package (`tmaze`):
+
+- [`examples/load_bundle_minimal.py`](../examples/load_bundle_minimal.py) - Python 3.8+,
+  standard library only: `python examples/load_bundle_minimal.py <bundle_dir>`.
+- [`examples/load_bundle_minimal.m`](../examples/load_bundle_minimal.m) - MATLAB
+  R2020b+, no toolboxes: `matlab -batch "addpath('examples'); load_bundle_minimal('<bundle_dir>');"`.
+
+Each bundle also describes itself in `config/format.json` (token lists, trial
+column meanings, stream notes). Column lists are not repeated here; read them
+from `format.json`, the file's own column row, or the ADRs linked below.
+
+## File map
+
+A bundle is one folder `<animal>_<YYYYMMDD_HHMMSS>/` (the session id). "Key" is
+the name under `streams` in the manifest.
+
+| File (inside the bundle) | Key | What it holds | Times |
+| --- | --- | --- | --- |
+| `session_<id>.json` | - | The manifest: session id, animal, start/end (`t0`, `t_end`), `streams`, `provenance`, `firmware_resets`; from schema 5 the labels `session_mode`, `epoch`, `session_group`, `test`, `ephys` ([ADR-0048](decisions/0048-host-session-orchestration-and-manifest.md), [0244](decisions/0244-session-metadata-contract.md)) | host wall clock |
+| `task/phase3_<id>.csv` | `phase3_task` | One row per trial attempt ([ADR-0047](decisions/0047-phase3-return-schedules-and-session-log.md), [0119](decisions/0119-trial-edit-append-only-history.md)) | `*_iso` host; `*_fw_ms` firmware |
+| `task/phase3_<id>_excursions.csv` | `phase3_excursions` | One row per trip away from the hub ([ADR-0109](decisions/0109-phase3-excursion-event-log.md), [0239](decisions/0239-excursion-labels-weight-before-t0-safe-shutdown.md)) | host |
+| `task/rules_<id>.csv` | `rules_task` | Rules Shaping sessions only: one row per rule event; no `#` lines ([ADR-0245](decisions/0245-rules-shaping-session-mode.md)) | host |
+| `serial/serial_<id>.csv` | `serial_full` | Every firmware line received during the session, verbatim ([ADR-0178](decisions/0178-full-verbatim-per-session-serial-capture.md)); grammar in [`firmware/PROTOCOL.md`](../firmware/PROTOCOL.md). Before ADR-0178: `serial/sensors_<id>.csv`, beams and licks only | host at receipt + firmware ms |
+| `video/<id>.mp4` or `.mkv` | `camera_video` | The video (H.264 or lossless FFV1) | see Trap 7 |
+| `video/<id>.csv` | `camera_sidecar` | One row per saved frame: `frame_idx`, `host_unix_s`, `rig_ms`, `cam_block_id`, `cam_timestamp`, tracker `track_*`, `track_src_block_id`, `head_*`, `task_*` ([ADR-0181](decisions/0181-camera-clock-facts-in-the-sidecar.md)) | camera + host |
+| `video/<id>_dlc_head.csv` | not listed | DeepLabCut-Live head points per frame, keyed by `cam_block_id` ([ADR-0224](decisions/0224-dlc-live-head-preview.md)) | camera frame id |
+| `video/<id>_camera_stats.json` | not listed | Frame counts and drops, measured frame rate `fps_measured` | - |
+| `video/<id>_background.png` | not listed | Empty-rig reference image | - |
+| `summary/session_summary_<id>.{json,txt}` | `summary_json`, `summary_text` | Behaviour and water summary written at Stop ([ADR-0071](decisions/0071-session-behavioral-summary.md)) | - |
+| `summary/notes_<id>.jsonl` | `notes_events` | Operator and automatic notes | host |
+| `config/` | `config_dir`, `config_snapshot` | Copies of the settings that ran, `format.json`, `session_meta.json`, `animal_state.json` ([ADR-0072](decisions/0072-per-session-config-snapshot.md)) | - |
+| `sync/clock_fit_<id>.json`, `sync/led_events_<id>.csv` | `sync_clock_fit`, `sync_led_events` | Video-to-firmware clock fit, added later by `python -m tmaze.tools.sync_fit` ([ADR-0154](decisions/0154-sync-stream-manifest-format-registration.md)) | camera + firmware |
+
+Session-level records (weights, water, annotations, the session registry) live
+outside the bundle; see [`records-schema.md`](records-schema.md). Derived data
+(offline DeepLabCut and so on) is in [`derivatives_format.md`](derivatives_format.md).
+
+## Clocks
+
+- **Host wall clock** (`*_iso`, `host_unix_s`, `t0`): the PC's clock. Shared by
+  every file, but serial lines are stamped when they *arrive*, which is about
+  60 ms after the event (the clock fit for `600_20261204_152407` measured a
+  median host lag of 60.8 ms). Good for ordering, not for millisecond timing.
+- **Firmware clock** (`*_fw_ms`, the ms field of every serial line): the
+  Arduino's `millis()`. It restarts when the broker first opens the port and
+  when Free Roam is pressed, so the same ms value can occur twice in a
+  session ([glossary: session clock](glossary.md#session-clock)).
+- **Camera clock** (`cam_timestamp`, ns): the camera's own counter, one value
+  per frame. The clock fit links it to the firmware clock (Trap 6).
+
+## The seven traps
+
+### Trap 1 - `#` header lines
+
+Most CSVs start with lines beginning `#`. They carry metadata (session id,
+protocol version, settings), not data; the first line without `#` is the column
+row. Two styles exist: `# key: value` (video sidecar, DLC head file) and
+`# word key=value key=value` (trial and excursions files). A plain
+`pandas.read_csv` or `readtable` without skipping them misreads the file. The
+serial file has `#` lines and no column row, and its rows have different
+numbers of fields per line type, so read it line by line.
+
+### Trap 2 - superseded attempts and `UNCUED` trials
+
+The trial file keeps every attempt. When the operator presses Repeat or Back,
+or the rat makes a trial trip with no cue, the old attempt stays with
+`superseded = 1` and the re-run gets `attempt = 2` and an `edit` of
+`repeat` / `back` / `uncued` ([ADR-0119](decisions/0119-trial-edit-append-only-history.md),
+[0171](decisions/0171-uncued-commit-is-not-a-trial.md)). **Drop `superseded == 1` rows
+before counting anything.** A row that still says `UNCUED` (not re-run before
+the session ended) was not a choice: leave it out of accuracy. `ABANDONED` rows
+are not choices either. No Cohort 1 session has any of these rows, but Cohort 2
+sessions can.
+
+The excursions file has its own version, `proto=` on its first line. In
+`proto=1` files (every Cohort 1 session, before ADR-0239) **every** stem trip is
+marked `scored`, so their `scored` count is too high. `proto=2` files mark
+`scored` / `uncued` / `denied` from the task's own decision.
+
+### Trap 3 - beam and lick polarity
+
+Serial lines `S,<i>,<state>` (body beams) and `L,<i>,<state>` (licks) changed
+meaning in firmware protocol 8 (2026-09-15; [ADR-0164](decisions/0164-correct-sensor-state-polarity.md)):
+
+| `format.json` `sensor_polarity` | `state = 1` means |
+| --- | --- |
+| `corrected` (protocol 8 and later) | beam broken / tongue on the port |
+| `legacy_inverted` (before 8) | resting (beam clear / no contact) |
+| `unknown` or missing (older bundles) | decide it yourself, see below |
+
+For `unknown`: use the firmware protocol from a `0,PROTO,<n>` or
+`<ms>,VERSION,<n>,...` line in the serial file. Captures from before firmware
+v9 (all of August and most of September 2026) have neither; then the data
+decides, because a crossing or lick lasts well under two seconds while rest
+lasts minutes. Both examples do this, with the same rule as the rig's
+`tmaze.core.sync.spans.infer_polarity`; they agree with it on the August,
+September and December bundles checked.
+
+### Trap 4 - absolute paths in the manifest
+
+Cohort 1 manifests store full paths on the rig PC
+(`C:\Users\Celine\Documents\t-maze_recordings\...\<id>\task\...`). A copy on the
+archive drive or another PC still lists those paths, and on the rig PC they may
+point at the *original* folder instead of your copy. Keep the part after the
+`<session id>` folder and put it under the bundle you are reading
+([path rebasing](glossary.md#path-rebasing)). The `sync/` paths are already
+relative. Files the manifest does not list (DLC head file, camera stats) are
+found by their usual names. The writer is due to store relative paths in WP-3C1
+(FW-0049).
+
+### Trap 5 - the 16-bit frame counter
+
+`cam_block_id` (video sidecar, DLC head file) counts 1, 2, ... 65535 and then
+starts again at **1** ([ADR-0241](decisions/0241-cam-block-id-wraparound.md)).
+At 25 frames per second that is every 44 minutes; the long recording
+`600_20260803_125810` restarts twice. Joining two files on the raw value
+silently pairs frames 44 minutes apart, so **unwrap first**: add 65535 at each
+restart, separately in each file, then join. The DLC head header in Cohort 1
+files says the counter "restarts at 0"; that text was wrong, it restarts at 1.
+
+`track_src_block_id` is the `cam_block_id` of the frame the tracker actually
+analysed. The `track_*` columns are the latest finished tracker result, often a
+frame or two old, so join tracker output on `track_src_block_id`, not on the
+row's own frame ([ADR-0040](decisions/0040-tracking-off-grab-thread.md)).
+`frame_idx` counts saved video frames from 0 and is the frame number in the
+video file.
+
+### Trap 6 - applying the clock fit
+
+`sync/clock_fit_<id>.json` links firmware ms to camera ticks:
+
+```
+cam_timestamp = offsets[segment] + rate * firmware_ms
+firmware_ms   = (cam_timestamp - offsets[segment]) / rate
+```
+
+`rate` and `offsets` are under `fit`; use only fits whose `verdict` is `ok`
+([glossary: clock fit](glossary.md#clock-fit--drift)). `segment` counts firmware
+clock restarts: start at 0 and add one each time the ms value in the serial
+file goes backwards, **counting from the first line of the whole file**. The fit
+does not yet store where each segment begins (planned in WP-3C3). To place a
+serial event in the video: firmware ms -> camera ticks -> nearest
+`cam_timestamp` in the sidecar -> `frame_idx`. Typical residual spread is about
+10 ms (MAD). Sleep sessions without maze LED activity cannot be fitted.
+
+`cam_timestamp` values (about 1.7e16) are larger than a double holds exactly;
+a double keeps them to about 2 ns, which is fine here. Read them as 64-bit
+integers if you need them exact.
+
+### Trap 7 - head direction axes and video time
+
+`head_dir_deg` (sidecar) is measured on the **image**: 0 = toward image right,
+90 = toward image **bottom** (image rows count downward), range -180 to 180
+([glossary: head direction](glossary.md#head-direction)). For the usual
+counter-clockwise maths angle, negate it. In Cohort 1 head tracking was off, so
+the column is blank; the task position came from DeepLabCut-Live
+(`task_position: dlc_head` in the sidecar header).
+
+**Never use the video file's own timestamps.** The encoder writes them at a
+perfect nominal frame rate, but the real rate differs and frames can be dropped
+([ADR-0181](decisions/0181-camera-clock-facts-in-the-sidecar.md)). Frame
+times come from the sidecar: `cam_timestamp` (camera clock) or `host_unix_s`
+(host clock, coarse).
+
+## Smaller things worth knowing
+
+- **TTL twin lines.** From firmware v9 every Open Ephys TTL pulse also appears
+  in the serial file as `<ms>,TTL,<CHOICE|RETURN|TONE_ON|TONE_OFF>,1`, at the
+  pulse's rising edge ([ADR-0193](decisions/0193-firmware-proto-v9-nonblocking-ttl-twins-version.md)).
+  A cue onset therefore shows up as both `CUE,ON` and `TTL,TONE_ON`; count one.
+- **Glued lines.** Five Cohort 1 rat-600 sessions that ran past 2 h 46 min on
+  the firmware clock have `TONE_OFF` lines missing their line break (fixed in
+  firmware at Gate 1a; ADR-0247). A line like `...,TTL,TONE_OFF,110093420,S,5,1`
+  is two lines; split it after `TONE_OFF,1`.
+- **Sidecar `# animal:` header.** Cohort 1 sidecars say `animal: animal`; use the
+  manifest's `animal` (fixed for new sessions by ADR-0240).
+- **Session labels.** A manifest without `session_mode` / `epoch` / `test` (every
+  Cohort 1 bundle) means a Phase 3 task session, not a test, no ephys.
+- **Firmware resets.** `firmware_resets` in the manifest lists Arduino reboots
+  the host noticed; each one also restarts the firmware clock (a new segment).
+
+## Keeping this current
+
+When a writer changes a file's layout, update this page, `format.json`
+(`bundle_format.FORMAT_VERSION`), and both examples together; the tests in
+`host/tests/test_load_bundle_example.py` run the Python example on the golden
+fixture, a trimmed real bundle (`host/tests/fixtures/real_trimmed/`) and small
+files written by the rig's own writers.

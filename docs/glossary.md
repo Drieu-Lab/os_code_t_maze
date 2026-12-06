@@ -424,6 +424,13 @@ to rest, so [bleed](#bleed-led-crosstalk) from the active channel is not read as
 second event. Remove a group when the premise stops holding (e.g. two animals).
 See ADR-0201, ADR-0203.
 
+### Path rebasing
+Fixing a file path that was saved on another computer or in another folder.
+Cohort 1 manifests list each file by its full path on the rig PC; for a copy on
+the archive drive you keep the part after the session-id folder and attach it
+to the folder you are actually reading. See
+[`bundle-data-dictionary.md`](bundle-data-dictionary.md) (Trap 4) and FW-0049.
+
 ### Persistence image (video)
 The mirror of the [noise-floor](#noise-floor-video) idea used to find the *steady*
 LEDs. For each pixel, take a **low percentile** (e.g. the 10th) over sampled
@@ -668,6 +675,13 @@ frame), a **serial/Tk thread** (reads firmware lines and drives the GUI), and a
 dedicated **actuation thread** (makes reward/tone decisions). Concurrency between
 them is the reason [locks](#lock), [queues](#queue), and
 [snapshots](#snapshot) exist. See ADR-0043.
+
+### Session bundle
+The folder one recorded session leaves on disk, named `<animal>_<YYYYMMDD_HHMMSS>`:
+the manifest `session_<id>.json` plus `task/`, `serial/`, `video/`, `config/`,
+`summary/` and, after the clock fit, `sync/`. What each file holds and how to
+read it safely is in [`bundle-data-dictionary.md`](bundle-data-dictionary.md).
+See ADR-0049.
 
 ### Session clock
 The number at the start of every firmware line (`<ms>,<TYPE>,...`). It counts

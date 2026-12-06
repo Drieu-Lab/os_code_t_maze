@@ -15,6 +15,9 @@
 
 - [`glossary.md`](glossary.md) - plain-language definitions of the recurring
   technical terms.
+- [`bundle-data-dictionary.md`](bundle-data-dictionary.md) - how to read a
+  recorded session folder without the rig code: every file, its clock, and the
+  traps; with tested Python/MATLAB examples in [`../examples/`](../examples/).
 - [`records-schema.md`](records-schema.md) - every animal/session records file,
   what writes it, and its schema version.
 - [`derivatives_format.md`](derivatives_format.md) - the derived-data folder
