@@ -19,10 +19,12 @@ import unittest
 from tmaze.core.cue_command import STIM_AM_NOISE, STIM_TONE, CueStimulus
 from tmaze.core.cue_gate import CueParams
 from tmaze.core.phase3.phase3_config import (
-    DEFAULT_MAX_TOPUPS, default_config, load_phase3_config, resolve_seed,
-    reward_max_topups, save_phase3_config, to_cue_params, to_cue_stimulus,
+    DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, check_unknown_keys, config_changes,
+    default_config, load_phase3_config, resolve_seed, reward_max_topups,
+    reward_min_interval_ms, save_phase3_config, to_cue_params, to_cue_stimulus,
     to_phase3_config, to_session_cap_config, to_trial_config,
-    validate_phase3_config, with_reward_pulse_used)
+    validate_phase3_config, with_cue_mapping_used, with_reward_pulse_used)
+from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
 from tmaze.core.phase3.session_cap import SessionCapConfig
 from tmaze.core.phase3.phase3_task import Phase3Config
 from tmaze.core.phase3.trial_sequence import TrialConfig
@@ -209,6 +211,103 @@ class TestValidation(unittest.TestCase):
         cfg["session_cap"]["max_trials"] = -1
         with self.assertRaises(ValueError):
             validate_phase3_config(cfg)
+
+    def test_bad_reward_min_interval(self):
+        # docs/decisions/0243: a whole number of ms >= 0; 0 = no gap.
+        for bad in (-1, 1.5, True, "500"):
+            self._bad("reward", "min_interval_ms", bad)
+        cfg = default_config()
+        cfg["reward"]["min_interval_ms"] = 0
+        validate_phase3_config(cfg)
+        self.assertEqual(reward_min_interval_ms(cfg), 0)
+        self.assertEqual(reward_min_interval_ms({}),
+                         DEFAULT_GLOBAL_MIN_INTERVAL_MS)
+
+
+class TestStrictKeys(unittest.TestCase):
+    """docs/decisions/0243: a key the code does not know (a typo) is rejected
+    in the live file, at any depth, but the tolerant loader keeps it."""
+
+    def _strict_raises(self, cfg, needle):
+        with self.assertRaises(ValueError) as ctx:
+            validate_phase3_config(cfg, strict_keys=True)
+        self.assertIn(needle, str(ctx.exception))
+
+    def test_defaults_and_doc_keys_pass(self):
+        cfg = default_config()
+        cfg["_note"] = "hand note"
+        validate_phase3_config(cfg, strict_keys=True)
+
+    def test_typo_at_each_level_is_rejected(self):
+        cfg = default_config()
+        cfg["rewrad"] = {}
+        self._strict_raises(cfg, "rewrad")
+        cfg = default_config()
+        cfg["reward"]["pulse_msx"] = 300
+        self._strict_raises(cfg, "reward.pulse_msx")
+        for block in ("debias_blocks", "alternation_blocks", "probe_blocks"):
+            cfg = default_config()
+            cfg["sequence"].setdefault(block, {})["typo_key"] = 1
+            self._strict_raises(cfg, f"sequence.{block}.typo_key")
+
+    def test_non_strict_and_loader_stay_tolerant(self):
+        cfg = default_config()
+        cfg["reward"]["pulse_msx"] = 300
+        validate_phase3_config(cfg)                    # not strict: ignored
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "phase3.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"reward": {"pulse_msx": 300}}, fh)
+            self.assertEqual(load_phase3_config(path)["reward"]["pulse_msx"], 300)
+
+    def test_archive_only_keys_pass(self):
+        # A bundle's own copy carries the resolved values and their sources.
+        cfg = with_reward_pulse_used(default_config(), 365, "animals.json:reward_ul")
+        cfg = with_cue_mapping_used(cfg, False, "animals.json")
+        validate_phase3_config(cfg, strict_keys=True)
+        self.assertIs(cfg["sequence"]["high_tone_is_left"], False)
+        self.assertEqual(cfg["sequence"]["high_tone_is_left_source"],
+                         "animals.json")
+        self.assertIs(cfg["sequence"]["high_tone_is_left_field"],
+                      default_config()["sequence"]["high_tone_is_left"])
+
+    def test_check_unknown_keys_names_every_typo(self):
+        cfg = default_config()
+        cfg["reward"]["a"] = 1
+        cfg["cue"]["b"] = 2
+        with self.assertRaises(ValueError) as ctx:
+            check_unknown_keys(cfg)
+        self.assertIn("reward.a", str(ctx.exception))
+        self.assertIn("cue.b", str(ctx.exception))
+
+
+class TestConfigChanges(unittest.TestCase):
+    def test_lists_changed_leaves_only(self):
+        before = default_config()
+        after = default_config()
+        after["reward"]["pulse_ms"] = 321
+        after["cue"]["min_confidence"] = 0.9
+        after["_schema"] = {"note": "edited doc"}
+        self.assertEqual(
+            config_changes(before, after),
+            [("cue.min_confidence", before["cue"]["min_confidence"], 0.9),
+             ("reward.pulse_ms", before["reward"]["pulse_ms"], 321)])
+        self.assertEqual(config_changes(before, default_config()), [])
+
+    def test_live_applied_keys(self):
+        # Read every frame / every reward: cue gating, reward gap, cap limits.
+        for key in ("cue.min_confidence", "reward.min_interval_ms",
+                    "session_cap.max_minutes"):
+            self.assertIn(key, LIVE_APPLIED_KEYS)
+        # Fixed at arm (ADR-0210): stimulus, pulse, reward sizing.
+        for key in ("cue.stimulus", "reward.pulse_ms",
+                    "session_cap.water_at_chance_fraction"):
+            self.assertNotIn(key, LIVE_APPLIED_KEYS)
+        flat = set()
+        for section, body in default_config().items():
+            if isinstance(body, dict):
+                flat.update(f"{section}.{k}" for k in body)
+        self.assertLessEqual(LIVE_APPLIED_KEYS, flat)
 
 
 class TestCueStimulus(unittest.TestCase):

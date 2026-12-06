@@ -3551,9 +3551,10 @@ being tuned between sessions (e.g. a shorter clock for a slow rat, or switched
 off for a probe day) the JSON round-trip becomes friction.
 
 **Sketch of approach.** Add three fields to the tab (like Pulse / Max top-ups),
-overlay them in `_publish_snapshot` -> `_current_session_cap()`, and include the
-section in the save-on-arm persist (ADR-0167) so the per-session
-`config/phase3.json` snapshot still reflects what the session ran under.
+overlay them in `_publish_snapshot` -> `_current_session_cap()`, and fold the
+section into `_collect_live_config` (which builds the bundle's copy since
+ADR-0243 replaced save-on-arm) so the per-session `config/phase3.json` snapshot
+still reflects what the session ran under.
 
 **Evaluation / acceptance.** A cap edited in the tab is what the next Start
 arms with, is validated on Save, and lands in the header / manifest / summary

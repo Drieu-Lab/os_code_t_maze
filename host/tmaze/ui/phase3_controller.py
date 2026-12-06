@@ -51,6 +51,7 @@ the gate closes the tone is cut and firmware autonomy is restored.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import random
@@ -71,10 +72,13 @@ from tmaze.core.timeutil import now_iso
 from tmaze.core.cue_gate import CHOICE, RETURN, CueGate, CueParams
 from tmaze.core.phase3.alternation import AlternationBlockConfig
 from tmaze.core.phase3.debias import DebiasBlockConfig
+from tmaze.core import config_problems
 from tmaze.core.phase3.phase3_config import (
-    DEFAULT_MAX_TOPUPS, default_config, load_phase3_config, resolve_seed,
+    DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, config_changes, default_config,
+    load_phase3_config, resolve_seed, reward_min_interval_ms,
     save_phase3_config, to_cue_stimulus, to_session_cap_config, to_trial_config,
-    validate_phase3_config, with_reward_pulse_used)
+    validate_phase3_config, with_cue_mapping_used, with_reward_pulse_used)
+from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
 from tmaze.core.phase3.probe_blocks import probe_start_trials
 from tmaze.core.phase3 import session_cap
 from tmaze.core.phase3.session_cap import SessionCapConfig
@@ -84,7 +88,8 @@ from tmaze.core.phase3.excursion_log import (
     ExcursionLog, OUTCOME_SCORED, classify as classify_excursion)
 from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
 from tmaze.core.session.session_notes import (
-    AUTO_ALT_END, AUTO_ALT_START, AUTO_BACK, AUTO_CAP_REACHED, AUTO_DEBIAS_END,
+    AUTO_ALT_END, AUTO_ALT_START, AUTO_BACK, AUTO_CAP_REACHED, AUTO_CONFIG_EDIT,
+    AUTO_DEBIAS_END,
     AUTO_DEBIAS_START, AUTO_FIRMWARE_RESET, AUTO_PROBE_DISABLED,
     AUTO_PROBE_ENABLED, AUTO_PROBE_END, AUTO_PROBE_START, AUTO_REPEAT,
     AUTO_RESUME, AUTO_SEND_FAILED, AUTO_SKIP, AUTO_UNCUED)
@@ -139,6 +144,11 @@ PHASE3_LICK_DEBOUNCE_MS = 150
 # as rules.json (docs/decisions/0031).
 PHASE3_PATH = os.path.join(str(host_dir()), "phase3.json")
 
+# A mid-session edit of a Phase 3 tab field is noted once it has stayed the
+# same this long, so typing "150" leaves one note, not three
+# (docs/decisions/0243).
+CONFIG_EDIT_SETTLE_S = 2.0
+
 # Phase 3 writes its trial + excursion CSVs ONLY into a live session's task/
 # folder (docs/decisions/0049); when armed WITHOUT a session it keeps the planned
 # matrix in memory until Start binds a folder (Increment 4b, docs/decisions/0177)
@@ -180,6 +190,9 @@ class _Phase3Snapshot:
     reward_pulse_ms: int = 500
     max_topups: int = DEFAULT_MAX_TOPUPS
     reward_port: int = 2
+    # Phase 3's own reward backstop from phase3.json (docs/decisions/0243),
+    # passed with each fire so the Rules tab's setting no longer decides it.
+    reward_min_interval_ms: int = DEFAULT_GLOBAL_MIN_INTERVAL_MS
     # Where ``reward_pulse_ms`` came from (docs/decisions/0191): "config" (the
     # tab field / phase3.json), "animals.json:reward_ul" (an explicit per-animal
     # volume, which wins) or "animals.json:daily_water_ml" (derived from the
@@ -429,11 +442,20 @@ class Phase3ControlView(VisionActuator):
 
         # Config-driven reward/cue/sequence params from host/phase3.json (FW-0024,
         # ADR-0070): loaded once here to seed the tab, re-loadable via the Reload
-        # button, and persisted (reward + cue) by the Save button. On a malformed
-        # file we fall back to built-in defaults and surface the error in status.
+        # button, and persisted (reward + cue) by the Save button. A malformed or
+        # mistyped file shows built-in defaults in the tab but blocks arming until
+        # it is fixed and reloaded (docs/decisions/0243).
         self._config_path = PHASE3_PATH
         self._config = default_config()
         self._config_error = ""
+        # True while a bad Reload during an arm left the last good config in
+        # place (docs/decisions/0243).
+        self._config_kept = False
+        # Mid-session edit watcher (docs/decisions/0243): the tab's config as it
+        # was at Start (None outside a session), and the change waiting to settle.
+        self._edit_baseline: Optional[dict] = None
+        self._edit_pending: Optional[tuple] = None
+        self._refusing_arm = False
         # Last live-validation error of the GUI debias fields (invalid edits fall
         # back to the last valid config; surfaced in the sequence readout).
         self._debias_error = ""
@@ -586,6 +608,11 @@ class Phase3ControlView(VisionActuator):
         self._session_id = session_id or ""
         self._session_out_dir = out_dir or ""
         self._session_t0 = session_t0
+        if session_id:
+            self._start_edit_watch()
+        else:
+            self._edit_baseline = None
+            self._edit_pending = None
         if session_id:
             # The cap anchor (trial base + clock t0) is taken ONCE, at the FIRST
             # Start after an arm, and PRESERVED across a stop->restart of the
@@ -2043,8 +2070,9 @@ class Phase3ControlView(VisionActuator):
             self._reward_ul += reward_volume_ul(
                 fire.ms, port=fire.port, liquid=self._reward_liquid())
             return True
-        rec = self._dispatcher.fire(fire.port, fire.ms,
-                                    reason=f"phase3_{fire.reason}", rule_id="phase3")
+        rec = self._dispatcher.fire(
+            fire.port, fire.ms, reason=f"phase3_{fire.reason}", rule_id="phase3",
+            min_interval_ms=self._act_snapshot.reward_min_interval_ms)
         if rec.fired:
             self._reward_ul += rec.volume_ul
         elif rec.suppressed_reason == "send_failed":
@@ -2079,8 +2107,14 @@ class Phase3ControlView(VisionActuator):
     def _mode_is_freeroam(self) -> bool:
         return self._mode in FREEROAM_TOKENS
 
+    def _config_unusable(self) -> bool:
+        """phase3.json could not be used and no good config is kept in its
+        place (docs/decisions/0243)."""
+        return bool(self._config_error) and not self._config_kept
+
     def _gate_open(self) -> bool:
-        return bool(self._enable_var.get() and self._tracking_running()
+        return bool(self._enable_var.get() and not self._config_unusable()
+                    and self._tracking_running()
                     and self._mode_is_freeroam()
                     and self._pipeline is not None
                     and self._pipeline.zones_valid()
@@ -2094,6 +2128,8 @@ class Phase3ControlView(VisionActuator):
     def _gate_reason(self) -> str:
         if not self._enable_var.get():
             return "not armed"
+        if self._config_unusable():
+            return "phase3.json could not be used - fix it and press Reload"
         block = self._stimulus_block()
         if block:
             return block
@@ -2244,20 +2280,36 @@ class Phase3ControlView(VisionActuator):
             return to_trial_config(self._config)
 
     # -------------------------------------------------- phase3.json config
-    def _load_config(self) -> None:
-        """(Re)load host/phase3.json into ``self._config``, validating it. A
-        missing file yields built-in defaults; a malformed one falls back to
-        defaults and records the error in ``self._config_error`` (surfaced in
-        status) rather than crashing the tab. Pure read - the caller re-seeds the
-        Tk vars (see :meth:`_apply_config_to_vars`)."""
+    def _load_config(self, *, keep_on_error: bool = False) -> None:
+        """(Re)load host/phase3.json into ``self._config``, validating it,
+        including a check for keys the code does not know (a typo). A missing
+        file yields built-in defaults. A malformed or mistyped one records the
+        error in ``self._config_error``, which blocks arming, shows on the red
+        warning line and is listed in the start-up warning, so the rig never
+        runs a rat on defaults unseen (docs/decisions/0243). The tab then shows
+        the defaults, or with ``keep_on_error`` (a Reload while armed) keeps
+        the last good config so the running arm carries on unchanged
+        (``self._config_kept``). Pure read - the caller re-seeds the Tk vars
+        (see :meth:`_apply_config_to_vars`)."""
+        name = os.path.basename(self._config_path)
         try:
             cfg = load_phase3_config(self._config_path)
-            validate_phase3_config(cfg)
+            validate_phase3_config(cfg, strict_keys=True)
             self._config = cfg
             self._config_error = ""
-        except Exception as e:                # malformed JSON or bad value
-            self._config = default_config()
+            self._config_kept = False
+            config_problems.resolve(name)
+        except Exception as e:                # malformed JSON, bad value or typo
+            # Keep only a config that was itself good (or already kept).
+            self._config_kept = keep_on_error and (
+                not self._config_error or self._config_kept)
+            if not self._config_kept:
+                self._config = default_config()
             self._config_error = f"{type(e).__name__}: {e}"
+            config_problems.report(
+                name, self._config_path,
+                f"{self._config_error} - Phase 3 will not arm until it is fixed "
+                "and reloaded")
 
     def _apply_config_to_vars(self) -> None:
         """Push the loaded config into the tab's Tk vars (reward + cue + seed).
@@ -2302,15 +2354,16 @@ class Phase3ControlView(VisionActuator):
         self._sync_debias_enabled()
 
     def _collect_live_config(self) -> dict:
-        """Fold the tab's live GUI-editable fields into ``self._config`` in place
-        and return it - the single source of truth for both the Save button and the
-        save-on-arm write (:meth:`persist_live_config`).
+        """A copy of the loaded config with the tab's live GUI-editable fields
+        folded in - the single source of truth for the Save button, the bundle's
+        archived copy (:meth:`archived_config`) and the mid-session edit watcher.
 
-        Mutates only the operator-editable keys (reward + cue + the debias
+        Sets only the operator-editable keys (reward + cue + the debias
         generator / intervention-block carve-out of ``sequence``; ADR-0070), so the
         scientific schedule params, the ``seed``, and ``_schema`` are preserved.
-        Does NOT validate or write - callers do that."""
-        cfg = self._config
+        ``self._config`` itself is not changed (docs/decisions/0243). Does NOT
+        validate or write - callers do that."""
+        cfg = copy.deepcopy(self._config)
         p = self._current_params()
         cfg["reward"]["pulse_ms"] = self._current_pulse_ms()
         cfg["reward"]["max_topups"] = self._current_max_topups()
@@ -2334,11 +2387,21 @@ class Phase3ControlView(VisionActuator):
         """Persist the tab's reward + cue fields to phase3.json (Save button).
 
         Folds the live fields in (:meth:`_collect_live_config`), validates the
-        whole config, then writes it. Nothing is written if validation fails. The
-        scientific ``sequence`` params are edited in the file, not here."""
+        whole config, then writes it. Nothing is written if validation fails, or
+        if the file on disk could not be used: saving then would replace the
+        hand-edited schedule with the built-in defaults shown in the tab
+        (docs/decisions/0243). The scientific ``sequence`` params are edited in
+        the file, not here."""
+        if self._config_error:
+            messagebox.showerror(
+                "Save Phase 3 settings",
+                "phase3.json could not be used, so nothing was saved (saving now "
+                "would overwrite the file with built-in defaults):\n"
+                f"{self._config_error}\n\nFix the file, then press Reload.")
+            return
         cfg = self._collect_live_config()
         try:
-            validate_phase3_config(cfg)
+            validate_phase3_config(cfg, strict_keys=True)
         except Exception as e:
             messagebox.showerror("Save Phase 3 settings",
                                  f"Edits are invalid, nothing saved:\n"
@@ -2349,7 +2412,7 @@ class Phase3ControlView(VisionActuator):
         except OSError as e:
             messagebox.showerror("Save Phase 3 settings", f"{type(e).__name__}: {e}")
             return
-        self._config_error = ""
+        self._config = cfg
         self._refresh_seq_info()
         messagebox.showinfo(
             "Save Phase 3 settings",
@@ -2357,50 +2420,31 @@ class Phase3ControlView(VisionActuator):
             "to phase3.json. (The scientific schedule params - trials/block/tones/"
             "seed - are edited in the file.) New settings apply on the next arm.")
 
-    def persist_live_config(self) -> Optional[str]:
-        """Save-on-arm (P2; docs/decisions/0167): write the tab's live
-        GUI-editable Phase 3 config to ``host/phase3.json`` so the per-session
-        ``config/`` snapshot copied at Start reflects EXACTLY what this armed
-        session will run with - not just what was last hand-Saved.
-
-        Same fields as the Save button (:meth:`_collect_live_config`) but silent
-        (no dialogs) and best-effort: on an invalid edit or a write failure it
-        writes nothing and returns a short note for Start to log, so it can never
-        break Start. Returns None on success. Called on the Tk thread from the
-        Session controller's Start, just before the config snapshot.
-
-        Note: this pins the archived config to the live values AS OF Start. A field
-        changed mid-session is still applied live (the actuation snapshot reads the
-        Tk vars each poll) but is not re-persisted - the same live-tuning caveat the
-        data-file header carries."""
-        if not hasattr(self, "_enable_var"):
-            return None
-        try:
-            cfg = self._collect_live_config()
-            validate_phase3_config(cfg)
-        except Exception as e:
-            return (f"Phase 3 config not persisted (invalid edit): "
-                    f"{type(e).__name__}: {e}")
-        try:
-            save_phase3_config(self._config_path, cfg)
-        except OSError as e:
-            return f"Phase 3 config not persisted: {type(e).__name__}: {e}"
-        self._config_error = ""
-        try:
-            self._refresh_seq_info()
-        except tk.TclError:
-            pass
-        return None
-
     def _reload_settings(self) -> None:
         """Re-read phase3.json from disk into the tab (Reload button), e.g. after
         hand-editing the sequence/tones. Re-seeds the reward/cue/seed vars and the
-        read-only sequence readout; applies on the next arm."""
-        self._load_config()
-        self._apply_config_to_vars()
+        read-only sequence readout; applies on the next arm. A file that cannot
+        be used while armed leaves the running arm on its last good settings
+        (the tab is not re-seeded), notes it in the session, and blocks only
+        the next arm until the file is fixed and reloaded (docs/decisions/0243)."""
+        self._load_config(keep_on_error=bool(self._enable_var.get()))
+        if not self._config_kept:
+            self._apply_config_to_vars()
         self._refresh_seq_info()
         if self._config_error:
-            messagebox.showerror("Reload phase3.json", self._config_error)
+            kept = ""
+            if self._config_kept:
+                kept = ("\n\nPhase 3 keeps running on the settings it had "
+                        "before this Reload, but will not arm again until the "
+                        "file is fixed and reloaded.")
+                if self._session_id:
+                    self._emit_intervention(
+                        AUTO_CONFIG_EDIT,
+                        f"phase3.json Reload failed ({self._config_error}); "
+                        "still running on the previous settings",
+                        self._intervention_trial_index(), _now_iso())
+            messagebox.showerror("Reload phase3.json",
+                                 f"{self._config_error}{kept}")
         else:
             messagebox.showinfo(
                 "Reload phase3.json",
@@ -2444,7 +2488,8 @@ class Phase3ControlView(VisionActuator):
         self._seq_info_var.set(
             f"trials {s['max_trials']} \u00b7 block {s['block_size']} \u00b7 "
             f"max-run {s['max_same_run']} \u00b7 {cue_txt} \u00b7 seed {seed_txt}"
-            f"{probe_txt}{cap_txt}")
+            f"{probe_txt}{cap_txt} \u00b7 reward gap "
+            f"{self._current_reward_min_interval_ms()} ms")
         self._refresh_probe_start()
 
     def _refresh_probe_start(self) -> None:
@@ -2550,11 +2595,27 @@ class Phase3ControlView(VisionActuator):
         animals.json or reward_calibration.csv that could not be read at the
         last arm, and any cue tone with no gain entry in cue_calibration.json
         (it would play at the uncalibrated full volume; tone runs only, the AM
-        noise cue has its own single level). Non-blocking (ADR-0248)."""
+        noise cue has its own single level). Non-blocking (ADR-0248). Also a
+        phase3.json that could not be used (which does block arming) and a
+        cue_calibration.json that could not be read (docs/decisions/0243)."""
         if not hasattr(self, "_arm_warn_var"):
             return
-        lines = [e for e in (self._roster_error, self._calib_error) if e]
-        if not self._current_stimulus().is_am:
+        lines = []
+        if self._config_error:
+            now = ("Running on the settings from before the Reload; Phase 3 "
+                   "will not arm again" if self._config_kept
+                   else "Phase 3 will not arm")
+            lines.append(
+                f"\u26a0 {os.path.basename(self._config_path)} could not be used "
+                f"({self._config_error}). {now}: fix the file, then press "
+                "Reload.")
+        lines += [e for e in (self._roster_error, self._calib_error) if e]
+        cue_cal_error = cue_calibration.load_error()
+        if cue_cal_error:
+            lines.append(
+                f"\u26a0 cue_calibration.json could not be read ({cue_cal_error}). "
+                "Fix it in Setup or by hand.")
+        elif not self._current_stimulus().is_am:
             s = self._config.get("sequence", {})
             missing = cue_calibration.uncalibrated_tones(
                 [s.get("high_tone_hz"), s.get("low_tone_hz")])
@@ -2949,6 +3010,7 @@ class Phase3ControlView(VisionActuator):
             self._refresh_arm_warnings()
             self._refresh_probe_start()
             self._refresh_progress()
+            self._watch_config_edits()
         except tk.TclError:
             return
         try:
@@ -2971,6 +3033,7 @@ class Phase3ControlView(VisionActuator):
             daily_water_ml=daily_water_ml,
             max_topups=self._current_max_topups(),
             reward_port=int(self._config["reward"]["port"]),
+            reward_min_interval_ms=self._current_reward_min_interval_ms(),
             trial_config=self._current_trial_config(),
             cue_mapping_source=cue_source,
             cue_mapping_overrides=cue_overrides,
@@ -2987,10 +3050,26 @@ class Phase3ControlView(VisionActuator):
 
     def _on_enable_write(self, *_args) -> None:
         """Arm-checkbox trace: count each untick (docs/decisions/0210); on a
-        tick, re-read the roster and reward calibration (ADR-0248)."""
+        tick, re-read the roster and reward calibration (ADR-0248). A tick while
+        phase3.json could not be used is undone with an explanation, so the rig
+        never runs a rat on the built-in defaults (docs/decisions/0243)."""
         try:
             armed = bool(self._enable_var.get())
         except tk.TclError:
+            return
+        if self._refusing_arm:
+            return                          # our own untick below; never armed
+        if armed and self._config_error:
+            self._refusing_arm = True
+            try:
+                self._enable_var.set(False)
+            finally:
+                self._refusing_arm = False
+            messagebox.showerror(
+                "Arm Phase 3",
+                f"{os.path.basename(self._config_path)} could not be used, so "
+                f"Phase 3 will not arm:\n{self._config_error}\n\n"
+                "Fix the file, then press Reload.")
             return
         if not armed:
             self._disarm_count += 1
@@ -3061,6 +3140,15 @@ class Phase3ControlView(VisionActuator):
         from, read at the last arm. Session Start uses it to check the typed id,
         so both agree on the roster (ADR-0248)."""
         return self._cue_registry()
+
+    def _current_reward_min_interval_ms(self) -> int:
+        """Phase 3's reward backstop from the loaded phase3.json
+        (docs/decisions/0243); the default if it is malformed (load already
+        blocked arming), so the poll never crashes."""
+        try:
+            return reward_min_interval_ms(self._config)
+        except (TypeError, ValueError):
+            return DEFAULT_GLOBAL_MIN_INTERVAL_MS
 
     def _current_session_cap(self) -> SessionCapConfig:
         """The session cap from the loaded phase3.json (docs/decisions/0190);
@@ -3180,21 +3268,90 @@ class Phase3ControlView(VisionActuator):
                 "daily_water_ml": daily, "reward_ul": explicit}
 
     def archived_config(self) -> Optional[dict]:
-        """The phase3.json content for this session's ``config/`` copy: the file
-        save-on-arm just wrote (ADR-0167), with ``reward.pulse_ms`` replaced by the
-        pulse the run actually uses - the same value the manifest's
-        ``reward_policy`` records - so the bundle never contradicts itself
-        (docs/decisions/0223). None if the file can't be read; the snapshot then
-        copies it verbatim. Read on the Tk thread at Start."""
+        """The phase3.json content for this session's ``config/`` copy: the tab's
+        live values (:meth:`_collect_live_config`), with ``reward.pulse_ms`` and
+        ``sequence.high_tone_is_left`` replaced by what the run actually uses -
+        the same values the manifest's ``reward_policy`` / ``cue_mapping``
+        record - plus their sources, so the bundle never contradicts itself
+        (docs/decisions/0223, 0243). host/phase3.json itself is not written.
+
+        If a live field holds an invalid value (e.g. a blank Pulse box) the
+        loaded file's values are archived instead and an ``auto:config_edit``
+        note says so. None when phase3.json could not be used at all; the
+        snapshot then copies the file verbatim, so the bundle shows what was
+        wrong. After a bad Reload while armed, the kept settings the run is
+        using are archived. Read on the Tk thread at Start, after the session
+        context is set (so the note lands in this session's log)."""
+        if self._config_unusable():
+            return None
         try:
-            with open(self._config_path, "r", encoding="utf-8") as fh:
-                raw = json.load(fh)
-        except (OSError, ValueError):
-            return None
-        if not isinstance(raw, dict):
-            return None
+            cfg = self._collect_live_config()
+            validate_phase3_config(cfg, strict_keys=True)
+        except Exception as e:
+            cfg = copy.deepcopy(self._config)
+            self._emit_intervention(
+                AUTO_CONFIG_EDIT,
+                f"Phase 3 tab holds an invalid value ({type(e).__name__}: {e}); "
+                "the bundle's phase3.json records the file's values instead",
+                self._intervention_trial_index(), _now_iso())
         policy = self.resolved_reward_policy()
-        return with_reward_pulse_used(raw, policy["pulse_ms"], policy["source"])
+        cfg = with_reward_pulse_used(cfg, policy["pulse_ms"], policy["source"])
+        cue_value, cue_source, _overrides = self._resolve_cue_mapping()
+        return with_cue_mapping_used(cfg, cue_value, cue_source)
+
+    def _intervention_trial_index(self) -> int:
+        """The current trial index for a note raised on the Tk thread (from the
+        published snapshot; -1 before the first arm)."""
+        state = self._state
+        if state is None or state.total == 0:
+            return -1
+        return int(state.current_index)
+
+    def _start_edit_watch(self) -> None:
+        """Take the mid-session edit baseline: the tab's config as it is at
+        Start (docs/decisions/0243). None if a field is mid-edit or invalid -
+        the next valid poll then becomes the baseline."""
+        try:
+            self._edit_baseline = self._collect_live_config()
+        except Exception:
+            self._edit_baseline = None
+        self._edit_pending = None
+
+    def _watch_config_edits(self) -> None:
+        """Tk poll: note each Phase 3 tab change made during a session as an
+        ``auto:config_edit`` entry in the session's note log, once it has held
+        for ``CONFIG_EDIT_SETTLE_S`` (docs/decisions/0243). Each line says
+        whether the change applies at once or only at the next arm / Restart
+        (ADR-0210). No-op outside a session."""
+        if not self._session_id or self._config_unusable():
+            return
+        try:
+            live = self._collect_live_config()
+            validate_phase3_config(live)
+        except Exception:
+            return                          # a field mid-edit; wait for a value
+        if self._edit_baseline is None:
+            self._edit_baseline = live
+            return
+        changes = config_changes(self._edit_baseline, live)
+        if not changes:
+            self._edit_pending = None
+            return
+        now = time.monotonic()
+        if self._edit_pending is None or self._edit_pending[0] != changes:
+            self._edit_pending = (changes, now)
+            return
+        if now - self._edit_pending[1] < CONFIG_EDIT_SETTLE_S:
+            return
+        for key, old, new in changes:
+            when = ("applied now" if key in LIVE_APPLIED_KEYS
+                    else "applies only after Restart / the next arm")
+            self._emit_intervention(
+                AUTO_CONFIG_EDIT,
+                f"Phase 3 {key}: {old!r} -> {new!r} ({when})",
+                self._intervention_trial_index(), _now_iso())
+        self._edit_baseline = live
+        self._edit_pending = None
 
     def water_target(self) -> Optional[dict]:
         """Earned task water (this run's prime + top-up pulses, since arm) vs the

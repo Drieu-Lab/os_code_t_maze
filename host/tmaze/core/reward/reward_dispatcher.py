@@ -44,9 +44,8 @@ from tmaze.core.reward.reward_volume import DEFAULT_REWARD_LIQUID, reward_volume
 # Default global minimum interval (ms) between two accepted reward fires,
 # regardless of which task drove them - a last-resort guard against runaway
 # firing. Matches the historical rules-engine default
-# (EngineDefaults.global_min_interval_ms) so behavior is unchanged; the Rules tab
-# pushes rules.json's configured value into the shared instance on engine build.
-# See docs/decisions/0054.
+# (EngineDefaults.global_min_interval_ms) so behavior is unchanged. Each task
+# passes its own configured value per fire (docs/decisions/0054, 0243).
 DEFAULT_GLOBAL_MIN_INTERVAL_MS = 500
 
 
@@ -107,12 +106,17 @@ class RewardDispatcher:
     def active_liquid(self) -> str:
         return self._active_liquid
 
-    def fire(self, port: int, ms: int, *, reason: str,
-             rule_id: str) -> RewardRecord:
+    def fire(self, port: int, ms: int, *, reason: str, rule_id: str,
+             min_interval_ms: Optional[int] = None) -> RewardRecord:
         """Dispense one reward pulse, subject to the global rate backstop.
 
+        ``min_interval_ms`` is the calling task's own backstop; ``None`` uses
+        the instance value. Each task passes its own setting (Rules from
+        rules.json, Phase 3 from phase3.json) so neither silently sets the
+        other's; the last-fire timer stays shared (docs/decisions/0243).
+
         Returns a :class:`RewardRecord`. If the last accepted fire was less than
-        ``min_interval_ms`` ago, the fire is suppressed (nothing is sent) and the
+        that interval ago, the fire is suppressed (nothing is sent) and the
         record has ``fired=False`` + ``suppressed_reason="global_backstop"``.
         Otherwise ``R<port>1,<ms>`` is sent; on a successful send the timer
         advances and the record carries the calibrated ``volume_ul`` (ADR-0019).
@@ -124,9 +128,11 @@ class RewardDispatcher:
         port = int(port)
         ms = int(ms)
         with self._lock:
+            gap_ms = (self._min_interval_ms if min_interval_ms is None
+                      else int(min_interval_ms))
             now = self._clock()
             if self._last_fire_now is not None and \
-                    (now - self._last_fire_now) * 1000.0 < self._min_interval_ms:
+                    (now - self._last_fire_now) * 1000.0 < gap_ms:
                 return RewardRecord(
                     fired=False, reason=reason, rule_id=rule_id, port=port,
                     pulse_ms=ms, volume_ul=0.0,

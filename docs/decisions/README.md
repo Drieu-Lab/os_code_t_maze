@@ -212,7 +212,7 @@ The chain of records is the audit trail.
 | [0164](0164-correct-sensor-state-polarity.md) | Correct the body-beam and lick state polarity in firmware (proto v8) | Accepted | 2026-09-15 |
 | [0165](0165-firmware-clock-twins-for-cue-and-reward.md) | Firmware-clock twins for cue onset and reward on the trial row (proto 11) | Accepted | 2026-09-15 |
 | [0166](0166-return-cue-firmware-clock-twin.md) | Firmware-clock twin for the return cue too (proto 12) | Accepted | 2026-09-17 |
-| [0167](0167-save-phase3-config-on-arm.md) | Persist the live Phase 3 config to phase3.json on arm (save-on-arm) | Accepted | 2026-09-17 |
+| [0167](0167-save-phase3-config-on-arm.md) | Persist the live Phase 3 config to phase3.json on arm (save-on-arm) | Superseded by [0243](0243-strict-config-and-no-host-writes-on-start.md) | 2026-09-17 |
 | [0168](0168-one-trial-trip-credential.md) | Define "what counts as a trial trip" once, as `trial_trip` | Accepted | 2026-09-17 |
 | [0169](0169-trial-trip-requires-unbroken-outbound-leg.md) | A trial trip requires an unbroken outbound leg | Accepted | 2026-09-17 |
 | [0170](0170-off-track-perch-releases-the-cue.md) | An off-track "perch" releases the spatial cue | Accepted | 2026-09-17 |
@@ -288,5 +288,6 @@ The chain of records is the audit trail.
 | [0240](0240-camera-close-sync-and-cpu-affinity.md) | Close each video before the next starts, name the real animal in the sidecar, lock .pfs loads while recording, and keep rig programs off the faulty CPU core | Accepted | 2026-12-04 |
 | [0241](0241-cam-block-id-wraparound.md) | Count camera frame numbers across the 65535 -> 1 wrap | Accepted | 2026-12-05 |
 | [0242](0242-animals-json-v5-and-forward-compatible-writer.md) | animals.json v5 (cohort / active) and a roster writer that keeps fields it does not know | Accepted | 2026-12-05 |
+| [0243](0243-strict-config-and-no-host-writes-on-start.md) | Reject unknown phase3.json keys and block arming on a bad file, warn about every unreadable settings file, stop Start writing tracked host files, and give Phase 3 its own reward gap | Accepted | 2026-12-05 |
 | [0247](0247-firmware-line-truncation-and-flash-script.md) | Drop serial lines that don't fit instead of cutting off their newline, read one command per pass, and flash with a script that stamps the commit | Accepted | 2026-12-05 |
 | [0248](0248-reload-roster-and-calibration-at-arm.md) | Re-read the roster and reward calibration at arm, block Start if they changed since, lock the overridden Pulse box, and warn on uncalibrated tones | Accepted | 2026-12-05 |

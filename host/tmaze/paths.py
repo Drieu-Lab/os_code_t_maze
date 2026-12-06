@@ -25,7 +25,17 @@ from importlib import resources
 from pathlib import Path
 from typing import Optional
 
+from tmaze.core import config_problems
+
 _LANDMARKS = (".git", "pyproject.toml")
+
+
+def _report_unreadable(name: str, path, error, consequence: str) -> None:
+    """Tell the operator a present config file could not be read and what the
+    rig does instead (docs/decisions/0243)."""
+    text = (f"{type(error).__name__}: {error}"
+            if isinstance(error, BaseException) else str(error))
+    config_problems.report(name, path, f"{text} - {consequence}")
 
 # Where the rig writes recordings (camera video + the per-session Phase 3
 # bundles). This is a *machine* location (not in-repo), so it is the one thing
@@ -123,13 +133,21 @@ def read_recordings_roots_config() -> dict:
     file. Best-effort: absent/malformed -> ``{"primary": None, "archives": []}``.
     Blank strings are dropped; the archive list keeps the file's order."""
     out: dict = {"primary": None, "archives": []}
+    path = recordings_roots_config_path()
     try:
-        with open(recordings_roots_config_path(), "r", encoding="utf-8") as fh:
+        with open(path, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return out
+    except (OSError, ValueError) as exc:
+        _report_unreadable(_ROOTS_CONFIG_FILENAME, path, exc,
+                           "no archive folders are scanned")
         return out
     if not isinstance(raw, dict):
+        _report_unreadable(_ROOTS_CONFIG_FILENAME, path, "not a JSON object",
+                           "no archive folders are scanned")
         return out
+    config_problems.resolve(_ROOTS_CONFIG_FILENAME)
     prim = raw.get("primary")
     if isinstance(prim, str) and prim.strip():
         out["primary"] = prim.strip()
@@ -230,15 +248,19 @@ def derivatives_root() -> Path:
     env = os.environ.get(_DERIVATIVES_ENV, "").strip()
     if env:
         return Path(env)
+    why = ""
     try:
         with open(host_dir() / _DERIVATIVES_CONFIG_FILENAME, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
         root = raw.get("root") if isinstance(raw, dict) else None
-    except (OSError, ValueError):
+    except FileNotFoundError:
         root = None
+    except (OSError, ValueError) as e:
+        root = None
+        why = f" (the file could not be read: {type(e).__name__}: {e})"
     if not isinstance(root, str) or not root.strip():
         raise RuntimeError(f"no derived-data root: set {_DERIVATIVES_ENV} or 'root' in "
-                           f"host/{_DERIVATIVES_CONFIG_FILENAME}")
+                           f"host/{_DERIVATIVES_CONFIG_FILENAME}{why}")
     return Path(root.strip())
 
 
@@ -266,26 +288,58 @@ def prefs_path() -> Path:
     return host_dir() / _PREFS_FILENAME
 
 
-def read_prefs() -> dict:
-    """The machine-local GUI-pref dict (best-effort; ``{}`` if absent/unreadable)."""
+def _load_prefs() -> tuple:
+    """``(prefs, readable)``: the pref dict and whether the file was usable
+    (an absent file is usable and empty). An unreadable file is reported."""
+    path = prefs_path()
     try:
-        with open(prefs_path(), "r", encoding="utf-8") as fh:
+        with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    except FileNotFoundError:
+        return {}, True
+    except (OSError, ValueError) as exc:
+        _report_unreadable(_PREFS_FILENAME, path, exc,
+                           "recordings folder, trainer and reward type fall back "
+                           "to defaults, and the file is not overwritten")
+        return {}, False
+    if not isinstance(data, dict):
+        _report_unreadable(_PREFS_FILENAME, path, "not a JSON object",
+                           "recordings folder, trainer and reward type fall back "
+                           "to defaults, and the file is not overwritten")
+        return {}, False
+    config_problems.resolve(_PREFS_FILENAME)
+    return data, True
 
 
-def write_prefs(**updates) -> None:
-    """Merge ``updates`` into the pref file, preserving the other keys
-    (best-effort; a failed write is swallowed like the other GUI-pref writers)."""
-    prefs = read_prefs()
+def read_prefs() -> dict:
+    """The machine-local GUI-pref dict (best-effort; ``{}`` if absent/unreadable,
+    and an unreadable file is reported; docs/decisions/0243)."""
+    return _load_prefs()[0]
+
+
+def write_prefs(**updates) -> bool:
+    """Merge ``updates`` into the pref file, preserving the other keys. Returns
+    whether it was written.
+
+    Written to a temp file and swapped in, so a crash mid-write cannot leave a
+    half-written file; and an existing file that cannot be read is left alone
+    rather than replaced by the new keys only, which would silently drop the
+    recordings folder (docs/decisions/0243). A failed write is swallowed like
+    the other GUI-pref writers."""
+    prefs, readable = _load_prefs()
+    if not readable:
+        return False
     prefs.update(updates)
+    path = prefs_path()
+    tmp = str(path) + ".tmp"
     try:
-        with open(prefs_path(), "w", encoding="utf-8") as fh:
+        with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(prefs, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
     except OSError:
-        pass
+        return False
+    return True
 
 
 def recordings_base_pref() -> Optional[str]:

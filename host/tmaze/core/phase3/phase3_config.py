@@ -34,7 +34,11 @@ Division of the sections (see docs/decisions/0070):
 
 Defaults are DERIVED from the dataclass defaults below, so the config can never
 silently drift from the code's built-in behavior. Missing keys fall back to those
-defaults; unknown keys (e.g. ``_schema``) are preserved on round-trip.
+defaults; unknown keys are preserved on round-trip by the loader, which stays
+tolerant because archived bundle copies carry archive-only keys. The live
+``host/phase3.json`` is checked strictly (``validate_phase3_config(...,
+strict_keys=True)``): a key the code does not know is rejected so a typo cannot
+silently run on a default (docs/decisions/0243).
 
 Pure and stdlib-only (json). Headless tests: python -m unittest test_phase3_config.
 """
@@ -54,6 +58,7 @@ from tmaze.core.phase3.session_cap import SessionCapConfig
 from tmaze.core.phase3.trial_sequence import (
     GEN_BALANCED, GEN_DEBIAS_BLOCKS, GEN_INTERVENTION_BLOCKS, TrialConfig,
 )
+from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
 
 # Default number of lick top-ups at the well after the correct-choice prime
 # (ADR-0069). Not a field on Phase3Config (it belongs to the WellDispenser the
@@ -71,6 +76,29 @@ _SEED_MASK = 0xFFFFFFFF
 # ``session_cap`` (docs/decisions/0190) joined the original three; like
 # ``sequence`` it is a scientific setting: hand-edited, shown read-only.
 _SECTIONS = ("reward", "cue", "sequence", "session_cap")
+
+# Sub-sections of ``sequence`` whose keys are checked too (docs/decisions/0243).
+_NESTED_BLOCKS = ("debias_blocks", "alternation_blocks", "probe_blocks")
+
+# Keys the strict check accepts although default_config() has no such key:
+# documentation blocks anywhere, and the keys only the bundle's archived copy
+# carries (the resolved reward pulse, ADR-0223; the resolved cue mapping,
+# ADR-0243), so an archived config can be dropped back in as host/phase3.json.
+_DOC_KEYS = frozenset({"_schema", "_note"})
+_ARCHIVE_ONLY_KEYS = frozenset({
+    "reward.pulse_ms_field", "reward.pulse_ms_source",
+    "sequence.high_tone_is_left_field", "sequence.high_tone_is_left_source",
+})
+
+# The settings the running task reads every frame or every reward, so a
+# mid-session change applies at once: the cue-gate fields (tab), the reward gap
+# and the session cap limits (file-only, so changed by a mid-session Reload).
+# Everything else applies only at the next arm (docs/decisions/0210, 0243).
+LIVE_APPLIED_KEYS = frozenset({
+    "cue.choice_enabled", "cue.return_enabled", "cue.require_up_stem",
+    "cue.min_confidence", "reward.min_interval_ms",
+    "session_cap.enabled", "session_cap.max_trials", "session_cap.max_minutes",
+})
 
 # A short, self-describing block written into a fresh phase3.json so the file
 # explains itself (mirrors rules.json's ``_schema``). Preserved on round-trip.
@@ -100,7 +128,10 @@ _SCHEMA = {
              "'am_noise' (amplitude-modulated white noise; HIGH = cue.am_fast_hz, "
              "LOW = cue.am_slow_hz, 1-128 Hz, up to 3 decimals; needs firmware "
              "protocol 11+). Chosen per session on the Phase 3 tab, locked while "
-             "armed (docs/decisions/0222)."),
+             "armed (docs/decisions/0222). reward.min_interval_ms: the shortest "
+             "gap between two Phase 3 reward pulses (hand-edit here only; "
+             "docs/decisions/0243). Unknown keys are rejected, so a typo stops "
+             "the tab from arming instead of running on a default."),
 }
 
 
@@ -125,6 +156,9 @@ def default_config() -> dict:
             "pulse_ms": pc.reward_pulse_ms,
             "max_topups": DEFAULT_MAX_TOPUPS,
             "reward_incorrect": pc.reward_incorrect,
+            # Phase 3's own reward backstop (docs/decisions/0243); it used to
+            # be inherited from rules.json. Same 500 ms as before.
+            "min_interval_ms": DEFAULT_GLOBAL_MIN_INTERVAL_MS,
         },
         "cue": {
             "choice_enabled": cp.choice_enabled,
@@ -259,6 +293,82 @@ def with_reward_pulse_used(config: dict, pulse_ms: int, source: str) -> dict:
     return out
 
 
+def with_cue_mapping_used(config: dict, high_tone_is_left: bool,
+                          source: str) -> dict:
+    """A copy of ``config`` whose ``sequence.high_tone_is_left`` is the cue->side
+    mapping the session actually ran with, for the bundle's
+    ``config/phase3.json``.
+
+    A per-animal value in animals.json (docs/decisions/0186) overrides the
+    file's default, so - like the reward pulse (:func:`with_reward_pulse_used`)
+    - the overridden value is kept as ``high_tone_is_left_field`` and the
+    deciding rule as ``high_tone_is_left_source``. The input is not modified.
+    See docs/decisions/0243."""
+    out = json.loads(json.dumps(config))
+    seq = out.get("sequence")
+    if not isinstance(seq, dict):
+        seq = {}
+        out["sequence"] = seq
+    seq["high_tone_is_left_field"] = seq.get("high_tone_is_left")
+    seq["high_tone_is_left"] = bool(high_tone_is_left)
+    seq["high_tone_is_left_source"] = str(source)
+    return out
+
+
+def check_unknown_keys(config: dict) -> None:
+    """Raise ``ValueError`` naming every key the code does not know.
+
+    Checks the top level, the four sections and the ``sequence`` sub-blocks
+    (``debias_blocks`` / ``alternation_blocks`` / ``probe_blocks``) against
+    :func:`default_config`. Documentation keys (``_schema`` / ``_note``) and
+    the archive-only keys are accepted. Only the live ``host/phase3.json`` is
+    checked this way (docs/decisions/0243); archived bundle copies are read
+    tolerantly by :func:`load_phase3_config`."""
+    ref = default_config()
+    unknown: list = []
+
+    def walk(raw, known, prefix):
+        for key, val in raw.items():
+            path = f"{prefix}{key}"
+            if key in _DOC_KEYS or path in _ARCHIVE_ONLY_KEYS:
+                continue
+            if key not in known:
+                unknown.append(path)
+                continue
+            descend = (prefix == "" and key in _SECTIONS) or (
+                prefix == "sequence." and key in _NESTED_BLOCKS)
+            if descend and isinstance(val, dict) and isinstance(known[key], dict):
+                walk(val, known[key], f"{path}.")
+
+    walk(config, ref, "")
+    if unknown:
+        raise ValueError("phase3.json has unknown key(s): " + ", ".join(unknown)
+                         + " (a typo? see docs/decisions/0243)")
+
+
+def config_changes(before: dict, after: dict) -> list:
+    """The leaf values that differ between two configs, as sorted
+    ``(dotted_key, old, new)`` tuples (``None`` for a key one side lacks).
+
+    Used to auto-note a mid-session Phase 3 edit (docs/decisions/0243).
+    Documentation blocks are ignored."""
+    out: list = []
+
+    def walk(a, b, prefix):
+        for key in sorted(set(a) | set(b), key=str):
+            if key in _DOC_KEYS:
+                continue
+            va, vb = a.get(key), b.get(key)
+            path = f"{prefix}{key}"
+            if isinstance(va, dict) and isinstance(vb, dict):
+                walk(va, vb, f"{path}.")
+            elif va != vb:
+                out.append((path, va, vb))
+
+    walk(before or {}, after or {}, "")
+    return out
+
+
 # ------------------------------------------------------------------ resolvers
 # Each builds a frozen dataclass (or scalar) from the config dict, coercing types
 # and range-checking. They raise ValueError/TypeError on malformed input so a
@@ -280,6 +390,21 @@ def reward_max_topups(config: dict) -> int:
     n = int(config.get("reward", {}).get("max_topups", DEFAULT_MAX_TOPUPS))
     if n < 0:
         raise ValueError("reward.max_topups must be >= 0")
+    return n
+
+
+def reward_min_interval_ms(config: dict) -> int:
+    """Phase 3's reward backstop: the shortest gap (ms) between two accepted
+    reward pulses (>= 0; 0 = no backstop). Missing -> the 500 ms default.
+    Before docs/decisions/0243 this came from rules.json."""
+    raw = config.get("reward", {}).get("min_interval_ms",
+                                       DEFAULT_GLOBAL_MIN_INTERVAL_MS)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) \
+            or raw != int(raw):
+        raise ValueError("reward.min_interval_ms must be a whole number of ms")
+    n = int(raw)
+    if n < 0:
+        raise ValueError("reward.min_interval_ms must be >= 0")
     return n
 
 
@@ -487,12 +612,17 @@ def to_session_cap_config(config: dict) -> SessionCapConfig:
                             water_at_chance_fraction=fraction)
 
 
-def validate_phase3_config(config: dict) -> None:
+def validate_phase3_config(config: dict, *, strict_keys: bool = False) -> None:
     """Raise if any value is malformed, by resolving every section (a clean
     return means the config will build). The Save button calls this to guard a
-    write, and the controller calls it after load to fall back safely."""
+    write, and the controller calls it after load (an invalid file blocks
+    arming; docs/decisions/0243). ``strict_keys`` also rejects keys the code
+    does not know (:func:`check_unknown_keys`) - for the live host file only."""
+    if strict_keys:
+        check_unknown_keys(config)
     to_phase3_config(config)
     reward_max_topups(config)
+    reward_min_interval_ms(config)
     to_cue_params(config)
     to_cue_stimulus(config)
     to_trial_config(config)

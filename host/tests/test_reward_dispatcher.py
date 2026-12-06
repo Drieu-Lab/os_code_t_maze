@@ -100,6 +100,18 @@ class TestBackstop(unittest.TestCase):
         clock.advance(0.2)                             # 200 ms > 100 ms now
         self.assertTrue(disp.fire(2, 300, reason="topup", rule_id="center").fired)
 
+    def test_per_call_interval_overrides_the_instance_value(self):
+        # Phase 3 passes its own phase3.json gap with each fire, so the Rules
+        # tab's setting no longer decides Phase 3's (ADR-0243); the last-fire
+        # time stays shared.
+        disp, sent, clock = make(min_interval_ms=1000)
+        disp.fire(2, 300, reason="prime", rule_id="phase3", min_interval_ms=100)
+        clock.advance(0.2)
+        self.assertTrue(disp.fire(2, 300, reason="topup", rule_id="phase3",
+                                  min_interval_ms=100).fired)
+        clock.advance(0.2)                             # 200 ms < Rules' 1000 ms
+        self.assertFalse(disp.fire(2, 300, reason="r", rule_id="rules").fired)
+
     def test_send_failure_reports_not_fired_and_does_not_advance(self):
         # A serial hiccup means NO reward was delivered, so the record must say
         # so (fired=False, suppressed_reason="send_failed") rather than counting

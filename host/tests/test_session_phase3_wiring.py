@@ -124,6 +124,21 @@ class SessionPhase3WiringTest(unittest.TestCase):
                           os.path.join(self.recordings, "phase3_test.json"))
         _cfg.start()
         self.addCleanup(_cfg.stop)
+        # Start remembers the trainer / reward type in rig_prefs.json and reads
+        # the committed session_meta.json defaults (ADR-0243): both go to temp
+        # paths so no test touches the rig's host files.
+        from pathlib import Path
+        from tmaze.core import config_problems
+        config_problems.clear()
+        self.addCleanup(config_problems.clear)
+        self.prefs_file = os.path.join(self.recordings, "rig_prefs_test.json")
+        for _target, _new in (
+                ("tmaze.paths.prefs_path", lambda: Path(self.prefs_file)),
+                ("tmaze.ui.session_controller.SESSION_META_DEFAULTS_PATH",
+                 os.path.join(self.recordings, "session_meta_test.json"))):
+            _p = mock.patch(_target, _new)
+            _p.start()
+            self.addCleanup(_p.stop)
         self.phase3 = Phase3ControlView(
             self.root, camera=self.camera, pipeline=_FakePipeline(),
             # A send returns whether it reached the wire (RigClient.send -> bool,
@@ -150,9 +165,6 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.addCleanup(self.root.destroy)
         self.addCleanup(self.session.close)
         self.addCleanup(self.phase3.close)
-        # Start persists the tab's live fields to the tab's config file (save-on-
-        # arm, ADR-0167); without this a test that sets a field and Starts would
-        # overwrite the rig's real host/phase3.json, which the rig then loads.
         self.phase3._config_path = os.path.join(self.recordings, "phase3_test.json")
 
     # ------------------------------------------------------------- helpers
@@ -497,47 +509,255 @@ class SessionPhase3WiringTest(unittest.TestCase):
                                       self.phase3._act_snapshot)
         self.assertEqual(self.phase3._log._rows[0].reward_cmd_fw_ms, "12550")
 
-    # -------------------------------- save-on-arm config provenance (ADR-0167)
-    def test_start_persists_live_phase3_config_before_the_snapshot(self):
-        """Save-on-arm: Start must write the tab's live GUI-editable config to
-        phase3.json BEFORE the config snapshot, so the archived copy reflects what
-        the session ARMED with even if the operator never pressed Save. Asserts
-        both the persist->snapshot order and that the persisted file carries the
-        live, un-Saved value (the snapshot then copies it verbatim, ADR-0072)."""
-        # Redirect the tab's config file to a temp path so the test never touches
-        # the real host/phase3.json.
-        cfg_path = os.path.join(self.recordings, "phase3_live.json")
-        self.phase3._config_path = cfg_path
-        # A live, UN-SAVED edit: bump the reward pulse away from what was loaded.
+    # ------------------------------- bundle config from live values (ADR-0243)
+    def _bundle_phase3(self, session_dir):
+        with open(os.path.join(session_dir, "config", "phase3.json"),
+                  encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def _auto_notes(self, tag):
+        self.session._drain_interventions()
+        return [e for e in self.session._notelog.entries() if e.tag == tag]
+
+    def test_start_archives_live_values_without_writing_host_files(self):
+        """Start no longer writes host/phase3.json or host/session_meta.json
+        (both are git-tracked): the bundle's phase3.json is built from the
+        tab's live, un-Saved values plus the resolved cue mapping, and the
+        sticky trainer / reward type go to the git-ignored rig_prefs.json."""
         live_pulse = self.phase3._current_pulse_ms() + 123
         self.phase3._pulse_var.set(str(live_pulse))
+        self.session._trainer_var.set("RJ")
+        self._open_gate()
+        session_dir = self._start_session()
 
-        order = []
-        real_persist = self.phase3.persist_live_config
-        real_snapshot = self.session._write_config_snapshot
+        self.assertFalse(os.path.exists(self.phase3._config_path))
+        self.assertFalse(os.path.exists(
+            os.path.join(self.recordings, "session_meta_test.json")))
+        with open(self.prefs_file, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["trainer"], "RJ")
+        archived = self._bundle_phase3(session_dir)
+        self.assertEqual(archived["reward"]["pulse_ms"], live_pulse)
+        self.assertEqual(archived["reward"]["pulse_ms_source"], "config")
+        self.assertIn("max_trials", archived["sequence"])
+        self.assertEqual(archived["sequence"]["high_tone_is_left_source"], "config")
+        self.assertEqual(
+            archived["sequence"]["high_tone_is_left"],
+            self.session._manifest.provenance["cue_mapping"]["high_tone_is_left"])
 
-        def spy_persist():
-            order.append("persist")
-            return real_persist()
+    def test_bundle_carries_live_cue_generator_and_debias_values(self):
+        """Every GUI-editable section reaches the bundle, not just the pulse."""
+        from tmaze.core.phase3.trial_sequence import GEN_DEBIAS_BLOCKS
+        self.phase3._return_var.set(False)
+        self.phase3._up_stem_var.set(False)
+        self.phase3._gen_var.set(GEN_DEBIAS_BLOCKS)
+        self.phase3._db_window_var.set("12")
+        self._open_gate()
+        archived = self._bundle_phase3(self._start_session())
+        self.assertIs(archived["cue"]["return_enabled"], False)
+        self.assertIs(archived["cue"]["require_up_stem"], False)
+        self.assertEqual(archived["sequence"]["generator"], GEN_DEBIAS_BLOCKS)
+        self.assertEqual(archived["sequence"]["debias_blocks"]["window"], 12)
 
-        def spy_snapshot(config_dir):
-            order.append("snapshot")
-            return real_snapshot(config_dir)
-
-        self.phase3.persist_live_config = spy_persist
-        self.session._write_config_snapshot = spy_snapshot
-
+    def test_start_leaves_an_existing_host_file_byte_for_byte(self):
+        """With a real phase3.json on disk and an un-Saved tab edit, Start
+        leaves the file exactly as it was."""
+        from tmaze.core.phase3.phase3_config import (default_config,
+                                                     save_phase3_config)
+        save_phase3_config(self.phase3._config_path, default_config())
+        self.phase3._load_config()
+        with open(self.phase3._config_path, "rb") as fh:
+            before = fh.read()
+        self.phase3._pulse_var.set("321")
         self._open_gate()
         self._start_session()
+        with open(self.phase3._config_path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
 
-        self.assertEqual(order[:2], ["persist", "snapshot"],
-                         "phase3.json must be persisted before it is snapshotted")
-        with open(cfg_path, encoding="utf-8") as fh:
-            saved = json.load(fh)
-        self.assertEqual(saved["reward"]["pulse_ms"], live_pulse)
-        # The hand-edited-only sections survive the automatic write untouched.
-        self.assertIn("_schema", saved)
-        self.assertIn("max_trials", saved["sequence"])
+    def test_an_archived_copy_dropped_in_as_the_host_file_loads(self):
+        """A bundle's config/phase3.json (with its archive-only keys) copied
+        back over host/phase3.json passes the strict check and arms."""
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "high_tone_is_left": False, "reward_ul": 70.0}])
+        self._arm()
+        session_dir = self._start_session()
+        shutil.copyfile(os.path.join(session_dir, "config", "phase3.json"),
+                        self.phase3._config_path)
+        self.phase3._load_config()
+        self.assertEqual(self.phase3._config_error, "")
+
+    def test_bad_reload_mid_session_keeps_the_run_and_blocks_the_next_arm(self):
+        """A typo saved and Reloaded during a session leaves the running arm on
+        its last good settings (gate open, tab not reset, bundle-able), notes
+        it, and blocks only the next arm until the file is fixed (ADR-0243)."""
+        import tkinter.messagebox as mb
+        from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
+        with open(self.phase3._config_path, "w", encoding="utf-8") as fh:
+            json.dump({"reward": {"pulse_ms": 420}}, fh)
+        self.phase3._load_config()
+        self.phase3._apply_config_to_vars()
+        self._arm()
+        self._start_session()
+        with open(self.phase3._config_path, "w", encoding="utf-8") as fh:
+            json.dump({"cue": {"min_confidense": 0.5}}, fh)
+        self.phase3._reload_settings()
+
+        self.assertTrue(self.phase3._gate_open())
+        self.assertTrue(self.phase3._config_kept)
+        self.assertEqual(self.phase3._config["reward"]["pulse_ms"], 420)
+        self.assertEqual(self.phase3._pulse_var.get(), "420")
+        self.assertIn("keeps running", mb.showerror.call_args.args[1])
+        notes = self._auto_notes(AUTO_CONFIG_EDIT)
+        self.assertTrue(any("Reload failed" in n.text for n in notes))
+        self.assertEqual(
+            self.phase3.archived_config()["reward"]["pulse_ms_field"], 420)
+        self.phase3._refresh_arm_warnings()
+        self.assertIn("will not arm again", self.phase3._arm_warn_var.get())
+        # A second bad Reload still keeps the good settings.
+        self.phase3._reload_settings()
+        self.assertEqual(self.phase3._config["reward"]["pulse_ms"], 420)
+
+        self.phase3._enable_var.set(False)
+        self.phase3._enable_var.set(True)                # re-arm refused
+        self.assertFalse(self.phase3._enable_var.get())
+
+        with open(self.phase3._config_path, "w", encoding="utf-8") as fh:
+            json.dump({"reward": {"pulse_ms": 420}}, fh)
+        self.phase3._reload_settings()
+        self.assertFalse(self.phase3._config_kept)
+        self.assertEqual(self.phase3._config_error, "")
+        self.phase3._enable_var.set(True)
+        self.assertTrue(self.phase3._enable_var.get())
+
+    def test_bad_reload_while_not_armed_shows_defaults(self):
+        with open(self.phase3._config_path, "w", encoding="utf-8") as fh:
+            json.dump({"reward": {"pulse_ms": 420}}, fh)
+        self.phase3._reload_settings()
+        with open(self.phase3._config_path, "w", encoding="utf-8") as fh:
+            fh.write("{oops")
+        self.phase3._reload_settings()
+        self.assertFalse(self.phase3._config_kept)
+        self.assertNotEqual(self.phase3._config["reward"]["pulse_ms"], 420)
+
+    def test_mid_session_reload_of_a_cap_limit_is_noted_as_applied_now(self):
+        import unittest.mock as mock
+        from tmaze.core.phase3.phase3_config import (default_config,
+                                                     save_phase3_config)
+        from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
+        self._open_gate()
+        self._start_session()
+        cfg = default_config()
+        cfg["session_cap"]["max_minutes"] = 30
+        save_phase3_config(self.phase3._config_path, cfg)
+        self.phase3._reload_settings()
+        with mock.patch("tmaze.ui.phase3_controller.CONFIG_EDIT_SETTLE_S", 0.0):
+            self.phase3._watch_config_edits()
+            self.phase3._watch_config_edits()
+        notes = [n.text for n in self._auto_notes(AUTO_CONFIG_EDIT)
+                 if "session_cap.max_minutes" in n.text]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("applied now", notes[0])
+
+    def test_bundle_records_a_per_animal_cue_mapping(self):
+        """A per-animal cue mapping (animals.json) overrides phase3.json for the
+        run, so the bundle's copy records it and its source, beside the file's
+        own value."""
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "high_tone_is_left": False}])
+        self._arm()
+        seq = self._bundle_phase3(self._start_session())["sequence"]
+        self.assertIs(seq["high_tone_is_left"], False)
+        self.assertEqual(seq["high_tone_is_left_source"], "animals.json")
+        self.assertIs(seq["high_tone_is_left_field"], True)
+
+    def test_invalid_live_edit_archives_the_file_values_with_a_note(self):
+        """An invalid tab value (min_errors > window) is not archived: the
+        bundle keeps the loaded values and an auto:config_edit note says so."""
+        from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
+        self.phase3._db_window_var.set("2")
+        self.phase3._db_min_errors_var.set("9")     # > window -> invalid
+        self._open_gate()
+        session_dir = self._start_session()
+        archived = self._bundle_phase3(session_dir)["sequence"]
+        self.assertNotEqual(
+            archived.get("debias_blocks", {}).get("window"), 2)
+        notes = self._auto_notes(AUTO_CONFIG_EDIT)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("invalid value", notes[0].text)
+
+    def test_mistyped_phase3_json_blocks_arming_until_fixed(self):
+        """An unknown key (a typo) in phase3.json is not silently ignored: the
+        tab refuses to arm, says why on the red line, and lists the file for
+        the start-up warning; fixing the file and reloading clears it."""
+        from tmaze.core import config_problems
+        name = os.path.basename(self.phase3._config_path)
+        with open(self.phase3._config_path, "w", encoding="utf-8") as fh:
+            json.dump({"reward": {"pulse_msx": 300}}, fh)
+        self.phase3._load_config()
+        self._open_gate()
+        self.assertFalse(self.phase3._enable_var.get())
+        self.assertFalse(self.phase3._gate_open())
+        self.assertIn("pulse_msx", self.phase3._config_error)
+        self.assertIsNotNone(config_problems.get(name))
+        self.phase3._refresh_arm_warnings()
+        self.assertIn("will not arm", self.phase3._arm_warn_var.get())
+        self.assertEqual(self.phase3._disarm_count, 0)
+
+        with open(self.phase3._config_path, "w", encoding="utf-8") as fh:
+            json.dump({"reward": {"pulse_ms": 300}}, fh)
+        self.phase3._load_config()
+        self.assertEqual(self.phase3._config_error, "")
+        self.assertIsNone(config_problems.get(name))
+        self._open_gate()
+        self.assertTrue(self.phase3._enable_var.get())
+
+    def test_save_refuses_to_overwrite_an_unusable_file(self):
+        """Saving while phase3.json could not be used would replace the
+        hand-edited schedule with the defaults shown in the tab."""
+        with open(self.phase3._config_path, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        self.phase3._load_config()
+        self.phase3._save_settings()
+        with open(self.phase3._config_path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "{not json")
+
+    def test_mid_session_edits_leave_one_note_each(self):
+        """A tab change during a session is noted once it settles, saying
+        whether it applies now (cue gating) or only at the next arm (pulse)."""
+        import unittest.mock as mock
+        from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
+        self._open_gate()
+        self._start_session()
+        with mock.patch("tmaze.ui.phase3_controller.CONFIG_EDIT_SETTLE_S", 0.0):
+            self.phase3._pulse_var.set("321")
+            self.phase3._conf_var.set("0.9")
+            self.phase3._watch_config_edits()        # change seen, settling
+            self.assertEqual(self._auto_notes(AUTO_CONFIG_EDIT), [])
+            self.phase3._watch_config_edits()        # settled -> noted
+            self.phase3._watch_config_edits()        # nothing new
+        texts = sorted(n.text for n in self._auto_notes(AUTO_CONFIG_EDIT))
+        self.assertEqual(len(texts), 2)
+        self.assertIn("cue.min_confidence", texts[0])
+        self.assertIn("applied now", texts[0])
+        self.assertIn("reward.pulse_ms", texts[1])
+        self.assertIn("next arm", texts[1])
+
+    def test_no_edit_notes_outside_a_session(self):
+        import unittest.mock as mock
+        from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
+        with mock.patch("tmaze.ui.phase3_controller.CONFIG_EDIT_SETTLE_S", 0.0):
+            self.phase3._pulse_var.set("321")
+            self.phase3._watch_config_edits()
+            self.phase3._watch_config_edits()
+        self.assertEqual(self._auto_notes(AUTO_CONFIG_EDIT), [])
+
+    def test_phase3_reward_backstop_comes_from_phase3_json(self):
+        """Phase 3's minimum gap between rewards is its own phase3.json value,
+        published for the actuation thread, not the Rules tab's setting."""
+        self.phase3._config["reward"]["min_interval_ms"] = 250
+        self.phase3._publish_snapshot()
+        self.assertEqual(self.phase3._act_snapshot.reward_min_interval_ms, 250)
+        self.phase3._refresh_seq_info()
+        self.assertIn("reward gap 250 ms", self.phase3._seq_info_var.get())
 
     def test_rig_note_during_a_session_lands_on_its_timeline(self):
         """docs/decisions/0235: the Rig note popup gets the running session id,
@@ -572,9 +792,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """docs/decisions/0223: with a per-animal reward the tab's Pulse field is
         ignored, so the bundle's config/phase3.json (and the summary that reads
         it) carry the pulse the run used - matching the trial-CSV header and the
-        manifest - while host/phase3.json keeps the field as the fallback."""
-        cfg_path = os.path.join(self.recordings, "phase3_live.json")
-        self.phase3._config_path = cfg_path
+        manifest - and host/phase3.json is not written (ADR-0243)."""
         self.phase3._pulse_var.set("470")
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "daily_water_ml": 8.0, "reward_ul": 70.0}])
@@ -590,21 +808,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(
             self.session._manifest.provenance["reward_policy"]["pulse_ms"], 365)
         self.assertIn("reward_pulse_ms=365", self.phase3._log.render_csv())
-        with open(cfg_path, encoding="utf-8") as fh:
-            self.assertEqual(json.load(fh)["reward"]["pulse_ms"], 470)
+        self.assertFalse(os.path.exists(self.phase3._config_path))
         self.assertEqual(self.session._task_params()["reward_pulse_ms"], 365)
-
-    def test_persist_live_config_skips_write_on_invalid_edit(self):
-        """Best-effort: an invalid live edit (min_errors > window) writes nothing
-        and returns a note, so save-on-arm can never corrupt phase3.json or break
-        Start."""
-        cfg_path = os.path.join(self.recordings, "phase3_invalid.json")
-        self.phase3._config_path = cfg_path
-        self.phase3._db_window_var.set("2")
-        self.phase3._db_min_errors_var.set("9")     # > window -> invalid
-        note = self.phase3.persist_live_config()
-        self.assertIsNotNone(note)
-        self.assertFalse(os.path.exists(cfg_path))
 
     @staticmethod
     def _expected_task_files(csv_name):

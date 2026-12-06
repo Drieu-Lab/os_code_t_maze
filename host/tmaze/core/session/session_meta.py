@@ -21,9 +21,11 @@ Two data shapes live here, both pure/stdlib (``json``), headlessly testable:
   ``stage_source="override"`` so a reader can tell a typed stage from a derived
   one.
 
-- :class:`SessionMetaDefaults` - the sticky ``trainer`` / ``reward_type`` values
-  persisted across sessions in ``host/session_meta.json`` (the same host/ config
-  pattern as ``note_tags.json``, ADR-0074). The stage is deliberately NOT sticky
+- :class:`SessionMetaDefaults` - the sticky ``trainer`` / ``reward_type`` values.
+  The tracked ``host/session_meta.json`` holds the committed defaults (read
+  only); what the operator last used is remembered in the git-ignored
+  ``host/rig_prefs.json`` so Start never dirties git (docs/decisions/0243,
+  :func:`resolve_defaults`). The stage is deliberately NOT sticky
   (it is re-derived each session) so a stale override can never silently
   mislabel a later session.
 
@@ -41,6 +43,8 @@ import json
 import os
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional
+
+from tmaze.core import config_problems
 
 # Bump when the session_meta.json layout changes so an offline reader can branch.
 SCHEMA_VERSION = 1
@@ -130,29 +134,45 @@ class SessionMetaDefaults:
 
 
 def load_defaults(path: str) -> SessionMetaDefaults:
-    """Load the sticky defaults from ``path``; empty defaults if it's absent.
+    """Load the committed defaults from ``path``; empty defaults if it's absent.
 
     A malformed file (not a JSON object) yields empty defaults rather than
-    raising, so the Session panel still builds (the operator can re-type)."""
+    raising, so the Session panel still builds (the operator can re-type), and
+    is reported to :mod:`config_problems` (docs/decisions/0243)."""
+    name = os.path.basename(path)
+    consequence = " - trainer and reward type start blank unless remembered"
     try:
         with open(path, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
     except FileNotFoundError:
         return SessionMetaDefaults()
-    except (ValueError, OSError):
+    except (ValueError, OSError) as exc:
+        config_problems.report(name, path,
+                               f"{type(exc).__name__}: {exc}{consequence}")
         return SessionMetaDefaults()
     if not isinstance(raw, dict):
+        config_problems.report(name, path, f"not a JSON object{consequence}")
         return SessionMetaDefaults()
+    config_problems.resolve(name)
     return SessionMetaDefaults(
         trainer=str(raw.get("trainer", "")).strip(),
         reward_type=str(raw.get("reward_type", "")).strip(),
     )
 
 
-def save_defaults(path: str, defaults: SessionMetaDefaults) -> None:
-    """Write ``defaults`` to ``path`` atomically (temp + ``os.replace``)."""
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
-        fh.write(defaults.render())
-    os.replace(tmp, path)
+def resolve_defaults(prefs: Dict[str, Any],
+                     committed: SessionMetaDefaults) -> SessionMetaDefaults:
+    """The Session-panel starting values: what this machine last used (the
+    git-ignored ``host/rig_prefs.json``, keys ``trainer`` / ``reward_type``)
+    wins over the committed ``host/session_meta.json``, key by key. Blank or
+    non-text remembered values fall back to the committed ones.
+
+    Since docs/decisions/0243 the rig never writes ``host/session_meta.json``;
+    Start remembers the values in ``rig_prefs.json`` so git stays clean."""
+    def pick(key: str, fallback: str) -> str:
+        val = (prefs or {}).get(key)
+        return val.strip() if isinstance(val, str) and val.strip() else fallback
+
+    return SessionMetaDefaults(trainer=pick("trainer", committed.trainer),
+                               reward_type=pick("reward_type",
+                                                committed.reward_type))

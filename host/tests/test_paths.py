@@ -80,6 +80,24 @@ class TestLowDiskThreshold(_PrefsFixture):
         paths.write_prefs(low_disk_warn_gb=0)
         self.assertEqual(paths.low_disk_warn_gb(), paths.DEFAULT_LOW_DISK_WARN_GB)
 
+    def test_write_leaves_no_temp_file(self):
+        self.assertTrue(paths.write_prefs(trainer="RJ"))
+        self.assertEqual(paths.read_prefs(), {"trainer": "RJ"})
+        self.assertEqual(os.listdir(self._tmp.name), ["rig_prefs.json"])
+
+    def test_unreadable_file_is_reported_and_not_overwritten(self):
+        # Overwriting it with the new keys alone would silently drop the
+        # recordings folder the broken file still holds (ADR-0243).
+        from tmaze.core import config_problems
+        config_problems.clear()
+        self.addCleanup(config_problems.clear)
+        self._prefs.write_text('{"recordings_base": "E:\\\\x",', encoding="utf-8")
+        self.assertEqual(paths.read_prefs(), {})
+        self.assertIsNotNone(config_problems.get("rig_prefs.json"))
+        self.assertFalse(paths.write_prefs(trainer="RJ"))
+        self.assertEqual(self._prefs.read_text(encoding="utf-8"),
+                         '{"recordings_base": "E:\\\\x",')
+
     def test_keys_coexist(self):
         # Writing one key must not clobber the other (single merge-writer).
         paths.set_recordings_base(r"E:\picked")

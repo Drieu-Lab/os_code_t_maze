@@ -41,7 +41,11 @@ import json
 from pathlib import Path
 from typing import Dict, Optional
 
+from tmaze.core import config_problems
 from tmaze.paths import host_dir
+
+# The key this file's read errors are reported under (docs/decisions/0243).
+_PROBLEM_NAME = "cue_calibration.json"
 
 __all__ = [
     "SCHEMA_VERSION", "DEFAULT_GAIN_PCT", "GAIN_PCT_MIN", "GAIN_PCT_MAX",
@@ -277,27 +281,47 @@ def reload_calibration(path=None) -> None:
     Call after the calibration file is rewritten, or from a test to point at a
     temporary file. Passing a path makes it the source for subsequent lookups. A
     malformed file leaves the previous (or empty) maps in place so a bad save
-    can't crash the cue path mid-session.
+    can't crash the cue path mid-session, and is reported to
+    :mod:`config_problems` (docs/decisions/0243); see :func:`load_error`.
     """
     global _GAINS, _COMMANDED, _NOISE_GAIN, _GAINS_PATH
     if path is not None:
         _GAINS_PATH = path
     src = _GAINS_PATH or default_calibration_path()
+    errors = []
     try:
         _GAINS = load_gains(src)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        errors.append(exc)
         if _GAINS is None:
             _GAINS = {}
     try:
         _COMMANDED = load_commanded(src)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        errors.append(exc)
         if _COMMANDED is None:
             _COMMANDED = {}
     try:
         _NOISE_GAIN = load_noise_gain(src)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        errors.append(exc)
         if _NOISE_GAIN is None:
             _NOISE_GAIN = DEFAULT_GAIN_PCT
+    if errors:
+        exc = errors[0]
+        config_problems.report(
+            _PROBLEM_NAME, src,
+            f"{type(exc).__name__}: {exc} - cues keep the last calibration read "
+            "(none at start-up: full volume, uncorrected frequency)")
+    else:
+        config_problems.resolve(_PROBLEM_NAME)
+
+
+def load_error() -> Optional[str]:
+    """The reported read error of the calibration file, or None when it was
+    read cleanly (docs/decisions/0243)."""
+    p = config_problems.get(_PROBLEM_NAME)
+    return p.error if p is not None else None
 
 
 def _gains() -> Dict[int, int]:

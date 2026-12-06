@@ -82,6 +82,8 @@ WELL_TEMPLATE = "well_reward_with_excursion"
 # The maze-state estimator itself is no longer built here - it is the one shared
 # estimator on the tracking worker (maze_pipeline; ADR-0041). See ADR-0026.
 from tmaze.paths import host_dir
+from tmaze.core import config_problems
+from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
 
 try:
     from tmaze.core.task_events import TaskEvents
@@ -152,6 +154,8 @@ class RulesControlView(VisionActuator):
         # the Phase 3 controller so a reward is handled identically whichever task
         # drove it (docs/decisions/0054, FW-0019). None -> legacy direct send.
         self._dispatcher = dispatcher
+        # The active profile's reward backstop (set on engine build; ADR-0243).
+        self._min_interval_ms = DEFAULT_GLOBAL_MIN_INTERVAL_MS
         self.frame = ttk.Frame(parent)
         self._mode = ""                  # last firmware MODE token
         self._engine: Optional[RulesEngine] = None
@@ -329,6 +333,8 @@ class RulesControlView(VisionActuator):
             self._profiles = {}
             self._active_profile = ""
             self._load_error = f"{type(e).__name__}: {e}"
+            if os.path.exists(RULES_PATH):
+                config_problems.report("rules.json", RULES_PATH, self._load_error)
         # The engine is always OFF until the user arms it (and the gate opens).
         self._engine.enabled = False
 
@@ -346,10 +352,10 @@ class RulesControlView(VisionActuator):
                "enabled": False, "defaults": defaults.__dict__, "rules": rules}
         self._engine = RulesEngine.from_config(cfg)
         self._engine.enabled = False
-        # Keep the shared reward backstop in sync with this profile's configured
-        # interval (the engine no longer enforces it; ADR-0054).
-        if self._dispatcher is not None:
-            self._dispatcher.set_min_interval_ms(defaults.global_min_interval_ms)
+        # This profile's reward backstop, passed with each Rules fire. It is no
+        # longer pushed into the shared dispatcher, where it also set Phase 3's
+        # backstop (docs/decisions/0054, 0243).
+        self._min_interval_ms = int(defaults.global_min_interval_ms)
         self._request_task_reset()
         self._sync_nonstem_widget()
         self._rebuild_editor()
@@ -887,7 +893,8 @@ class RulesControlView(VisionActuator):
                 self._send(f"R{fire.port}1,{fire.ms}")
             return
         rec = self._dispatcher.fire(fire.port, fire.ms, reason=fire.reason,
-                                    rule_id=fire.rule_id)
+                                    rule_id=fire.rule_id,
+                                    min_interval_ms=self._min_interval_ms)
         if rec.fired:
             self._log_event(LogEvent(rec.reason, rec.rule_id,
                                      {"port": rec.port, "pulse_ms": rec.pulse_ms,

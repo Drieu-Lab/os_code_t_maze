@@ -66,6 +66,18 @@ class TestReadConfig(_RootsFixture):
         self._write(["list"])
         self.assertEqual(paths.read_recordings_roots_config()["archives"], [])
 
+    def test_unreadable_file_is_reported_then_cleared(self):
+        from tmaze.core import config_problems
+        config_problems.clear()
+        self.addCleanup(config_problems.clear)
+        self._cfg.write_text("{nope", encoding="utf-8")
+        paths.read_recordings_roots_config()
+        self.assertIn("no archive folders",
+                      config_problems.get("recordings_roots.json").error)
+        self._write({"archives": []})
+        paths.read_recordings_roots_config()
+        self.assertIsNone(config_problems.get("recordings_roots.json"))
+
     def test_reads_and_trims(self):
         self._write({"schema_version": 1, "primary": "  E:\\scan ",
                      "archives": ["Z:\\a", "", 3, " Z:\\b"]})

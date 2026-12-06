@@ -225,6 +225,22 @@ class ReloadToleranceTests(_CalFile):
         self.assertEqual(cc.gain_pct_for(8000), 82)
         self.assertEqual(cc.commanded_hz_for(8000), 8100)
 
+    def test_unreadable_file_is_reported_then_cleared(self):
+        # The arm warning must say "file unreadable", not "no calibration"
+        # (ADR-0243).
+        from tmaze.core import config_problems
+        config_problems.clear()
+        self.addCleanup(config_problems.clear)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        cc.reload_calibration(self.path)
+        self.assertTrue(cc.load_error())
+        self.assertIsNotNone(config_problems.get("cue_calibration.json"))
+        cc.save_calibration(self.path, {8000: 82}, {8000: 8100})
+        cc.reload_calibration(self.path)
+        self.assertIsNone(cc.load_error())
+        self.assertIsNone(config_problems.get("cue_calibration.json"))
+
 
 class NoiseGainTests(_CalFile):
     """The shared AM-noise level (schema v3; docs/decisions/0222)."""

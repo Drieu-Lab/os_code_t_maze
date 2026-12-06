@@ -104,6 +104,11 @@ AUTO_CAP_REACHED = "auto:cap_reached"
 # was running. The note itself lives in the resources repo's rig log; this entry
 # puts the moment on the session timeline and names the note id.
 AUTO_RIG_NOTE = "auto:rig_note"
+# A Phase 3 tab setting was changed while a session was recording
+# (docs/decisions/0243). The bundle's config/phase3.json describes the settings
+# at Start, so this note records what changed, when, and whether it applied at
+# once (the cue-gate fields) or only at the next arm.
+AUTO_CONFIG_EDIT = "auto:config_edit"
 
 
 def is_auto_tag(tag: Optional[str]) -> bool:

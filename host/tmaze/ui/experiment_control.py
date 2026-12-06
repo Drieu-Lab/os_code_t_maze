@@ -48,6 +48,7 @@ from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
 from tmaze.core import protocol
+from tmaze.core import config_problems
 from tmaze.core import cue_calibration
 from tmaze.core.cue_command import (
     AM_HZ_MAX, AM_HZ_MIN, FAST_LABEL, SLOW_LABEL, am_cue_on, format_rate,
@@ -1196,6 +1197,17 @@ def main() -> int:
         session_ref["session"] = session
 
     root.protocol("WM_DELETE_WINDOW", on_close)
+
+    # One start-up list of the settings files that could not be read while the
+    # window was built, each with what the rig does instead (ADR-0243).
+    def warn_config_problems() -> None:
+        # Read lazily elsewhere (a noise-cue session may not have read it yet).
+        cue_calibration.reload_calibration()
+        text = config_problems.summary_text()
+        if text:
+            messagebox.showwarning(
+                "Experiment Control - settings files", text, parent=root)
+    root.after(500, warn_config_problems)
 
     try:
         root.mainloop()

@@ -145,8 +145,9 @@ ANIMAL_STATE_FILENAME = "animal_state.json"
 
 # Sticky per-session metadata (docs/decisions/0079). The per-session record is
 # written into the bundle's config/ folder at Start as its own manifest stream
-# (like animal_state); the sticky trainer/reward defaults persist next to the
-# other host/*.json config (same pattern as note_tags.json).
+# (like animal_state). host/session_meta.json holds the committed trainer/reward
+# defaults and is only read; the values last used are remembered in the
+# git-ignored host/rig_prefs.json (docs/decisions/0243).
 SESSION_META_STREAM_KEY = "session_meta"
 SESSION_META_FILENAME = "session_meta.json"
 SESSION_META_DEFAULTS_PATH = os.path.join(str(host_dir()), "session_meta.json")
@@ -333,9 +334,12 @@ class SessionControlView:
                 pass
 
         # Sticky per-session metadata: trainer + reward type are set-and-forget,
-        # remembered across sessions in host/session_meta.json; the stage is
-        # auto-derived from the active phase with an optional override (ADR-0079).
-        meta_defaults = session_meta.load_defaults(SESSION_META_DEFAULTS_PATH)
+        # remembered in rig_prefs.json over the committed host/session_meta.json
+        # (ADR-0243); the stage is auto-derived from the active phase with an
+        # optional override (ADR-0079).
+        meta_defaults = session_meta.resolve_defaults(
+            paths.read_prefs(),
+            session_meta.load_defaults(SESSION_META_DEFAULTS_PATH))
         self._trainer_var = tk.StringVar(value=meta_defaults.trainer)
         self._reward_type_var = tk.StringVar(value=meta_defaults.reward_type)
         self._stage_var = tk.StringVar(value=self._derive_stage())
@@ -1418,7 +1422,8 @@ class SessionControlView:
         register it as its own manifest stream (docs/decisions/0079).
 
         Trainer + reward type come from the Session-panel fields (and are
-        remembered across sessions in host/session_meta.json); the stage is
+        remembered across sessions in the git-ignored host/rig_prefs.json,
+        never in the tracked host/session_meta.json; ADR-0243); the stage is
         auto-derived from the active phase unless the operator picked an override.
         Best-effort: a write failure must not break a clean Start. Returns a short
         status note, or None."""
@@ -1438,16 +1443,11 @@ class SessionControlView:
         if (self._manifest is not None
                 and path_within_session(path, self._session_dir)):
             self._manifest.set_stream(SESSION_META_STREAM_KEY, path)
-        # Remember trainer + reward type for next time (set-and-forget). The stage
-        # is deliberately not persisted so a stale override can't mislabel a later
-        # session (docs/decisions/0079).
-        try:
-            session_meta.save_defaults(
-                SESSION_META_DEFAULTS_PATH,
-                session_meta.SessionMetaDefaults(
-                    trainer=meta.trainer, reward_type=meta.reward_type))
-        except OSError:
-            pass
+        # Remember trainer + reward type for next time (set-and-forget) in the
+        # machine-local prefs, so Start leaves git clean (docs/decisions/0243).
+        # The stage is deliberately not persisted so a stale override can't
+        # mislabel a later session (docs/decisions/0079).
+        paths.write_prefs(trainer=meta.trainer, reward_type=meta.reward_type)
         return None
 
     def _start_session(self) -> None:
@@ -1608,17 +1608,10 @@ class SessionControlView:
         else:
             notes.append("Phase 3 unavailable")
 
-        # Save-on-arm (P2, ADR-0167): persist the Phase 3 tab's live GUI-editable
-        # config to host/phase3.json BEFORE the snapshot below, so the archived
-        # config/phase3.json reflects EXACTLY what this armed session runs with -
-        # not just what was last hand-Saved. Best-effort: a note, never a break.
-        if self._phase3 is not None and hasattr(self._phase3, "persist_live_config"):
-            cfg_note = self._phase3.persist_live_config()
-            if cfg_note:
-                notes.append(cfg_note)
-
         # Snapshot the definitions/config that shaped this run into config/ so it
         # stays reproducible after the live host/*.json are re-drawn (ADR-0072).
+        # The bundle's phase3.json is built from the Phase 3 tab's live values;
+        # host/phase3.json itself is no longer written on Start (ADR-0243).
         if not self._write_config_snapshot(config_dir):
             notes.append("config snapshot incomplete")
 
@@ -1936,9 +1929,11 @@ class SessionControlView:
         in the manifest (docs/decisions/0072).
 
         The host-local files (zones/ROI/landmarks/scale, phase3.json, rules.json)
-        are found by session_config itself; ``phase3.json`` was just refreshed from
-        the tab's live values by save-on-arm (see the caller, ADR-0167) so its copy
-        matches this run. The injected ``config_inputs`` provider supplies the
+        are found by session_config itself, except that the bundle's
+        ``phase3.json`` is replaced by the Phase 3 tab's live values (with the
+        resolved reward pulse and cue mapping) so it matches this run without
+        rewriting the tracked host file (ADR-0223, ADR-0243). The injected
+        ``config_inputs`` provider supplies the
         extras that aren't plain host files (the lens calibration JSON, the active
         tracker model) and the live scalars
         (camera transform, tracker/maze params). Best-effort: any failure just
@@ -1954,8 +1949,9 @@ class SessionControlView:
                 runtime_params = inputs.get("params") or None
             except Exception:
                 pass
-        # The archived phase3.json carries the reward pulse the run actually uses
-        # (a per-animal reward overrides the tab's Pulse field; docs/decisions/0223).
+        # The archived phase3.json is the tab's live config plus the reward pulse
+        # and cue mapping the run actually uses (a per-animal value overrides the
+        # tab / file; docs/decisions/0223, 0243).
         json_overrides = None
         if self._phase3 is not None and hasattr(self._phase3, "archived_config"):
             try:
@@ -2120,11 +2116,10 @@ class SessionControlView:
         this session's ``config/phase3.json`` snapshot (docs/decisions/0072/0073).
 
         Reading the per-session copy - not the live tab state - keeps the summary
-        self-contained and consistent with the archived config. Since Start now
-        persists the tab's live GUI-editable fields to phase3.json before the
-        snapshot (save-on-arm, ADR-0167), this per-session copy reflects the values
-        the session armed with; a field changed AFTER Start is applied live but not
-        re-persisted. ``{}`` if the snapshot is missing/unreadable, so the summary
+        self-contained and consistent with the archived config. The copy is built
+        from the tab's live values at Start (ADR-0243); a field changed AFTER
+        Start is not in it, but leaves an ``auto:config_edit`` note on the
+        session's timeline. ``{}`` if the snapshot is missing/unreadable, so the summary
         just omits the section."""
         if self._session_dir is None:
             return {}

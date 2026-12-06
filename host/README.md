@@ -79,6 +79,7 @@ and Tk. Each module's docstring has the details.
 | `protocol.py` | The one parser for the firmware's `<ms>,<TYPE>,<payload>` serial lines (ADR-0024). |
 | `line_router.py` | Fans each serial line out to the modules and resets them on a MODE switch. |
 | `rig_config.py` | Reads the pin map from `firmware/common/rig_config.h` (ADR-0021). |
+| `config_problems.py` | The list of settings files that could not be read, shown in one warning at start-up (ADR-0243). |
 | `serial_liveness.py` | Decides when a quiet serial port is probed or declared dead (ADR-0062). |
 | `maze_state.py` | Tracker position -> discrete maze zone, direction and loops (ADR-0025). |
 | `task_events.py` | Maze state -> task vocabulary (`well_arrived`, `choice_entered`, ...) (ADR-0026). |
@@ -111,7 +112,7 @@ and Tk. Each module's docstring has the details.
 | `core/session/` | What it is for |
 |--------|----------------|
 | `session_log.py` | The session manifest `session_<id>.json` (ADR-0048). |
-| `session_config.py`, `session_meta.py` | The per-session config snapshot and sticky metadata (ADR-0079). |
+| `session_config.py`, `session_meta.py` | The per-session config snapshot and sticky metadata (ADR-0079; trainer / reward type remembered in `rig_prefs.json`, ADR-0243). |
 | `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |
 | `session_summary.py`, `session_notes.py`, `session_timer.py` | Behavioural summary, operator notes log, and session timer (ADR-0071, 0074). |
 | `session_registry.py` | The cross-session index `session_registry.csv` (ADR-0081). |

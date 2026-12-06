@@ -2,8 +2,9 @@
 test_session_meta.py - headless tests for the sticky session-metadata core.
 
 Covers session_meta.build (auto-derived vs overridden stage), the SessionMeta
-JSON round-trip, and the sticky-defaults load/save (missing + malformed
-tolerance), per docs/decisions/0079. Pure stdlib; no hardware/Tk.
+JSON round-trip, the committed-defaults load (missing + malformed tolerance,
+per docs/decisions/0079) and the remembered-vs-committed precedence
+(docs/decisions/0243). Pure stdlib; no hardware/Tk.
 
 Run from host/:  python -m unittest test_session_meta
 """
@@ -15,6 +16,7 @@ import os
 import tempfile
 import unittest
 
+from tmaze.core import config_problems
 from tmaze.core.session import session_meta
 
 
@@ -79,27 +81,33 @@ class TestDefaults(unittest.TestCase):
         self.assertEqual(d.trainer, "")
         self.assertEqual(d.reward_type, "")
 
-    def test_save_then_load_round_trip(self):
+    def setUp(self):
+        config_problems.clear()
+        self.addCleanup(config_problems.clear)
+
+    def test_committed_file_loads(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "session_meta.json")
-            session_meta.save_defaults(
-                path, session_meta.SessionMetaDefaults(
-                    trainer="Celine", reward_type="sucrose"))
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(session_meta.SessionMetaDefaults(
+                    trainer="Celine", reward_type="sucrose").render())
             d = session_meta.load_defaults(path)
             self.assertEqual(d.trainer, "Celine")
             self.assertEqual(d.reward_type, "sucrose")
-            # The self-describing block is present on disk.
-            with open(path, encoding="utf-8") as fh:
-                raw = json.load(fh)
-            self.assertIn("_schema", raw)
+            self.assertEqual(config_problems.problems(), [])
 
-    def test_malformed_file_is_empty(self):
+    def test_malformed_file_is_empty_and_reported(self):
+        """docs/decisions/0243: a broken file still starts the panel, but the
+        operator is told."""
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "session_meta.json")
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("not json {")
             d = session_meta.load_defaults(path)
             self.assertEqual(d.trainer, "")
+            problem = config_problems.get("session_meta.json")
+            self.assertIsNotNone(problem)
+            self.assertIn("JSONDecodeError", problem.error)
 
     def test_non_object_json_is_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,6 +116,33 @@ class TestDefaults(unittest.TestCase):
                 fh.write("[1, 2, 3]")
             d = session_meta.load_defaults(path)
             self.assertEqual(d.reward_type, "")
+            self.assertIsNotNone(config_problems.get("session_meta.json"))
+
+
+class TestResolveDefaults(unittest.TestCase):
+    """docs/decisions/0243: what this machine last used (rig_prefs.json) wins
+    over the committed host/session_meta.json, key by key."""
+
+    COMMITTED = session_meta.SessionMetaDefaults(trainer="RJ",
+                                                 reward_type="10% sucrose")
+
+    def test_remembered_values_win(self):
+        d = session_meta.resolve_defaults(
+            {"trainer": "GY", "reward_type": "water"}, self.COMMITTED)
+        self.assertEqual((d.trainer, d.reward_type), ("GY", "water"))
+
+    def test_each_key_falls_back_on_its_own(self):
+        d = session_meta.resolve_defaults({"trainer": "GY"}, self.COMMITTED)
+        self.assertEqual((d.trainer, d.reward_type), ("GY", "10% sucrose"))
+
+    def test_blank_or_non_text_values_fall_back(self):
+        d = session_meta.resolve_defaults(
+            {"trainer": "  ", "reward_type": 5}, self.COMMITTED)
+        self.assertEqual(d, self.COMMITTED)
+
+    def test_no_prefs_uses_committed(self):
+        self.assertEqual(session_meta.resolve_defaults({}, self.COMMITTED),
+                         self.COMMITTED)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,9 @@
 # ADR 0167: Persist the live Phase 3 config to phase3.json on arm (save-on-arm)
 
-- **Status:** Accepted
+- **Status:** Superseded
 - **Date:** 2026-09-17
+- **Superseded by:** ADR-0243 (Start no longer writes `host/phase3.json`; the
+  bundle's copy is built from the tab's live values instead).
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/ui/phase3_controller.py` (new `persist_live_config`,
   `_collect_live_config` extracted from `_save_settings`),
