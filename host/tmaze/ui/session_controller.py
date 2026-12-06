@@ -254,6 +254,7 @@ class SessionControlView:
         self._video_dir: Optional[str] = None
         self._manifest: Optional[SessionManifest] = None
         self._manifest_path: Optional[str] = None
+        self._session_tags: Optional[session_meta.SessionTags] = None
         self._resolve_after: Optional[str] = None
         # Disk-space readout (docs/decisions/0151): a StringVar for the label text,
         # the label widget (so the poll can repaint its color), and the pending
@@ -1432,7 +1433,8 @@ class SessionControlView:
             trainer=self._trainer_var.get(),
             reward_type=self._reward_type_var.get(),
             auto_stage=self._derive_stage(),
-            stage_override=self._stage_override_var.get())
+            stage_override=self._stage_override_var.get(),
+            tags=self._session_tags)
         path = os.path.join(config_dir, SESSION_META_FILENAME)
         try:
             self._atomic_write(path, meta.render())
@@ -1522,8 +1524,12 @@ class SessionControlView:
             except OSError:
                 pass
 
+        # The session labels go into both the manifest and session_meta.json
+        # (docs/decisions/0244); today every session is a Phase 3 task session.
+        self._session_tags = session_meta.new_session_tags(self._session_id)
         self._manifest = SessionManifest(
-            session_id=self._session_id, animal=animal, t0=clock_snapshot())
+            session_id=self._session_id, animal=animal, t0=clock_snapshot(),
+            **self._session_tags.as_dict())
         self._manifest_path = os.path.join(
             self._session_dir, f"session_{self._session_id}.json")
         # Record what produced this session - code sha, python/package versions,

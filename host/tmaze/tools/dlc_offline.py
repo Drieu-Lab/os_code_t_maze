@@ -19,7 +19,8 @@ done and is not retried.
     python -m tmaze.tools.dlc_offline --stop             ask a running job to stop
     python -m tmaze.tools.dlc_offline --adopt DIR        build from earlier pickles
 
-Only sessions whose animal is in ``animals.json`` are run (docs/decisions/0232).
+Only sessions whose animal is in ``animals.json`` are run (docs/decisions/0232),
+and never test or Passive (sleep-box) sessions (docs/decisions/0244).
 Runs newest session first, is safe to interrupt (a session stopped half-way
 is redone next time), and never runs while the rig GUI
 (``tmaze.ui.experiment_control``) is open: it refuses to start, and stops the
@@ -50,6 +51,7 @@ import tmaze
 from tmaze.core import derivatives as D
 from tmaze.core.cpu_policy import AVOID_CPUS
 from tmaze.core.offline_track import find_video
+from tmaze.core.session.session_registry import bundle_tags
 from tmaze.io import derivatives_io as DIO
 from tmaze.io.cpu_affinity import pin_off_avoided
 from tmaze.paths import derivatives_root
@@ -150,12 +152,18 @@ def model_info(cfg: OfflineConfig) -> Tuple[Optional[dict], Optional[str]]:
 
 # ------------------------------------------------------------- sessions
 def dlc_sessions(bundles: Dict[str, str]) -> Dict[str, Tuple[str, str]]:
-    """{session_id: (bundle, video)} for the bundles that have a video."""
+    """{session_id: (bundle, video)} for the bundles that have a video. Test
+    and Passive (sleep-box) bundles are left out: the maze model is for real
+    maze sessions (docs/decisions/0244)."""
     out = {}
     for sid, bundle in bundles.items():
         video = find_video(bundle, sid)
-        if video:
-            out[sid] = (bundle, video)
+        if not video:
+            continue
+        tags = bundle_tags(bundle)
+        if tags.is_test or tags.is_passive:
+            continue
+        out[sid] = (bundle, video)
     return out
 
 

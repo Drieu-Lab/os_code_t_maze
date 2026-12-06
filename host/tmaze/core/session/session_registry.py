@@ -84,7 +84,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from tmaze.core.records import parse_commented_csv
 from tmaze.core.records.rig_log import RigLog
-from tmaze.core.session import session_notes
+from tmaze.core.session import session_meta, session_notes
 
 # Bump when the registry CSV column set / semantics change so an offline reader
 # can branch on it (written as a leading `# schema_version=N` comment line, the
@@ -97,7 +97,10 @@ from tmaze.core.session import session_notes
 # session's video<->firmware clock-fit status, from the LED-fit pipeline).
 # v5 (docs/decisions/0235): `rig_notes_n`, `rig_bugs_n`, `rig_note_ids` - the
 # rig-wide notes whose period overlaps the session, inserted before `bundle`.
-SCHEMA_VERSION = 5
+# v6 (docs/decisions/0244): the session labels `session_mode`, `epoch`,
+# `session_group`, `test`, inserted after the rig-note columns; bundles labelled
+# `test` are left out of the registry.
+SCHEMA_VERSION = 6
 
 # The fixed (non-tag) columns of session_registry.csv, in output order. The
 # per-tag wide columns (tag_<name>) are appended from the current vocabulary at
@@ -133,6 +136,10 @@ REGISTRY_COLUMNS: Tuple[str, ...] = (
     # ends its period), and their ids joined by ";". Blank when the build had no
     # rig log.
     "rig_notes_n", "rig_bugs_n", "rig_note_ids",
+    # session labels (v6; docs/decisions/0244), resolved: a bundle without them
+    # reads phase3 / task / blank group. `test` is always False here - test
+    # bundles are left out.
+    "session_mode", "epoch", "session_group", "test",
     # provenance: the bundle folder RELATIVE to its recordings root (v2; was an
     # absolute path in v1) + the root it was found under
     "bundle", "root",
@@ -437,7 +444,25 @@ def bundle_row(bundle_dir: str, daily: Optional[Any] = None,
     row["stage_source"] = meta.get("stage_source")
     row["reward_type"] = meta.get("reward_type")
 
+    tags = bundle_tags(bundle_dir, meta=meta)
+    row["session_mode"] = tags.session_mode
+    row["epoch"] = tags.epoch
+    row["session_group"] = tags.session_group
+    row["test"] = tags.test
+
     return row, _tally_tags(notes_text)
+
+
+def bundle_tags(bundle_dir: str,
+                meta: Optional[Dict[str, Any]] = None) -> session_meta.SessionTags:
+    """The session labels of one bundle (docs/decisions/0244), from its manifest
+    and ``config/session_meta.json`` (pass ``meta`` when already read). Missing
+    or unreadable files give the Cohort 1 meaning (phase3, task, not a test)."""
+    sid = _session_id_of(bundle_dir)
+    manifest = _read_json(os.path.join(bundle_dir, f"session_{sid}.json"))
+    if meta is None:
+        meta = _read_json(os.path.join(bundle_dir, "config", "session_meta.json"))
+    return session_meta.resolve_tags(manifest, meta)
 
 
 def _fill_husbandry(row: Dict[str, Any], astate: Optional[Dict[str, Any]],
@@ -574,6 +599,7 @@ def build(root: Union[str, Iterable[str]], daily: Optional[Any] = None,
     sessions kept on disk; the ``session_ignore`` core, ADR-0097): those bundles
     produce no registry row and no tag rows, so the whole downstream pipeline
     (View sheets, Records Manager list) drops them without deleting anything.
+    Bundles labelled ``test`` (docs/decisions/0244) are skipped the same way.
 
     ``rig_notes`` is the rig-wide notes log (``rig_log``, docs/decisions/0235);
     when given, each row's ``rig_*`` columns list the notes in effect during
@@ -586,6 +612,8 @@ def build(root: Union[str, Iterable[str]], daily: Optional[Any] = None,
         if _session_id_of(bundle) in skip:
             continue
         row, counts = bundle_row(bundle, daily=daily, root=found_root)
+        if row.get("test") is True:
+            continue
         if rig_notes is not None:
             _fill_rig_notes(row, rig_notes)
         row["_tags"] = counts

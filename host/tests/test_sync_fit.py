@@ -336,16 +336,16 @@ class TestSelftest(unittest.TestCase):
             sync_fit.main([])
 
 
-def _bare_bundle(root: str, sid: str, *, streams=None) -> str:
+def _bare_bundle(root: str, sid: str, *, streams=None, **labels) -> str:
     """A minimal bundle dir: just the rig-written manifest (no video), enough for
     the batch skip-path tests + registry discovery (is_bundle checks the manifest
-    exists)."""
+    exists). ``labels``: session labels (docs/decisions/0244)."""
     bundle = os.path.join(root, sid)
     os.makedirs(bundle, exist_ok=True)
     m = sync_fit.SessionManifest(
         session_id=sid, animal="600",
         t0={"wall": 1.0, "mono": 2.0, "iso": "2026-09-03T13:53:00.000"},
-        streams=streams or {"phase3_task": f"task/phase3_{sid}.csv"})
+        streams=streams or {"phase3_task": f"task/phase3_{sid}.csv"}, **labels)
     with open(os.path.join(bundle, f"session_{sid}.json"), "w", encoding="utf-8") as f:
         f.write(m.render())
     return bundle
@@ -547,6 +547,39 @@ class TestBatchHelpers(unittest.TestCase):
                 code = sync_fit.run_all([root])
             self.assertEqual(code, 1)
             self.assertEqual(len(calls), 2, "the batch carried on after the error")
+
+    def test_run_all_skips_ignored_test_and_passive_bundles(self):
+        """docs/decisions/0244: --all leaves bench, dummy and sleep-box bundles
+        alone; they are listed as skipped with the reason."""
+        with tempfile.TemporaryDirectory() as root:
+            _bare_bundle(root, "600_20261210_090000")
+            _bare_bundle(root, "000_20261210_091000")
+            _bare_bundle(root, "600_20261210_092000", test=True)
+            _bare_bundle(root, "600_20261210_093000", session_mode="passive",
+                         epoch="post_sleep")
+            calls = []
+
+            def fake(bundle, **kw):
+                calls.append(os.path.basename(bundle))
+                return sync_fit.BundleFitResult(os.path.basename(bundle),
+                                                sync_fit.FIT_SKIPPED, "stub")
+            log = os.path.join(root, "run.log")
+            with mock.patch.object(sync_fit, "fit_one_bundle", fake):
+                code = sync_fit.run_all([root], log_path=log,
+                                        ignore={"000_20261210_091000"})
+            self.assertEqual(code, 0)
+            self.assertEqual(calls, ["600_20261210_090000"])
+            with open(log, encoding="utf-8") as f:
+                text = f.read()
+            for why in ("ignore list", "test session", "passive session"):
+                self.assertIn(why, text)
+
+    def test_batch_skip_reason_leaves_real_bundles_alone(self):
+        with tempfile.TemporaryDirectory() as root:
+            b = _bare_bundle(root, "600_20261210_090000")
+            self.assertIsNone(sync_fit.batch_skip_reason(b))
+            self.assertIsNotNone(sync_fit.batch_skip_reason(
+                b, ignore={"600_20261210_090000"}))
 
 
 class TestSkipDone(unittest.TestCase):

@@ -41,6 +41,7 @@ from typing import (Any, Dict, Iterable, List, NamedTuple, Optional, Sequence,
                     Set, Tuple)
 
 from tmaze.core.records import daily_log
+from tmaze.core.session.session_meta import MODE_PASSIVE
 
 # A session shorter than this (seconds) is almost certainly start/stop churn - a
 # mis-fire or aborted run - not a real session. Bug #260810 saw bursts of ~12 s
@@ -283,12 +284,25 @@ def ghost_annotations(annot_rows: Sequence[dict],
 _SUMMARY_COLUMNS = ("start_iso", "duration_s", "trials_total", "task_reward_ml")
 
 
+def _cell(row: dict, column: str) -> str:
+    return str(row.get(column, "") or "").strip()
+
+
+def _is_passive(row: dict) -> bool:
+    """A Passive session (session_mode label, registry v6; docs/decisions/0244)
+    runs no task, so it has no behaviour and no maze events to sync on."""
+    return _cell(row, "session_mode") == MODE_PASSIVE
+
+
 def sessions_without_summary(rows: Sequence[dict]) -> List[str]:
     """Session ids whose registry row has none of the summary-derived columns
     filled - the bundle was recorded without a behavioural summary (a crash
-    before Stop, or a very old bundle), so behaviour is unknown for it."""
+    before Stop, or a very old bundle), so behaviour is unknown for it.
+    Passive sessions are skipped (docs/decisions/0244)."""
     out: List[str] = []
     for row in rows or []:
+        if _is_passive(row):
+            continue
         if all(not str(row.get(c, "") or "").strip() for c in _SUMMARY_COLUMNS):
             sid = str(row.get("session_id", "") or "").strip()
             if sid:
@@ -324,19 +338,27 @@ def churn_pairs(rows: Sequence[dict],
     CONSECUTIVE same-animal sessions whose starts are less than ``window_s``
     apart - i.e. a restart. The later session carries the finding (the earlier
     one is usually the fragment, but the operator decides). Rows without an
-    animal or a parseable start are skipped."""
-    by_animal: Dict[str, List[Tuple[_dt.datetime, str]]] = {}
+    animal or a parseable start are skipped.
+
+    Two epochs of one recording day (same non-blank ``session_group``,
+    DIFFERENT ``epoch``, e.g. pre_sleep then task) follow each other by design
+    and are not a restart (docs/decisions/0244). Same group and same epoch -
+    two Phase 3 sessions minutes apart - still is."""
+    by_animal: Dict[str, List[Tuple[_dt.datetime, str, str, str]]] = {}
     for row in rows or []:
-        animal = str(row.get("animal", "") or "").strip()
-        sid = str(row.get("session_id", "") or "").strip()
+        animal = _cell(row, "animal")
+        sid = _cell(row, "session_id")
         t = _start_time(row)
         if not animal or not sid or t is None:
             continue
-        by_animal.setdefault(animal, []).append((t, sid))
+        by_animal.setdefault(animal, []).append(
+            (t, sid, _cell(row, "session_group"), _cell(row, "epoch")))
     out: List[Tuple[str, str, float]] = []
     for animal in sorted(by_animal):
         starts = sorted(by_animal[animal])
-        for (t0, s0), (t1, s1) in zip(starts, starts[1:]):
+        for (t0, s0, g0, e0), (t1, s1, g1, e1) in zip(starts, starts[1:]):
+            if g0 and g0 == g1 and e0 != e1:
+                continue
             gap = (t1 - t0).total_seconds()
             if gap < window_s:
                 out.append((s1, s0, gap))
@@ -401,12 +423,13 @@ def unfitted_sessions(rows: Sequence[dict],
     LED-in-FOV coverage across the rig history is still incomplete. The age gate
     is a grace period; a session with no parseable start is included (can't
     grace-gate it). Empty when no row carries a ``sync_method`` (a pre-v4
-    registry) - nothing to judge."""
+    registry) - nothing to judge. Passive sessions are skipped: the LED fit
+    needs maze events, which a sleep epoch has none of (docs/decisions/0244)."""
     now = now or _dt.datetime.now()
     cutoff = now - _dt.timedelta(days=age_days)
     out: List[Tuple[str, str, str]] = []
     for row in rows or []:
-        if str(row.get("sync_method", "") or "").strip() != "failed":
+        if _cell(row, "sync_method") != "failed" or _is_passive(row):
             continue
         t = _start_time(row)
         if t is not None and t > cutoff:

@@ -289,5 +289,6 @@ The chain of records is the audit trail.
 | [0241](0241-cam-block-id-wraparound.md) | Count camera frame numbers across the 65535 -> 1 wrap | Accepted | 2026-12-05 |
 | [0242](0242-animals-json-v5-and-forward-compatible-writer.md) | animals.json v5 (cohort / active) and a roster writer that keeps fields it does not know | Accepted | 2026-12-05 |
 | [0243](0243-strict-config-and-no-host-writes-on-start.md) | Reject unknown phase3.json keys and block arming on a bad file, warn about every unreadable settings file, stop Start writing tracked host files, and give Phase 3 its own reward gap | Accepted | 2026-12-05 |
+| [0244](0244-session-metadata-contract.md) | Label every session with its mode, epoch, day group, test flag and ephys slot in one format change, and make the registry, checkers and offline tools respect them | Accepted | 2026-12-06 |
 | [0247](0247-firmware-line-truncation-and-flash-script.md) | Drop serial lines that don't fit instead of cutting off their newline, read one command per pass, and flash with a script that stamps the commit | Accepted | 2026-12-05 |
 | [0248](0248-reload-roster-and-calibration-at-arm.md) | Re-read the roster and reward calibration at arm, block Start if they changed since, lock the overridden Pulse box, and warn on uncalibrated tones | Accepted | 2026-12-05 |

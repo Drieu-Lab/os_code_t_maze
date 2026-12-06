@@ -22,12 +22,13 @@ provenance-labelled channels**, never summed (see the registry below).
 | `records_changes.csv` | resources · `records/animal/` | appended by every records write path (Records Manager saves; builders' `--export` / `--import-annotations`) | 1 (comment line) | 0155 |
 | `rig_log.jsonl` | resources · `records/rig/` | Records Manager GUI (Rig log tab) or Experiment Control's **Rig note...** button (core `rig_log.py`) | 1 (first line) | 0235 |
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
-| `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 1 | 0079 |
-| `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 5 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235 |
-| `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 5 (comment line; tracks the registry's number) | 0081, 0157 |
+| `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 2 | 0079, 0244 |
+| `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 6 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244 |
+| `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 6 (comment line; tracks the registry's number) | 0081, 0157 |
 
 Related per-bundle streams these join (not re-defined here): the session manifest
-`session_<id>.json` (ADR-0048), the behavioural summary `summary/session_summary_<id>.json`
+`session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
+the behavioural summary `summary/session_summary_<id>.json`
 (ADR-0071/0073/0078), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
 
 **Where the bundles are.** The folders scanned for bundles are the tracked
@@ -208,21 +209,44 @@ null when no daily row prefills the state or the water-off cells are free text
 ("Till Monday evening"); those irregular cases are left for the operator, matching
 ADR-0097's "code surfaces drift, data fixes stay the human's".
 
-## `session_meta.json` (v1)
+## `session_meta.json` (v2)
 
 Sticky human bookkeeping frozen into the bundle at Start (one per bundle):
 
-`schema_version, session_id, trainer, stage, stage_source, reward_type`.
+`schema_version, session_id, trainer, stage, stage_source, reward_type`, then
+(v2) the five session labels below.
 
 `stage_source` ∈ `auto` (derived from the active phase) | `override` (operator
 typed a sub-stage), so a reader can tell a derived stage from a typed one
 (ADR-0079).
 
-## `session_registry.csv` (v5)
+### Session labels (v2 here, manifest v5; ADR-0244)
+
+Written into both `config/session_meta.json` and the manifest
+`session_<id>.json`, with the same values:
+
+- `session_mode` — `phase3` | `rules` | `passive` (see
+  [session mode](glossary.md#session-mode)).
+- `epoch` — `pre_sleep` | `task` | `post_sleep` | `combined` | `null` (see
+  [epoch](glossary.md#epoch)). A Phase 3 session writes `task`.
+- `session_group` — `<animal>_<YYYYMMDD>`, derived from the session id, never
+  typed (see [session group](glossary.md#session-group)).
+- `test` — `true` for a bench / test run; such bundles are left out of the
+  registry, `dlc_offline` and `sync_fit --all`.
+- `ephys` — `null`, or `{system, recording_id, sync_channel, probe_type}`
+  (`system` is `open_ephys`; filled from WP-3E).
+
+**A missing label** (every Cohort 1 bundle, `session_meta.json` v1 and
+manifest v4) means phase3 / task / no group / not a test / no ephys. Read them
+with `session_meta.resolve_tags(manifest, meta)` (the manifest's value first),
+not by hand. An older manifest re-saved by `sync_fit` keeps exactly its keys.
+
+## `session_registry.csv` (v6)
 
 The cross-session index — one row per bundle, a full [idempotent
 rebuild](glossary.md#idempotent-rebuild) of everything under the recordings roots
-(ADR-0081, 0113). The file opens with a `# schema_version=5` comment line followed
+(ADR-0081, 0113). Bundles labelled `test` (ADR-0244) are left out, like the
+ignore list. The file opens with a `# schema_version=6` comment line followed
 by the build's **provenance header** (ADR-0157) — `# built_at=<local ISO time>`,
 `# code_commit=<short sha, "+dirty" if uncommitted changes, or unknown>`,
 `# roots=<JSON list of the folders scanned, in scan order>`, and one
@@ -269,6 +293,10 @@ back). Then these columns:
   `;`-separated, oldest first). All three are blank when the rig log file does
   not exist, and 0 / empty for a session with no `start_iso`. The notes
   themselves are never copied into bundles; this join is the only link.
+- **Session labels** (v6; ADR-0244, resolved as described under
+  `session_meta.json`): `session_mode`, `epoch`, `session_group` (blank for a
+  bundle without one), `test` (always `False`, since test bundles are left
+  out). A Cohort 1 row reads `phase3`, `task`, blank, `False`.
 - **Provenance:** `bundle` (the session folder **relative to its root** — for a
   bundle directly under a root, just the session id) and `root` (the absolute
   recordings root it was found under; with duplicates across roots, the
@@ -278,10 +306,10 @@ back). Then these columns:
   vocabulary (0 when the session has none) — a convenience projection of the tidy
   file below; the column set follows the vocabulary and so is not fixed.
 
-## `session_registry_tags.csv` (v5)
+## `session_registry_tags.csv` (v6)
 
 The [tidy](glossary.md#tidy-long-format), churn-proof form of the tag tallies —
-stable across vocabulary edits. Leading `# schema_version=5` comment line (the
+stable across vocabulary edits. Leading `# schema_version=6` comment line (the
 number tracks the registry's; the columns are unchanged since v1), then:
 
 `session_id, tag, count` — one row per `(session, tag)`, `count` summing that

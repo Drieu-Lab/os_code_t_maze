@@ -37,7 +37,9 @@ from __future__ import annotations
 import json
 import os.path
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
+from tmaze.core.session.session_meta import (EPOCH_TASK, MODE_PHASE3,
+                                             TAG_KEYS)
 from tmaze.core.timeutil import now_iso
 from typing import Any, Dict, Optional
 
@@ -47,7 +49,11 @@ from typing import Any, Dict, Optional
 # ``post_hoc`` edit log (docs/decisions/0180).
 # v4 adds the ``firmware_resets`` list - mid-session Due reboots the host detected
 # and survived (docs/decisions/0184). Empty on a clean session.
-SCHEMA_VERSION = 4
+# v5 adds the session labels ``session_mode`` / ``epoch`` / ``session_group`` /
+# ``test`` / ``ephys`` (session_meta.SessionTags; docs/decisions/0244).
+SCHEMA_VERSION = 5
+# The first version whose rendered manifest carries the session labels.
+TAGS_FROM_VERSION = 5
 
 # How the session is anchored today, and the deferred hardware upgrade that would
 # attach at the same session-start seam (see docs/future-work.md FW-0018).
@@ -113,6 +119,11 @@ class SessionManifest:
     append-only log of edits an OFFLINE tool made after Stop (e.g. ``sync_fit``
     registering the clock fit) - the rig writes it empty; only post-hoc tools
     append.
+
+    The session labels (``session_mode`` ... ``ephys``; docs/decisions/0244) are
+    rendered only from manifest v5, so an older manifest re-saved by an offline
+    tool keeps exactly the keys it had. ``extra`` holds top-level keys this code
+    does not know (a newer manifest); they are written back unchanged.
     """
     session_id: str
     animal: str
@@ -123,7 +134,13 @@ class SessionManifest:
     provenance: Dict[str, Any] = field(default_factory=dict)
     post_hoc: list = field(default_factory=list)
     firmware_resets: list = field(default_factory=list)
+    session_mode: str = MODE_PHASE3
+    epoch: Optional[str] = EPOCH_TASK
+    session_group: Optional[str] = None
+    test: bool = False
+    ephys: Optional[Dict[str, Any]] = None
     schema_version: int = SCHEMA_VERSION
+    extra: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "SessionManifest":
@@ -133,11 +150,17 @@ class SessionManifest:
         fields (e.g. register the ``sync/`` streams and flip ``fiducial.method``
         after a post-hoc LED clock fit; see ``tmaze.tools.sync_fit``) and write it
         back, rather than clobbering the file the rig wrote. Stays a pure builder
-        (no file I/O - the caller reads/writes); unknown keys are ignored so a newer
-        on-disk manifest still loads, and missing optional keys fall back to the
-        dataclass defaults.
+        (no file I/O - the caller reads/writes); unknown keys are kept in
+        ``extra`` and rendered back, so a newer on-disk manifest round-trips
+        without losing fields, and missing optional keys fall back to the
+        dataclass defaults. The session labels are kept AS WRITTEN (read them
+        with ``session_meta.resolve_tags`` for their meaning).
         """
+        known = {f.name for f in fields(cls)} - {"extra"}
+        tags = {k: d[k] for k in TAG_KEYS if k in d}
         return cls(
+            extra={k: v for k, v in d.items() if k not in known},
+            **tags,
             session_id=d.get("session_id", ""),
             animal=d.get("animal", ""),
             t0=dict(d.get("t0") or {}),
@@ -192,4 +215,12 @@ class SessionManifest:
         """Render the whole manifest as pretty JSON text (the shell writes it).
 
         Cheap enough to re-render on every update (a handful of keys)."""
-        return json.dumps(asdict(self), indent=2) + "\n"
+        d = asdict(self)
+        extra = d.pop("extra")
+        version = d.get("schema_version")
+        if not (isinstance(version, int) and version >= TAGS_FROM_VERSION):
+            for k in TAG_KEYS:
+                d.pop(k)
+        for k, v in extra.items():
+            d.setdefault(k, v)
+        return json.dumps(d, indent=2) + "\n"

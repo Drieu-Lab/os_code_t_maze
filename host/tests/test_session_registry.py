@@ -25,19 +25,21 @@ from tmaze.core.session import session_registry
 
 
 def _make_bundle(root: str, session_id: str, *, summary=None,
-                 animal_state=None, session_meta=None, notes_lines=None):
+                 animal_state=None, session_meta=None, notes_lines=None,
+                 manifest=None):
     """Write a synthetic bundle under ``root`` with the given (optional) files.
 
-    Always writes the manifest so :func:`session_registry.is_bundle` sees it;
-    each of summary / animal_state / session_meta / notes is written only when
-    provided, so a test can exercise a bundle that lacks one."""
+    Always writes the manifest so :func:`session_registry.is_bundle` sees it
+    (``manifest`` adds keys to it); each of summary / animal_state /
+    session_meta / notes is written only when provided, so a test can exercise
+    a bundle that lacks one."""
     bundle = os.path.join(root, session_id)
     os.makedirs(os.path.join(bundle, "summary"), exist_ok=True)
     os.makedirs(os.path.join(bundle, "config"), exist_ok=True)
     # Manifest (bundle marker).
     with open(os.path.join(bundle, f"session_{session_id}.json"), "w",
               encoding="utf-8") as fh:
-        json.dump({"session_id": session_id}, fh)
+        json.dump({"session_id": session_id, **(manifest or {})}, fh)
     if summary is not None:
         with open(os.path.join(bundle, "summary",
                                f"session_summary_{session_id}.json"), "w",
@@ -152,7 +154,7 @@ class TestJoinPrefersBundleState(unittest.TestCase):
             self.assertEqual(r["supp_water_ml"], "2.5")
             self.assertEqual(r["supp_access_min"], "2")
             self.assertIn("supp_water_ml", session_registry.REGISTRY_COLUMNS)
-            self.assertEqual(session_registry.SCHEMA_VERSION, 5)
+            self.assertEqual(session_registry.SCHEMA_VERSION, 6)
             self.assertEqual(r["water_on"], "5:30pm")
             self.assertEqual(r["water_off"], "6pm")
 
@@ -472,6 +474,67 @@ class TestIgnoreList(unittest.TestCase):
             _make_bundle(root, "600_20260806_120000", summary=_summary())
             rows, _ = session_registry.build(root, ignore=None)
             self.assertEqual(len(rows), 1)
+
+
+class TestSessionLabels(unittest.TestCase):
+    """Registry v6 session-label columns (docs/decisions/0244)."""
+
+    def test_columns_follow_rig_notes(self):
+        cols = list(session_registry.REGISTRY_COLUMNS)
+        i = cols.index("rig_note_ids")
+        self.assertEqual(cols[i + 1:i + 5],
+                         ["session_mode", "epoch", "session_group", "test"])
+        self.assertEqual(cols[-2:], ["bundle", "root"])
+
+    def test_cohort1_bundle_reads_phase3_task(self):
+        with tempfile.TemporaryDirectory() as root:
+            _make_bundle(root, "600_20260806_120000", summary=_summary(),
+                         session_meta={"trainer": "RJ", "schema_version": 1})
+            r = session_registry.build(root)[0][0]
+            self.assertEqual(r["session_mode"], "phase3")
+            self.assertEqual(r["epoch"], "task")
+            self.assertIsNone(r["session_group"])
+            self.assertIs(r["test"], False)
+
+    def test_labels_from_manifest_and_meta(self):
+        with tempfile.TemporaryDirectory() as root:
+            _make_bundle(root, "600_20261210_090000",
+                         manifest={"session_mode": "passive",
+                                   "epoch": "pre_sleep",
+                                   "session_group": "600_20261210"})
+            _make_bundle(root, "601_20261210_090000",
+                         session_meta={"session_mode": "rules", "epoch": "task",
+                                       "session_group": "601_20261210"})
+            rows, _ = session_registry.build(root)
+            a = _row_by_id(rows, "600_20261210_090000")
+            self.assertEqual((a["session_mode"], a["epoch"], a["session_group"]),
+                             ("passive", "pre_sleep", "600_20261210"))
+            b = _row_by_id(rows, "601_20261210_090000")
+            self.assertEqual(b["session_mode"], "rules")
+
+    def test_test_bundles_left_out(self):
+        with tempfile.TemporaryDirectory() as root:
+            _make_bundle(root, "600_20261210_090000", summary=_summary())
+            _make_bundle(root, "600_20261210_100000", summary=_summary(),
+                         manifest={"test": True},
+                         notes_lines=[{"id": 0, "iso": "t", "text": "",
+                                       "tag": "lift-backs", "count": 1}])
+            rows, tag_rows = session_registry.build(root)
+            self.assertEqual([r["session_id"] for r in rows],
+                             ["600_20261210_090000"])
+            self.assertEqual(tag_rows, [])
+
+    def test_rendered_csv_has_label_cells(self):
+        with tempfile.TemporaryDirectory() as root:
+            _make_bundle(root, "600_20260806_120000", summary=_summary())
+            rows, _ = session_registry.build(root)
+            text = session_registry.render_registry_csv(rows)
+            body = [ln for ln in text.splitlines() if not ln.startswith("#")]
+            rec = next(csv.DictReader(io.StringIO("\n".join(body))))
+            self.assertEqual(rec["session_mode"], "phase3")
+            self.assertEqual(rec["epoch"], "task")
+            self.assertEqual(rec["session_group"], "")
+            self.assertEqual(rec["test"], "False")
 
 
 if __name__ == "__main__":

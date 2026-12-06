@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import unittest
 
+from tmaze.core.session import session_meta
 from tmaze.core.session.session_log import (
     FIDUCIAL_METHOD, SCHEMA_VERSION, SessionManifest, clock_snapshot,
     path_within_session,
@@ -144,6 +145,60 @@ class TestManifest(unittest.TestCase):
         self.assertEqual(obj["streams"], {})
         self.assertEqual(obj["fiducial"]["method"], FIDUCIAL_METHOD)
         self.assertEqual(obj["schema_version"], SCHEMA_VERSION)
+
+
+class TestSessionLabels(unittest.TestCase):
+    """Manifest v5 session labels (docs/decisions/0244)."""
+
+    V4 = {"session_id": "600_20261001_120000", "animal": "600",
+          "t0": {"wall": 1.0, "mono": 2.0, "iso": "x"}, "t_end": None,
+          "streams": {"camera_video": "video/x.mp4"},
+          "fiducial": {"method": "host-t0", "pending": "p"},
+          "provenance": {}, "post_hoc": [], "firmware_resets": [],
+          "schema_version": 4}
+
+    def test_new_manifest_writes_all_five_labels(self):
+        tags = session_meta.new_session_tags("600_20261210_120000")
+        m = SessionManifest(session_id="600_20261210_120000", animal="600",
+                            t0=clock_snapshot(), **tags.as_dict())
+        obj = json.loads(m.render())
+        self.assertEqual(SCHEMA_VERSION, 5)
+        self.assertEqual(obj["session_mode"], "phase3")
+        self.assertEqual(obj["epoch"], "task")
+        self.assertEqual(obj["session_group"], "600_20261210")
+        self.assertIs(obj["test"], False)
+        self.assertIn("ephys", obj)
+        self.assertIsNone(obj["ephys"])
+
+    def test_v4_manifest_resaves_unchanged(self):
+        # sync_fit re-saves old Cohort 1 manifests: no label may appear.
+        back = SessionManifest.from_dict(dict(self.V4))
+        back.add_post_hoc({"tool": "sync_fit"})
+        obj = json.loads(back.render())
+        for key in session_meta.TAG_KEYS:
+            self.assertNotIn(key, obj)
+        self.assertEqual(obj["schema_version"], 4)
+        expected = dict(self.V4, post_hoc=[{"tool": "sync_fit"}])
+        self.assertEqual(obj, expected)
+
+    def test_v5_labels_round_trip_as_written(self):
+        obj = dict(self.V4, schema_version=5, session_mode="passive",
+                   epoch=None, session_group="600_20261001", test=True,
+                   ephys={"system": "open_ephys", "recording_id": "r1",
+                          "sync_channel": 1, "probe_type": "A4x32"})
+        self.assertEqual(json.loads(SessionManifest.from_dict(obj).render()), obj)
+
+    def test_unknown_keys_survive_a_resave(self):
+        obj = dict(self.V4, schema_version=7, future_block={"a": 1},
+                   another="x", session_mode="phase3", epoch="task",
+                   session_group=None, test=False, ephys=None)
+        back = SessionManifest.from_dict(obj)
+        back.set_stream("sync_clock_fit", "sync/clock_fit_x.json")
+        out = json.loads(back.render())
+        self.assertEqual(out["future_block"], {"a": 1})
+        self.assertEqual(out["another"], "x")
+        self.assertEqual(out["schema_version"], 7)
+        self.assertEqual(out["streams"]["sync_clock_fit"], "sync/clock_fit_x.json")
 
 
 class TestPathWithinSession(unittest.TestCase):

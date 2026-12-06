@@ -114,6 +114,8 @@ def load_inputs(bundle: str) -> BundleInputs:
         if name and f.get("present"):
             b.config_hashes[name] = sha256_file(os.path.join(cfg, name))
     b.animal_state = _json(os.path.join(cfg, "animal_state.json"))
+    meta = _json(os.path.join(cfg, "session_meta.json"))
+    b.session_meta = meta if isinstance(meta, dict) else None
     b.firmware_proto = _firmware_proto(b)
 
     sidecar = _text(os.path.join(bundle, "video", f"{sid}.csv"))

@@ -50,6 +50,35 @@ class FakeWorker:
         return 0
 
 
+class TestSessionLabels(unittest.TestCase):
+    """docs/decisions/0244: test and Passive (sleep-box) bundles never reach the
+    maze model's queue."""
+
+    def _bundle(self, root, sid, manifest):
+        b = os.path.join(root, sid)
+        os.makedirs(os.path.join(b, "video"))
+        open(os.path.join(b, "video", sid + ".mp4"), "wb").close()
+        with open(os.path.join(b, f"session_{sid}.json"), "w", encoding="utf-8") as fh:
+            json.dump(dict({"session_id": sid}, **manifest), fh)
+        return b
+
+    def test_test_and_passive_bundles_are_left_out(self):
+        with tempfile.TemporaryDirectory() as root:
+            bundles = {
+                "600_20261210_090000": self._bundle(root, "600_20261210_090000", {}),
+                "600_20261210_091000": self._bundle(root, "600_20261210_091000",
+                                                    {"test": True}),
+                "600_20261210_092000": self._bundle(
+                    root, "600_20261210_092000",
+                    {"session_mode": "passive", "epoch": "pre_sleep"}),
+                "600_20261210_093000": self._bundle(root, "600_20261210_093000",
+                                                    {"session_mode": "rules"}),
+            }
+            got = O.dlc_sessions(bundles)
+            self.assertEqual(sorted(got), ["600_20261210_090000",
+                                           "600_20261210_093000"])
+
+
 class TestChecks(unittest.TestCase):
     def test_iteration_and_pipeline_name(self):
         self.assertEqual(O.project_iteration("Task: m\niteration: 1\nsnapshotindex: -1\n"), 1)

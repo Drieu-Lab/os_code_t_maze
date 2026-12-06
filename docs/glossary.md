@@ -204,6 +204,15 @@ choice" is entangled with the animal's own habits. The return-cue analysis contr
 for prior choice/reward but stays *observational* — only a randomised return-cue
 schedule could make it causal. See ADR-0112.
 
+### Epoch
+Which part of a recording day a session was, written into each bundle as its
+`epoch` label: `pre_sleep` (the rat in the sleep box before the task), `task`
+(the rat on the maze), `post_sleep` (back in the sleep box afterwards) or
+`combined` (one recording covering several parts). Every Phase 3 session is
+`task`; a bundle without the label is read as `task`. Two epochs of one day
+share a [session group](#session-group). Not the same as a [trial
+epoch](#trial-epoch-free--in-block--post-block). See ADR-0244.
+
 ### Event-triggered image (composite)
 An average picture lined up on many repeats of one event: for every beam break
 (say), take the video frames during the break minus the frames just before it,
@@ -679,6 +688,22 @@ makes the water a rat earns depend on its strategy (an alternating rat is right
 half the time, so it earns half of what a cue-following rat does). Checked only
 at a **trial boundary**, so a trial already under way finishes normally. See
 ADR-0190 and [water target](#water-target-daily-water).
+
+### Session group
+The label that links the sessions one rat recorded on one day, such as the
+pre-sleep, task and post-sleep [epochs](#epoch) of an ephys day. It is
+`<animal>_<YYYYMMDD>`, made from the session id at Start and never typed by
+hand. The records check uses it to tell planned back-to-back epochs (same
+group, different epoch) from a restarted session (same group, same epoch).
+Bundles from before ADR-0244 have no group.
+
+### Session mode
+What kind of session a bundle holds, written as its `session_mode` label:
+`phase3` (the cued Phase 3 task), `rules` (Rules Shaping, Phase 1/2) or
+`passive` (camera and serial only, no task, e.g. the sleep box). It decides what
+the bundle checker expects to find and which offline tools process the bundle
+(a Passive session is never sent to the maze DeepLabCut model). A bundle
+without the label is a Phase 3 session. See ADR-0244.
 
 ### Session registry
 One table that folds *every* recording into rows so sessions can be compared and

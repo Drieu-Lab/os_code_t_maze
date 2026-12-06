@@ -60,7 +60,7 @@ import sys
 import time
 from dataclasses import asdict
 from datetime import datetime
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from tmaze.core.phase3 import bundle_format as BF
 from tmaze.core.session import session_registry, session_serial
@@ -1388,9 +1388,26 @@ def fit_one_bundle(bundle: str, *, refit: bool, dry_run_dir: Optional[str] = Non
     return BundleFitResult(sid, FIT_FAILED, run.result.verdict + _flags(run))
 
 
+def batch_skip_reason(bundle: str, ignore: Iterable[str] = ()) -> Optional[str]:
+    """Why ``--all`` leaves this bundle alone, or None to fit it: it is on the
+    ignore list (``host/session_ignore.json``, as the registry and dlc_offline
+    already skip), labelled a test, or a Passive (sleep-box) session, which has
+    no maze events for the LED fit (docs/decisions/0244). A single-bundle fit
+    is never skipped this way."""
+    if bundle_id(bundle) in set(ignore or ()):
+        return "on the ignore list (session_ignore.json)"
+    tags = session_registry.bundle_tags(bundle)
+    if tags.is_test:
+        return "test session"
+    if tags.is_passive:
+        return "passive session"
+    return None
+
+
 def run_all(roots: Sequence[str], *, refit: bool = False,
             log_path: Optional[str] = None, dry_run_dir: Optional[str] = None,
-            skip_done: bool = False, **fit_kwargs) -> int:
+            skip_done: bool = False, ignore: Iterable[str] = (),
+            **fit_kwargs) -> int:
     """Fit every bundle under ``roots`` (batch mode). Scans the roots the same
     way the registry does (``session_registry.scan_roots_with_root``,
     de-duplicated by session id), fits each via :func:`fit_one_bundle` (printing
@@ -1403,13 +1420,21 @@ def run_all(roots: Sequence[str], *, refit: bool = False,
     unexpected error, so that bundle is retried). ``skip_done`` (dry run only):
     reuse the result an earlier dry run into the same folder left
     (:func:`previous_dry_result`) instead of fitting that bundle again, so an
-    interrupted dry batch can be finished."""
+    interrupted dry batch can be finished. ``ignore``: session ids to skip;
+    see :func:`batch_skip_reason`."""
     pairs = session_registry.scan_roots_with_root([str(r) for r in roots])
+    ignore = set(ignore or ())
     results: List[BundleFitResult] = []
     t_start = time.monotonic()
     n_reused = 0
     for i, (_root, bundle) in enumerate(pairs, 1):
         t0 = time.monotonic()
+        why = batch_skip_reason(bundle, ignore)
+        if why:
+            results.append(BundleFitResult(bundle_id(bundle), FIT_SKIPPED, why))
+            print(f"  [{i}/{len(pairs)}] {bundle_id(bundle)}: {FIT_SKIPPED} {why}",
+                  flush=True)
+            continue
         prev = (previous_dry_result(dry_run_dir, bundle_id(bundle))
                 if skip_done and dry_run_dir else None)
         if prev is not None:
@@ -1511,7 +1536,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--all", action="store_true",
                     help="batch mode: fit EVERY bundle under the given root "
                          "(or the tracked recordings roots when none is given); "
-                         "skips already-fit bundles unless --refit")
+                         "skips already-fit bundles unless --refit, and always "
+                         "skips ignore-listed, test and passive bundles")
     ap.add_argument("--refit", action="store_true",
                     help="with --all, re-fit bundles that already carry a clock fit")
     ap.add_argument("--skip-done", action="store_true",
@@ -1548,8 +1574,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             log_dir = dry_dir
         log_path = (os.path.join(log_dir, f"sync_fit_all_{stamp}.log")
                     if log_dir else None)
+        from tmaze.core.records.session_ignore import load_ignored
         return run_all(roots, refit=a.refit, log_path=log_path, dry_run_dir=dry_dir,
-                       skip_done=a.skip_done, start_min=a.start_min, minutes=minutes,
+                       skip_done=a.skip_done, ignore=load_ignored(),
+                       start_min=a.start_min, minutes=minutes,
                        tol_s=a.tol_ms / 1000.0,
                        min_visible_s=a.min_visible_ms / 1000.0,
                        min_matched=a.min_matched, min_pairs=a.min_pairs,

@@ -174,6 +174,9 @@ def build_bundle(out_root: str) -> str:
             "camera_sidecar": f"video/{SID}.csv",
         },
         provenance=PROVENANCE,
+        # The fixture stays a Cohort 1 bundle: a v4 manifest without the session
+        # labels (docs/decisions/0244), so readers prove the missing-key meaning.
+        schema_version=4,
     )
     _write(os.path.join(bundle, f"session_{SID}.json"), manifest.render())
     _write(os.path.join(bundle, "video", f"{SID}.csv"), _SIDECAR)

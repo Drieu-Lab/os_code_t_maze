@@ -29,6 +29,11 @@ touches the disk, so a check that fails is testable from a dict. A check whose
 inputs a bundle predates (e.g. ``TXDROP`` before firmware v9) is listed in
 ``BundleAudit.not_checked`` rather than reported as a problem.
 
+What a bundle must hold depends on its ``session_mode`` label (docs/decisions/
+0244): a Phase 3 session lists ``phase3_task``, a Rules Shaping session
+``rules_task`` (its rule-fired pulses counted in the summary), a Passive
+session no task file. A bundle without the label is a Phase 3 session.
+
 Pure stdlib; headless tests: python -m unittest tests.test_bundle_audit
 """
 
@@ -38,6 +43,10 @@ import datetime as _dt
 import os
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
+
+from tmaze.core.session.session_meta import (MODE_PASSIVE, MODE_PHASE3,
+                                             MODE_RULES, SESSION_MODES,
+                                             SessionTags, resolve_tags)
 
 ERROR, WARNING, NOTE = "error", "warning", "note"
 
@@ -65,8 +74,15 @@ MANUAL_OPERATOR_ONLY_FROM = 5
 VIDEO_COVER_SLACK_S = 5.0
 # Frames the camera lost above this fraction are a warning; below, a note.
 LOST_FRAMES_WARN = 0.01
+# The Rules Shaping event CSV's manifest stream (docs/decisions/0244).
+RULES_TASK_STREAM = "rules_task"
 # Streams whose file must be non-empty (notes / excursions may legitimately be).
-MUST_HAVE_DATA = ("phase3_task", "serial_full", "camera_video", "camera_sidecar")
+MUST_HAVE_DATA = ("phase3_task", RULES_TASK_STREAM, "serial_full", "camera_video",
+                  "camera_sidecar")
+# The task file each session mode must list (docs/decisions/0244): a Passive
+# session runs no task. An unknown mode is checked like a Phase 3 one.
+TASK_STREAM_BY_MODE = {MODE_PHASE3: "phase3_task", MODE_RULES: RULES_TASK_STREAM,
+                       MODE_PASSIVE: None}
 # TXDROP and the TTL/VERSION lines arrived with the v9 firmware (ADR-0193).
 TXDROP_FROM_PROTO = 9
 
@@ -114,6 +130,13 @@ class BundleInputs:
     camera_stats: Optional[dict] = None
     animal_state: Optional[dict] = None
     firmware_proto: Optional[int] = None
+    session_meta: Optional[dict] = None
+
+    @property
+    def tags(self) -> SessionTags:
+        """The session labels (docs/decisions/0244); a bundle without them is
+        a Phase 3 task session."""
+        return resolve_tags(self.manifest, self.session_meta)
 
 
 @dataclass
@@ -202,9 +225,11 @@ def check_files(b: BundleInputs, sid: str) -> List[Issue]:
             out.append(_issue("files", ERROR, sid, f"empty:{s.name}", f"stream {s.name} is empty"))
     listed = {s.name for s in b.streams}
     if b.manifest is not None:
-        if "phase3_task" not in listed:
-            out.append(_issue("files", WARNING, sid, "unlisted:phase3_task",
-                              "the manifest lists no trial CSV (phase3_task)"))
+        mode = b.tags.session_mode
+        task = TASK_STREAM_BY_MODE.get(mode, "phase3_task")
+        if task and task not in listed:
+            out.append(_issue("files", WARNING, sid, f"unlisted:{task}",
+                              f"the manifest lists no task CSV ({task})"))
         if not listed & {"serial_full", "serial_sensors"}:
             out.append(_issue("files", WARNING, sid, "unlisted:serial",
                               "the manifest lists no serial capture"))
@@ -354,6 +379,8 @@ def check_rewards(b: BundleInputs, sid: str, idx,
     equal the task pulses + the summary's hand-given pulses, exactly."""
     out: List[Issue] = []
     reward_ms = sorted(ms for ms, _p in idx.get("REWARD", []))
+    if b.tags.session_mode == MODE_RULES:
+        return check_rules_rewards(b, sid, reward_ms)
     carried_ids = {id(r) for r in carried}
     here = [r for r in b.trial_rows if id(r) not in carried_ids]
     for r in played(here) + [r for r in here if str(r.get("superseded", "")).strip() == "1"]:
@@ -386,6 +413,34 @@ def check_rewards(b: BundleInputs, sid: str, idx,
         out.append(_issue("rewards", ERROR, sid, "serial_vs_expected",
                           f"the capture has {len(reward_ms)} reward pulses; expected {how}"))
     return out, None
+
+
+def check_rules_rewards(b: BundleInputs, sid: str, reward_ms: Sequence[int]
+                        ) -> Tuple[List[Issue], Optional[str]]:
+    """A Rules Shaping session has no trial rows: its rule-fired pulses are
+    counted in the summary's ``estimated_water`` (docs/decisions/0244), so the
+    serial ``REWARD`` count must equal those + the hand-given pulses."""
+    summ = b.summary or {}
+    est = (summ.get("estimated_water") or {}).get("pulses")
+    manual = (summ.get("manual_water") or {}).get("pulses")
+    if not isinstance(est, int) or not isinstance(manual, int):
+        return [], "no Rules task / hand-given pulse counts in the summary"
+    expect = est + manual
+    if len(reward_ms) != expect:
+        return [_issue("rewards", ERROR, sid, "serial_vs_expected",
+                       f"the capture has {len(reward_ms)} reward pulses; expected "
+                       f"{est} rule-fired + {manual} hand-given = {expect}")], None
+    return [], None
+
+
+def check_session_mode(b: BundleInputs, sid: str) -> List[Issue]:
+    """An unknown ``session_mode`` label is reported; the bundle is then checked
+    like a Phase 3 session (docs/decisions/0244)."""
+    mode = b.tags.session_mode
+    if mode in SESSION_MODES:
+        return []
+    return [_issue("identity", WARNING, sid, "session_mode",
+                   f"unknown session_mode {mode!r}: checked as a Phase 3 session")]
 
 
 def check_stamps(b: BundleInputs, sid: str, idx, check: str, column: str,
@@ -516,6 +571,7 @@ def audit_bundle(b: BundleInputs) -> BundleAudit:
     if b.snapshot is None:
         res.not_checked["config"] = "no config snapshot index"
     res.issues += check_identity(b, sid)
+    res.issues += check_session_mode(b, sid)
     if b.sidecar_header.get("animal") == SIDECAR_ANIMAL_PLACEHOLDER:
         res.not_checked["identity.sidecar_animal"] = "the video sidecar has the placeholder 'animal'"
     carried = carried_over(b.trial_rows, t0_s)

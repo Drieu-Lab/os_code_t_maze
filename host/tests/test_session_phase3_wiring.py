@@ -544,6 +544,26 @@ class SessionPhase3WiringTest(unittest.TestCase):
             archived["sequence"]["high_tone_is_left"],
             self.session._manifest.provenance["cue_mapping"]["high_tone_is_left"])
 
+    def test_start_writes_session_labels_to_manifest_and_meta(self):
+        """docs/decisions/0244: both files carry the same five labels; today
+        every session is a Phase 3 task session."""
+        self._open_gate()
+        session_dir = self._start_session()
+        sid = self.session._session_id
+        with open(os.path.join(session_dir, f"session_{sid}.json"),
+                  encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        with open(os.path.join(session_dir, "config", "session_meta.json"),
+                  encoding="utf-8") as fh:
+            meta = json.load(fh)
+        want = {"session_mode": "phase3", "epoch": "task",
+                "session_group": sid.rsplit("_", 1)[0], "test": False,
+                "ephys": None}
+        for doc in (manifest, meta):
+            self.assertEqual({k: doc[k] for k in want}, want)
+        self.assertEqual(manifest["schema_version"], 5)
+        self.assertEqual(meta["schema_version"], 2)
+
     def test_bundle_carries_live_cue_generator_and_debias_values(self):
         """Every GUI-editable section reaches the bundle, not just the pulse."""
         from tmaze.core.phase3.trial_sequence import GEN_DEBIAS_BLOCKS

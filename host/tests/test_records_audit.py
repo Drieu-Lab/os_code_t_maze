@@ -232,6 +232,48 @@ class TestSessionsWithoutSummary(unittest.TestCase):
         self.assertEqual(records_audit.sessions_without_summary(rows), ["a"])
 
 
+class TestSessionModeLabels(unittest.TestCase):
+    """Registry v6 labels (docs/decisions/0244): Passive sessions have no
+    behaviour or maze events; epochs of one day are not restarts."""
+
+    def _row(self, sid, start, **over):
+        r = {"session_id": sid, "animal": "600", "start_iso": start,
+             "date": "2026-12-10"}
+        r.update(over)
+        return r
+
+    def test_passive_skips_no_summary_and_unfitted_sync(self):
+        rows = [{"session_id": "p", "session_mode": "passive",
+                 "sync_method": "failed", "date": "2026-01-01"},
+                {"session_id": "t", "session_mode": "phase3",
+                 "sync_method": "failed", "date": "2026-01-01"}]
+        self.assertEqual(records_audit.sessions_without_summary(rows), ["t"])
+        import datetime as dt
+        out = records_audit.unfitted_sessions(rows, now=dt.datetime(2026, 9, 1))
+        self.assertEqual([s for s, _a, _d in out], ["t"])
+
+    def test_epochs_of_one_day_are_not_churn(self):
+        rows = [self._row("600_20261210_090000", "2026-12-10T09:00:00",
+                          session_group="600_20261210", epoch="pre_sleep"),
+                self._row("600_20261210_090200", "2026-12-10T09:02:00",
+                          session_group="600_20261210", epoch="task")]
+        self.assertEqual(records_audit.churn_pairs(rows), [])
+
+    def test_same_epoch_in_one_group_is_still_churn(self):
+        rows = [self._row("600_20261210_090000", "2026-12-10T09:00:00",
+                          session_group="600_20261210", epoch="task"),
+                self._row("600_20261210_090200", "2026-12-10T09:02:00",
+                          session_group="600_20261210", epoch="task")]
+        self.assertEqual(len(records_audit.churn_pairs(rows)), 1)
+
+    def test_different_epochs_without_a_group_are_still_churn(self):
+        rows = [self._row("600_20261210_090000", "2026-12-10T09:00:00",
+                          epoch="pre_sleep"),
+                self._row("600_20261210_090200", "2026-12-10T09:02:00",
+                          epoch="task")]
+        self.assertEqual(len(records_audit.churn_pairs(rows)), 1)
+
+
 class TestChurnPairs(unittest.TestCase):
     def test_flags_consecutive_same_animal_starts_inside_window(self):
         rows = [

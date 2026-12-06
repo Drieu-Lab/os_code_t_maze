@@ -342,6 +342,71 @@ class TestRebaseStream(unittest.TestCase):
                          (os.path.join("/b", "task/x.csv"), True))
 
 
+def mode_bundle(mode: str, *, rule_pulses=0, manual=1, task_stream=None,
+                summary_pulses="same") -> ba.BundleInputs:
+    """A consistent non-Phase-3 session (docs/decisions/0244): no trial rows,
+    ``rule_pulses`` rule-fired + ``manual`` hand-given REWARD lines."""
+    b = good_bundle(n_trials=0, manual=manual)
+    b.manifest["session_mode"] = mode
+    b.manifest["schema_version"] = 5
+    b.trial_header, b.trial_rows = {}, []
+    b.streams = [ba.StreamFile("serial_full", "serial/x.csv", "/b/serial/x.csv", 10, True)]
+    if task_stream:
+        b.streams.append(ba.StreamFile(task_stream, "task/r.csv", "/b/task/r.csv", 10, True))
+    extra = [(2000 + 400 * k, "REWARD,2,RULE,300") for k in range(rule_pulses)]
+    b.serial_rows = serial_for([], manual=manual, extra=extra)
+    pulses = rule_pulses if summary_pulses == "same" else summary_pulses
+    b.summary = {"schema_version": 8, "manual_water": {"pulses": manual}}
+    if pulses is not None:
+        b.summary["estimated_water"] = {"pulses": pulses}
+    return b
+
+
+class TestSessionModes(unittest.TestCase):
+    """What a bundle must hold depends on its session_mode (docs/decisions/0244)."""
+
+    def test_rules_session_audits_cleanly(self):
+        a = ba.audit_bundle(mode_bundle("rules", rule_pulses=4,
+                                        task_stream=ba.RULES_TASK_STREAM))
+        self.assertEqual(a.issues, [])
+        self.assertNotIn("rewards", a.not_checked)
+
+    def test_rules_session_wants_its_own_task_file(self):
+        self.assertEqual({"files:unlisted:rules_task"},
+                         keys(ba.audit_bundle(mode_bundle("rules", rule_pulses=2))))
+
+    def test_rules_pulse_count_is_checked_against_the_summary(self):
+        b = mode_bundle("rules", rule_pulses=4, summary_pulses=3,
+                        task_stream=ba.RULES_TASK_STREAM)
+        self.assertEqual({"rewards:serial_vs_expected"}, keys(ba.audit_bundle(b)))
+
+    def test_rules_without_a_pulse_count_is_not_checked(self):
+        b = mode_bundle("rules", rule_pulses=4, summary_pulses=None,
+                        task_stream=ba.RULES_TASK_STREAM)
+        a = ba.audit_bundle(b)
+        self.assertEqual(a.issues, [])
+        self.assertIn("rewards", a.not_checked)
+
+    def test_passive_session_needs_no_task_file(self):
+        a = ba.audit_bundle(mode_bundle("passive", manual=0))
+        self.assertEqual(a.issues, [])
+
+    def test_phase3_without_trial_csv_still_warns(self):
+        b = mode_bundle("phase3", manual=0)
+        self.assertEqual({"files:unlisted:phase3_task"}, keys(ba.audit_bundle(b)))
+
+    def test_unknown_mode_is_reported_and_checked_as_phase3(self):
+        b = mode_bundle("sleep", manual=0)
+        self.assertEqual({"identity:session_mode", "files:unlisted:phase3_task"},
+                         keys(ba.audit_bundle(b)))
+
+    def test_label_read_from_session_meta_when_manifest_lacks_it(self):
+        b = mode_bundle("passive", manual=0)
+        del b.manifest["session_mode"]
+        b.session_meta = {"session_mode": "passive"}
+        self.assertEqual(ba.audit_bundle(b).issues, [])
+
+
 class TestGoldenFixture(unittest.TestCase):
     def test_loader_reads_the_committed_bundle(self):
         b = load_inputs(FIXTURE)
@@ -352,6 +417,16 @@ class TestGoldenFixture(unittest.TestCase):
         self.assertEqual([i.key for i in a.issues if i.severity == ba.ERROR],
                          ["files:600_20260101_120000:missing:camera_video"])
         self.assertIn("serial", a.not_checked)
+
+    def test_golden_fixture_reads_as_a_cohort1_session(self):
+        """docs/decisions/0244: a bundle without labels is phase3 / task / no
+        group / not a test / no ephys."""
+        b = load_inputs(FIXTURE)
+        self.assertEqual(b.manifest["schema_version"], 4)
+        self.assertNotIn("session_mode", b.manifest)
+        self.assertEqual(b.tags.as_dict(), {
+            "session_mode": "phase3", "epoch": "task", "session_group": None,
+            "test": False, "ephys": None})
 
 
 if __name__ == "__main__":

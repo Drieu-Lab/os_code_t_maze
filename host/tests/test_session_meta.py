@@ -74,6 +74,72 @@ class TestSessionMetaJson(unittest.TestCase):
         self.assertEqual(m.stage_source, session_meta.STAGE_SOURCE_AUTO)
 
 
+class TestSessionTags(unittest.TestCase):
+    """The five session labels (docs/decisions/0244)."""
+
+    def test_build_writes_new_phase3_labels(self):
+        m = session_meta.build("600_20261210_120000", auto_stage="Phase 3")
+        data = json.loads(m.render())
+        self.assertEqual(data["schema_version"], 2)
+        self.assertEqual(data["session_mode"], "phase3")
+        self.assertEqual(data["epoch"], "task")
+        self.assertEqual(data["session_group"], "600_20261210")
+        self.assertIs(data["test"], False)
+        self.assertIsNone(data["ephys"])
+
+    def test_build_takes_given_tags(self):
+        tags = session_meta.new_session_tags(
+            "600_20261210_120000", session_mode="passive", epoch="post_sleep")
+        m = session_meta.build("600_20261210_120000", tags=tags)
+        self.assertEqual(m.tags, tags)
+
+    def test_group_is_derived_from_the_id(self):
+        g = session_meta.session_group_for
+        self.assertEqual(g("600_20261210_120000"), "600_20261210")
+        self.assertEqual(g("rat_a_20261210_120000"), "rat_a_20261210")
+        self.assertIsNone(g("not-an-id"))
+        self.assertIsNone(g(""))
+
+    def test_new_tags_reject_unknown_values(self):
+        with self.assertRaises(ValueError):
+            session_meta.new_session_tags("s", session_mode="sleep")
+        with self.assertRaises(ValueError):
+            session_meta.new_session_tags("s", epoch="nap")
+        self.assertIsNone(session_meta.new_session_tags("s", epoch=None).epoch)
+
+    def test_missing_keys_mean_cohort1(self):
+        t = session_meta.resolve_tags(None, None)
+        self.assertEqual(t, session_meta.SessionTags(
+            session_mode="phase3", epoch="task", session_group=None,
+            test=False, ephys=None))
+        v1 = session_meta.SessionMeta.from_dict(
+            {"trainer": "RJ", "stage": "Phase 3", "schema_version": 1})
+        self.assertEqual(v1.tags, t)
+        self.assertEqual(v1.schema_version, 1)
+
+    def test_manifest_wins_then_meta(self):
+        t = session_meta.resolve_tags(
+            {"session_mode": "passive"},
+            {"session_mode": "rules", "epoch": "pre_sleep", "test": True})
+        self.assertEqual(t.session_mode, "passive")
+        self.assertEqual(t.epoch, "pre_sleep")
+        self.assertTrue(t.is_test)
+        self.assertTrue(t.is_passive)
+
+    def test_present_null_epoch_stays_null(self):
+        self.assertIsNone(session_meta.resolve_tags({"epoch": None}).epoch)
+
+    def test_values_are_coerced_leniently(self):
+        t = session_meta.resolve_tags({"test": "true", "ephys": "junk",
+                                       "session_mode": " odd ",
+                                       "session_group": ""})
+        self.assertTrue(t.test)
+        self.assertIsNone(t.ephys)
+        self.assertEqual(t.session_mode, "odd")     # kept, so it can be reported
+        self.assertIsNone(t.session_group)
+        self.assertFalse(session_meta.resolve_tags({"test": 0}).test)
+
+
 class TestDefaults(unittest.TestCase):
     def test_missing_file_is_empty(self):
         d = session_meta.load_defaults(
