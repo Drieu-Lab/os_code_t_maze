@@ -703,7 +703,9 @@ What kind of session a bundle holds, written as its `session_mode` label:
 `passive` (camera and serial only, no task, e.g. the sleep box). It decides what
 the bundle checker expects to find and which offline tools process the bundle
 (a Passive session is never sent to the maze DeepLabCut model). A bundle
-without the label is a Phase 3 session. See ADR-0244.
+without the label is a Phase 3 session. On the rig the mode is the Task tab's
+Controller selector (`Phase 3 Cued` / `Rules Shaping`), fixed from Start to
+Stop. See ADR-0244, ADR-0245.
 
 ### Session registry
 One table that folds *every* recording into rows so sessions can be compared and

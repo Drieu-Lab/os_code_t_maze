@@ -279,7 +279,9 @@ TIPS: Dict[str, Entry] = {
                      "1.0 = pure Phase 1; lower it across days toward 0.0 = "
                      "Phase 2a. Applied live and logged.",
     "rules.log": "Rule events (prime/top-up/re-arm/suppressed) are written to a "
-                 "rule_events CSV in the recordings' track_logs folder.",
+                 "rule_events CSV: the session's task folder while a Rules "
+                 "Shaping session is recording, otherwise the recordings' "
+                 "track_logs folder.",
     "rules.fast_min_dwell": "Camera frames a zone must be held before the "
                             "ACTUATION (fast) view commits it and rules may fire. "
                             "Lower = snappier reward, more jitter-sensitive; "
@@ -354,8 +356,10 @@ TIPS: Dict[str, Entry] = {
                    "blank; blank falls back to 'unknown'.",
     "task.controller": "Which task controller is active. Only the selected one is "
                        "shown and can actuate reward - switching disarms the other "
-                       "(Phase 3 = the host-owned cued task; Rules = the "
-                       "position-based reward-shaping engine).",
+                       "(Phase 3 Cued = the host-owned cued task; Rules Shaping = "
+                       "the position-based reward-shaping engine). It is also the "
+                       "kind of session Start records, and is locked while a "
+                       "session is recording.",
 
     # ---- phase3_controller.py: Phase 3 tab (host-owned cued task) ----
     "phase3.arm": "Arm the HOST-owned Phase 3 cued task (OFF by default). The "

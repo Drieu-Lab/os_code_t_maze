@@ -140,6 +140,7 @@ criteria).
 | [FW-0090](#fw-0090-feed-rig-log-notes-into-the-analysis-timeline) | Feed rig-log notes (ADR-0235) into the analysis repo's `phase3_timeline.json` as cited sources, and maybe bridge open bugs to `docs/notes/Bugs.md` | `drieu_lab_analysis` timeline, `core/records/rig_log.py` | Proposed |
 | [FW-0091](#fw-0091-log-cue-side-edits-to-the-roster-in-the-records-change-log) | Log cue-side (`high_tone_is_left`) edits to the roster in `records_changes.csv` | `ui/records_manager.py` (`_roster_as_rows`) | Proposed |
 | [FW-0092](#fw-0092-repair-the-five-cohort-1-bundles-with-glued-tone_off-lines) | Repair the five Cohort 1 bundles whose `TONE_OFF` lines were glued to the next line (pre-Reflash A1) | five archived `serial_<id>.csv`, offline readers, `sync_fit` | Proposed |
+| [FW-0093](#fw-0093-repair-the-rules-tabs-live-non-stem-reward-probability-control) | Repair the Rules tab's live non-stem reward probability control (disabled since the ADR-0068 split) | `ui/rules_view.py`, `core/rules_engine.py` | Deferred (not planned for Cohort 2) |
 
 ## Entries
 
@@ -4218,6 +4219,54 @@ unparsed lines, each glued line becomes exactly two valid lines, and the
 untouched.
 
 **ADR needed?** Only if option (b) changes the bundle layout.
+
+### FW-0093: Repair the Rules tab's live non-stem reward probability control
+
+- **Status:** Deferred
+- **Date added:** 2026-12-06
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/rules_view.py` (`_choice_rules`,
+  `_current_nonstem_prob`, `_sync_nonstem_widget`, `_apply_nonstem_prob`),
+  `host/tmaze/core/rules_engine.py` (`WellRewardWithExcursionRule`)
+- **Related ADRs:** [ADR-0028](decisions/0028-probabilistic-phase-fade.md),
+  [ADR-0068](decisions/0068-trigger-dispenser-well-reward-split.md),
+  [ADR-0245](decisions/0245-rules-shaping-session-mode.md)
+
+**Motivation / context.** The Rules tab's "Shaping" row has a spinbox and an
+Apply button meant to lower the non-stem reward probability during a Phase 1
+session, to fade Phase 1 into Phase 2a (ADR-0028). Since the well-reward rule
+was split into a Trigger and a Dispenser (ADR-0068, commit `f6155d7`) the value
+lives on the rule's inner trigger, but the tab still looks for it on the rule
+itself (`hasattr(r, "nonstem_reward_prob")`), finds nothing, and so keeps the
+spinbox disabled for every profile; Apply does nothing. The engine runs the
+value saved in `rules.json`. Found while writing WP-1G-2's tests, 2026-12-06;
+not seen on the rig. Workaround today: change `nonstem_reward_prob` in the
+tab's rule editor and press Save, which rewrites `rules.json`, rebuilds the
+rules and disarms them (so re-arm afterwards).
+
+**Sketch of approach.** Give `WellRewardWithExcursionRule` a
+`nonstem_reward_prob` property with a setter that passes through to its
+trigger (as `armed` already does), so the tab's existing code works again. The
+engine runs on its own thread; setting one float from the Tk thread is what the
+tab did before the split. Each change is already written to the rule-event file
+as `nonstem_prob_set`.
+
+**Evaluation / acceptance.** A headless test: with a Phase 1 profile active the
+spinbox is enabled and shows the file's value; Apply changes the value the
+trigger uses and writes a `nonstem_prob_set` row; with Phase 2a active the
+spinbox is disabled. A Rules session's manifest (`provenance.rules`,
+ADR-0245) then shows the changed value at Start.
+
+**Effort / risk.** Small. It changes how reward is given during a live session
+when the operator uses the control.
+
+**Owner note (2026-12-06).** The non-stem reward probability will likely not
+be used in Cohort 2, and it is not known whether it will be used after that.
+So this is deferred, not scheduled. If the fade is dropped for good, the other
+way to close this entry is to remove the dead spinbox and Apply button from the
+Rules tab instead of repairing them.
+
+**ADR needed?** No (it restores ADR-0028's behaviour).
 
 ## Completed
 

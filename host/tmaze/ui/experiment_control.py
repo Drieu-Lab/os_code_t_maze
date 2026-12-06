@@ -736,11 +736,20 @@ def main() -> int:
         dispatcher = (RewardDispatcher(lambda cmd: client.send(cmd))
                       if RewardDispatcher is not None else None)
         dispatcher_ref["disp"] = dispatcher
+
+        # The Controller selector is also the session mode, so it is locked
+        # while a session records (docs/decisions/0245). The Session panel is
+        # built later; resolve it through the shared holder at click time.
+        def session_recording() -> bool:
+            s = session_ref.get("session")
+            return bool(s.is_active()) if s is not None and hasattr(
+                s, "is_active") else False
         tv = TaskControlView(
             parent, tracker=tracker, camera=camera_ref.get("cam"),
             pipeline=pipeline, send=lambda cmd: client.send(cmd),
             dispatcher=dispatcher,
-            phase3_cls=Phase3ControlView, rules_cls=RulesControlView)
+            phase3_cls=Phase3ControlView, rules_cls=RulesControlView,
+            session_active=session_recording)
         task_ref["task"] = tv
         # Keep the cross-tab holder pointing at the live Phase 3 controller (the
         # Session panel + behavior readout reach it through here; ADR-0048/0050).
@@ -1185,12 +1194,20 @@ def main() -> int:
                 except Exception:
                     pass
             return {"files": files, "params": params}
+        # The Task tab's Controller selector decides what Start records - a
+        # Phase 3 Cued or a Rules Shaping session - and the Rules tab supplies
+        # the latter's event file and reward count (docs/decisions/0245). Both
+        # are None-safe when the Task tab wasn't built.
+        task_tab = task_ref.get("task")
         session = SessionControlView(
             session_parent, camera=camera_ref.get("cam"),
             phase3=phase3_ref.get("p3"), send=lambda cmd: client.send(cmd),
             recordings_root=recordings_root, animal_id=task_animal_id,
             behavior_summary=behavior_summary, config_inputs=config_inputs,
-            dispatcher=dispatcher_ref.get("disp"))
+            dispatcher=dispatcher_ref.get("disp"),
+            rules=getattr(task_tab, "rules", None),
+            session_mode=(task_tab.session_mode if task_tab is not None
+                          and hasattr(task_tab, "session_mode") else None))
         session.widget().pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
         add_module(session)
         # Expose the session clock to the behavior panel's Phase 3 line (ADR-0060).

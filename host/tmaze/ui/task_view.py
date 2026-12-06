@@ -18,6 +18,10 @@ Why this exists:
     `ANIMAL` handshake.
   - The selector is EXCLUSIVE: only the chosen controller is shown, and
     switching disarms the other, so at most one controller can actuate reward.
+  - The selector is also the SESSION MODE (docs/decisions/0245): "Phase 3
+    Cued" or "Rules Shaping" is what Session Start records. It cannot be
+    changed while a session is recording, so a bundle is one kind of session
+    from Start to Stop.
 
 This module holds no task logic; it composes the two child controllers (built
 by dependency injection - the class objects are passed in by experiment_control,
@@ -29,16 +33,23 @@ keeping a single guarded-import site there) and forwards the module contract:
 
 It also exposes:
     animal_id() -> str         the current shared animal-id text (callers slug it)
+    session_mode() -> str      "phase3" or "rules": the selected controller as
+                               the session label Start writes (ADR-0245)
     .phase3                    the Phase 3 controller instance (or None), so the
                                Session panel + behavior readout can reach it as
                                before (docs/decisions/0048, 0050).
+    .rules                     the Rules controller instance (or None), for the
+                               Session panel's Rules Shaping sessions (ADR-0245).
 """
 
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import ttk
-from typing import List, Optional, Tuple
+from tkinter import messagebox, ttk
+from typing import Callable, List, Optional, Tuple
+
+from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
+from tmaze.core.session.session_start import session_mode_label
 
 try:
     from tmaze.ui.tooltips import tip
@@ -53,12 +64,18 @@ class TaskControlView:
 
     def __init__(self, parent: tk.Misc, *, tracker=None, camera=None,
                  pipeline=None, send=None, dispatcher=None, phase3_cls=None,
-                 rules_cls=None):
+                 rules_cls=None,
+                 session_active: Optional[Callable[[], bool]] = None):
         self.frame = ttk.Frame(parent)
         self._closed = False
+        # Whether a session is recording (the Session panel's is_active). While
+        # it is, the selector is locked (docs/decisions/0245). None -> never.
+        self._session_active = session_active
         # (label, module) in selector order; the shared Animal ID var must exist
         # before the children are built so Phase 3 can read it via animal_id().
         self._panels: List[Tuple[str, object]] = []
+        # The session mode each selector label stands for (docs/decisions/0245).
+        self._mode_by_label: dict = {}
         self._current_label = ""
 
         header = ttk.Frame(self.frame)
@@ -84,19 +101,19 @@ class TaskControlView:
             self.phase3 = phase3_cls(
                 self._body, camera=camera, pipeline=pipeline, send=send,
                 dispatcher=dispatcher, animal_id=self.animal_id)
-            self._panels.append(("Phase 3", self.phase3))
+            self._add_panel(MODE_PHASE3, self.phase3)
         if rules_cls is not None:
             self.rules = rules_cls(
                 self._body, tracker=tracker, camera=camera, pipeline=pipeline,
                 send=send, dispatcher=dispatcher)
-            self._panels.append(("Rules", self.rules))
+            self._add_panel(MODE_RULES, self.rules)
 
         # Controller selector (only when there is a real choice to make).
         if len(self._panels) > 1:
             ttk.Label(header, text="Controller:").pack(side=tk.LEFT)
             self._selector_var = tk.StringVar()
             selector = ttk.Combobox(
-                header, width=10, state="readonly",
+                header, width=14, state="readonly",
                 values=[label for label, _ in self._panels],
                 textvariable=self._selector_var)
             selector.pack(side=tk.LEFT, padx=4)
@@ -156,8 +173,37 @@ class TaskControlView:
             return ""
 
     # --------------------------------------------------------- selector
+    def _add_panel(self, mode: str, module) -> None:
+        """Register a controller under the label of the session mode it runs."""
+        label = session_mode_label(mode)
+        self._panels.append((label, module))
+        self._mode_by_label[label] = mode
+
+    def session_mode(self) -> str:
+        """The selected controller as a session label: ``"phase3"`` or
+        ``"rules"`` (docs/decisions/0245). Phase 3 when nothing is selectable."""
+        return self._mode_by_label.get(self._current_label, MODE_PHASE3)
+
+    def _session_is_active(self) -> bool:
+        if self._session_active is None:
+            return False
+        try:
+            return bool(self._session_active())
+        except Exception:
+            return False
+
     def _on_select(self, _evt=None) -> None:
         label = self._selector_var.get()
+        if label != self._current_label and self._session_is_active():
+            # The mode is fixed from Start to Stop: switching would disarm the
+            # controller the session is recording (docs/decisions/0245).
+            self._selector_var.set(self._current_label)
+            messagebox.showinfo(
+                "Controller",
+                "Stop the session first.\n\nThe controller can't be changed "
+                "while a session is recording: the session is saved as one "
+                "kind (Phase 3 Cued or Rules Shaping) from Start to Stop.")
+            return
         self._show(label)
 
     def _show(self, label: str) -> None:

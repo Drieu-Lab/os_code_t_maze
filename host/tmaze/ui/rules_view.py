@@ -23,6 +23,16 @@ Module contract (like the other tabs):
     apply(line: str) -> None   handle each serial line (mode + lick edges)
     close() -> None            finalize the rule-event log
 
+Recording sessions (docs/decisions/0245). The Session panel can record a Rules
+Shaping session. At Start it calls ``set_session_context(id, task_dir)``: the
+rule-event log is opened at once as ``task/rules_<id>.csv`` in the session's
+bundle (so it exists even if no rule fires) and every reward pulse that reaches
+the wire is counted until the context is released at Stop. The Session panel
+reads the count (``session_reward_pulses``), the file path
+(``current_log_path``) and the settings in force (``resolved_settings``).
+Outside a session nothing changes: events go to a loose ``track_logs/`` file,
+opened on the first event.
+
 Safety (this actuates the reward hardware):
   - Disabled by default; explicit "Arm rules" checkbox.
   - The engine is only enabled (evaluated) while ALL hold: armed, a valid scale
@@ -173,6 +183,16 @@ class RulesControlView(VisionActuator):
         self._log_writer = None
         self._log_idx = 0
         self._log_lock = threading.Lock()   # log is written by Tk + actuation thread
+        self._log_path: Optional[str] = None
+        # The recording session this tab is bound to (docs/decisions/0245), set
+        # by the Session panel between Start and Stop; "" when none. While bound,
+        # the log is the session's task/rules_<id>.csv and each reward pulse that
+        # reached the wire is added to ``_session_pulses`` as (port, pulse_ms).
+        # The list is kept after release so Stop can read it, and cleared on the
+        # next bind. Both are guarded by ``_log_lock`` (Tk binds/reads, the
+        # actuation thread counts).
+        self._session_id = ""
+        self._session_pulses: list = []
         # Plain mirror of the log-status text: the actuation thread sets this (it
         # must NOT touch the Tk StringVar); the Tk poll copies it into _log_status.
         self._log_status_text = "log: off"
@@ -258,6 +278,99 @@ class RulesControlView(VisionActuator):
                 var.set(False)
             except tk.TclError:
                 pass
+
+    # ------------------------------------------------- recording-session seam
+    # What the Session panel needs to record a Rules Shaping session
+    # (docs/decisions/0245). All of it is called on the Tk thread.
+    def set_session_context(self, session_id: str = "", out_dir: str = "") -> None:
+        """Bind the rule-event log to a recording session, or release it.
+
+        With a ``session_id``: close any loose log, open
+        ``<out_dir>/rules_<session_id>.csv`` NOW with its header row (so a
+        session in which no rule fires still has its file), and start a fresh
+        count of reward pulses. With no arguments: close the session's file and
+        stop counting; the count stays readable (``session_reward_pulses``) and
+        later events go to a loose ``track_logs/`` file as before.
+
+        If the session's file cannot be opened, the next event falls back to a
+        loose file, and ``current_log_path`` then names a file outside the
+        bundle - which the Session panel does not register."""
+        with self._log_lock:
+            self._close_log_locked()
+            self._session_id = str(session_id or "")
+            if self._session_id:
+                self._session_pulses = []
+                self._open_log(os.path.join(
+                    out_dir, f"rules_{self._session_id}.csv"))
+            else:
+                self._log_status_text = "log: off"
+
+    def is_armed(self) -> bool:
+        """Whether the "Arm rules" checkbox is on (False if the tab is
+        unavailable). Armed is not the same as firing: the gate also needs
+        tracking, Free Roam and a scale / zone map."""
+        var = getattr(self, "_enable_var", None)
+        if var is None:
+            return False
+        try:
+            return bool(var.get())
+        except tk.TclError:
+            return False
+
+    def current_log_path(self) -> Optional[str]:
+        """The rule-event file being written right now, or None when none is
+        open."""
+        with self._log_lock:
+            return self._log_path if self._log_writer is not None else None
+
+    def session_reward_pulses(self) -> list:
+        """``(port, pulse_ms)`` of every rule-fired reward pulse that reached
+        the wire while a session was bound - the current session's so far, or
+        the last one's after release."""
+        with self._log_lock:
+            return list(self._session_pulses)
+
+    def active_profile(self) -> tuple:
+        """``(key, label)`` of the active profile in rules.json, e.g.
+        ``("phase2a", "Phase 2a - stem-gated choice (prime at choice)")``;
+        empty strings when the file has no profiles."""
+        name = self._active_profile or ""
+        prof = self._profiles.get(name) if name else None
+        label = str(prof.get("label") or "") if isinstance(prof, dict) else ""
+        return name, label
+
+    def resolved_settings(self) -> dict:
+        """The Rules settings in force right now, for the session manifest: the
+        active profile, the non-stem reward probability the engine is running
+        (None when the profile has no "choice" rule, i.e. Phase 2a / 2b), and
+        whether the rules are armed. A profile picked in this tab's Phase
+        dropdown is not written to rules.json until Save is pressed, so the
+        bundle's copy of that file alone would not say which profile the
+        session ran under."""
+        name, label = self.active_profile()
+        return {
+            "profile": name or None,
+            "label": label or None,
+            "nonstem_reward_prob": self._running_nonstem_prob(),
+            "armed": self.is_armed(),
+        }
+
+    def _running_nonstem_prob(self) -> Optional[float]:
+        """The non-stem reward probability of the first active "choice" rule,
+        read from the rule's own ``status()`` - the value the engine uses - or
+        None when no such rule is active."""
+        if self._engine is None:
+            return None
+        for rule in self._engine.rules:
+            if getattr(rule, "credential", None) != "choice":
+                continue
+            try:
+                prob = rule.status().get("nonstem_reward_prob")
+            except Exception:
+                prob = None
+            if prob is not None:
+                return float(prob)
+        return None
 
     # ---------------------------------------------------------- dependencies
     @staticmethod
@@ -888,17 +1001,23 @@ class RulesControlView(VisionActuator):
         counts it. See PROTOCOL.md / ADR-0007/0019."""
         if self._dispatcher is None:
             # Legacy fallback (no shared dispatcher wired): send directly, no
-            # backstop/volume record.
+            # backstop/volume record. A send that returns False did not reach
+            # the wire (RigClient.send), so it is not counted for the session.
             if self._send is not None:
-                self._send(f"R{fire.port}1,{fire.ms}")
+                if self._send(f"R{fire.port}1,{fire.ms}") is not False:
+                    self._count_session_pulse(fire.port, fire.ms)
             return
         rec = self._dispatcher.fire(fire.port, fire.ms, reason=fire.reason,
                                     rule_id=fire.rule_id,
                                     min_interval_ms=self._min_interval_ms)
         if rec.fired:
+            # Counted for the recording session and logged in one step, so a
+            # Stop landing in between can't count a pulse the session's file
+            # doesn't hold (docs/decisions/0245).
             self._log_event(LogEvent(rec.reason, rec.rule_id,
                                      {"port": rec.port, "pulse_ms": rec.pulse_ms,
-                                      "volume_ul": round(rec.volume_ul, 2)}))
+                                      "volume_ul": round(rec.volume_ul, 2)}),
+                            session_pulse=(rec.port, rec.pulse_ms))
         else:
             self._log_event(LogEvent("suppressed", rec.rule_id,
                                      {"reason": rec.suppressed_reason,
@@ -964,32 +1083,54 @@ class RulesControlView(VisionActuator):
         return os.path.join(base, RULE_LOG_SUBDIR)
 
     def _ensure_log(self) -> None:
-        """Open the rule-event log lazily. Called under ``_log_lock`` from either
-        the actuation thread (on the first fire) or Tk (nonstem-prob edit)."""
+        """Open the loose rule-event log lazily. Called under ``_log_lock`` from
+        either the actuation thread (on the first fire) or Tk (nonstem-prob
+        edit). A no-op while a log is open - including a recording session's
+        own file, opened at Start by ``set_session_context``."""
         if self._log_writer is not None:
             return
+        # Use the dir snapshotted on the Tk poll (camera.get_output_dir is a
+        # Tk-side read); the actuation thread must not touch it directly.
+        log_dir = self._log_dir_str or self._log_dir()
+        self._open_log(os.path.join(
+            log_dir, f"rules_{time.strftime('%Y%m%d_%H%M%S')}.csv"))
+
+    def _open_log(self, path: str) -> None:
+        """Open ``path`` as the rule-event log and write its header row. Called
+        under ``_log_lock``. The header is flushed so the file is never empty
+        on disk, even if no event follows."""
         try:
-            # Use the dir snapshotted on the Tk poll (camera.get_output_dir is a
-            # Tk-side read); the actuation thread must not touch it directly.
-            log_dir = self._log_dir_str or self._log_dir()
-            os.makedirs(log_dir, exist_ok=True)
-            path = os.path.join(
-                log_dir, f"rules_{time.strftime('%Y%m%d_%H%M%S')}.csv")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
             self._log_file = open(path, "w", newline="")
             self._log_writer = csv.writer(self._log_file)
             self._log_writer.writerow(
                 ["idx", "host_unix_s", "firmware_mode", "event", "rule_id",
                  "port", "pulse_ms", "detail"])
+            self._log_file.flush()
             self._log_idx = 0
+            self._log_path = path
             self._log_status_text = f"log: {os.path.basename(path)}"
         except Exception as e:
             self._log_file = self._log_writer = None
+            self._log_path = None
             self._log_status_text = f"log: error ({type(e).__name__})"
 
-    def _log_event(self, ev: LogEvent) -> None:
-        # Under the lock: callable from both the actuation thread (fires) and Tk
-        # (nonstem-prob edits), so writes never interleave.
+    def _count_session_pulse(self, port, ms) -> None:
+        """Add one reward pulse that reached the wire to the bound session's
+        count; nothing when no session is bound (docs/decisions/0245)."""
         with self._log_lock:
+            if self._session_id:
+                self._session_pulses.append((int(port), float(ms)))
+
+    def _log_event(self, ev: LogEvent, session_pulse=None) -> None:
+        # Under the lock: callable from both the actuation thread (fires) and Tk
+        # (nonstem-prob edits), so writes never interleave. ``session_pulse`` is
+        # the (port, pulse_ms) of a reward that reached the wire; it is counted
+        # for the bound session under the same lock as its row is written.
+        with self._log_lock:
+            if session_pulse is not None and self._session_id:
+                self._session_pulses.append(
+                    (int(session_pulse[0]), float(session_pulse[1])))
             self._ensure_log()
             if self._log_writer is None:
                 return
@@ -1008,12 +1149,17 @@ class RulesControlView(VisionActuator):
 
     def _stop_log(self) -> None:
         with self._log_lock:
-            if self._log_file is not None:
-                try:
-                    self._log_file.close()
-                except Exception:
-                    pass
-            self._log_file = self._log_writer = None
+            self._close_log_locked()
+
+    def _close_log_locked(self) -> None:
+        """Close the open rule-event log, if any. Called under ``_log_lock``."""
+        if self._log_file is not None:
+            try:
+                self._log_file.close()
+            except Exception:
+                pass
+        self._log_file = self._log_writer = None
+        self._log_path = None
 
     # --------------------------------------------------- scale calibration
     def _frame_size(self):

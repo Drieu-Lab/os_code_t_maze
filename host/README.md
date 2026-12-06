@@ -113,6 +113,7 @@ and Tk. Each module's docstring has the details.
 |--------|----------------|
 | `session_log.py` | The session manifest `session_<id>.json` (ADR-0048). |
 | `session_config.py`, `session_meta.py` | The per-session config snapshot and sticky metadata (ADR-0079; trainer / reward type remembered in `rig_prefs.json`, ADR-0243). |
+| `session_start.py` | What Session Start checks in each session mode (Phase 3 armed, or Free Roam for Rules Shaping), and the stage name of a Rules session (ADR-0245). |
 | `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |
 | `session_summary.py`, `session_notes.py`, `session_timer.py` | Behavioural summary, operator notes log, and session timer (ADR-0071, 0074). |
 | `session_registry.py` | The cross-session index `session_registry.csv` (ADR-0081). |

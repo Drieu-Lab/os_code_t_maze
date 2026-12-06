@@ -29,7 +29,7 @@ provenance-labelled channels**, never summed (see the registry below).
 Related per-bundle streams these join (not re-defined here): the session manifest
 `session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
 the behavioural summary `summary/session_summary_<id>.json`
-(ADR-0071/0073/0078), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
+(ADR-0071/0073/0078; v10, ADR-0245), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
 
 **Where the bundles are.** The folders scanned for bundles are the tracked
 `host/recordings_roots.json` (ADR-0156): `primary` (null = the rig's write folder)
@@ -228,7 +228,7 @@ Written into both `config/session_meta.json` and the manifest
 - `session_mode` — `phase3` | `rules` | `passive` (see
   [session mode](glossary.md#session-mode)).
 - `epoch` — `pre_sleep` | `task` | `post_sleep` | `combined` | `null` (see
-  [epoch](glossary.md#epoch)). A Phase 3 session writes `task`.
+  [epoch](glossary.md#epoch)). A Phase 3 or Rules Shaping session writes `task`.
 - `session_group` — `<animal>_<YYYYMMDD>`, derived from the session id, never
   typed (see [session group](glossary.md#session-group)).
 - `test` — `true` for a bench / test run; such bundles are left out of the
@@ -240,6 +240,33 @@ Written into both `config/session_meta.json` and the manifest
 manifest v4) means phase3 / task / no group / not a test / no ephys. Read them
 with `session_meta.resolve_tags(manifest, meta)` (the manifest's value first),
 not by hand. An older manifest re-saved by `sync_fit` keeps exactly its keys.
+
+### A Rules Shaping bundle (`session_mode: "rules"`; ADR-0245)
+
+Recorded when the Task tab's Controller selector is on `Rules Shaping` at
+Session Start. It differs from a Phase 3 bundle in these places:
+
+- `session_meta.json` `stage` — the front part of the active Rules profile's
+  label in `rules.json`, up to the first " - " (`Phase 1`, `Phase 2a`,
+  `Phase 2b`), unless the operator typed an override.
+- Manifest stream `rules_task` — `task/rules_<session_id>.csv`, the rule-event
+  file (`idx, host_unix_s, firmware_mode, event, rule_id, port, pulse_ms,
+  detail`), opened at Start with its header row. There are no `phase3_task` /
+  `phase3_excursions` streams.
+- Manifest `provenance.rules` — `{profile, label, nonstem_reward_prob, armed}`
+  as they were at Start: the profile key and label, the non-stem reward
+  probability the engine was running (`null` for a profile with no "choice"
+  rule), and whether "Arm rules" was ticked. There are no `cue_mapping`,
+  `session_cap` or `reward_policy` blocks.
+- Summary (`session_summary_<id>.json`, schema 10) — `session_mode: "rules"`,
+  `scope: "Session Start to Stop"`, and `estimated_water` built from the
+  rule-fired pulses the Rules tab counted between Start and Stop:
+  `{ul, pulses, pulse_ms, per_pulse_ul, by_ms}`, written with `pulses: 0` when
+  no rule fired. `cued_task`, `locomotion`, `session_cap`, `water_target`,
+  `pre_start_trials` and `seed` are `null`.
+
+From schema 10 every summary carries `session_mode`; a Phase 3 summary is
+otherwise unchanged.
 
 ## `session_registry.csv` (v6)
 
@@ -262,7 +289,8 @@ back). Then these columns:
   (`daily_table`/`start_dialog`/`manual`/`daily_table_join`/`none`), `weight_g`,
   `baseline_g`, `pct_baseline`, `hours_since_water`.
 - **Water channels:** `task_reward_ml` (auto rewards, from the summary's
-  `estimated_water`), `manual_reward_ml` (operator GUI-button reward dispenses,
+  `estimated_water`: Phase 3 trial rewards, or the rule-fired rewards of a
+  Rules Shaping session; ADR-0245), `manual_reward_ml` (operator GUI-button reward dispenses,
   from the summary's `manual_water`; ADR-0084, supersedes 0078), the daily
   table's supplemental top-up as three columns — `supp_water` (legacy free
   text), `supp_water_ml` and `supp_access_min` (the v4 numeric split, v3 of this
