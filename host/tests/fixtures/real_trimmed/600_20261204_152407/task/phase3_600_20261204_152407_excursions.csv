@@ -1,0 +1,7 @@
+# phase3_excursions animal=600 session_id=600_20261204_152407 proto=1
+# session_start_iso=2026-12-04T15:23:38.808-05:00
+# note: iso is a host actuation-decision time (serial latency ~ms); mono is the host monotonic clock (seconds). see docs/decisions/0109
+# note: one row per outbound excursion (task_events.choice_committed); type=up-stem is a scored trial (linked_trial set), type=non-stem is a denied trip (linked_trial blank). cue_dwell_s is a relative host-clock dwell, not a reaction time (docs/decisions/0108)
+event_index,iso,mono,type,side,outcome,linked_trial,sched_state,bias,cue_dwell_s
+1,2026-12-04T15:25:03.188-05:00,338079.825,up-stem,RIGHT,scored,1,NORMAL,0.0000,1.001
+2,2026-12-04T15:25:07.675-05:00,338084.312,up-stem,LEFT,scored,2,NORMAL,0.0000,0.921

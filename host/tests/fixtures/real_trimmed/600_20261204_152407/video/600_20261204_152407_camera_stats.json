@@ -1,0 +1,45 @@
+{
+  "session_id": "600_20261204_152407",
+  "video": "600_20261204_152407.mp4",
+  "settings": {
+    "max_num_buffer": 32,
+    "packet_size": 8192,
+    "packet_size_max": 16404,
+    "inter_packet_delay": 0
+  },
+  "counters": {
+    "grabbed": 186625,
+    "saved": 45979,
+    "src_drops": 0,
+    "incomplete": 44,
+    "queue_drops": 0,
+    "track_skips": 319
+  },
+  "counters_this_recording": {
+    "grabbed": 45979,
+    "saved": 45979,
+    "src_drops": 0,
+    "incomplete": 28,
+    "queue_drops": 0,
+    "track_skips": 249
+  },
+  "transport": {
+    "failed_buffer": 42,
+    "buffer_underrun": 0,
+    "failed_packet": 225,
+    "resend_request": 280,
+    "total_packet": 60472685
+  },
+  "fps_nominal": "24.959",
+  "fps_measured": 24.94394599559748,
+  "task_position": {
+    "mode": "dlc_head",
+    "frames": {
+      "com": 0,
+      "dlc": 38603,
+      "dlc_hold": 3474,
+      "com_fallback": 3654
+    }
+  },
+  "written_wall_clock": "2026-12-04 15:54:50"
+}

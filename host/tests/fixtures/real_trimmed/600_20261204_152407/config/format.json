@@ -1,0 +1,128 @@
+{
+  "format_version": 7,
+  "proto": 13,
+  "firmware_proto": 11,
+  "sensor_polarity": "corrected",
+  "zones_version": 1,
+  "outcome_labels": [
+    "CORRECT",
+    "INCORRECT",
+    "ABANDONED",
+    "UNCUED"
+  ],
+  "cue_labels": [
+    "HIGH",
+    "LOW"
+  ],
+  "cue_stimuli": [
+    "tone",
+    "am_noise"
+  ],
+  "arm_labels": [
+    "LEFT",
+    "RIGHT"
+  ],
+  "zone_names": [
+    "HUB",
+    "CENTRAL_STEM",
+    "JUNCTION",
+    "LEFT_CHOICE",
+    "RIGHT_CHOICE",
+    "LEFT_RETURN",
+    "RIGHT_RETURN"
+  ],
+  "columns": {
+    "trial": "1-based trial index within the session",
+    "correct_arm": "planned rewarded arm (LEFT/RIGHT)",
+    "choice_cue": "choice-point cue tone (HIGH/LOW)",
+    "return_cue_left": "planned left return-arm cue tone (HIGH/LOW)",
+    "return_cue_right": "planned right return-arm cue tone (HIGH/LOW)",
+    "chosen_arm": "arm the rat actually chose (LEFT/RIGHT)",
+    "outcome": "trial result (CORRECT/INCORRECT/ABANDONED/UNCUED)",
+    "rewarded": "1 if a reward was delivered, else 0",
+    "topups": "count of lick top-up reward pulses delivered",
+    "return_arm_used": "return arm the rat took back to the hub (LEFT/RIGHT)",
+    "return_cue_played": "return cue tone actually played (HIGH/LOW), if any",
+    "trial_start_iso": "host wall-clock ISO time the trial started",
+    "choice_cue_on_iso": "host ISO time the choice cue turned on",
+    "choice_cue_off_iso": "host ISO time the choice cue turned off",
+    "choice_time_iso": "host ISO time the choice was scored (entered a choice arm)",
+    "reward_cmd_iso": "host ISO time the reward command was issued",
+    "return_cue_on_iso": "host ISO time the return cue turned on",
+    "return_cue_off_iso": "host ISO time the return cue turned off",
+    "trial_end_iso": "host ISO time the trial ended",
+    "lick_time_iso": "host ISO time of the rewarded lick (blank if none)",
+    "lick_fw_ms": "firmware hardware-clock ms of the lick (see docs/decisions/0047)",
+    "sched_state": "NORMAL or INTERVENTION (in a corrective/adversarial block)",
+    "block_id": "1-based index within an intervention block (blank in NORMAL)",
+    "block_trigger": "how the block started (auto/manual)",
+    "bias": "signed directional-error bias at this trial's decision",
+    "block_kind": "which intervention owns the block (side_bias/alternation)",
+    "alt_rate": "cue-aware alternation rate at this trial's decision",
+    "prime_ms": "raw prime reward pulse width (ms) on a rewarded trial",
+    "topup_ms_total": "sum of this trial's lick top-up pulse widths (ms)",
+    "probe": "1 on an unrewarded probe trial, else blank",
+    "probe_trigger": "1 on the correct trial that started a probe block",
+    "choice_cue_on_fw_ms": "firmware hardware-clock ms of the choice cue onset, from the CUE,ON echo (see docs/decisions/0165)",
+    "reward_cmd_fw_ms": "firmware hardware-clock ms of the prime reward pulse, from the first SOL/REWARD echo (see docs/decisions/0165)",
+    "return_cue_on_fw_ms": "firmware hardware-clock ms of the return cue onset, from the CUE,ON echo (blank when the return cue is disabled; see docs/decisions/0166)",
+    "attempt": "1-based attempt number for this trial (append-only edits)",
+    "superseded": "1 on a preserved attempt a later Repeat/Back replaced",
+    "edit": "action that created a >1 attempt: operator repeat/back, or 'uncued' (auto: no cue that trip; see docs/decisions/0171)",
+    "choice_cue_seed": "noise seed of the AM choice cue, from its CUE,ON echo (blank for a tone; see docs/decisions/0221, 0222)",
+    "return_cue_seed": "noise seed of the AM return cue, from its CUE,ON echo (blank for a tone or no return cue; see docs/decisions/0222)"
+  },
+  "stream_notes": {
+    "camera_video": "container timestamps are nominal-rate (pts += 1 at round(fps)); use the sidecar host_unix_s / cam_timestamp for time (see camera_stats fps_measured; docs/decisions/0181)",
+    "camera_sidecar_track": "track_* columns are the LATEST PUBLISHED tracker result, not necessarily computed on this frame - join on track_src_block_id (docs/decisions/0040)",
+    "camera_sidecar_host_unix_s": "host wall-clock epoch seconds at frame GRAB (the cross-stream anchor); host_unix_s_written is the later write instant (docs/decisions/0181)"
+  },
+  "sync": {
+    "stream": "sync",
+    "method": "led-fit",
+    "led_events": "sync/led_events_<session_id>.csv",
+    "led_events_columns": {
+      "led_id": "detected board LED id (blob_N, or a mapped channel name)",
+      "edge": "'on' or 'off' - which LED transition this row marks",
+      "frame_idx": "0-based video frame index of the edge",
+      "cam_timestamp": "camera hardware-clock tick at that frame (ns), blank if unknown",
+      "host_unix_s": "host wall-clock epoch seconds at that frame (from the sidecar)",
+      "matched_event": "serial channel the LED is bound to (e.g. SOL2.1, S2=0)",
+      "firmware_ms": "Arduino millis() of the matched serial edge, blank if unmatched",
+      "residual_ms": "edge misalignment vs the fit in firmware-ms, blank if unmatched"
+    },
+    "clock_fit": "sync/clock_fit_<session_id>.json",
+    "clock_fit_fields": {
+      "method": "alignment method that produced the fit (led-fit)",
+      "fit": "per-segment offset + rate (cam_ticks = offset[seg] + rate*fw_ms) + residual stats",
+      "bindings": "per-LED serial channel + polarity + precision/recall/lag",
+      "board_rect": "board search rectangle [x0,y0,x1,y1] in full-frame px",
+      "board_poly": "board ROI outline (fiducial hull + margin) in full-frame px",
+      "fiducials": "persistent red/green fiducial count + colour split + registration pose",
+      "registration": "v1 blinking-constellation registration pose (when no fiducials)",
+      "verdict": "overall fit verdict"
+    }
+  },
+  "sidecar_head_columns": {
+    "head_status": "ok / leap (jump not yet confirmed; points held) / none (no tracked blob); blank = head tracking off",
+    "head_valid": "1 when the head points can be trusted (status ok), else 0",
+    "head_x": "head centre x (full-frame px, learned head network)",
+    "head_y": "head centre y (full-frame px, learned head network)",
+    "neck_x": "neck x (full-frame px, learned head network)",
+    "neck_y": "neck y (full-frame px, learned head network)",
+    "tail_base_x": "tail base x (full-frame px, learned head network)",
+    "tail_base_y": "tail base y (full-frame px, learned head network)",
+    "nose_x": "nose x (full-frame px, learned head network)",
+    "nose_y": "nose y (full-frame px, learned head network)",
+    "right_ear_x": "rat's right ear x (full-frame px, learned head network)",
+    "right_ear_y": "rat's right ear y (full-frame px, learned head network)",
+    "left_ear_x": "rat's left ear x (full-frame px, learned head network)",
+    "left_ear_y": "rat's left ear y (full-frame px, learned head network)",
+    "head_dir_deg": "head direction neck -> head centre, degrees, image axes (0 = right, 90 = down)"
+  },
+  "sidecar_task_columns": {
+    "task_src": "which point the task used: com (switch off) / dlc (DLC-Live head_center) / dlc_hold (last head_center, <= hold_s old) / com_fallback (switch on, no trusted head); blank = no track result",
+    "task_x": "x of the point the task used (full-frame px); blank = none",
+    "task_y": "y of the point the task used (full-frame px); blank = none"
+  }
+}

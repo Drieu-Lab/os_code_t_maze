@@ -1,0 +1,573 @@
+{
+  "session_id": "600_20261204_152407",
+  "method": "led-fit",
+  "generated_by": "tmaze.tools.sync_fit",
+  "tool_version": 4,
+  "led_map": {
+    "used": true,
+    "source_session": "000_20260922_163830",
+    "schema_version": 4
+  },
+  "sensor_polarity": {
+    "value": "corrected",
+    "active_state": "1",
+    "source": "format.json",
+    "declared": "corrected",
+    "inferred": "corrected",
+    "inferred_votes": "6/6",
+    "disagrees": false
+  },
+  "window": {
+    "start_frame": 0,
+    "frames": 45979,
+    "fps": 24.959
+  },
+  "detector": {
+    "blob_thresh": 30.0,
+    "min_area": 2,
+    "nms_radius": 3,
+    "radius": 2,
+    "ring_in": 5,
+    "ring_out": 9,
+    "sample_every": 10,
+    "margin_px": 24,
+    "fid_thresh": 25.0,
+    "fid_min_frac": 0.9,
+    "hull_margin_px": 30
+  },
+  "noise_floor": 29.0,
+  "board_rect": [
+    832,
+    268,
+    1127,
+    877
+  ],
+  "board_poly": [
+    [
+      910.66,
+      741.25
+    ],
+    [
+      949.88,
+      596.07
+    ],
+    [
+      984.94,
+      553.95
+    ],
+    [
+      1105.28,
+      639.79
+    ],
+    [
+      1074.42,
+      780.88
+    ],
+    [
+      991.48,
+      790.11
+    ]
+  ],
+  "board_search_poly": [
+    [
+      949.33,
+      281.33
+    ],
+    [
+      1126.67,
+      268.0
+    ],
+    [
+      1040.0,
+      876.0
+    ],
+    [
+      838.67,
+      853.33
+    ],
+    [
+      832.0,
+      698.67
+    ]
+  ],
+  "fiducials": {
+    "n": 10,
+    "by_color": {
+      "red": 6,
+      "green": 4
+    },
+    "registration": {
+      "verdict": "ok",
+      "transform": {
+        "scale": 0.9941679848001845,
+        "rotation_deg": 0.636948354153781,
+        "tx": 40.84540814705417,
+        "ty": 8.540993365123313
+      },
+      "n_inliers": 7,
+      "n_reference": 8,
+      "n_observed": 10,
+      "rms_px": 0.9761330568187353,
+      "pairs": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          4,
+          4
+        ],
+        [
+          5,
+          5
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          7,
+          9
+        ]
+      ],
+      "unmatched_reference": [
+        3
+      ],
+      "unmatched_observed": [
+        1,
+        6,
+        8
+      ],
+      "n_alternatives": 0
+    }
+  },
+  "registration": null,
+  "one_active": {
+    "applied": true,
+    "layout": "C:\\Users\\Celine\\Documents\\git_repos\\os_code_t_maze_dev\\host\\led_board_layout.json",
+    "groups_listed": {
+      "beams": [
+        "S0",
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5"
+      ],
+      "licks": [
+        "L0",
+        "L1",
+        "L2"
+      ],
+      "rewards": [
+        "SOL0.0",
+        "SOL0.1",
+        "SOL0.2",
+        "SOL0.3",
+        "SOL0.4",
+        "SOL1.0",
+        "SOL1.1",
+        "SOL1.2",
+        "SOL1.3",
+        "SOL1.4",
+        "SOL2.0",
+        "SOL2.1",
+        "SOL2.2",
+        "SOL2.3",
+        "SOL2.4"
+      ]
+    },
+    "params": {
+      "active_min": 0.5,
+      "conflict_min": 0.75,
+      "min_span": 15.0
+    },
+    "reference": "channels that fired",
+    "groups": {
+      "beams": {
+        "channels": [
+          "S0",
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5"
+        ],
+        "n_leds": 12,
+        "frames_active": 2342,
+        "frames_suppressed": 2,
+        "frames_conflict": 0,
+        "suppressed_by_channel": {
+          "S1": 2
+        },
+        "first_conflicts": []
+      },
+      "licks": {
+        "channels": [
+          "L0",
+          "L1",
+          "L2"
+        ],
+        "n_leds": 6,
+        "frames_active": 10164,
+        "frames_suppressed": 0,
+        "frames_conflict": 0,
+        "suppressed_by_channel": {},
+        "first_conflicts": []
+      },
+      "rewards": {
+        "channels": [
+          "SOL0.0",
+          "SOL0.1",
+          "SOL0.2",
+          "SOL0.3",
+          "SOL0.4",
+          "SOL1.0",
+          "SOL1.1",
+          "SOL1.2",
+          "SOL1.3",
+          "SOL1.4",
+          "SOL2.0",
+          "SOL2.1",
+          "SOL2.2",
+          "SOL2.3",
+          "SOL2.4"
+        ],
+        "n_leds": 15,
+        "frames_active": 780,
+        "frames_suppressed": 0,
+        "frames_conflict": 0,
+        "suppressed_by_channel": {},
+        "first_conflicts": []
+      }
+    }
+  },
+  "map_check": {
+    "applied": true,
+    "n_checked": 33,
+    "direction_checked": true,
+    "contradictions": {},
+    "map_preferred": {}
+  },
+  "blob_verdicts": {
+    "L0_a": "silent",
+    "L0_b": "silent",
+    "L1_a": "unbound",
+    "L1_b": "silent",
+    "L2_a": "matched",
+    "L2_b": "matched",
+    "S0_a": "matched",
+    "S0_b": "silent",
+    "S1_a": "unbound",
+    "S1_b": "unbound",
+    "S2_a": "matched",
+    "S2_b": "matched",
+    "S3_a": "matched",
+    "S3_b": "matched",
+    "S4_a": "matched",
+    "S4_b": "matched",
+    "S5_a": "matched",
+    "S5_b": "matched",
+    "SOL0.0_a": "silent",
+    "SOL0.1_a": "silent",
+    "SOL0.2_a": "silent",
+    "SOL0.3_a": "silent",
+    "SOL0.4_a": "silent",
+    "SOL1.0_a": "silent",
+    "SOL1.1_a": "silent",
+    "SOL1.2_a": "silent",
+    "SOL1.3_a": "silent",
+    "SOL1.4_a": "silent",
+    "SOL2.0_a": "silent",
+    "SOL2.1_a": "matched",
+    "SOL2.2_a": "silent",
+    "SOL2.3_a": "silent",
+    "SOL2.4_a": "silent",
+    "blob_33": "matched",
+    "blob_34": "unbound",
+    "blob_35": "matched",
+    "blob_36": "matched"
+  },
+  "bindings": {
+    "L2_a": {
+      "blob": 4,
+      "channel": "L2=1",
+      "polarity": "lit",
+      "n_events": 2366,
+      "n_matched": 1548,
+      "n_led": 1768,
+      "lag_s": 0.054317593574523926,
+      "lag_mad_s": 0.009920954704284668,
+      "end_lag_s": 0.05549740791320801,
+      "score": 0.8755656108597285,
+      "recall": 0.654
+    },
+    "L2_b": {
+      "blob": 5,
+      "channel": "L2=1",
+      "polarity": "lit",
+      "n_events": 2366,
+      "n_matched": 1075,
+      "n_led": 1335,
+      "lag_s": 0.036962032318115234,
+      "lag_mad_s": 0.02385687828063965,
+      "end_lag_s": 0.06872296333312988,
+      "score": 0.8052434456928839,
+      "recall": 0.454
+    },
+    "S0_a": {
+      "blob": 6,
+      "channel": "S0=1",
+      "polarity": "dark",
+      "n_events": 112,
+      "n_matched": 73,
+      "n_led": 73,
+      "lag_s": 0.08075809478759766,
+      "lag_mad_s": 0.025310277938842773,
+      "end_lag_s": 0.04839611053466797,
+      "score": 1.0,
+      "recall": 0.652
+    },
+    "S2_a": {
+      "blob": 10,
+      "channel": "S2=1",
+      "polarity": "dark",
+      "n_events": 82,
+      "n_matched": 76,
+      "n_led": 78,
+      "lag_s": 0.05794048309326172,
+      "lag_mad_s": 0.01273190975189209,
+      "end_lag_s": 0.05218100547790527,
+      "score": 0.9743589743589743,
+      "recall": 0.927
+    },
+    "S2_b": {
+      "blob": 11,
+      "channel": "S2=1",
+      "polarity": "dark",
+      "n_events": 82,
+      "n_matched": 71,
+      "n_led": 74,
+      "lag_s": 0.06276392936706543,
+      "lag_mad_s": 0.014050960540771484,
+      "end_lag_s": 0.05806303024291992,
+      "score": 0.9594594594594594,
+      "recall": 0.866
+    },
+    "S3_a": {
+      "blob": 12,
+      "channel": "S3=1",
+      "polarity": "dark",
+      "n_events": 78,
+      "n_matched": 76,
+      "n_led": 79,
+      "lag_s": 0.06296050548553467,
+      "lag_mad_s": 0.01577150821685791,
+      "end_lag_s": 0.0537034273147583,
+      "score": 0.9620253164556962,
+      "recall": 0.974
+    },
+    "S3_b": {
+      "blob": 13,
+      "channel": "S3=1",
+      "polarity": "dark",
+      "n_events": 78,
+      "n_matched": 75,
+      "n_led": 77,
+      "lag_s": 0.07159709930419922,
+      "lag_mad_s": 0.016225099563598633,
+      "end_lag_s": 0.04713916778564453,
+      "score": 0.974025974025974,
+      "recall": 0.962
+    },
+    "S4_a": {
+      "blob": 14,
+      "channel": "S4=1",
+      "polarity": "dark",
+      "n_events": 67,
+      "n_matched": 62,
+      "n_led": 66,
+      "lag_s": 0.06667947769165039,
+      "lag_mad_s": 0.010873556137084961,
+      "end_lag_s": 0.05914103984832764,
+      "score": 0.9393939393939394,
+      "recall": 0.925
+    },
+    "S4_b": {
+      "blob": 15,
+      "channel": "S4=1",
+      "polarity": "dark",
+      "n_events": 67,
+      "n_matched": 61,
+      "n_led": 64,
+      "lag_s": 0.04671216011047363,
+      "lag_mad_s": 0.010967016220092773,
+      "end_lag_s": 0.0647120475769043,
+      "score": 0.953125,
+      "recall": 0.91
+    },
+    "S5_a": {
+      "blob": 16,
+      "channel": "S5=1",
+      "polarity": "dark",
+      "n_events": 73,
+      "n_matched": 72,
+      "n_led": 73,
+      "lag_s": 0.06385254859924316,
+      "lag_mad_s": 0.007987499237060547,
+      "end_lag_s": 0.05519402027130127,
+      "score": 0.9863013698630136,
+      "recall": 0.986
+    },
+    "S5_b": {
+      "blob": 17,
+      "channel": "S5=1",
+      "polarity": "dark",
+      "n_events": 73,
+      "n_matched": 72,
+      "n_led": 73,
+      "lag_s": 0.0646820068359375,
+      "lag_mad_s": 0.00851142406463623,
+      "end_lag_s": 0.05452609062194824,
+      "score": 0.9863013698630136,
+      "recall": 0.986
+    },
+    "SOL2.1_a": {
+      "blob": 29,
+      "channel": "SOL2.1",
+      "polarity": "lit",
+      "n_events": 83,
+      "n_matched": 83,
+      "n_led": 83,
+      "lag_s": 0.062309980392456055,
+      "lag_mad_s": 0.003648042678833008,
+      "end_lag_s": 0.06159496307373047,
+      "score": 1.0,
+      "recall": 1.0
+    },
+    "blob_33": {
+      "blob": 33,
+      "channel": "SOL2.1",
+      "polarity": "lit",
+      "n_events": 83,
+      "n_matched": 83,
+      "n_led": 83,
+      "lag_s": 0.06550908088684082,
+      "lag_mad_s": 0.002808094024658203,
+      "end_lag_s": 0.06173586845397949,
+      "score": 1.0,
+      "recall": 1.0
+    },
+    "blob_35": {
+      "blob": 35,
+      "channel": "S3=1",
+      "polarity": "dark",
+      "n_events": 78,
+      "n_matched": 74,
+      "n_led": 74,
+      "lag_s": 0.07319092750549316,
+      "lag_mad_s": 0.01470339298248291,
+      "end_lag_s": 0.050089478492736816,
+      "score": 1.0,
+      "recall": 0.949
+    },
+    "blob_36": {
+      "blob": 36,
+      "channel": "S2=1",
+      "polarity": "lit",
+      "n_events": 82,
+      "n_matched": 62,
+      "n_led": 86,
+      "lag_s": 0.06292247772216797,
+      "lag_mad_s": 0.012221455574035645,
+      "end_lag_s": 0.056982994079589844,
+      "score": 0.7209302325581395,
+      "recall": 0.756
+    }
+  },
+  "rate_prior": {
+    "rate": 1000026.92,
+    "sd_ppm": 0.41,
+    "source": "sync_clock_rate.json (sync_fit --all --dry-run 20260929_152425: median of the 10 fits whose own rate SE < 0.5 ppm)"
+  },
+  "fit": {
+    "rate": 1000027.2000355029,
+    "offsets": {
+      "0": 1.6601459885827484e+16
+    },
+    "n_pairs": 892,
+    "residual_ms": {
+      "n": 892,
+      "median_ms": 3.9635291918652644,
+      "mad_ms": 9.876959346355118,
+      "p5_ms": -25.497841357809822,
+      "p95_ms": 36.991177238665834
+    },
+    "per_channel_ms": {
+      "S0=1": {
+        "n": 146,
+        "median_ms": 1.2612326944259342,
+        "mad_ms": 14.678029757069496,
+        "p5_ms": -37.58589166241238,
+        "p95_ms": 72.8222547320859
+      },
+      "S2=1": {
+        "n": 152,
+        "median_ms": -0.42060355956824713,
+        "mad_ms": 11.041424672856895,
+        "p5_ms": -17.079040049504297,
+        "p95_ms": 20.82317620886783
+      },
+      "S3=1": {
+        "n": 154,
+        "median_ms": 4.100210474129534,
+        "mad_ms": 11.786787398964282,
+        "p5_ms": -18.42063015820571,
+        "p95_ms": 49.7802434756101
+      },
+      "S4=1": {
+        "n": 130,
+        "median_ms": 4.549247260313008,
+        "mad_ms": 12.927992358148877,
+        "p5_ms": -33.259532039547715,
+        "p95_ms": 27.434760673535642
+      },
+      "S5=1": {
+        "n": 144,
+        "median_ms": 3.0688455272927047,
+        "mad_ms": 9.009469942097713,
+        "p5_ms": -17.834480901486305,
+        "p95_ms": 20.28383137906635
+      },
+      "SOL2.1": {
+        "n": 166,
+        "median_ms": 5.808470009409526,
+        "mad_ms": 2.4044515988311472,
+        "p5_ms": -28.67382807085847,
+        "p95_ms": 10.7590378537884
+      }
+    },
+    "per_edge_offset_ms": {
+      "off": 6.119239556466813,
+      "on": -9.999728007034983e-07
+    },
+    "host_lag_median_s": 0.06082355976104736,
+    "host_lag_mad_s": 0.011120915412902832,
+    "host_steps": [],
+    "verdict": "ok",
+    "rate_source": "fitted",
+    "own_rate": 1000027.2000355029,
+    "own_rate_se_ppm": 1.0273777220024671,
+    "typical_rate": 1000026.92,
+    "rate_far_from_typical": false
+  },
+  "verdict": "ok"
+}

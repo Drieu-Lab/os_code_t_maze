@@ -1,0 +1,69 @@
+{
+  "session_id": "600_20261204_152407",
+  "animal": "600",
+  "t0": {
+    "wall": 1796415847.1798315,
+    "mono": 338023.8199188,
+    "iso": "2026-12-04T15:24:07.179-05:00"
+  },
+  "t_end": {
+    "wall": 1796417690.6657982,
+    "mono": 339867.3058852,
+    "iso": "2026-12-04T15:54:50.665-05:00"
+  },
+  "streams": {
+    "notes_events": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\summary\\notes_600_20261204_152407.jsonl",
+    "animal_state": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\config\\animal_state.json",
+    "session_meta": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\config\\session_meta.json",
+    "serial_full": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\serial\\serial_600_20261204_152407.csv",
+    "config_dir": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\config",
+    "config_snapshot": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\config\\config_snapshot.json",
+    "camera_video": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\video\\600_20261204_152407.mp4",
+    "camera_sidecar": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\video\\600_20261204_152407.csv",
+    "camera_codec": "h264",
+    "phase3_task": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\task\\phase3_600_20261204_152407.csv",
+    "phase3_excursions": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\task\\phase3_600_20261204_152407_excursions.csv",
+    "summary_json": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\summary\\session_summary_600_20261204_152407.json",
+    "summary_text": "C:\\Users\\Celine\\Documents\\t-maze_recordings\\phase3_recordings\\600_20261204_152407\\summary\\session_summary_600_20261204_152407.txt"
+  },
+  "fiducial": {
+    "method": "host-t0",
+    "pending": "firmware SYNC TTL + camera LED barcode (see docs/future-work.md FW-0018)"
+  },
+  "provenance": {
+    "code_commit": "cd15edd+dirty",
+    "python_version": "3.13.13",
+    "host_name": "pbs-cd-gpu1",
+    "packages": {
+      "pypylon": "26.5.0",
+      "opencv-python": "4.13.0",
+      "av": "17.1.0",
+      "numpy": "2.4.3",
+      "pyserial": "3.5",
+      "Pillow": "12.2.0",
+      "tmaze": "0.1.0"
+    },
+    "firmware_proto_source": 11,
+    "firmware_proto_seen": 11,
+    "firmware_git_sha": "unknown",
+    "firmware_build": "Oct 20 2026 13:40:42",
+    "cue_mapping": {
+      "high_tone_is_left": true,
+      "source": "animals.json"
+    },
+    "session_cap": {
+      "enabled": true,
+      "max_trials": 120,
+      "max_minutes": 60.0
+    },
+    "reward_policy": {
+      "pulse_ms": 365,
+      "source": "animals.json:reward_ul",
+      "daily_water_ml": 8.0,
+      "reward_ul": 70.0
+    }
+  },
+  "post_hoc": [],
+  "firmware_resets": [],
+  "schema_version": 4
+}

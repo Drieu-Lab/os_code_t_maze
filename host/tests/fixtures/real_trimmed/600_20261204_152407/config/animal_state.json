@@ -1,0 +1,15 @@
+{
+  "session_id": "600_20261204_152407",
+  "animal": "600",
+  "date": "2026-12-04",
+  "source": "daily_table",
+  "pre_session_weight_g": 409,
+  "baseline_g": 348,
+  "pct_baseline": 1.1753,
+  "last_water_on": null,
+  "last_water_off": null,
+  "hours_since_water": 2112.4,
+  "measured_water_ml": null,
+  "note": "",
+  "schema_version": 2
+}

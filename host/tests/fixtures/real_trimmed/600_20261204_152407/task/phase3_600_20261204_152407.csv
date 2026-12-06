@@ -1,0 +1,17 @@
+# phase3_session animal=600 session_id=600_20261204_152407 seed=2046786751 proto=13
+# high_tone_is_left=True high_tone_is_left_source=animals.json high_tone_hz=8000 low_tone_hz=4000
+# cue_calibration high_cmd_hz=8000 high_gain_pct=33 low_cmd_hz=4000 low_gain_pct=10
+# cue_stimulus cue_stimulus=am_noise cue_am_fast_hz=32 cue_am_slow_hz=2 cue_am_gain_pct=46
+# block_size=20 max_same_run=0 max_alt_run=0 max_trials=200 planned_trials=200 reward_incorrect=False reward_pulse_ms=365 max_topups=0
+# reward_pulse_source=animals.json:reward_ul daily_water_ml=8
+# generator=intervention_blocks
+# position_source=dlc_head
+# session_cap session_cap_enabled=True session_cap_trials=120 session_cap_minutes=60
+# probe_blocks probe_enabled=True probe_block_len=10 probe_windows=40-100 probe_start_rule=random_start probe_start_trials=56
+# session_t0_iso=2026-12-04T15:24:07.179-05:00 session_t0_wall=1796415847.1798315 session_t0_mono=338023.8199188
+# session_start_iso=2026-12-04T15:23:38.808-05:00
+# note: session_t0_* is the canonical session anchor (Start Session; host wall+mono+iso) shared by every stream; session_start_iso is the gate-arm time (may precede t0). see docs/decisions/0124
+# note: *_iso are host actuation-decision times (serial latency ~ms); lick_fw_ms is the firmware hardware clock. see docs/decisions/0047
+trial,correct_arm,choice_cue,return_cue_left,return_cue_right,chosen_arm,outcome,rewarded,topups,return_arm_used,return_cue_played,trial_start_iso,choice_cue_on_iso,choice_cue_off_iso,choice_time_iso,reward_cmd_iso,return_cue_on_iso,return_cue_off_iso,trial_end_iso,lick_time_iso,lick_fw_ms,sched_state,block_id,block_trigger,bias,block_kind,alt_rate,prime_ms,topup_ms_total,probe,probe_trigger,choice_cue_on_fw_ms,reward_cmd_fw_ms,return_cue_on_fw_ms,attempt,superseded,edit,choice_cue_seed,return_cue_seed
+1,LEFT,HIGH,HIGH,LOW,RIGHT,INCORRECT,0,,,,2026-12-04T15:25:02.187-05:00,2026-12-04T15:25:02.187-05:00,2026-12-04T15:25:02.708-05:00,2026-12-04T15:25:03.188-05:00,,,,2026-12-04T15:25:04.590-05:00,,,NORMAL,,,0.0000,,0.0000,,,,,4894802,,,1,,,245344130,
+2,LEFT,HIGH,HIGH,LOW,LEFT,CORRECT,1,,,,2026-12-04T15:25:06.754-05:00,2026-12-04T15:25:06.754-05:00,2026-12-04T15:25:07.233-05:00,2026-12-04T15:25:07.675-05:00,2026-12-04T15:25:07.675-05:00,,,2026-12-04T15:25:09.077-05:00,2026-12-04T15:25:10.109-05:00,4902717,NORMAL,,,0.0000,,0.0000,365,,,,4899369,4900289,,1,,,542319967,
