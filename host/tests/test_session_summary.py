@@ -347,7 +347,7 @@ class TestRewardLiquidAndPort(unittest.TestCase):
         summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
                       reward_liquid="H2O", reward_port=2)
         data = json.loads(summ.render_json())
-        self.assertEqual(data["schema_version"], 9)
+        self.assertEqual(data["schema_version"], 10)
         self.assertEqual(data["reward_liquid"], "water")
         self.assertEqual(data["reward_port"], "center")
         self.assertIn("Reward:      water at the center port", summ.render_text())
@@ -372,6 +372,84 @@ class TestRewardLiquidAndPort(unittest.TestCase):
     def test_liquid_and_port_are_required(self):
         with self.assertRaises(TypeError):
             session_summary.build_summary(session_id="s", animal="a", t0=_T0)
+
+
+class TestRulesSession(unittest.TestCase):
+    """v10 (docs/decisions/0245): a Rules Shaping session's task water is the
+    rule-fired pulses counted between Start and Stop."""
+
+    def setUp(self):
+        # Center and left dispense different volumes, so a pulse converted on
+        # the wrong port's curve would show.
+        self._dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self._dir, True)
+        path = os.path.join(self._dir, "cal.csv")
+        write_points(path, [
+            CalibrationPoint("center", "sucrose_10pct", 300, 45.0),
+            CalibrationPoint("left", "sucrose_10pct", 300, 30.0),
+        ])
+        reward_volume.reload_calibration(path)
+        self.addCleanup(reward_volume.reload_calibration)
+        self.addCleanup(setattr, reward_volume, "_CALIBRATION_PATH", None)
+
+    def _rules(self, pulses, **kw):
+        return _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      session_mode="rules", rules_pulses=pulses, **kw)
+
+    def test_water_from_rule_pulses_each_on_its_port(self):
+        summ = self._rules([(2, 300), (2, 300), ("left", 300)])
+        water = summ.estimated_water
+        self.assertEqual(water["pulses"], 3)
+        self.assertAlmostEqual(water["ul"], 45.0 + 45.0 + 30.0)
+        self.assertEqual(water["by_ms"], {"300": 3})
+        self.assertEqual(water["pulse_ms"], "300")
+        self.assertAlmostEqual(water["per_pulse_ul"], 40.0)
+
+    def test_two_widths_are_listed(self):
+        water = self._rules([(2, 300), (2, 150), (2, 300)]).estimated_water
+        self.assertEqual(water["by_ms"], {"150": 1, "300": 2})
+        self.assertEqual(water["pulse_ms"], "150,300")
+
+    def test_no_rule_reward_is_an_explicit_zero(self):
+        # Not None: the bundle checker needs a count, and "earned nothing" is
+        # a real answer for a shaping session.
+        for pulses in ([], None):
+            data = json.loads(self._rules(pulses).render_json())
+            self.assertEqual(data["estimated_water"],
+                             {"ul": 0.0, "pulses": 0, "pulse_ms": "",
+                              "per_pulse_ul": None, "by_ms": {}})
+
+    def test_json_names_the_mode_and_scope(self):
+        data = json.loads(self._rules([(2, 300)]).render_json())
+        self.assertEqual(data["session_mode"], "rules")
+        self.assertEqual(data["scope"], session_summary.SCOPE_RULES)
+        self.assertIsNone(data["cued_task"])
+
+    def test_manual_water_stays_a_separate_channel(self):
+        summ = self._rules([(2, 300)], manual_pulses=[("center", 300.0)])
+        self.assertEqual(summ.estimated_water["pulses"], 1)
+        self.assertEqual(summ.manual_water, {"ul": 45.0, "pulses": 1})
+
+    def test_text_has_a_rules_section_not_the_phase3_ones(self):
+        text = self._rules([(2, 300), (2, 300)]).render_text()
+        self.assertIn("Rules shaping", text)
+        self.assertIn("Scope:    Session Start to Stop", text)
+        self.assertIn("[2 rule-fired pulses @ 300 ms; excl. manual]", text)
+        self.assertNotIn("Cued task", text)
+        self.assertNotIn("Task params", text)
+
+    def test_text_for_a_session_with_no_rule_reward(self):
+        text = self._rules([]).render_text()
+        self.assertIn("[0 rule-fired pulses; excl. manual]", text)
+
+    def test_phase3_summary_ignores_rules_pulses(self):
+        # The default mode is Phase 3: still no estimate without cued stats.
+        summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      rules_pulses=[(2, 300)])
+        data = json.loads(summ.render_json())
+        self.assertEqual(data["session_mode"], "phase3")
+        self.assertEqual(data["scope"], session_summary.SCOPE)
+        self.assertIsNone(data["estimated_water"])
 
 
 def _note_entries():

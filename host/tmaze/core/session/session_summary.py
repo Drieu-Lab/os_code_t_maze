@@ -53,6 +53,12 @@ operator ran trials before Start or spanned several Start/Stop cycles on one arm
 The summary records this via its ``scope`` field / header line; exact Start/Stop-
 window scoping is deferred (docs/future-work.md FW-0028).
 
+Rules Shaping sessions (``session_mode="rules"``; docs/decisions/0245) have no
+Phase 3 table. Their task water is the rule-fired reward pulses the shell counted
+between Session Start and Stop (``rules_pulses``), reported in the same
+``estimated_water`` block - with an explicit ``pulses: 0`` when no rule fired -
+so the registry and the bundle checker read one field for both session kinds.
+
 Headless tests: python -m unittest test_session_summary.
 """
 
@@ -70,6 +76,7 @@ from tmaze.core.cue_command import (
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_calibration import (
     liquid_label, normalize_liquid, normalize_port)
+from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
 
 if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
     from tmaze.core.behavior_stats import BehaviorSnapshot
@@ -99,12 +106,18 @@ if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
 # task reward port - and computes both water figures on THAT curve (operator
 # pulses each at their own port) instead of always assuming 10% sucrose at the
 # center port (docs/decisions/0238). A v8 summary was computed on that assumption.
-SCHEMA_VERSION = 9
+# v10 adds ``session_mode`` (phase3 / rules) and, for a Rules Shaping session,
+# fills ``estimated_water`` from the rule-fired pulses counted between Session
+# Start and Stop - a definite block even at 0 pulses (docs/decisions/0245). A
+# Phase 3 summary is otherwise unchanged from v9.
+SCHEMA_VERSION = 10
 
 # Both inputs are measured from the Phase 3 arm edge, not Session Start (see the
 # module docstring + docs/future-work.md FW-0028); recorded so a reader knows what
 # window the numbers cover.
 SCOPE = "since Phase 3 arm"
+# A Rules Shaping session's water is counted over the recording itself.
+SCOPE_RULES = "Session Start to Stop"
 
 
 @dataclass
@@ -159,6 +172,13 @@ class SessionSummary:
     # ``session_cap.water_target_summary``); None when the animal has no recorded
     # daily target. ``supplement_ml`` is target - earned, zero on a perfect day.
     water_target: Optional[Dict[str, Any]] = None
+    # Which kind of session this is (session_meta's labels: "phase3" / "rules";
+    # docs/decisions/0245). It decides where ``estimated_water`` comes from.
+    session_mode: str = MODE_PHASE3
+    # ``(port, pulse_ms)`` of each RULE-FIRED reward pulse that reached the wire
+    # between Session Start and Stop of a Rules Shaping session; the shell
+    # counts them where they are sent. Unused in a Phase 3 session.
+    rules_pulses: List[Tuple[str, float]] = field(default_factory=list)
     generated_iso: Optional[str] = None
     schema_version: int = SCHEMA_VERSION
     scope: str = SCOPE
@@ -198,7 +218,12 @@ class SessionSummary:
         per width (``reward_volume_ul(width) * count``) - EXACT even under a mid-run
         pulse-width change, since dispensed volume is non-linear in width. A
         pre-magnitude session (empty tally) falls back to the single configured
-        ``reward_pulse_ms`` for every pulse, the pre-0110 behaviour."""
+        ``reward_pulse_ms`` for every pulse, the pre-0110 behaviour.
+
+        A Rules Shaping session has no cued stats: its figure is the rule-fired
+        pulses (:meth:`_rules_water`; docs/decisions/0245)."""
+        if self.session_mode == MODE_RULES:
+            return self._rules_water()
         if self.cued is None:
             return None
         rewarded = int(getattr(self.cued, "rewarded", 0) or 0)
@@ -248,6 +273,33 @@ class SessionSummary:
             "per_pulse_ul": round(per_pulse, 1),
         }
 
+    def _rules_water(self) -> Dict[str, Any]:
+        """Water delivered by RULE-FIRED rewards in a Rules Shaping session
+        (docs/decisions/0245): every pulse in ``rules_pulses``, each converted on
+        its own port's curve for the session's liquid, like ``manual_water``.
+
+        Always a definite block. A session in which no rule fired reports
+        ``pulses: 0`` / ``ul: 0.0`` rather than None, because "the rat earned
+        nothing" is a real answer here and the bundle checker compares this
+        count with the reward pulses in the serial capture. ``by_ms`` is the
+        pulse count per width, as in the Phase 3 block."""
+        total = 0.0
+        by_ms: Dict[str, int] = {}
+        for port, ms in self.rules_pulses:
+            total += reward_volume.reward_volume_ul(
+                ms, port=port, liquid=self.reward_liquid)
+            key = _ms_key(ms)
+            by_ms[key] = by_ms.get(key, 0) + 1
+        pulses = len(self.rules_pulses)
+        widths = sorted(by_ms.items(), key=lambda kv: _as_float(kv[0]))
+        return {
+            "ul": round(total, 1),
+            "pulses": pulses,
+            "pulse_ms": ",".join(w for w, _ in widths),
+            "per_pulse_ul": round(total / pulses, 1) if pulses else None,
+            "by_ms": {w: c for w, c in widths},
+        }
+
     @property
     def manual_water(self) -> Dict[str, Any]:
         """Water delivered by OPERATOR reward dispenses this session (the GUI
@@ -287,6 +339,7 @@ class SessionSummary:
         return {
             "schema_version": self.schema_version,
             "session_id": self.session_id,
+            "session_mode": self.session_mode,
             "animal": self.animal,
             "seed": self.seed,
             "tones": self.tones,
@@ -342,18 +395,30 @@ class SessionSummary:
                 f"          ({self.pre_start_trials} trial(s) started before "
                 "Session Start; stamps precede session_t0)")
 
-        lines.append("")
-        lines.append("Task params")
-        lines.append("-" * 40)
-        lines.extend(_params_lines(self.params))
+        if self.session_mode == MODE_RULES:
+            # No Phase 3 table in a Rules Shaping session: one section with the
+            # rule-fired reward water instead (docs/decisions/0245).
+            lines.append("")
+            lines.append("Rules shaping")
+            lines.append("-" * 40)
+            ports = sorted({p for p, _ in self.rules_pulses}) or [self.reward_port]
+            lines.append(f"  Reward:      {liquid_label(self.reward_liquid)} "
+                         f"at the {' + '.join(ports)} port"
+                         f"{'s' if len(ports) > 1 else ''}")
+            lines.append(f"  Water (est): {_rules_water_str(self.estimated_water)}")
+        else:
+            lines.append("")
+            lines.append("Task params")
+            lines.append("-" * 40)
+            lines.extend(_params_lines(self.params))
 
-        lines.append("")
-        lines.append("Cued task")
-        lines.append("-" * 40)
-        lines.extend(_cued_lines(self.cued, _cue_words(self.tones)))
-        lines.append(f"  Reward:      {liquid_label(self.reward_liquid)} "
-                     f"at the {self.reward_port} port")
-        lines.append(f"  Water (est): {_water_str(self.estimated_water)}")
+            lines.append("")
+            lines.append("Cued task")
+            lines.append("-" * 40)
+            lines.extend(_cued_lines(self.cued, _cue_words(self.tones)))
+            lines.append(f"  Reward:      {liquid_label(self.reward_liquid)} "
+                         f"at the {self.reward_port} port")
+            lines.append(f"  Water (est): {_water_str(self.estimated_water)}")
         manual = self.manual_water
         if manual["pulses"]:
             lines.append(f"  Water (man): {_manual_water_str(manual)}")
@@ -386,6 +451,8 @@ def build_summary(*, session_id: str, animal: str,
                   pre_start_trials: Optional[int] = None,
                   session_cap: Optional[Dict[str, Any]] = None,
                   water_target: Optional[Dict[str, Any]] = None,
+                  session_mode: str = MODE_PHASE3,
+                  rules_pulses: Optional[List[Tuple[Any, float]]] = None,
                   generated_iso: Optional[str] = None) -> SessionSummary:
     """Build a :class:`SessionSummary` from the session metadata + the two frozen
     stat readouts, plus the folded task ``params``, the operator ``notes``
@@ -398,8 +465,17 @@ def build_summary(*, session_id: str, animal: str,
     ``reward_liquid`` (free text, e.g. the Session panel's "10% sucrose") and
     ``reward_port`` (label or firmware index) are REQUIRED and normalized; they
     pick the calibration curve both water figures use (docs/decisions/0238).
+    ``session_mode="rules"`` makes this a Rules Shaping summary: its task water
+    is ``rules_pulses`` - the ``(port, pulse_ms)`` of each rule-fired pulse the
+    shell counted between Start and Stop - and its scope reads "Session Start to
+    Stop" (docs/decisions/0245). The default is a Phase 3 summary, unchanged.
     ``generated_iso`` defaults to now (the moment the summary was built)."""
+    mode = str(session_mode or MODE_PHASE3)
     return SessionSummary(
+        session_mode=mode,
+        scope=SCOPE_RULES if mode == MODE_RULES else SCOPE,
+        rules_pulses=[(normalize_port(p), float(ms))
+                      for p, ms in (rules_pulses or [])],
         session_id=session_id, animal=animal, t0=t0, t_end=t_end,
         reward_liquid=normalize_liquid(reward_liquid),
         reward_port=normalize_port(reward_port),
@@ -495,6 +571,14 @@ def _water_str(water: Optional[Dict[str, Any]]) -> str:
         return "--"
     return (f"{reward_volume.format_volume(water['ul'])}   "
             f"[{water['pulses']} pulses @ {water['pulse_ms']} ms; excl. manual]")
+
+
+def _rules_water_str(water: Dict[str, Any]) -> str:
+    """A Rules Shaping session's rule-fired reward water as a one-line string
+    (docs/decisions/0245); a session with no rule reward reads ``0 pulses``."""
+    widths = f" @ {water['pulse_ms']} ms" if water["pulses"] else ""
+    return (f"{reward_volume.format_volume(water['ul'])}   "
+            f"[{water['pulses']} rule-fired pulses{widths}; excl. manual]")
 
 
 def _manual_water_str(water: Dict[str, Any]) -> str:
@@ -695,6 +779,13 @@ def _as_float(x: Any) -> float:
         return float(x)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _ms_key(ms: float) -> str:
+    """A pulse width as a ``by_ms`` key: ``"300"`` for a whole number of ms
+    (the Phase 3 tally's form), else the plain decimal."""
+    ms = float(ms)
+    return str(int(ms)) if ms.is_integer() else str(ms)
 
 
 def _dwell_str(st) -> str:
