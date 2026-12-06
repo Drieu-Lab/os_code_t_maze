@@ -114,6 +114,7 @@ from tmaze.core.records import note_tags
 from tmaze.core.phase3 import phase3_config
 from tmaze.core.phase3 import phase3_stats
 from tmaze.core import protocol
+from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_calibration import KNOWN_LIQUIDS, liquid_label
 from tmaze.core.session.bundle_audit import RULES_TASK_STREAM
 from tmaze.core.session import session_config
@@ -1763,6 +1764,13 @@ class SessionControlView:
         # (docs/decisions/0075).
         if id_warning:
             notes.append(id_warning)
+        # Rules Shaping: reward the rules gave between arming and this Start is
+        # in no session's water, so say so in the notes and the status line
+        # (docs/decisions/0245).
+        if rules_mode:
+            early = self._note_rules_rewards_before_start()
+            if early:
+                notes.append(early)
         # Freeze the pre-session animal state into the bundle as its own manifest
         # stream: prefill from the daily husbandry table, else the weight asked
         # above, else a minimal record so the stream always exists (ADR-0077).
@@ -1834,17 +1842,21 @@ class SessionControlView:
         # Stamped before the camera's close wait (up to 5 s, ADR-0240) so the
         # end anchor is the moment Stop was pressed.
         end = clock_snapshot()
-        # Rules Shaping: stop counting reward pulses and close the rule-event
-        # file at the moment Stop was pressed - before the camera's close wait,
-        # during which the rules could still fire and the serial capture no
-        # longer records (docs/decisions/0245). The count stays readable for
-        # the summary below; later rule events go to a loose track_logs file.
-        if self._is_rules() and self._rules is not None and hasattr(
-                self._rules, "set_session_context"):
-            try:
-                self._rules.set_session_context()
-            except Exception:
-                pass
+        # Rules Shaping: untick "Arm rules", then stop counting reward pulses
+        # and close the rule-event file, at the moment Stop was pressed -
+        # before the camera's close wait (docs/decisions/0245). Disarming means
+        # the rat cannot earn water after Stop that no session would count;
+        # the operator re-arms for the next rat. The count stays readable for
+        # the summary below.
+        rules_were_armed = False
+        if self._is_rules() and self._rules is not None:
+            rules_were_armed = bool(hasattr(self._rules, "is_armed")
+                                    and self._rules_armed())
+            for call in ("disarm", "set_session_context"):
+                try:
+                    getattr(self._rules, call)()
+                except Exception:
+                    pass
         if self._camera is not None and hasattr(self._camera, "stop_recording"):
             try:
                 self._camera.stop_recording()
@@ -1891,7 +1903,8 @@ class SessionControlView:
         # Repeat any write-failure warning at Stop (docs/decisions/0174) so a disk
         # fault that struck during the run is not lost when the status changes; the
         # session still closes cleanly. _set_status prepends _write_warn().
-        self._set_status(f"session ended: {self._session_id}")
+        extra = "  [rules disarmed]" if rules_were_armed else ""
+        self._set_status(f"session ended: {self._session_id}{extra}")
 
     def _mark_session_start(self, _t0) -> None:
         """The single session-start fiducial seam (see docs/decisions/0048).
@@ -2166,7 +2179,9 @@ class SessionControlView:
         are found by session_config itself, except that the bundle's
         ``phase3.json`` is replaced by the Phase 3 tab's live values (with the
         resolved reward pulse and cue mapping) so it matches this run without
-        rewriting the tracked host file (ADR-0223, ADR-0243). The injected
+        rewriting the tracked host file (ADR-0223, ADR-0243); in a Rules Shaping
+        session it is ``rules.json`` that is replaced, by the settings the Rules
+        tab loaded and is running (ADR-0245). The injected
         ``config_inputs`` provider supplies the
         extras that aren't plain host files (the lens calibration JSON, the active
         tracker model) and the live scalars
@@ -2186,14 +2201,19 @@ class SessionControlView:
         # The archived phase3.json is the tab's live config plus the reward pulse
         # and cue mapping the run actually uses (a per-animal value overrides the
         # tab / file; docs/decisions/0223, 0243). A Rules Shaping session did not
-        # run Phase 3, so its bundle keeps the plain host file (ADR-0245).
+        # run Phase 3, so its bundle keeps the plain host phase3.json; what it
+        # replaces instead is rules.json, with what the Rules tab loaded and is
+        # running (and the profile in use) - the file on disk may have been
+        # edited since, or name a different profile (ADR-0245). Each mode
+        # leaves the other mode's file as the plain copy.
         json_overrides = None
-        if (not self._is_rules() and self._phase3 is not None
-                and hasattr(self._phase3, "archived_config")):
+        source, name = ((self._rules, "rules.json") if self._is_rules()
+                        else (self._phase3, "phase3.json"))
+        if source is not None and hasattr(source, "archived_config"):
             try:
-                archived = self._phase3.archived_config()
+                archived = source.archived_config()
                 if archived is not None:
-                    json_overrides = {"phase3.json": archived}
+                    json_overrides = {name: archived}
             except Exception:
                 pass
         try:
@@ -2290,6 +2310,35 @@ class SessionControlView:
             return list(self._rules.session_reward_pulses())
         except Exception:
             return []
+
+    def _note_rules_rewards_before_start(self) -> Optional[str]:
+        """If the rules gave reward between being armed and this Start, put a
+        note on the session timeline with the pulse count and the estimated
+        volume, and return a short text for the status line; else None.
+
+        That water is not in this session's ``estimated_water`` (which counts
+        Start to Stop, the span the serial capture can confirm), so the
+        operator adds it to the day's water by hand (docs/decisions/0245)."""
+        if self._rules is None or not hasattr(self._rules,
+                                              "pre_session_reward_pulses"):
+            return None
+        try:
+            pulses = list(self._rules.pre_session_reward_pulses())
+        except Exception:
+            return None
+        if not pulses:
+            return None
+        liquid = self._reward_type_var.get()
+        total_ul = sum(reward_volume.reward_volume_ul(ms, port=port, liquid=liquid)
+                       for port, ms in pulses)
+        n = len(pulses)
+        self._add_auto_note(
+            session_notes.AUTO_RULES_PRE_START,
+            f"{n} rule reward{'s' if n != 1 else ''} "
+            f"(about {reward_volume.format_volume(total_ul)}) "
+            f"{'were' if n != 1 else 'was'} given before Start, since the "
+            "rules were armed; not counted in this session's water")
+        return f"{n} rule reward{'s' if n != 1 else ''} before Start not counted"
 
     def _rules_reward_port(self, pulses: list):
         """The reward port a Rules Shaping summary names: the port the rules

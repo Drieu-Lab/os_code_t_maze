@@ -265,7 +265,9 @@ TIPS: Dict[str, Entry] = {
     # ---- rules_view.py: Rules tab ----
     "rules.enable": "Arm the position-based rules engine (OFF by default). It "
                     "only actuates while the firmware is in Free Roam, the track "
-                    "is confident, and a scale calibration exists.",
+                    "is confident, and a scale calibration exists. Stopping a "
+                    "Rules Shaping session unticks it; reward given before "
+                    "Session Start is not counted in the session's water.",
     "rules.status": "Live rule state (armed/primed, fires) and why the engine is "
                     "or isn't gated to fire.",
     "rules.reload": "Reload rules.json from disk (pick up edits without "

@@ -252,7 +252,20 @@ Session Start. It differs from a Phase 3 bundle in these places:
 - Manifest stream `rules_task` — `task/rules_<session_id>.csv`, the rule-event
   file (`idx, host_unix_s, firmware_mode, event, rule_id, port, pulse_ms,
   detail`), opened at Start with its header row. There are no `phase3_task` /
-  `phase3_excursions` streams.
+  `phase3_excursions` streams. Besides the reward events (`prime`, `topup`,
+  `suppressed`, ...), a change made in the Rules tab while the session records
+  leaves one row each: `profile_set` (the Phase dropdown), `rules_saved` (Save)
+  and `rules_reloaded` (Reload), with the profile key in `detail` (and the
+  error text if a reload failed). All three also untick "Arm rules".
+- `config/rules.json` — the rules the Rules tab had loaded and was running at
+  Start, with `active_profile` set to the profile in use; its entry in
+  `config_snapshot.json` is marked `rewritten: true`. It is not a copy of the
+  file on disk, which may have been edited since it was loaded or name another
+  profile. (If nothing was loaded, it is the plain file copy. A Phase 3
+  bundle's `rules.json` is always the plain copy.)
+- Notes: an `auto:rules_pre_start` entry when the rules had already given
+  reward between being armed and Start. It gives the number of pulses and the
+  estimated volume; that water is in no session's `estimated_water`.
 - Manifest `provenance.rules` — `{profile, label, nonstem_reward_prob, armed}`
   as they were at Start: the profile key and label, the non-stem reward
   probability the engine was running (`null` for a profile with no "choice"

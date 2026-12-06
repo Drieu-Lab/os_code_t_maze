@@ -140,10 +140,12 @@ Stop"`, empty Phase 3 fields, and a "Rules shaping" section in the text file.
   capture; one sent just before the Stop click is counted but its echo can
   arrive after the capture closes. The checker then reports
   `rewards:serial_vs_expected` off by one. The summary's water is right in both
-  cases (it counts what was sent between Start and Stop).
+  cases (it counts what was sent between Start and Stop). *(The Start side is
+  understated here; see "Follow-up after review" below.)*
 - **The stage and the `rules` block describe Start.** Switching the profile
   during a session rebuilds the rules but does not write a row to the event
-  file or change the bundle's stage. Not changed here.
+  file or change the bundle's stage. Not changed here. *(A row is now written;
+  see "Follow-up after review" below.)*
 - **Not in a Rules bundle yet:** behaviour measures (trips, stem compliance),
   a per-rat reward volume / daily-water target, a session cap and the
   "supplement owed" line. Those come with the unified stage profiles (WP-4A).
@@ -169,3 +171,84 @@ Stop"`, empty Phase 3 fields, and a "Rules shaping" section in the text file.
   planned for the Gate 1b dry-run.
 - Review: `C:\Users\Celine\Documents\tmaze_handover_review\review_master.md`
   findings A-04, B-01.
+
+## Follow-up after review (2026-12-06)
+
+A review of the two WP-1G-2 commits found gaps that this follow-up closes. The
+decision above stands; where the text above and this section differ, this
+section is the current behaviour. It also touches
+`host/tmaze/core/session/session_notes.py` (one new note tag).
+
+**Correction to "Known edge - a one-pulse mismatch near a click".** The
+description of the Stop side is right. The Start side was understated: the
+window is not the few milliseconds of the echo's delay but the whole time
+between the Start click and the moment counting begins - the checks, any
+question Start asks (weight, "rules not armed"), reading files and creating
+the session's folders. Its length was not measured and depends on how long a
+question stays open. A rule reward sent in that window is not counted, and its
+echo can still land in the serial capture, so the checker can report
+`rewards:serial_vs_expected` off by one or more. The note described next now
+flags this case on the session itself.
+
+**Reward given outside Start..Stop** (review item 1a). The summary's water
+counts Start to Stop only, because that is the span the serial capture can
+confirm. Armed rules kept rewarding before Start and after Stop, and that water
+was recorded nowhere. Owner decision:
+
+- **Stop unticks "Arm rules".** The gate is closed for the thread that fires
+  rules at the moment the session's end time is stamped, not at the next
+  100 ms screen update (which Stop itself holds up for seconds). The status
+  line shows "[rules disarmed]". The operator ticks "Arm rules" again for the
+  next rat. What remains: a reward for the one camera frame being processed at
+  that instant can still go out.
+- **Start writes a note when reward was already given.** The Rules tab counts
+  the pulses sent while no session is recording, starting again each time
+  "Arm rules" is ticked and each time a session ends. If that count is not
+  zero at Start, the session gets an `auto:rules_pre_start` note - for example
+  "2 rule rewards (about 140 µL) were given before Start, since the rules were
+  armed; not counted in this session's water" - and the status line says so.
+  The volume is added to the day's water by hand. No file format changed.
+- Not chosen: counting pre-Start pulses in the session's water (the serial
+  capture cannot confirm them, so the checker's 1:1 comparison would fail), and
+  refusing Start while armed (it would force the rules off while the rat is
+  already in the maze).
+
+**The bundle's `rules.json` is what ran** (1b). It was a copy of the file on
+disk, which can differ from what the Rules tab loaded (edited since, or a
+profile picked in the dropdown and not saved). It is now written from the Rules
+tab's own copy, taken each time the rules are built, with `active_profile` set
+to the profile in use, and marked `rewritten: true` in the snapshot index - the
+same mechanism as the Phase 3 bundle's `phase3.json` (ADR-0223). The file on
+disk is not written.
+
+**Changes during a session leave a row** (1c). This replaces "Switching the
+profile during a session ... does not write a row" above. A profile switch,
+Save and Reload each write one row to the session's rule-event file
+(`profile_set`, `rules_saved`, `rules_reloaded`). The stage and the manifest's
+`rules` block still describe Start. Outside a session no row is written, so
+these actions do not create loose log files.
+
+**Tests added or tightened** (review section 3):
+
+- No assertion depends on the checkout's own `host/rules.json` any more.
+- The stub camera now writes a frame-time file and a stand-in video file, so
+  "passes the checker" means no findings at all. The checker reads the
+  frame-time file but only the video's existence and size, so the stand-in is
+  not a playable video.
+- The two links `experiment_control.main()` makes between the Task tab and the
+  Session panel are now small functions (`session_task_wiring`,
+  `session_recording`) tested with a real Task tab and Session panel. `main()`
+  itself is still only run on the rig.
+- Pulse counting is tested with rewards fired from a second thread while Start
+  and Stop run. With the count and the file row deliberately split into two
+  steps, the two tests failed in 5 of 8 and 8 of 8 runs; with the real code,
+  in none.
+- A Phase 3 session with the Rules tab connected: the Rules tab is not bound,
+  not disarmed, and nothing of it reaches the bundle.
+
+**Raised by the review and not changed** (owner decision): the reward
+calibration is re-read only when Phase 3 is armed, so a Rules-only run uses the
+table as it was when the GUI opened; and a failure to open the session's
+rule-event file shows in the Rules tab's log line but not in the Session
+panel's status line (the bundle checker then reports that the bundle lists no
+task file).

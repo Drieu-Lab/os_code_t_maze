@@ -109,6 +109,11 @@ AUTO_RIG_NOTE = "auto:rig_note"
 # at Start, so this note records what changed, when, and whether it applied at
 # once (the cue-gate fields) or only at the next arm.
 AUTO_CONFIG_EDIT = "auto:config_edit"
+# A Rules Shaping session started after the rules had already given reward
+# (docs/decisions/0245): the pulses sent between arming the rules and Session
+# Start. That water is not in the session's total, so the note records how many
+# pulses and about how much, for the operator to add to the day's water by hand.
+AUTO_RULES_PRE_START = "auto:rules_pre_start"
 
 
 def is_auto_tag(tag: Optional[str]) -> bool:

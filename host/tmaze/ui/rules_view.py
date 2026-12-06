@@ -56,6 +56,7 @@ module never breaks experiment_control.py.
 
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import os
@@ -193,6 +194,17 @@ class RulesControlView(VisionActuator):
         # actuation thread counts).
         self._session_id = ""
         self._session_pulses: list = []
+        # Reward pulses sent while NO session is bound, since the rules were
+        # last armed (or the last session ended): water the rat earned that no
+        # session counts. At the next bind they move to ``_pre_session_pulses``
+        # so Start can tell the operator. Same lock.
+        self._unbound_pulses: list = []
+        self._pre_session_pulses: list = []
+        # A copy of the rules.json contents the running engine was built from,
+        # with the live profile selected (None after a failed load). Session
+        # Start archives this, not the file on disk, which may have been edited
+        # since it was loaded (docs/decisions/0245).
+        self._built_config: Optional[dict] = None
         # Plain mirror of the log-status text: the actuation thread sets this (it
         # must NOT touch the Tk StringVar); the Tk poll copies it into _log_status.
         self._log_status_text = "log: off"
@@ -270,12 +282,18 @@ class RulesControlView(VisionActuator):
     def disarm(self) -> None:
         """Disarm the engine (clear the Arm checkbox). Called by the Task tab's
         exclusive selector when this controller is switched away from, so only
-        the visible controller can actuate (docs/decisions/0053). No-op if the
-        tab is unavailable (no Arm checkbox was built)."""
+        the visible controller can actuate (docs/decisions/0053), and by the
+        Session panel when a Rules Shaping session stops (docs/decisions/0245).
+        No-op if the tab is unavailable (no Arm checkbox was built).
+
+        The closed gate is handed to the actuation thread at once rather than
+        on the next 100 ms poll: Session Stop keeps the Tk thread busy for up
+        to several seconds, during which that poll does not run."""
         var = getattr(self, "_enable_var", None)
         if var is not None:
             try:
                 var.set(False)
+                self._publish_gate_snapshot()
             except tk.TclError:
                 pass
 
@@ -288,9 +306,11 @@ class RulesControlView(VisionActuator):
         With a ``session_id``: close any loose log, open
         ``<out_dir>/rules_<session_id>.csv`` NOW with its header row (so a
         session in which no rule fires still has its file), and start a fresh
-        count of reward pulses. With no arguments: close the session's file and
-        stop counting; the count stays readable (``session_reward_pulses``) and
-        later events go to a loose ``track_logs/`` file as before.
+        count of reward pulses. The pulses sent before this moment, since the
+        rules were armed, are set aside for ``pre_session_reward_pulses``.
+        With no arguments: close the session's file and stop counting; the
+        count stays readable (``session_reward_pulses``) and later events go to
+        a loose ``track_logs/`` file as before.
 
         If the session's file cannot be opened, the next event falls back to a
         loose file, and ``current_log_path`` then names a file outside the
@@ -300,9 +320,12 @@ class RulesControlView(VisionActuator):
             self._session_id = str(session_id or "")
             if self._session_id:
                 self._session_pulses = []
+                self._pre_session_pulses = self._unbound_pulses
+                self._unbound_pulses = []
                 self._open_log(os.path.join(
                     out_dir, f"rules_{self._session_id}.csv"))
             else:
+                self._unbound_pulses = []
                 self._log_status_text = "log: off"
 
     def is_armed(self) -> bool:
@@ -329,6 +352,21 @@ class RulesControlView(VisionActuator):
         the last one's after release."""
         with self._log_lock:
             return list(self._session_pulses)
+
+    def pre_session_reward_pulses(self) -> list:
+        """``(port, pulse_ms)`` of the reward pulses sent BEFORE the current
+        (or last) session was bound, counted from when the rules were last
+        armed or the previous session ended. That water is in no session's
+        total, so Session Start reports it (docs/decisions/0245)."""
+        with self._log_lock:
+            return list(self._pre_session_pulses)
+
+    def archived_config(self) -> Optional[dict]:
+        """The rules.json contents the running engine was built from, with
+        ``active_profile`` set to the profile in use - what a session's bundle
+        should keep as its ``rules.json``. None when nothing was loaded (the
+        bundle then gets a plain copy of the file)."""
+        return copy.deepcopy(self._built_config)
 
     def active_profile(self) -> tuple:
         """``(key, label)`` of the active profile in rules.json, e.g.
@@ -445,6 +483,7 @@ class RulesControlView(VisionActuator):
             self._engine = RulesEngine([], EngineDefaults())
             self._profiles = {}
             self._active_profile = ""
+            self._built_config = None
             self._load_error = f"{type(e).__name__}: {e}"
             if os.path.exists(RULES_PATH):
                 config_problems.report("rules.json", RULES_PATH, self._load_error)
@@ -465,6 +504,14 @@ class RulesControlView(VisionActuator):
                "enabled": False, "defaults": defaults.__dict__, "rules": rules}
         self._engine = RulesEngine.from_config(cfg)
         self._engine.enabled = False
+        # Keep a copy of what this engine was built from, for the session
+        # bundle (see archived_config). Taken here, at every build, so a later
+        # edit that fails validation or a change to the file on disk is not
+        # mistaken for what is running.
+        built = copy.deepcopy(self._config)
+        if self._profiles:
+            built["active_profile"] = self._active_profile
+        self._built_config = built
         # This profile's reward backstop, passed with each Rules fire. It is no
         # longer pushed into the shared dispatcher, where it also set Phase 3's
         # backstop (docs/decisions/0054, 0243).
@@ -698,6 +745,8 @@ class RulesControlView(VisionActuator):
         self._enable_var.set(False)
         self._build_engine_for_active()
         self._engine.enabled = False
+        self._log_session_change("rules_saved",
+                                 profile=self._active_profile or None)
         messagebox.showinfo(
             "Save rules",
             f"Saved {len(rules)} rule(s) to rules.json "
@@ -880,10 +929,15 @@ class RulesControlView(VisionActuator):
         self._active_profile = name
         self._build_engine_for_active()
         self._engine.enabled = False
+        self._log_session_change("profile_set", profile=name)
 
     def _on_enable(self) -> None:
         if not self._enable_var.get():
             return
+        # Arming starts a fresh count of the rewards given outside a session
+        # (see pre_session_reward_pulses).
+        with self._log_lock:
+            self._unbound_pulses = []
         if self._needs_scale() and not self._scale.valid():
             messagebox.showinfo(
                 "Arm rules",
@@ -919,6 +973,9 @@ class RulesControlView(VisionActuator):
                 if name == self._active_profile:
                     self._profile_var.set(label)
                     break
+        self._log_session_change("rules_reloaded",
+                                 profile=self._active_profile or None,
+                                 error=self._load_error or None)
         if self._load_error:
             messagebox.showerror("Reload rules", self._load_error)
         else:
@@ -1115,22 +1172,42 @@ class RulesControlView(VisionActuator):
             self._log_path = None
             self._log_status_text = f"log: error ({type(e).__name__})"
 
-    def _count_session_pulse(self, port, ms) -> None:
+    def _count_pulse_locked(self, port, ms) -> None:
         """Add one reward pulse that reached the wire to the bound session's
-        count; nothing when no session is bound (docs/decisions/0245)."""
-        with self._log_lock:
-            if self._session_id:
-                self._session_pulses.append((int(port), float(ms)))
+        count, or - with no session bound - to the pulses sent outside a
+        session (docs/decisions/0245). Called under ``_log_lock``."""
+        pulse = (int(port), float(ms))
+        if self._session_id:
+            self._session_pulses.append(pulse)
+        else:
+            self._unbound_pulses.append(pulse)
 
-    def _log_event(self, ev: LogEvent, session_pulse=None) -> None:
-        # Under the lock: callable from both the actuation thread (fires) and Tk
-        # (nonstem-prob edits), so writes never interleave. ``session_pulse`` is
-        # the (port, pulse_ms) of a reward that reached the wire; it is counted
-        # for the bound session under the same lock as its row is written.
+    def _count_session_pulse(self, port, ms) -> None:
+        """``_count_pulse_locked`` for the no-dispatcher path, which writes no
+        log row."""
         with self._log_lock:
-            if session_pulse is not None and self._session_id:
-                self._session_pulses.append(
-                    (int(session_pulse[0]), float(session_pulse[1])))
+            self._count_pulse_locked(port, ms)
+
+    def _log_session_change(self, name: str, **detail) -> None:
+        """Write a row for a change made in this tab (profile switch, Save,
+        Reload) to the recording session's rule-event file, so the bundle shows
+        that the rules changed after Start (docs/decisions/0245). Nothing is
+        written when no session is bound."""
+        detail = {k: v for k, v in detail.items() if v is not None}
+        self._log_event(LogEvent(name, "", detail), session_only=True)
+
+    def _log_event(self, ev: LogEvent, session_pulse=None,
+                   session_only: bool = False) -> None:
+        # Under the lock: callable from both the actuation thread (fires) and Tk
+        # (profile / Save / Reload rows), so writes never interleave.
+        # ``session_pulse`` is the (port, pulse_ms) of a reward that reached the
+        # wire; it is counted under the same lock as its row is written.
+        # ``session_only`` rows are dropped unless a session is bound.
+        with self._log_lock:
+            if session_only and not self._session_id:
+                return
+            if session_pulse is not None:
+                self._count_pulse_locked(*session_pulse)
             self._ensure_log()
             if self._log_writer is None:
                 return

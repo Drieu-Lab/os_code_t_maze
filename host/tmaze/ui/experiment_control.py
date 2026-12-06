@@ -311,6 +311,31 @@ def mode_switch_allowed(session_active: Callable[[], bool]) -> bool:
         return True
 
 
+# The two links between the Task tab and the Session panel that make the Task
+# tab's Controller selector the session mode (docs/decisions/0245). Kept as
+# module-level functions, outside main(), so a headless test can check them:
+# with either link missing, every session would be recorded as Phase 3.
+def session_recording(session_ref: dict) -> bool:
+    """Whether the Session panel in ``session_ref["session"]`` is recording.
+    The Task tab asks this to lock its Controller selector; the panel is built
+    after the Task tab, so it is looked up at call time. False until it exists."""
+    session = session_ref.get("session")
+    if session is None or not hasattr(session, "is_active"):
+        return False
+    return bool(session.is_active())
+
+
+def session_task_wiring(task_tab) -> dict:
+    """The Session panel arguments that come from the Task tab: its Rules
+    controller and the getter for the selected session mode. Both None when
+    the Task tab (or that part of it) wasn't built, which the panel treats as
+    "Phase 3 sessions only"."""
+    return {
+        "rules": getattr(task_tab, "rules", None),
+        "session_mode": getattr(task_tab, "session_mode", None),
+    }
+
+
 def build_mode_controls(parent: tk.Misc, client: RigClient,
                         mode_var: tk.StringVar,
                         session_active: Callable[[], bool] = lambda: False) -> None:
@@ -740,16 +765,12 @@ def main() -> int:
         # The Controller selector is also the session mode, so it is locked
         # while a session records (docs/decisions/0245). The Session panel is
         # built later; resolve it through the shared holder at click time.
-        def session_recording() -> bool:
-            s = session_ref.get("session")
-            return bool(s.is_active()) if s is not None and hasattr(
-                s, "is_active") else False
         tv = TaskControlView(
             parent, tracker=tracker, camera=camera_ref.get("cam"),
             pipeline=pipeline, send=lambda cmd: client.send(cmd),
             dispatcher=dispatcher,
             phase3_cls=Phase3ControlView, rules_cls=RulesControlView,
-            session_active=session_recording)
+            session_active=lambda: session_recording(session_ref))
         task_ref["task"] = tv
         # Keep the cross-tab holder pointing at the live Phase 3 controller (the
         # Session panel + behavior readout reach it through here; ADR-0048/0050).
@@ -1198,16 +1219,13 @@ def main() -> int:
         # Phase 3 Cued or a Rules Shaping session - and the Rules tab supplies
         # the latter's event file and reward count (docs/decisions/0245). Both
         # are None-safe when the Task tab wasn't built.
-        task_tab = task_ref.get("task")
         session = SessionControlView(
             session_parent, camera=camera_ref.get("cam"),
             phase3=phase3_ref.get("p3"), send=lambda cmd: client.send(cmd),
             recordings_root=recordings_root, animal_id=task_animal_id,
             behavior_summary=behavior_summary, config_inputs=config_inputs,
             dispatcher=dispatcher_ref.get("disp"),
-            rules=getattr(task_tab, "rules", None),
-            session_mode=(task_tab.session_mode if task_tab is not None
-                          and hasattr(task_tab, "session_mode") else None))
+            **session_task_wiring(task_ref.get("task")))
         session.widget().pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
         add_module(session)
         # Expose the session clock to the behavior panel's Phase 3 line (ADR-0060).

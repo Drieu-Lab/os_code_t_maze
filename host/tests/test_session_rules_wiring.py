@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 import tkinter as tk
 import unittest
@@ -36,7 +37,7 @@ from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.rules_engine import FireReward
 from tmaze.core.session import bundle_audit, session_registry, session_start
 from tmaze.core.session.bundle_audit_inputs import load_inputs
-from tmaze.ui import rules_view
+from tmaze.ui import experiment_control, rules_view
 from tmaze.ui.rules_view import RulesControlView
 from tmaze.ui.session_controller import SessionControlView
 from tmaze.ui.task_view import TaskControlView
@@ -88,12 +89,23 @@ class _FakePipeline:
 
 
 class _FakeCamera:
-    """Reports a video path but writes no file, so the bundle checker's only
-    findings on a good bundle are the missing video and sidecar."""
+    """Writes the two files a recording leaves in ``video/``, so the bundle
+    checker has nothing to excuse on a good bundle: a frame-time file
+    ("sidecar") in the real layout, with one frame at Start and one at Stop,
+    and a stand-in video file. The checker looks at the sidecar's contents but
+    only at the video's existence and size (it never decodes it), so the video
+    here is a few placeholder bytes, not a playable file."""
 
     def __init__(self, out_dir):
         self._out_dir = out_dir
         self._path = None
+        self._frames = 0
+
+    def _sidecar_row(self):
+        with open(os.path.splitext(self._path)[0] + ".csv", "a",
+                  encoding="utf-8") as fh:
+            fh.write(f"{self._frames},{time.time():.3f},\n")
+        self._frames += 1
 
     def tracking_enabled(self):
         return True
@@ -107,13 +119,21 @@ class _FakeCamera:
     def start_recording(self, session_id, out_dir=None, session_t0=None,
                         animal=None):
         self._path = os.path.join(out_dir, f"{session_id}.mkv")
+        self._frames = 0
+        with open(self._path, "wb") as fh:
+            fh.write(b"placeholder: not a real video\n")
+        with open(os.path.splitext(self._path)[0] + ".csv", "w",
+                  encoding="utf-8") as fh:
+            fh.write(f"# animal: {animal}\n# session_id: {session_id}\n"
+                     "frame_idx,host_unix_s,cam_timestamp\n")
+        self._sidecar_row()
         return True
 
     def current_recording_path(self):
         return self._path
 
     def stop_recording(self):
-        pass
+        self._sidecar_row()
 
 
 class _LeftoverPhase3:
@@ -168,6 +188,22 @@ class _LeftoverPhase3:
         return self._used("current_excursion_path")
 
 
+class _PausingLock:
+    """A lock that sleeps for a moment each time it is released, giving any
+    other thread waiting on it a turn (see ``_start_firing_thread``)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    def __enter__(self):
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *_exc):
+        self._lock.release()
+        time.sleep(0.0005)
+
+
 def _tk_root():
     try:
         root = tk.Tk()
@@ -200,7 +236,7 @@ class SessionRulesWiringTest(unittest.TestCase):
 
         # The Rules tab reads its config at construction: give it a test
         # rules.json and no scale file, never the rig's own.
-        rules_path = os.path.join(self.tmp, "rules.json")
+        rules_path = self.rules_path = os.path.join(self.tmp, "rules.json")
         with open(rules_path, "w", encoding="utf-8") as fh:
             json.dump(_RULES_JSON, fh)
         # Start remembers trainer / reward type in rig_prefs.json and reads the
@@ -299,8 +335,30 @@ class SessionRulesWiringTest(unittest.TestCase):
         sid = self.session._session_id
         return {i.key.replace(f":{sid}:", ":") for i in audit.issues}
 
-    # The fake camera writes no file; nothing else may be reported.
-    _CAMERA_ONLY = {"files:missing:camera_video", "files:missing:camera_sidecar"}
+    def _assert_clean_audit(self):
+        """The bundle checker reports nothing at all, and did run the reward
+        and video checks (rather than skipping them)."""
+        audit = self._audit()
+        self.assertEqual([(i.key, i.text) for i in audit.issues], [])
+        self.assertNotIn("rewards", audit.not_checked)
+        self.assertNotIn("video", audit.not_checked)
+
+    def _auto_notes(self, tag):
+        return [e for e in self.session._notelog.entries() if e.tag == tag]
+
+    def _phase3_selected_and_armed(self):
+        """The selector on Phase 3 Cued, with the Phase 3 stand-in armed and
+        its config file unchanged since arming."""
+        self.mode = "phase3"
+        self.phase3.is_armed = lambda: True
+        self.phase3.files_changed_since_arm = lambda: []
+
+    def _pick_profile(self, label):
+        """The operator picks a phase in the Rules tab's Phase dropdown."""
+        self.rules._profile_var.set(label)
+        self.rules._on_profile_change()
+
+    _PHASE1_LABEL = "Phase 1 - well + explore (choice credit)"
 
     # ---------------------------------------------------------- Start rules
     def test_free_roam_tokens_match_the_rules_gate(self):
@@ -375,10 +433,9 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(self.rules._log_status_text, f"log: rules_{sid}.csv")
 
     def test_manifest_records_the_rules_settings_in_force(self):
-        # Phase 1 picked in the tab's Phase dropdown: rules.json (and so the
-        # bundle's copy of it) still says phase2a.
-        self.rules._profile_var.set("Phase 1 - well + explore (choice credit)")
-        self.rules._on_profile_change()
+        # Phase 1 picked in the tab's Phase dropdown, not saved: the test's
+        # rules.json on disk still says phase2a.
+        self._pick_profile(self._PHASE1_LABEL)
         self._ready()
         self.session._start_session()
         self.assertEqual(self._manifest()["provenance"]["rules"], {
@@ -388,9 +445,48 @@ class SessionRulesWiringTest(unittest.TestCase):
             "armed": True})
         self.assertEqual(
             self._read_json("config", "session_meta.json")["stage"], "Phase 1")
-        with open(os.path.join(self.session._session_dir, "config",
-                               "rules.json"), encoding="utf-8") as fh:
-            self.assertEqual(json.load(fh)["active_profile"], "phase2a")
+
+    def _snapshot_entry(self, filename):
+        index = self._read_json("config", "config_snapshot.json")
+        return next(f for f in index["files"]
+                    if (f.get("filename") or f.get("name")) == filename)
+
+    def test_bundle_keeps_the_rules_that_ran_not_the_file_on_disk(self):
+        """The bundle's rules.json is what the Rules tab loaded, with the
+        profile in use - and never the rig's own host/rules.json."""
+        self._pick_profile(self._PHASE1_LABEL)
+        # Someone edits the file on disk after the tab loaded it (no Reload).
+        on_disk = json.loads(json.dumps(_RULES_JSON))
+        on_disk["profiles"]["phase1"]["label"] = "EDITED AFTER LOAD"
+        with open(self.rules_path, "w", encoding="utf-8") as fh:
+            json.dump(on_disk, fh)
+        self._ready()
+        self.session._start_session()
+        self._rule_reward()
+        self.session._stop_session()
+
+        kept = self._read_json("config", "rules.json")
+        expected = json.loads(json.dumps(_RULES_JSON))
+        expected["active_profile"] = "phase1"          # the profile that ran
+        self.assertEqual(kept, expected)
+        self.assertIs(self._snapshot_entry("rules.json").get("rewritten"), True)
+        # The file on disk was only read, never written by the session.
+        with open(self.rules_path, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), on_disk)
+        self._assert_clean_audit()                     # hash matches the copy
+
+    def test_bundle_gets_a_plain_copy_when_the_rules_did_not_load(self):
+        with open(self.rules_path, "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        self.rules._reload_rules()
+        self.assertIsNone(self.rules.archived_config())
+        self._ready(armed=False)
+        self.answers = [True]
+        self.session._start_session()
+        # Nothing loaded, so nothing to write in its place: the entry is the
+        # ordinary file copy. (That copy is of the checkout's host/rules.json,
+        # so this test asserts nothing about its contents.)
+        self.assertFalse(self._snapshot_entry("rules.json").get("rewritten"))
 
     def test_profile_without_a_choice_rule_has_no_nonstem_probability(self):
         self._ready()
@@ -450,6 +546,229 @@ class SessionRulesWiringTest(unittest.TestCase):
         loose = os.path.join(self.camera.get_output_dir(), "track_logs")
         self.assertEqual(os.path.dirname(self.rules.current_log_path()), loose)
 
+    # ------------------------------------- water given outside Start..Stop
+    def test_rewards_before_start_are_noted_on_the_session(self):
+        self._ready()
+        self.rules._on_enable()                        # the operator arms
+        self._rule_reward()
+        self._rule_reward()
+        self.session._start_session()
+        self._rule_reward()                            # the session's own
+        notes = self._auto_notes("auto:rules_pre_start")
+        self.assertEqual(len(notes), 1)
+        ul = 2 * reward_volume.reward_volume_ul(
+            300, port="center", liquid=self.session._reward_type_var.get())
+        self.assertEqual(
+            notes[0].text,
+            f"2 rule rewards (about {reward_volume.format_volume(ul)}) were "
+            "given before Start, since the rules were armed; not counted in "
+            "this session's water")
+        self.assertIn("2 rule rewards before Start not counted",
+                      self.session._status_var.get())
+        self.session._stop_session()
+        # Still not in the session's water, and the note is in the bundle.
+        self.assertEqual(self._summary()["estimated_water"]["pulses"], 1)
+        with open(os.path.join(
+                self.session._session_dir, "summary",
+                f"notes_{self.session._session_id}.jsonl"),
+                encoding="utf-8") as fh:
+            self.assertIn("auto:rules_pre_start", fh.read())
+        self._assert_clean_audit()
+
+    def test_no_note_when_nothing_was_given_before_start(self):
+        self._ready()
+        self.session._start_session()
+        self.assertEqual(self._auto_notes("auto:rules_pre_start"), [])
+        self.assertNotIn("before Start", self.session._status_var.get())
+
+    def test_arming_restarts_the_before_start_count(self):
+        self._ready()
+        self._rule_reward()                            # an earlier rat's
+        self.rules._enable_var.set(False)
+        self.rules._enable_var.set(True)
+        self.rules._on_enable()                        # re-armed for this rat
+        self._rule_reward()
+        self.session._start_session()
+        self.assertEqual(len(self.rules.pre_session_reward_pulses()), 1)
+        self.assertIn("1 rule reward (", self._auto_notes(
+            "auto:rules_pre_start")[0].text)
+
+    def test_rewards_after_a_session_are_not_blamed_on_the_next_one(self):
+        self._ready()
+        self.session._start_session()
+        self._rule_reward()
+        self.session._stop_session()
+        self.assertEqual(self.rules.pre_session_reward_pulses(), [])
+
+    def test_phase3_session_gets_no_before_start_note(self):
+        self._ready()
+        self._rule_reward()
+        self._phase3_selected_and_armed()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self._auto_notes("auto:rules_pre_start"), [])
+
+    def test_stop_disarms_the_rules_at_once(self):
+        self._ready()
+        self.rules.apply(protocol.classify("0,MODE,FREEROAM"))
+        self.rules._publish_gate_snapshot()            # the 100 ms Tk poll
+        self.assertTrue(self.rules._act_snapshot.gate_open,
+                        msg=self.rules._gate_reason())  # the rules could fire
+        self.session._start_session()
+        self.assertTrue(self.rules.is_armed())
+        self.session._stop_session()
+        self.assertFalse(self.rules.is_armed())
+        # The thread that fires rules reads this copy of the gate; it is shut
+        # without waiting for the next poll (which Stop itself holds up).
+        self.assertFalse(self.rules._act_snapshot.gate_open)
+        self.assertIn("[rules disarmed]", self.session._status_var.get())
+
+    def test_stop_says_nothing_about_disarming_when_not_armed(self):
+        self._ready(armed=False)
+        self.answers = [True]
+        self.session._start_session()
+        self.session._stop_session()
+        self.assertNotIn("rules disarmed", self.session._status_var.get())
+
+    # --------------------------------- changes to the rules during a session
+    def test_profile_switch_save_and_reload_leave_a_row_in_the_session_file(self):
+        self._ready()
+        self.session._start_session()
+        self._serial("5000,S,0,1")                     # some serial traffic
+        self._pick_profile(self._PHASE1_LABEL)
+        self.rules._save_rules()
+        self.rules._reload_rules()
+        self.session._stop_session()
+        rows = [(r[3], json.loads(r[7]) if r[7] else {})
+                for r in self._rules_csv()[1:]]
+        self.assertEqual(rows, [("profile_set", {"profile": "phase1"}),
+                                ("rules_saved", {"profile": "phase1"}),
+                                ("rules_reloaded", {"profile": "phase1"})])
+        self.assertEqual(self._summary()["estimated_water"]["pulses"], 0)
+        self._assert_clean_audit()
+
+    def test_changes_outside_a_session_open_no_log_file(self):
+        self._pick_profile(self._PHASE1_LABEL)
+        self.rules._reload_rules()
+        self.assertIsNone(self.rules.current_log_path())
+        self.assertFalse(os.path.exists(
+            os.path.join(self.camera.get_output_dir(), "track_logs")))
+
+    # ------------------------------------------- two threads, one pulse count
+    def test_pulses_fired_from_another_thread_match_the_session_file(self):
+        """Rules fire on the camera's actuation thread while Start and Stop run
+        on the Tk thread. Every pulse must land either in the session (count
+        AND file row together) or outside it - never in one but not the
+        other."""
+        fired, halt = self._start_firing_thread()
+        self._ready()
+        self._wait_for(lambda: len(fired) >= 20)       # firing before Start
+        self.session._start_session()
+        at_start = len(fired)
+        self._wait_for(lambda: len(fired) >= at_start + 50)
+        self.session._stop_session()
+        at_stop = len(fired)
+        self._wait_for(lambda: len(fired) >= at_stop + 20)   # ...and after Stop
+        halt()
+
+        counted = len(self.rules.session_reward_pulses())
+        in_file = [r for r in self._rules_csv()[1:] if r[3] == "prime"]
+        self.assertEqual(counted, len(in_file))
+        self.assertEqual(self._summary()["estimated_water"]["pulses"], counted)
+        self.assertGreaterEqual(counted, 50)
+        # Every pulse sent is accounted for exactly once: before, in, or after.
+        before = len(self.rules.pre_session_reward_pulses())
+        self.assertGreaterEqual(before, 20)
+        after = len(self.rules._unbound_pulses)
+        self.assertGreaterEqual(after, 20)
+        self.assertEqual(before + counted + after, len(self.sent))
+        self.assertEqual(len(self.sent), len(fired))
+
+    def test_binding_never_splits_a_pulse_from_its_row(self):
+        """The same check at the Rules tab itself, over many Start/Stop edges:
+        each time the log is bound to a session and released, the pulses
+        counted for it equal the reward rows in its file."""
+        fired, halt = self._start_firing_thread()
+        out = os.path.join(self.tmp, "bind_cycles")
+        for i in range(40):
+            self.rules.set_session_context(f"cycle{i}", out)
+            at_bind = len(fired)
+            self._wait_for(lambda: len(fired) >= at_bind + 3)
+            self.rules.set_session_context()
+            with open(os.path.join(out, f"rules_cycle{i}.csv"), newline="",
+                      encoding="utf-8") as fh:
+                rows = [r for r in list(csv.reader(fh))[1:] if r[3] == "prime"]
+            self.assertEqual(len(self.rules.session_reward_pulses()), len(rows),
+                             msg=f"cycle {i}")
+            self.assertGreaterEqual(len(rows), 1)
+        halt()
+
+    def _start_firing_thread(self):
+        """Fire rule rewards non-stop from a second thread, as the camera's
+        actuation thread does. Returns the list it appends to after each pulse
+        and a function that stops it.
+
+        The Rules tab's log lock is swapped for one that pauses briefly after
+        each release. That changes nothing when a pulse is counted and written
+        in ONE locked step; if the two were ever done in separate steps, the
+        pause is where a Start or Stop would slip in between them - so the
+        mistake shows up in most runs instead of once in thousands."""
+        self.rules._log_lock = _PausingLock()
+        fired = []
+        stop = threading.Event()
+
+        def fire_until_stopped():
+            while not stop.is_set():
+                self.rules._dispatch_reward(
+                    FireReward(2, 300, "p2a_well_stem", "prime"))
+                fired.append(1)
+
+        thread = threading.Thread(target=fire_until_stopped, daemon=True)
+
+        def halt():
+            stop.set()
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+
+        self.addCleanup(halt)
+        thread.start()
+        return fired, halt
+
+    def _wait_for(self, done, timeout_s=10.0):
+        deadline = time.monotonic() + timeout_s
+        while not done():
+            if time.monotonic() > deadline:
+                self.fail("timed out waiting for the firing thread")
+            time.sleep(0.001)
+
+    # ---------------------------- Phase 3 sessions, with the Rules tab wired
+    def test_phase3_session_leaves_the_rules_tab_alone(self):
+        self._phase3_selected_and_armed()
+        self._ready()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self.rules._session_id, "")   # never bound
+        self.assertIsNone(self.rules.current_log_path())
+        manifest = self._manifest()
+        self.assertEqual(manifest["session_mode"], "phase3")
+        self.assertNotIn("rules_task", manifest["streams"])
+        self.assertNotIn("rules", manifest["provenance"])
+        self.assertEqual(
+            self._read_json("config", "session_meta.json")["stage"], "Phase 3")
+        # Phase 3's own settings are recorded, as they were before.
+        for call in ("set_session_context", "resolved_cue_mapping",
+                     "resolved_session_cap", "resolved_reward_policy",
+                     "archived_config"):
+            self.assertIn(call, self.phase3.calls, msg=call)
+        self.session._stop_session()
+        self.assertTrue(self.rules.is_armed())         # Stop left it ticked
+        self.assertNotIn("rules disarmed", self.session._status_var.get())
+        self.assertEqual(self._summary()["session_mode"], "phase3")
+        self.assertEqual(os.listdir(os.path.join(
+            self.session._session_dir, "task")), [])
+        # The bundle's rules.json is the plain file copy in a Phase 3 session.
+        self.assertFalse(self._snapshot_entry("rules.json").get("rewritten"))
+
     def test_suppressed_and_failed_pulses_are_not_counted(self):
         self._ready()
         self.session._start_session()
@@ -473,9 +792,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.session._stop_session()
         self.assertEqual(self._summary()["estimated_water"]["pulses"], 0)
         self.assertEqual(len(self._rules_csv()), 1)    # the header row only
-        audit = self._audit()
-        self.assertLessEqual(self._issue_keys(audit), self._CAMERA_ONLY)
-        self.assertNotIn("rewards", audit.not_checked)
+        self._assert_clean_audit()
 
     def test_finished_bundle_passes_the_checker_and_fills_the_registry(self):
         self._ready()
@@ -487,9 +804,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         self._serial("2000,REWARD,2,MANUAL,300")
         self.session._stop_session()
 
-        audit = self._audit()
-        self.assertLessEqual(self._issue_keys(audit), self._CAMERA_ONLY)
-        self.assertNotIn("rewards", audit.not_checked)      # the check ran
+        self._assert_clean_audit()
 
         row, _tags = session_registry.bundle_row(self.session._session_dir)
         per_pulse = reward_volume.reward_volume_ul(
@@ -554,8 +869,12 @@ class SessionRulesWiringTest(unittest.TestCase):
             return ("20990101_000000" if fmt == "%Y%m%d_%H%M%S"
                     else real(fmt, *args))
 
+        # Stop unticked "Arm rules"; the operator ticks it again for this rat.
+        self.assertEqual(self.asked, [])
+        self.rules._enable_var.set(True)
         with mock.patch("time.strftime", side_effect=later):
             self.session._start_session()
+        self.assertEqual(self.asked, [])
         self.assertNotEqual(self.session._session_dir, first)
         self.session._stop_session()
         self.assertEqual(self._summary()["estimated_water"]["pulses"], 0)
@@ -627,6 +946,78 @@ class TaskSelectorTest(unittest.TestCase):
         task._selector_var.set("Rules Shaping")
         task._on_select()
         self.assertEqual(task.session_mode(), "rules")
+
+
+class RigWindowWiringTest(unittest.TestCase):
+    """The two links the rig window (experiment_control.main) makes between
+    the Task tab and the Session panel (ADR-0245). main() itself needs the
+    broker and the camera, so the links are small functions tested here with a
+    real Task tab and a real Session panel."""
+
+    def setUp(self):
+        self.root = _tk_root()
+        self.addCleanup(self.root.destroy)
+        _stub_dialogs(self)
+        tmp = tempfile.mkdtemp(prefix="test_rig_wiring_")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        from tmaze.core import config_problems
+        config_problems.clear()
+        self.addCleanup(config_problems.clear)
+        for target, new in (
+                ("tmaze.paths.prefs_path",
+                 lambda: Path(os.path.join(tmp, "rig_prefs_test.json"))),
+                ("tmaze.ui.session_controller.SESSION_META_DEFAULTS_PATH",
+                 os.path.join(tmp, "session_meta_test.json"))):
+            p = mock.patch(target, new)
+            p.start()
+            self.addCleanup(p.stop)
+        self.recordings = tmp
+
+    def _panel(self, task_tab):
+        session = SessionControlView(
+            self.root, camera=None, phase3=None, send=lambda _cmd: None,
+            recordings_root=self.recordings, animal_id=lambda: "000",
+            **experiment_control.session_task_wiring(task_tab))
+        self.addCleanup(session.close)
+        return session
+
+    def test_selector_reaches_the_session_panel_and_is_locked_by_it(self):
+        session_ref = {}
+        task = TaskControlView(
+            self.root, phase3_cls=_Child, rules_cls=_Child,
+            session_active=lambda: experiment_control.session_recording(
+                session_ref))
+        # The Task tab is built first: nothing is recording yet.
+        self.assertFalse(experiment_control.session_recording(session_ref))
+        session = session_ref["session"] = self._panel(task)
+
+        self.assertIs(session._rules, task.rules)
+        self.assertEqual(session._selected_mode(), "phase3")
+        task._selector_var.set("Rules Shaping")
+        task._on_select()
+        self.assertEqual(session._selected_mode(), "rules")
+
+        # While the panel records, the selector cannot be moved.
+        session._active = True
+        self.addCleanup(setattr, session, "_active", False)
+        self.assertTrue(experiment_control.session_recording(session_ref))
+        task._selector_var.set("Phase 3 Cued")
+        task._on_select()
+        self.assertEqual(task.session_mode(), "rules")
+        self.showinfo.assert_called_once()
+
+    def test_no_task_tab_means_phase3_sessions_only(self):
+        self.assertEqual(experiment_control.session_task_wiring(None),
+                         {"rules": None, "session_mode": None})
+        session = self._panel(None)
+        self.assertIsNone(session._rules)
+        self.assertEqual(session._selected_mode(), "phase3")
+
+    def test_recording_lookup_tolerates_a_panel_without_the_method(self):
+        self.assertFalse(experiment_control.session_recording(
+            {"session": object()}))
+        self.assertFalse(experiment_control.session_recording(
+            {"session": None}))
 
 
 if __name__ == "__main__":
