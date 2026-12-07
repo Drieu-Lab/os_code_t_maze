@@ -15,6 +15,7 @@ import contextlib
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -135,7 +136,53 @@ class TestUsers(_LocalFile):
         self.write({"dlc_head_python": "D:/dlc/python.exe"})
         cfg = dlc_head_client.load_config()
         self.assertEqual(cfg.python, "D:/dlc/python.exe")
-        self.assertEqual(cfg.crop_px, 448)          # the rest is the tracked file
+        with open(os.path.join(dlc_offline.HOST_DIR, dlc_head_client.CONFIG_FILE),
+                  encoding="utf-8") as fh:
+            tracked = json.load(fh)
+        self.assertEqual(cfg.crop_px, tracked["crop_px"])   # the rest is the tracked file
+
+    def test_machine_cpu_list_beats_dlc_offline_json(self):
+        path = self._config({"pipeline": "p_iter1", "python": "py",
+                             "dlc_config": "c", "avoid_cpus": [1]})
+        self.assertEqual(dlc_offline.load_config(path).avoid_cpus, [1])
+        self.write({"avoid_cpus": [4, 5]})
+        self.assertEqual(dlc_offline.load_config(path).avoid_cpus, [4, 5])
+
+    def test_missing_gpu_folder_is_named(self):
+        cfg = dlc_offline.OfflineConfig(pipeline="p_iter1", python="py", dlc_config="c",
+                                        extra_site_packages=os.path.join(
+                                            self._dir.name, "no_venv"))
+        self.assertIn("machine_local.json", dlc_offline.gpu_folder_problem(cfg))
+        cfg.extra_site_packages = self._dir.name
+        self.assertIsNone(dlc_offline.gpu_folder_problem(cfg))
+        cfg.extra_site_packages = ""
+        self.assertIsNone(dlc_offline.gpu_folder_problem(cfg))
+
+    def _config(self, data):
+        path = os.path.join(self._dir.name, f"cfg_{len(os.listdir(self._dir.name))}.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        return path
+
+    def test_both_loaders_find_the_same_named_env_on_a_new_account(self):
+        """The tracked interpreters are missing; envs of the same names exist on
+        the running conda (another account), with no machine file."""
+        new_conda = os.path.join(self._dir.name, "Users", "GY", "miniconda3")
+        found = {}
+        for env in ("dlclivegui", "DEEPLABCUT", "drieu_t_maze"):
+            os.makedirs(os.path.join(new_conda, "envs", env))
+            found[env] = os.path.join(new_conda, "envs", env, "python.exe")
+            open(found[env], "w").close()
+        old = os.path.join(self._dir.name, "Users", "Celine", "anaconda3", "envs")
+        head = self._config({"python": os.path.join(old, "dlclivegui", "python.exe"),
+                             "model_path": "m.pt"})
+        offline = self._config({"pipeline": "p_iter1", "dlc_config": "c",
+                                "python": os.path.join(old, "DEEPLABCUT", "python.exe")})
+        with mock.patch.object(sys, "executable", found["drieu_t_maze"]):
+            self.assertEqual(dlc_head_client.load_config(head).python,
+                             found["dlclivegui"])
+            self.assertEqual(dlc_offline.load_config(offline).python,
+                             found["DEEPLABCUT"])
 
     def test_dlc_offline_overrides(self):
         self.write({"dlc_offline_python": "D:/dlc/python.exe",

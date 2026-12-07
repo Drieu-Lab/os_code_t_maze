@@ -5,7 +5,8 @@ The rig PC's CPU logs parity errors on one physical core, logical processors
 them via ``tmaze.io.cpu_affinity``; this is the one place the list lives
 (docs/decisions/0240). Another PC (or this one after a CPU replacement) sets
 its own list as ``avoid_cpus`` in the git-ignored ``host/machine_local.json``
-(docs/decisions/0258). Pure and stdlib-only so it can be tested headless.
+(docs/decisions/0258). Stdlib only, no hardware or window code; it reads that
+small file through ``machine_config``, and tests point it at a temporary one.
 """
 
 from __future__ import annotations

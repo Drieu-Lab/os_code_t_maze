@@ -131,7 +131,8 @@ thresholds) is refused and listed in the start-up warning, because those
 settings are saved with each session and must be the tracked ones.
 
 *Check:* `python -c "from tmaze.io.dlc_head_client import load_config; print(load_config().python)"`
-prints an interpreter that exists.
+prints an interpreter that exists, and `python -m tmaze.tools.dlc_offline --dry-run`
+prints no `warning: extra_site_packages ...` line.
 
 ## 6. The lab server (`Z:`)
 

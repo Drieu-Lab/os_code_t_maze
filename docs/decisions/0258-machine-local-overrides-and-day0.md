@@ -114,6 +114,35 @@ contract): `host/recordings_roots.json` (archive `Z:\Ravi\phase3_recordings`),
 - Not done here: the camera's IP, MAC and orientation are still constants in
   `camera_view.py` (FW-0100).
 
+## Follow-up after review (2026-12-07)
+
+The `/review-wp` review of `1c07417` + `cd4e0eb` found no bug that changes a
+session. Changes and clarifications:
+
+- **CPU list:** the machine file's `avoid_cpus` now also beats an
+  `avoid_cpus` key in the tracked `dlc_offline.json`, so "the machine file
+  wins" holds everywhere. A key in `dlc_offline.json` only matters on a PC with
+  no machine file. Today `dlc_offline.json` has no such key (removed in WP-1C).
+- **GPU folder:** the same-name lookup covers the interpreters only, not the
+  `dlc_gpu` venv folder (a venv, not a conda env). `dlc_offline` now prints a
+  warning at start when `extra_site_packages` does not exist (the worker
+  silently leaves it out, so the run would use the env's own torch). On a new
+  account, set `dlc_offline_extra_site_packages` in the machine file.
+- **Operator-visible:** with `animals.json` missing, unreadable or empty, the
+  Records Manager lists no rats, and the Daily form's animal box is read-only,
+  so no weight can be entered until the file is fixed. Before, a guessed
+  600/601/602 roster accepted entries.
+- **`export_dlc_live` default** follows the DLC project's *current* iteration
+  (the old constant was fixed at iteration 1). After a retrain, the default
+  points at the new iteration's `train/` folder; to export an older one, pass
+  `--train-dir`. If the new iteration has no `snapshot-best-140`, the export
+  fails on the missing file rather than exporting a different model.
+- **Docstrings:** `machine_config` and `cpu_policy` live under `core/` but read
+  a file; their docstrings now say so instead of "pure".
+- **Not proven yet:** nobody has rebuilt a machine from `docs/day0-setup.md` or
+  run `conda env create` from `envs/`. A person walks the guide on a spare
+  account and fills in the Defender exclusions before Gate 2.
+
 ## Evidence / links
 
 - Handover review `[A-10, B-08]`, `[B-16]`; plan WP-3D1.

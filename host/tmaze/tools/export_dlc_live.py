@@ -80,7 +80,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--train-dir", default=None,
-                    help="the model's train/ folder (default: from host/dlc_offline.json)")
+                    help="the model's train/ folder (default: the DLC project in "
+                         "host/dlc_offline.json, at the project's CURRENT iteration "
+                         "and the configured shuffle; pass this to export an older "
+                         "iteration)")
     ap.add_argument("--snapshot", default=DEFAULT_SNAPSHOT, help="name without .pt")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)

@@ -199,6 +199,29 @@ class TestRosterProblemBanner(unittest.TestCase):
         self.assertTrue(m.banner_var.get().startswith("Registry:"))
         self.assertEqual(m.banner.foreground, "#555")
 
+    def test_zero_rats_empty_lists_and_no_daily_save(self):
+        """With animals.json missing the daily views list nobody and a Daily
+        row can't be saved (the animal box is read-only, a blank id is refused)."""
+        m = FakeManager()
+        m.roster, m.saved_roster, m.all_animal_ids = [], [], []
+        m._on_toggle_retired()
+        self.assertEqual(m.d_animal["values"], [])
+
+        m.animal_ids, m.dash_rat_show = [], {"600": object()}
+        RM.RecordsManager._sync_dash_toggles(m)
+        self.assertEqual(m.dash_rat_show, {})
+
+        m.operator_var, m.operators = _Var("RJ"), ["RJ"]
+        m._require_operator = lambda: RM.RecordsManager._require_operator(m)
+        m.d_vars = {f: _Var("") for f in RM.daily_log.FIELDS}
+        m.d_vars["date"].set("2026-12-07")
+        m.d_vars["weight_g"].set("350")
+        with mock.patch.object(RM, "messagebox") as box:
+            RM.RecordsManager._save_daily(m)   # would need more attributes past the check
+        box.showwarning.assert_called_once()
+        self.assertEqual(box.showwarning.call_args.args[0], "Can't save this row")
+        self.assertIn("animal", box.showwarning.call_args.args[1].lower())
+
     def test_no_fallback_roster_in_the_code(self):
         with open(RM.__file__, encoding="utf-8") as fh:
             self.assertNotIn('["600", "601", "602"]', fh.read())

@@ -83,8 +83,9 @@ class OfflineConfig:
 
 
 def load_config(path: str = DEFAULT_CONFIG) -> OfflineConfig:
-    """Read host/dlc_offline.json; the interpreter and the extra site-packages
-    folder can be set per machine (docs/decisions/0258)."""
+    """Read host/dlc_offline.json; the interpreter, the extra site-packages
+    folder and the CPU list can be set per machine, and the machine file wins
+    (docs/decisions/0258)."""
     with open(path, encoding="utf-8") as fh:
         raw = json.load(fh)
     keys = OfflineConfig.__dataclass_fields__
@@ -94,7 +95,22 @@ def load_config(path: str = DEFAULT_CONFIG) -> OfflineConfig:
         cfg.python, local.get(machine_config.DLC_OFFLINE_PYTHON))
     cfg.extra_site_packages = str(local.get(
         machine_config.DLC_OFFLINE_EXTRA_SITE_PACKAGES, cfg.extra_site_packages))
+    if machine_config.AVOID_CPUS in local:
+        cfg.avoid_cpus = list(local[machine_config.AVOID_CPUS])
     return cfg
+
+
+def gpu_folder_problem(cfg: OfflineConfig) -> Optional[str]:
+    """Why the GPU torch folder will be skipped, or None. The worker leaves out
+    a folder that does not exist, so the run would fall back to the env's own
+    torch without a word (docs/decisions/0258)."""
+    extra = cfg.extra_site_packages
+    if not extra or os.path.isdir(extra):
+        return None
+    return (f"extra_site_packages {extra} does not exist; DeepLabCut will use "
+            "the env's own torch (possibly without the GPU). Set "
+            "dlc_offline_extra_site_packages in host/machine_local.json "
+            "(docs/day0-setup.md section 5).")
 
 
 # ------------------------------------------------------------ model checks
@@ -696,6 +712,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ap.error("--redo needs --session: only sessions named one by one are redone")
 
     cfg = load_config(a.config)
+    why_gpu = gpu_folder_problem(cfg)
+    if why_gpu:
+        print(f"warning: {why_gpu}")
     if a.no_raw:
         cfg.keep_raw = False
     root = a.root or str(derivatives_root())

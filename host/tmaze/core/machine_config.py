@@ -1,4 +1,4 @@
-"""machine_config.py - where this PC keeps the programs the rig starts (pure core).
+"""machine_config.py - where this PC keeps the programs the rig starts.
 
 The tracked ``host/dlc_head.json`` and ``host/dlc_offline.json`` name Python
 interpreters by full path (``C:/Users/Celine/anaconda3/envs/...``), and
@@ -15,7 +15,10 @@ tracked files. Two things make that unnecessary (docs/decisions/0258):
   conda env of the same name next to the running interpreter is used, so a
   new account with the same env names needs no file at all.
 
-Stdlib only; headless tests: test_machine_config.
+Stdlib only, no hardware or window code. It does read one small file and
+prints a problem with it once to the console (the offline tools have no
+window), so it is not a pure core; tests point ``TMAZE_MACHINE_LOCAL`` at a
+temporary file. Headless tests: test_machine_config.
 """
 
 from __future__ import annotations
