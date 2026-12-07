@@ -624,10 +624,12 @@ def audit_across(audits: Iterable[BundleAudit]) -> List[Issue]:
 
 def rebase_stream(path: str, bundle_dir: str, session_id: str) -> Tuple[str, bool]:
     """Where a manifest stream path should be for this bundle, and whether it
-    names this bundle at all. Stream paths are absolute (FW-0049), so a bundle
-    moved to an archive drive still lists its old location: the part after the
-    ``<session id>`` folder is re-rooted onto ``bundle_dir``."""
-    if not os.path.isabs(path):
+    names this bundle at all. From manifest schema 6 the paths are relative to
+    the bundle (docs/decisions/0249) and are simply joined on. Older manifests
+    store absolute rig-PC paths, so a moved bundle still lists its old location:
+    the part after the ``<session id>`` folder is re-rooted onto ``bundle_dir``.
+    A Windows drive path (``C:\\...``) counts as absolute on any OS."""
+    if not (os.path.isabs(path) or path[1:3] in (":\\", ":/")):
         return os.path.join(bundle_dir, path), True
     parts = path.replace("\\", "/").split("/")
     if session_id not in parts:

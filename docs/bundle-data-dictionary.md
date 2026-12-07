@@ -23,16 +23,16 @@ the name under `streams` in the manifest.
 
 | File (inside the bundle) | Key | What it holds | Times |
 | --- | --- | --- | --- |
-| `session_<id>.json` | - | The manifest: session id, animal, start/end (`t0`, `t_end`), `streams`, `provenance`, `firmware_resets`; from schema 5 the labels `session_mode`, `epoch`, `session_group`, `test`, `ephys` ([ADR-0048](decisions/0048-host-session-orchestration-and-manifest.md), [0244](decisions/0244-session-metadata-contract.md)) | host wall clock |
+| `session_<id>.json` | - | The manifest: session id, animal, start/end (`t0`, `t_end`), `streams`, `provenance`, `firmware_resets`; from schema 5 the labels `session_mode`, `epoch`, `session_group`, `test`, `ephys`; from schema 6 `streams` paths are relative to the bundle folder ([ADR-0048](decisions/0048-host-session-orchestration-and-manifest.md), [0244](decisions/0244-session-metadata-contract.md), [0249](decisions/0249-bundle-relative-stream-paths.md)) | host wall clock |
 | `task/phase3_<id>.csv` | `phase3_task` | One row per trial attempt ([ADR-0047](decisions/0047-phase3-return-schedules-and-session-log.md), [0119](decisions/0119-trial-edit-append-only-history.md)) | `*_iso` host; `*_fw_ms` firmware |
 | `task/phase3_<id>_excursions.csv` | `phase3_excursions` | One row per trip away from the hub ([ADR-0109](decisions/0109-phase3-excursion-event-log.md), [0239](decisions/0239-excursion-labels-weight-before-t0-safe-shutdown.md)) | host |
 | `task/rules_<id>.csv` | `rules_task` | Rules Shaping sessions only: one row per rule event; no `#` lines ([ADR-0245](decisions/0245-rules-shaping-session-mode.md)) | host |
 | `serial/serial_<id>.csv` | `serial_full` | Every firmware line received during the session, verbatim ([ADR-0178](decisions/0178-full-verbatim-per-session-serial-capture.md)); grammar in [`firmware/PROTOCOL.md`](../firmware/PROTOCOL.md). Before ADR-0178: `serial/sensors_<id>.csv`, beams and licks only | host at receipt + firmware ms |
 | `video/<id>.mp4` or `.mkv` | `camera_video` | The video (H.264 or lossless FFV1) | see Trap 7 |
 | `video/<id>.csv` | `camera_sidecar` | One row per saved frame: `frame_idx`, `host_unix_s`, `rig_ms`, `cam_block_id`, `cam_timestamp`, tracker `track_*`, `track_src_block_id`, `head_*`, `task_*` ([ADR-0181](decisions/0181-camera-clock-facts-in-the-sidecar.md)) | camera + host |
-| `video/<id>_dlc_head.csv` | not listed | DeepLabCut-Live head points per frame, keyed by `cam_block_id` ([ADR-0224](decisions/0224-dlc-live-head-preview.md)) | camera frame id |
-| `video/<id>_camera_stats.json` | not listed | Frame counts and drops, measured frame rate `fps_measured` | - |
-| `video/<id>_background.png` | not listed | Empty-rig reference image | - |
+| `video/<id>_dlc_head.csv` | `dlc_head` (schema 6+) | DeepLabCut-Live head points per frame, keyed by `cam_block_id` ([ADR-0224](decisions/0224-dlc-live-head-preview.md)) | camera frame id |
+| `video/<id>_camera_stats.json` | `camera_stats` (schema 6+) | Frame counts and drops, measured frame rate `fps_measured` | - |
+| `video/<id>_background.png` | `camera_background` (schema 6+) | Empty-rig reference image | - |
 | `summary/session_summary_<id>.{json,txt}` | `summary_json`, `summary_text` | Behaviour and water summary written at Stop ([ADR-0071](decisions/0071-session-behavioral-summary.md)) | - |
 | `summary/notes_<id>.jsonl` | `notes_events` | Operator and automatic notes | host |
 | `config/` | `config_dir`, `config_snapshot` | Copies of the settings that ran, `format.json`, `session_meta.json`, `animal_state.json` ([ADR-0072](decisions/0072-per-session-config-snapshot.md)) | - |
@@ -105,15 +105,17 @@ September and December bundles checked.
 
 ### Trap 4 - absolute paths in the manifest
 
-Cohort 1 manifests store full paths on the rig PC
+Manifests before schema 6 (all of Cohort 1) store full paths on the rig PC
 (`C:\Users\Celine\Documents\t-maze_recordings\...\<id>\task\...`). A copy on the
 archive drive or another PC still lists those paths, and on the rig PC they may
 point at the *original* folder instead of your copy. Keep the part after the
 `<session id>` folder and put it under the bundle you are reading
-([path rebasing](glossary.md#path-rebasing)). The `sync/` paths are already
-relative. Files the manifest does not list (DLC head file, camera stats) are
-found by their usual names. The writer is due to store relative paths in WP-3C1
-(FW-0049).
+([path rebasing](glossary.md#path-rebasing)). The `sync/` paths are always
+relative. From manifest schema 6 (December 2026) every path is relative to the
+bundle folder with `/` separators (`task/phase3_<id>.csv`), so you only join it
+onto the folder you are reading ([ADR-0249](decisions/0249-bundle-relative-stream-paths.md)).
+Schema 6 also lists the DLC head file, camera stats and background image when
+they exist; in older bundles find them by their usual names.
 
 ### Trap 5 - the 16-bit frame counter
 

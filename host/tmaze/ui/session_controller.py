@@ -16,7 +16,8 @@ On Start it creates a per-session folder tree under the recordings root
     <session_id>/
         session_<session_id>.json     the manifest (correlation index)
         video/   <session_id>.<mkv|mp4> + sidecar .csv (+ _background.png,
-                 + _dlc_head.csv when the DLC-Live preview is on; ADR-0224)
+                 + _dlc_head.csv when the DLC-Live preview is on; ADR-0224,
+                 + _camera_stats.json written when the camera closes)
         task/    phase3_<session_id>.csv   (a Rules Shaping session:
                  rules_<session_id>.csv, the rule-event log - see below)
         serial/  serial_<session_id>.csv    (complete raw serial - see below)
@@ -125,7 +126,8 @@ from tmaze.core.session import session_summary
 from tmaze.core import provenance
 from tmaze.core.timeutil import now_iso
 from tmaze.ui.rig_note_dialog import open_rig_note_dialog
-from tmaze.core.session.session_log import SessionManifest, clock_snapshot, path_within_session
+from tmaze.core.session.session_log import (SessionManifest, bundle_relative,
+                                            clock_snapshot, path_within_session)
 from tmaze.core.session.session_serial import capture_filename
 from tmaze.core.session.session_timer import SessionTimer
 from tmaze import paths
@@ -198,6 +200,14 @@ _DISK_FG_OK = "#555"
 
 # Map a recorded video extension to the codec label recorded in the manifest.
 _CODEC_BY_EXT = {".mkv": "ffv1", ".mp4": "h264"}
+
+# Files the camera writes beside the video (``<video base><suffix>``), listed in
+# the manifest once they exist on disk (docs/decisions/0249).
+_CAMERA_COMPANIONS = (
+    ("camera_background", "_background.png"),
+    ("dlc_head", "_dlc_head.csv"),
+    ("camera_stats", "_camera_stats.json"),
+)
 
 # Returned by the pre-session weight prompt (or an injected ``ask_weight``) when
 # the operator declines to start without a weight: Start stops before anything
@@ -1512,7 +1522,7 @@ class SessionControlView:
         self._record_write_result("animal_state", path, None)
         if (self._manifest is not None
                 and path_within_session(path, self._session_dir)):
-            self._manifest.set_stream(ANIMAL_STATE_STREAM_KEY, path)
+            self._set_stream_path(ANIMAL_STATE_STREAM_KEY, path)
         return note
 
     def _ask_pre_session_weight(self, animal: str):
@@ -1591,7 +1601,7 @@ class SessionControlView:
         self._record_write_result("session_meta", path, None)
         if (self._manifest is not None
                 and path_within_session(path, self._session_dir)):
-            self._manifest.set_stream(SESSION_META_STREAM_KEY, path)
+            self._set_stream_path(SESSION_META_STREAM_KEY, path)
         # Remember trainer + reward type for next time (set-and-forget) in the
         # machine-local prefs, so Start leaves git clean (docs/decisions/0243).
         # The stage is deliberately not persisted so a stale override can't
@@ -1755,7 +1765,7 @@ class SessionControlView:
             summary_dir, f"notes_{self._session_id}.jsonl")
         self._persist_notes()
         if path_within_session(self._notes_path, self._session_dir):
-            self._manifest.set_stream(NOTES_STREAM_KEY, self._notes_path)
+            self._set_stream_path(NOTES_STREAM_KEY, self._notes_path)
 
         notes = []
         # Surface an unknown/blank animal id at capture time (non-blocking): the
@@ -1791,7 +1801,7 @@ class SessionControlView:
         self._serial_path = os.path.join(serial_dir, capture_filename(self._session_id))
         if not self._open_serial(self._serial_path):
             notes.append("serial capture unavailable")
-        self._manifest.set_stream("serial_full", self._serial_path)
+        self._set_stream_path("serial_full", self._serial_path)
 
         cam_started = self._camera_start(self._video_dir)
         if not cam_started:
@@ -1991,14 +2001,25 @@ class SessionControlView:
         changed = False
 
         video = self._camera_path()
-        if video and self._manifest.streams.get("camera_video") != video:
-            self._manifest.set_stream("camera_video", video)
-            self._manifest.set_stream(
+        if video and self._set_stream_path("camera_video", video):
+            self._set_stream_path(
                 "camera_sidecar", os.path.splitext(video)[0] + ".csv")
             ext = os.path.splitext(video)[1].lower()
             self._manifest.set_stream("camera_codec",
                                       _CODEC_BY_EXT.get(ext, ext.lstrip(".")))
             changed = True
+        # The camera stops reporting its path as soon as Stop is pressed, but the
+        # stats file is written only when it closes after that: at Stop, find the
+        # companions from the video already in the manifest.
+        listed = self._manifest.streams.get("camera_video")
+        if not video and isinstance(listed, str) and listed:
+            video = os.path.join(self._session_dir or "", listed)
+        if video:
+            # Listed only once written, so the manifest never names a missing file.
+            base = os.path.splitext(video)[0]
+            for key, suffix in _CAMERA_COMPANIONS:
+                if os.path.exists(base + suffix):
+                    changed |= self._set_stream_path(key, base + suffix)
 
         if self._is_rules():
             # Rules Shaping: the task file is the Rules tab's event log, and
@@ -2008,9 +2029,7 @@ class SessionControlView:
             if rules_log is not None and not path_within_session(
                     rules_log, self._session_dir or ""):
                 rules_log = None
-            if rules_log and self._manifest.streams.get(
-                    RULES_TASK_STREAM_KEY) != rules_log:
-                self._manifest.set_stream(RULES_TASK_STREAM_KEY, rules_log)
+            if rules_log and self._set_stream_path(RULES_TASK_STREAM_KEY, rules_log):
                 changed = True
             p3 = p3ex = None
         else:
@@ -2023,8 +2042,7 @@ class SessionControlView:
         # session's data (docs/decisions/0066).
         if p3 is not None and not path_within_session(p3, self._session_dir or ""):
             p3 = None
-        if p3 and self._manifest.streams.get("phase3_task") != p3:
-            self._manifest.set_stream("phase3_task", p3)
+        if p3 and self._set_stream_path("phase3_task", p3):
             changed = True
 
         # The per-excursion event log lives beside the trial CSV in task/ (ADR-0109);
@@ -2032,8 +2050,7 @@ class SessionControlView:
         # pre-rebind path (previous session / host-data fallback) is never recorded.
         if p3ex is not None and not path_within_session(p3ex, self._session_dir or ""):
             p3ex = None
-        if p3ex and self._manifest.streams.get("phase3_excursions") != p3ex:
-            self._manifest.set_stream("phase3_excursions", p3ex)
+        if p3ex and self._set_stream_path("phase3_excursions", p3ex):
             changed = True
 
         if changed:
@@ -2072,6 +2089,15 @@ class SessionControlView:
                     self._session_id, out_dir=out_dir))
         except Exception:
             return False
+
+    def _set_stream_path(self, name: str, path: str) -> bool:
+        """Record one stream file in the manifest, relative to the bundle folder
+        when it lies inside it (docs/decisions/0249). True if the entry changed."""
+        value = bundle_relative(path, self._session_dir or "")
+        if self._manifest.streams.get(name) == value:
+            return False
+        self._manifest.set_stream(name, value)
+        return True
 
     def _camera_path(self) -> Optional[str]:
         if self._camera is None or not hasattr(self._camera, "current_recording_path"):
@@ -2228,8 +2254,8 @@ class SessionControlView:
             return False
         self._format_path = result["format_path"]
         if self._manifest is not None:
-            self._manifest.set_stream("config_dir", result["config_dir"])
-            self._manifest.set_stream("config_snapshot", result["snapshot_path"])
+            self._set_stream_path("config_dir", result["config_dir"])
+            self._set_stream_path("config_snapshot", result["snapshot_path"])
         return not result["missing"]
 
     # ---------------------------------------------------- end-of-session summary
@@ -2294,8 +2320,8 @@ class SessionControlView:
                 self._record_write_result("summary", json_path, exc)
             else:
                 self._record_write_result("summary", json_path, None)
-                self._manifest.set_stream("summary_json", json_path)
-                self._manifest.set_stream("summary_text", text_path)
+                self._set_stream_path("summary_json", json_path)
+                self._set_stream_path("summary_text", text_path)
         except Exception:
             pass
 

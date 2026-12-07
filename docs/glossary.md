@@ -449,8 +449,9 @@ See ADR-0201, ADR-0203.
 Fixing a file path that was saved on another computer or in another folder.
 Cohort 1 manifests list each file by its full path on the rig PC; for a copy on
 the archive drive you keep the part after the session-id folder and attach it
-to the folder you are actually reading. See
-[`bundle-data-dictionary.md`](bundle-data-dictionary.md) (Trap 4) and FW-0049.
+to the folder you are actually reading. Manifests from schema 6 on store paths
+relative to the bundle folder and need no rebasing. See
+[`bundle-data-dictionary.md`](bundle-data-dictionary.md) (Trap 4) and ADR-0249.
 
 ### Persistence image (video)
 The mirror of the [noise-floor](#noise-floor-video) idea used to find the *steady*

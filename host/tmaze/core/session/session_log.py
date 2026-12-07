@@ -51,7 +51,9 @@ from typing import Any, Dict, Optional
 # and survived (docs/decisions/0184). Empty on a clean session.
 # v5 adds the session labels ``session_mode`` / ``epoch`` / ``session_group`` /
 # ``test`` / ``ephys`` (session_meta.SessionTags; docs/decisions/0244).
-SCHEMA_VERSION = 5
+# v6 stores stream paths relative to the bundle folder (``task/x.csv``) and lists
+# the camera stats / DLC head / background files (docs/decisions/0249).
+SCHEMA_VERSION = 6
 # The first version whose rendered manifest carries the session labels.
 TAGS_FROM_VERSION = 5
 
@@ -100,6 +102,22 @@ def path_within_session(path: str, session_dir: str) -> bool:
     except ValueError:
         # Different drives, or one path relative and the other absolute.
         return False
+
+
+def bundle_relative(path: str, session_dir: str) -> str:
+    """How a stream path is stored in the manifest (docs/decisions/0249).
+
+    A path inside ``session_dir`` becomes relative to it with forward slashes
+    (``task/phase3_<id>.csv``, ``config``), so the manifest still resolves after
+    the bundle is moved or copied. Anything else - outside the folder, another
+    drive, empty - is returned unchanged, so the bundle audit can still flag a
+    stream that points outside its bundle. Pure string logic, like
+    ``path_within_session``.
+    """
+    if not path_within_session(path, session_dir):
+        return path
+    rel = os.path.relpath(os.path.normpath(path), os.path.normpath(session_dir))
+    return rel.replace("\\", "/")
 
 
 def _default_fiducial() -> Dict[str, Any]:

@@ -55,14 +55,17 @@ def _streams(manifest: dict, bundle: str, sid: str) -> List[StreamFile]:
     for name, path in (manifest.get("streams") or {}).items():
         if name in NOT_A_PATH or not isinstance(path, str) or not path:
             continue
+        # This copy's own file wins: an absolute path from an older manifest
+        # can still name the original folder, and auditing a copy must not
+        # check the original's files (docs/decisions/0249).
         expected, inside = rebase_stream(path, bundle, sid)
-        direct = os.path.join(bundle, path) if not os.path.isabs(path) else path
-        if os.path.exists(direct) and inside:
-            out.append(StreamFile(name, path, direct, _size(direct), True))
-        elif inside and os.path.exists(expected):
-            out.append(StreamFile(name, path, expected, _size(expected), True, relocated=True))
-        elif os.path.exists(direct):
-            out.append(StreamFile(name, path, direct, _size(direct), False))
+        if inside and os.path.exists(expected):
+            relocated = (os.path.normcase(os.path.normpath(expected))
+                         != os.path.normcase(os.path.normpath(os.path.join(bundle, path))))
+            out.append(StreamFile(name, path, expected, _size(expected), True,
+                                  relocated=relocated))
+        elif not inside and os.path.exists(path):
+            out.append(StreamFile(name, path, path, _size(path), False))
         else:
             out.append(StreamFile(name, path, None, None, inside))
     return out

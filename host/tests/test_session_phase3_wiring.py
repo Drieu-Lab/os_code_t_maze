@@ -64,6 +64,10 @@ class _FakeCamera:
     def __init__(self):
         self.tracking = False
         self._path = None
+        self._recording = False
+        # Write placeholder video/sidecar files plus the companions the real
+        # camera leaves (background + DLC head at Start, stats at close).
+        self.write_files = False
 
     def tracking_enabled(self):
         return self.tracking
@@ -71,14 +75,28 @@ class _FakeCamera:
     def start_recording(self, session_id, out_dir=None, session_t0=None,
                         animal=None):
         self._path = os.path.join(out_dir, f"{session_id}.mkv")
+        self._recording = True
         self.animal = animal
+        if self.write_files:
+            base = os.path.splitext(self._path)[0]
+            for name, text in ((self._path, "placeholder video\n"),
+                               (base + ".csv", "frame_idx,host_unix_s\n"),
+                               (base + "_background.png", "placeholder image\n"),
+                               (base + "_dlc_head.csv", "cam_block_id\n")):
+                with open(name, "w", encoding="utf-8") as fh:
+                    fh.write(text)
         return True
 
     def current_recording_path(self):
-        return self._path
+        # Like CameraView: no path once Stop is pressed, before the files close.
+        return self._path if self._recording else None
 
     def stop_recording(self):
-        pass
+        self._recording = False
+        if self.write_files:
+            with open(os.path.splitext(self._path)[0] + "_camera_stats.json", "w",
+                      encoding="utf-8") as fh:
+                fh.write("{}\n")
 
 
 class _Bundle:
@@ -561,7 +579,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
                 "ephys": None}
         for doc in (manifest, meta):
             self.assertEqual({k: doc[k] for k in want}, want)
-        self.assertEqual(manifest["schema_version"], 5)
+        self.assertEqual(manifest["schema_version"], 6)
         self.assertEqual(meta["schema_version"], 2)
 
     def test_bundle_carries_live_cue_generator_and_debias_values(self):
@@ -857,10 +875,46 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3.current_log_path(), expected)
         self.assertEqual(self._task_files(session_dir),
                          self._expected_task_files(os.path.basename(expected)))
-        self.assertEqual(self.session._manifest.streams["phase3_task"], expected)
+        # Stored relative to the bundle folder (docs/decisions/0249).
+        name = os.path.basename(expected)
+        self.assertEqual(self.session._manifest.streams["phase3_task"], f"task/{name}")
         # The excursion-event log is registered as its own stream (ADR-0109).
         self.assertEqual(self.session._manifest.streams["phase3_excursions"],
-                         expected[:-4] + "_excursions.csv")
+                         f"task/{name[:-4]}_excursions.csv")
+
+    def test_phase3_manifest_paths_are_relative_to_the_bundle(self):
+        """docs/decisions/0249: a finished Phase 3 manifest names every file
+        relative to its folder, including the camera stats written only after
+        Stop, and a moved copy's files all resolve with the original gone."""
+        from tmaze.core.session import bundle_audit
+        from tmaze.core.session.bundle_audit_inputs import load_inputs
+        self.camera.write_files = True
+        self._open_gate()
+        session_dir = self._start_session()
+        self._run_a_trial()
+        self.session._stop_session()
+        sid = os.path.basename(session_dir)
+        with open(os.path.join(session_dir, f"session_{sid}.json"),
+                  encoding="utf-8") as fh:
+            streams = json.load(fh)["streams"]
+        for key in ("phase3_task", "phase3_excursions", "serial_full", "camera_video",
+                    "camera_sidecar", "camera_background", "dlc_head", "camera_stats",
+                    "config_dir", "config_snapshot", "summary_json"):
+            self.assertIn(key, streams)
+        for key, value in streams.items():
+            if key != "camera_codec":
+                self.assertFalse(os.path.isabs(value) or ":" in value, f"{key}: {value}")
+                self.assertTrue(os.path.exists(os.path.join(session_dir, value)),
+                                f"{key}: {value}")
+        self.assertEqual(streams["camera_video"], f"video/{sid}.mkv")
+        self.assertEqual(streams["camera_stats"], f"video/{sid}_camera_stats.json")
+
+        moved = os.path.join(tempfile.mkdtemp(prefix="test_p3_moved_"), sid)
+        self.addCleanup(shutil.rmtree, os.path.dirname(moved), ignore_errors=True)
+        shutil.copytree(session_dir, moved)
+        shutil.rmtree(session_dir)
+        audit = bundle_audit.audit_bundle(load_inputs(moved))
+        self.assertEqual([i.key for i in audit.issues if i.check == "files"], [])
 
     def test_armed_without_session_writes_nothing_and_says_not_recording(self):
         """Increment 4b: arming before a session exists keeps the plan in memory -
@@ -947,7 +1001,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertNotEqual(dir_a, dir_b)
         expected_b = os.path.join(dir_b, "task",
                                   f"phase3_{os.path.basename(dir_b)}.csv")
-        self.assertEqual(self.session._manifest.streams["phase3_task"], expected_b)
+        self.assertEqual(self.session._manifest.streams["phase3_task"],
+                         f"task/{os.path.basename(expected_b)}")
         self.assertEqual(self._task_files(dir_b),
                          self._expected_task_files(os.path.basename(expected_b)))
         # Session A's folder keeps exactly its own files, untouched by session B.

@@ -99,7 +99,11 @@ class _FakeCamera:
     def __init__(self, out_dir):
         self._out_dir = out_dir
         self._path = None
+        self._recording = False
         self._frames = 0
+        # Also write the files the real camera leaves beside the video: the
+        # background image and DLC head file at Start, the stats at close.
+        self.companions = False
 
     def _sidecar_row(self):
         with open(os.path.splitext(self._path)[0] + ".csv", "a",
@@ -119,6 +123,7 @@ class _FakeCamera:
     def start_recording(self, session_id, out_dir=None, session_t0=None,
                         animal=None):
         self._path = os.path.join(out_dir, f"{session_id}.mkv")
+        self._recording = True
         self._frames = 0
         with open(self._path, "wb") as fh:
             fh.write(b"placeholder: not a real video\n")
@@ -127,13 +132,25 @@ class _FakeCamera:
             fh.write(f"# animal: {animal}\n# session_id: {session_id}\n"
                      "frame_idx,host_unix_s,cam_timestamp\n")
         self._sidecar_row()
+        if self.companions:
+            base = os.path.splitext(self._path)[0]
+            for suffix, text in (("_background.png", "placeholder image\n"),
+                                 ("_dlc_head.csv", "# session_id: x\ncam_block_id\n")):
+                with open(base + suffix, "w", encoding="utf-8") as fh:
+                    fh.write(text)
         return True
 
     def current_recording_path(self):
-        return self._path
+        # Like CameraView: no path once Stop is pressed, before the files close.
+        return self._path if self._recording else None
 
     def stop_recording(self):
+        self._recording = False
         self._sidecar_row()
+        if self.companions:
+            with open(os.path.splitext(self._path)[0] + "_camera_stats.json", "w",
+                      encoding="utf-8") as fh:
+                json.dump({"counters_this_recording": {"saved": self._frames}}, fh)
 
 
 class _LeftoverPhase3:
@@ -427,8 +444,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         # The rule-event file is in task/ and listed, from the moment of Start.
         task = os.path.join(self.session._session_dir, "task")
         self.assertEqual(os.listdir(task), [f"rules_{sid}.csv"])
-        self.assertEqual(manifest["streams"]["rules_task"],
-                         os.path.join(task, f"rules_{sid}.csv"))
+        self.assertEqual(manifest["streams"]["rules_task"], f"task/rules_{sid}.csv")
         self.assertNotIn("phase3_task", manifest["streams"])
         self.assertEqual(self.rules._log_status_text, f"log: rules_{sid}.csv")
 
@@ -816,6 +832,35 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(row["manual_reward_ml"],
                          round(round(per_pulse, 1) / 1000.0, 3))
         self.assertGreater(row["task_reward_ml"], 0)
+
+    def test_moved_bundle_lists_relative_paths_and_audits_cleanly(self):
+        """docs/decisions/0249: every stream path is relative to the bundle,
+        the camera's companion files are listed, and a copy audits cleanly
+        from its own files after the original folder is gone."""
+        self.camera.companions = True
+        self._ready()
+        self.session._start_session()
+        self._rule_reward()
+        self.session._stop_session()
+
+        sid = self.session._session_id
+        streams = self._manifest()["streams"]
+        self.assertEqual(self._manifest()["schema_version"], 6)
+        for key in ("camera_background", "dlc_head", "camera_stats"):
+            self.assertIn(key, streams)
+        self.assertEqual(streams["camera_stats"], f"video/{sid}_camera_stats.json")
+        self.assertEqual(streams["config_dir"], "config")
+        for key, value in streams.items():
+            if key != "camera_codec":
+                self.assertFalse(os.path.isabs(value) or ":" in value, f"{key}: {value}")
+                self.assertNotIn("\\", value, key)
+
+        moved = os.path.join(self.tmp, "archive", sid)
+        shutil.copytree(self.session._session_dir, moved)
+        shutil.rmtree(self.session._session_dir)
+        audit = bundle_audit.audit_bundle(load_inputs(moved))
+        self.assertEqual([(i.key, i.text) for i in audit.issues], [])
+        self.assertNotIn("video", audit.not_checked)
 
     def test_checker_catches_a_pulse_the_summary_did_not_count(self):
         self._ready()

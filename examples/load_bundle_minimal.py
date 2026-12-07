@@ -39,7 +39,8 @@ DEFAULT_CAM_TICK_HZ = 1e9
 NOT_A_PATH = {"camera_codec"}
 
 # Where each file sits inside a bundle when the manifest does not list it
-# (older bundles, or files the rig never registers, like the DLC head file).
+# (older bundles; manifests before schema 6 never list the DLC head file or
+# the camera stats).
 CONVENTIONAL = {
     "phase3_task": ["task/phase3_{sid}.csv"],
     "phase3_excursions": ["task/phase3_{sid}_excursions.csv"],
@@ -93,8 +94,9 @@ def read_commented_csv(path: str) -> Tuple[Dict[str, str], List[Dict[str, str]]]
 
 def rebase_stream(path: str, bundle_dir: str, session_id: str) -> Tuple[str, bool]:
     """Where a manifest stream path is for THIS copy of the bundle, and whether
-    it names this bundle at all. Cohort 1 manifests store absolute paths on the
-    rig PC (``C:\\Users\\...\\<session_id>\\task\\...``); the part after the
+    it names this bundle at all. From schema 6 paths are relative to the bundle
+    and are joined on. Older manifests (all of Cohort 1) store absolute paths on
+    the rig PC (``C:\\Users\\...\\<session_id>\\task\\...``); the part after the
     ``<session_id>`` folder is re-rooted onto ``bundle_dir``."""
     if not (os.path.isabs(path) or path[1:3] in (":\\", ":/")):
         return os.path.join(bundle_dir, path), True

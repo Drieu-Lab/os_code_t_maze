@@ -82,7 +82,8 @@ end
 
 function streams = resolve_streams(manifest, bundleDir, sid)
 % Manifest streams rebased onto this folder, plus files found by their usual
-% name when the manifest does not list them (older bundles, DLC head file).
+% name when the manifest does not list them (manifests before schema 6 never
+% list the DLC head file or the camera stats).
 streams = struct();
 if isfield(manifest, 'streams')
     names = fieldnames(manifest.streams);
@@ -125,8 +126,9 @@ end
 end
 
 function [p, ours] = rebase_stream(p, bundleDir, sid)
-% Cohort 1 manifests store absolute rig-PC paths; keep the part after the
-% <session_id> folder and put it under this copy of the bundle.
+% From schema 6 paths are relative to the bundle and are joined on. Older
+% manifests (all of Cohort 1) store absolute rig-PC paths; keep the part after
+% the <session_id> folder and put it under this copy of the bundle.
 isAbs = startsWith(p, {'/', '\'}) || (numel(p) > 2 && p(2) == ':');
 if ~isAbs
     p = fullfile(bundleDir, strrep(p, '/', filesep));

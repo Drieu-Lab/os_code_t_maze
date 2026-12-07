@@ -6,6 +6,7 @@ broken in exactly one way. The loader is run on the committed golden bundle.
 Run from host/:  python -m unittest tests.test_bundle_audit
 """
 
+import json
 import os
 import unittest
 
@@ -340,6 +341,81 @@ class TestRebaseStream(unittest.TestCase):
     def test_relative_paths_are_inside(self):
         self.assertEqual(ba.rebase_stream("task/x.csv", "/b", SID),
                          (os.path.join("/b", "task/x.csv"), True))
+
+    def test_a_drive_path_is_absolute_on_any_os(self):
+        """docs/decisions/0249: off Windows, os.path.isabs does not know C:\\,
+        which would join the whole rig-PC path onto the bundle."""
+        from unittest import mock
+        with mock.patch.object(ba.os.path, "isabs", return_value=False):
+            path, inside = ba.rebase_stream(
+                rf"C:\rec\{SID}\task\phase3_{SID}.csv", "/b", SID)
+        self.assertTrue(inside)
+        self.assertEqual(path, os.path.join("/b", "task", f"phase3_{SID}.csv"))
+
+
+REAL_SID = "600_20261204_152407"
+REAL = os.path.join(os.path.dirname(__file__), "fixtures", "real_trimmed", REAL_SID)
+
+
+class TestMovedBundle(unittest.TestCase):
+    """docs/decisions/0249: a copied bundle is audited from its own files, even
+    while the folder its old absolute paths name still exists."""
+
+    # What the trimmed real fixture leaves out of the recorded bundle.
+    TRIMMED = {"notes_events", "config_snapshot", "camera_video",
+               "summary_json", "summary_text"}
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="test_moved_bundle_")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        # A stand-in for the rig PC's original folder, complete, and a copy of
+        # it on an "archive" whose manifest still names the original.
+        self.original = os.path.join(tmp, "rig", REAL_SID)
+        self.copy = os.path.join(tmp, "archive", REAL_SID)
+        shutil.copytree(REAL, self.original)
+        shutil.copytree(REAL, self.copy)
+        for sub, name in (("config", "config_snapshot.json"),
+                          ("summary", f"notes_{REAL_SID}.jsonl"),
+                          ("summary", f"session_summary_{REAL_SID}.json"),
+                          ("summary", f"session_summary_{REAL_SID}.txt"),
+                          ("video", f"{REAL_SID}.mp4")):
+            os.makedirs(os.path.join(self.original, sub), exist_ok=True)
+            with open(os.path.join(self.original, sub, name), "w") as fh:
+                fh.write("x\n")
+        mpath = os.path.join(self.copy, f"session_{REAL_SID}.json")
+        with open(mpath, encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        for key, value in manifest["streams"].items():
+            if key != "camera_codec":
+                tail = value.replace("\\", "/").split(f"/{REAL_SID}/")[-1]
+                manifest["streams"][key] = os.path.join(self.original, *tail.split("/"))
+        with open(mpath, "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh)
+
+    def _files_issues(self):
+        a = ba.audit_bundle(load_inputs(self.copy))
+        return {i.key.replace(f":{REAL_SID}:", ":") for i in a.issues if i.check == "files"}
+
+    def test_every_stream_is_read_from_the_copy(self):
+        b = load_inputs(self.copy)
+        root = os.path.normcase(os.path.normpath(self.copy))
+        for s in b.streams:
+            self.assertTrue(s.inside, s.name)
+            if s.resolved is not None:
+                self.assertTrue(
+                    os.path.normcase(os.path.normpath(s.resolved)).startswith(root),
+                    f"{s.name} read from {s.resolved}")
+        # The original has these; the copy does not, so they are missing.
+        self.assertEqual({s.name for s in b.streams if s.resolved is None},
+                         self.TRIMMED)
+        self.assertEqual(self._files_issues(),
+                         {f"files:missing:{k}" for k in self.TRIMMED})
+
+    def test_a_file_damaged_in_the_copy_is_reported(self):
+        os.remove(os.path.join(self.copy, "task", f"phase3_{REAL_SID}.csv"))
+        self.assertIn("files:missing:phase3_task", self._files_issues())
 
 
 def mode_bundle(mode: str, *, rule_pulses=0, manual=1, task_stream=None,

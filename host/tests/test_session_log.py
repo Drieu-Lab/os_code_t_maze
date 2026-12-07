@@ -13,12 +13,13 @@ Run from host/:  python -m unittest test_session_log
 from __future__ import annotations
 
 import json
+import os
 import unittest
 
 from tmaze.core.session import session_meta
 from tmaze.core.session.session_log import (
-    FIDUCIAL_METHOD, SCHEMA_VERSION, SessionManifest, clock_snapshot,
-    path_within_session,
+    FIDUCIAL_METHOD, SCHEMA_VERSION, SessionManifest, bundle_relative,
+    clock_snapshot, path_within_session,
 )
 
 
@@ -162,7 +163,7 @@ class TestSessionLabels(unittest.TestCase):
         m = SessionManifest(session_id="600_20261210_120000", animal="600",
                             t0=clock_snapshot(), **tags.as_dict())
         obj = json.loads(m.render())
-        self.assertEqual(SCHEMA_VERSION, 5)
+        self.assertEqual(SCHEMA_VERSION, 6)
         self.assertEqual(obj["session_mode"], "phase3")
         self.assertEqual(obj["epoch"], "task")
         self.assertEqual(obj["session_group"], "600_20261210")
@@ -238,6 +239,41 @@ class TestPathWithinSession(unittest.TestCase):
     def test_empty_inputs_are_not_within(self):
         self.assertFalse(path_within_session("", self.SESSION))
         self.assertFalse(path_within_session(self.SESSION + r"\task\x.csv", ""))
+
+
+class TestBundleRelative(unittest.TestCase):
+    """How a stream path is stored in a schema-6 manifest (docs/decisions/0249)."""
+
+    SESSION = os.path.join(os.path.abspath(os.sep), "rec", "600_20261210_120000")
+
+    def test_a_file_inside_becomes_forward_slash_relative(self):
+        path = os.path.join(self.SESSION, "task", "phase3_600_20261210_120000.csv")
+        self.assertEqual(bundle_relative(path, self.SESSION),
+                         "task/phase3_600_20261210_120000.csv")
+
+    def test_a_subfolder_becomes_its_name(self):
+        self.assertEqual(bundle_relative(os.path.join(self.SESSION, "config"),
+                                         self.SESSION), "config")
+
+    def test_a_path_outside_is_kept_as_is(self):
+        other = os.path.join(os.path.abspath(os.sep), "rec", "000_20261210_110000",
+                             "task", "x.csv")
+        self.assertEqual(bundle_relative(other, self.SESSION), other)
+
+    def test_the_folder_itself_and_empty_inputs_are_kept_as_is(self):
+        self.assertEqual(bundle_relative(self.SESSION, self.SESSION), self.SESSION)
+        self.assertEqual(bundle_relative("", self.SESSION), "")
+        path = os.path.join(self.SESSION, "task", "x.csv")
+        self.assertEqual(bundle_relative(path, ""), path)
+
+    @unittest.skipUnless(os.name == "nt", "Windows path rules")
+    def test_windows_case_and_separators(self):
+        self.assertEqual(bundle_relative(
+            "c:/REC/600_20261210_120000/video/600_20261210_120000.mp4",
+            r"C:\rec\600_20261210_120000"), "video/600_20261210_120000.mp4")
+        self.assertEqual(bundle_relative(r"D:\rec\600_20261210_120000\task\x.csv",
+                                         r"C:\rec\600_20261210_120000"),
+                         r"D:\rec\600_20261210_120000\task\x.csv")
 
 
 if __name__ == "__main__":
