@@ -71,8 +71,9 @@ from tmaze.core.sync import spans as S, typical_rate as TR
 from tmaze.core.timeutil import now_iso
 
 # 2: the one-active rule (ADR-0201); 3: the map check (ADR-0202);
-# 4: the typical drift rate for a session that cannot pin its own (ADR-0209)
-TOOL_VERSION = 4
+# 4: the typical drift rate for a session that cannot pin its own (ADR-0209);
+# 5: segment_bounds in clock_fit (ADR-0251)
+TOOL_VERSION = 5
                        # + reward-valve group (ADR-0203)
 FIDUCIAL_METHOD = "led-fit"
 
@@ -97,15 +98,23 @@ def _read_frames(bundle: str, sid: str) -> Tuple[Dict[str, str], List[S.Frame]]:
         return S.parse_sidecar_csv(f)
 
 
-def _read_events(bundle: str, sid: str, serial_path: Optional[str] = None) -> Dict[str, List[S.Span]]:
-    """Serial spans for the session. Defaults to the bundle's per-session capture
-    - the COMPLETE verbatim stream ``serial/serial_<id>.csv`` (docs/decisions/0178),
-    falling back to the pre-0178 filtered ``sensors_<id>.csv`` for older bundles.
+def _read_serial(bundle: str, sid: str, serial_path: Optional[str] = None
+                 ) -> Tuple[Dict[str, List[S.Span]], List[S.SegmentBound]]:
+    """Serial spans for the session and its firmware-clock segment bounds
+    (ADR-0251). Defaults to the bundle's per-session capture - the COMPLETE
+    verbatim stream ``serial/serial_<id>.csv`` (docs/decisions/0178), falling
+    back to the pre-0178 filtered ``sensors_<id>.csv`` for older bundles.
     ``serial_path`` overrides it with any ``<iso>,<ms>,TYPE,...`` log."""
     path = serial_path or session_serial.resolve_capture_path(
         os.path.join(bundle, "serial"), sid)
     with open(path, encoding="utf-8") as f:
-        return S.serial_spans(S.parse_serial_csv(f))
+        rows = S.parse_serial_csv(f)
+    return S.serial_spans(rows), S.segment_bounds(rows)
+
+
+def _read_events(bundle: str, sid: str, serial_path: Optional[str] = None) -> Dict[str, List[S.Span]]:
+    """Serial spans for the session (see ``_read_serial``)."""
+    return _read_serial(bundle, sid, serial_path)[0]
 
 
 # ------------------------------------------------------- sensor polarity
@@ -229,7 +238,8 @@ class SyncRun:
                  frame_size: Optional[Tuple[int, int]] = None, median=None,
                  frames: Sequence[S.Frame] = (), video: Optional[str] = None,
                  one_active: Optional[dict] = None, map_check: Optional[dict] = None,
-                 rate_prior: Optional[clockfit.RatePrior] = None):
+                 rate_prior: Optional[clockfit.RatePrior] = None,
+                 segment_bounds: Sequence[S.SegmentBound] = ()):
         self.sid = sid
         self.header = header
         self.blobs = blobs
@@ -256,6 +266,7 @@ class SyncRun:
         self.one_active = one_active or {"applied": False, "reason": "not run"}   # ADR-0201
         self.map_check = map_check or {"applied": False, "reason": "not run"}     # ADR-0202
         self.rate_prior = rate_prior           # the typical drift rate offered (ADR-0209)
+        self.segment_bounds = list(segment_bounds)   # firmware-clock segments (ADR-0251)
 
     def led_id(self, blob: int) -> str:
         return self.led_ids.get(blob, f"blob_{blob}")
@@ -328,7 +339,7 @@ def analyze_bundle(bundle: str, *, start_min: float = 0.0, minutes: Optional[flo
     header, frames = _read_frames(bundle, sid)
     if not frames:
         raise RuntimeError(f"no frames in the sidecar for {sid}")
-    events = _read_events(bundle, sid, serial_path)
+    events, bounds = _read_serial(bundle, sid, serial_path)
     polarity = resolve_sensor_polarity(bundle, events, sensor_polarity)
     fps = float(header.get("fps", "25") or "25")
     frame_size = _frame_size(header)
@@ -445,7 +456,8 @@ def analyze_bundle(bundle: str, *, start_min: float = 0.0, minutes: Optional[flo
                    sensor_polarity=polarity, fiducials=fiducials, fid_registration=fid_registration,
                    board_poly=board_poly, search_poly=search_poly,
                    frame_size=frame_size, median=ext.median(), frames=win, video=video,
-                   one_active=one_active, map_check=check, rate_prior=prior)
+                   one_active=one_active, map_check=check, rate_prior=prior,
+                   segment_bounds=bounds)
 
 
 def map_direction(entry: LM.LedEntry, used_map: LM.LedMap) -> Optional[str]:
@@ -900,6 +912,7 @@ def clock_fit_dict(run: SyncRun) -> dict:
         "bindings": bindings,
         "rate_prior": None if run.rate_prior is None else asdict(run.rate_prior),
         "fit": res.fit.to_dict() if res.fit else None,
+        "segment_bounds": clockfit.segment_bounds_record(run.segment_bounds, res.fit),
         "verdict": res.verdict,
     }
 
@@ -1162,6 +1175,13 @@ def print_report(run: SyncRun, out: str) -> None:
                   "- the host-time join is untrustworthy past the step")
     else:
         print(f"\n  no clock fit: {res.verdict}")
+    if len(run.segment_bounds) > 1:
+        print(f"\n  firmware clock segments: {len(run.segment_bounds)}")
+        for b in run.segment_bounds:
+            fitted = fit is not None and b.segment in fit.offsets
+            print(f"    {b.segment}: {b.first_host_iso} .. {b.last_host_iso}  "
+                  f"fw {b.first_fw_ms}..{b.last_fw_ms} ms  {b.n_lines} lines"
+                  f"{'' if fitted else '  (NO OFFSET: no LED edges matched)'}")
     print(f"\n  wrote {out}")
 
 

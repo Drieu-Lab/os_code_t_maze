@@ -332,7 +332,8 @@ if strcmp(pol, 'corrected')
     activeBit = "1";
 end
 idx = find((s.type == "S" | s.type == "L") & cellfun(@numel, s.fields) >= 2);
-e = struct('ms', s.ms(idx), 'segment', s.segment(idx), 'kind', s.type(idx));
+e = struct('ms', s.ms(idx), 'segment', s.segment(idx), 'kind', s.type(idx), ...
+           'iso', s.iso(idx));
 e.index = strings(numel(idx), 1);
 e.active = false(numel(idx), 1);
 for k = 1:numel(idx)
@@ -377,17 +378,144 @@ end
 
 function fit = load_clock_fit(path)
 % sync/clock_fit_<id>.json: cam_ticks = offset(segment) + rate * fw_ms.
-% Only trust a fit whose verdict is 'ok'.
+% Only trust a fit whose verdict is 'ok'. fit.bounds lists each firmware clock
+% segment (first/last host time, fitted or not); fits written before December
+% 2026 have none (they all have one segment).
 doc = jsondecode(fileread(path));
 names = fieldnames(doc.fit.offsets);               % jsondecode turns "0" into x0
 fit.segments = cellfun(@(n) str2double(erase(n, 'x')), names);
 fit.offsets = cellfun(@(n) doc.fit.offsets.(n), names);
 fit.rate = doc.fit.rate;
 fit.verdict = doc.verdict;
+fit.bounds = struct('segment', {}, 'first_host_iso', {}, 'last_host_iso', {}, ...
+                    'first_host_unix_s', {}, 'last_host_unix_s', {}, ...
+                    'first_fw_ms', {}, 'last_fw_ms', {}, 'fitted', {});
+if isfield(doc, 'segment_bounds') && ~isempty(doc.segment_bounds)
+    sb = doc.segment_bounds;
+    if ~iscell(sb)                % a struct array; a cell if the entries' fields differ
+        sb = num2cell(sb);
+    end
+    for k = 1:numel(sb)
+        fit.bounds(k) = struct('segment', sb{k}.segment, ...
+            'first_host_iso', sb{k}.first_host_iso, 'last_host_iso', sb{k}.last_host_iso, ...
+            'first_host_unix_s', sb{k}.first_host_unix_s, ...
+            'last_host_unix_s', sb{k}.last_host_unix_s, ...
+            'first_fw_ms', sb{k}.first_fw_ms, 'last_fw_ms', sb{k}.last_fw_ms, ...
+            'fitted', sb{k}.fitted);
+    end
+end
 end
 
 function ticks = fw_ms_to_cam_ticks(fwMs, segment, fit)
 ticks = fit.offsets(fit.segments == segment) + fit.rate .* fwMs;
+end
+
+function miss = segment_mismatch_s(b, fwMs, hostUnixS)
+% Seconds between an event's host time and where this segment's clocks put it;
+% NaN if the event cannot belong to it: its firmware ms must be in the
+% segment's range (give or take 1 s) and its host time within 5 s of the
+% segment's host-minus-firmware offset. Serial host stamps are arrival times
+% (never early), so the smaller of the first- and last-line offsets is used.
+% Same rule as the rig's tmaze.core.sync.clockfit (docs/decisions/0251).
+miss = NaN;
+if fwMs < b.first_fw_ms - 1000 || fwMs > b.last_fw_ms + 1000
+    return
+end
+offset = min(b.first_host_unix_s - b.first_fw_ms / 1000, ...
+             b.last_host_unix_s - b.last_fw_ms / 1000);
+m = abs(hostUnixS - fwMs / 1000 - offset);
+if m <= 5
+    miss = m;
+end
+end
+
+function seg = only_segment(fit)
+if numel(fit.bounds) <= 1 && numel(fit.segments) == 1
+    seg = fit.segments;
+elseif isempty(fit.bounds)
+    error('load_bundle_minimal:segments', ['clock fit has several segments but ' ...
+          'no segment_bounds: re-run python -m tmaze.tools.sync_fit <bundle> --refit']);
+else
+    error('load_bundle_minimal:segments', ...
+          'clock fit has several segments: pass a segment or a host time');
+end
+end
+
+function seg = segment_of_event(fit, fwMs, hostUnixS)
+% The firmware clock segment of an event stamped fwMs on the Arduino and
+% hostUnixS (POSIX s) on the PC; NaN when no segment fits both. Not "the
+% segment that started last before this time": a trial file's *_iso is when
+% the PC acted, which can come before the new segment's first line arrived.
+if isempty(fit.bounds)
+    seg = only_segment(fit);
+    return
+end
+seg = NaN; best = Inf;
+for k = 1:numel(fit.bounds)
+    m = segment_mismatch_s(fit.bounds(k), fwMs, hostUnixS);
+    if ~isnan(m) && m < best
+        best = m; seg = fit.bounds(k).segment;
+    end
+end
+end
+
+function ticks = apply_clock_fit(fit, fwMs, segment, hostUnixS)
+% Firmware ms -> camera ticks. segment, else segment_of_event with hostUnixS
+% (the event's host time), else the only one; pass [] for what you do not
+% have. NaN when no segment fits or it has no offset (no LED blinks matched).
+if ~isempty(segment)
+    seg = segment;
+elseif ~isempty(hostUnixS)
+    seg = segment_of_event(fit, fwMs, hostUnixS);
+else
+    seg = only_segment(fit);
+end
+ticks = NaN;
+if ~isnan(seg) && any(fit.segments == seg)
+    ticks = fw_ms_to_cam_ticks(fwMs, seg, fit);
+end
+end
+
+function [fwMs, seg] = invert_clock_fit(fit, ticks, segment, hostUnixS)
+% Camera ticks -> firmware ms and segment (the inverse of apply_clock_fit).
+% With hostUnixS (a video frame's sidecar host_unix_s) each fitted segment is
+% tried and kept only if the firmware ms it gives fits it; NaN when none does.
+fwMs = NaN; seg = NaN;
+if isempty(segment) && ~isempty(hostUnixS) && ~isempty(fit.bounds)
+    best = Inf;
+    for k = 1:numel(fit.bounds)
+        s = fit.bounds(k).segment;
+        if ~any(fit.segments == s)
+            continue
+        end
+        f = (ticks - fit.offsets(fit.segments == s)) / fit.rate;
+        m = segment_mismatch_s(fit.bounds(k), f, hostUnixS);
+        if ~isnan(m) && m < best
+            best = m; seg = s; fwMs = f;
+        end
+    end
+    return
+end
+if ~isempty(segment)
+    seg = segment;
+else
+    seg = only_segment(fit);
+end
+if any(fit.segments == seg)
+    fwMs = (ticks - fit.offsets(fit.segments == seg)) / fit.rate;
+end
+end
+
+function t = host_iso_to_unix(iso)
+% Host ISO stamp -> POSIX seconds. Stamps without a UTC offset (before format
+% v4) are read as the PC's local time.
+iso = char(iso);
+if ~isempty(regexp(iso, '[+-]\d\d:\d\d$', 'once'))
+    d = datetime(iso, 'InputFormat', 'yyyy-MM-dd''T''HH:mm:ss.SSSXXX', 'TimeZone', 'UTC');
+else
+    d = datetime(iso, 'InputFormat', 'yyyy-MM-dd''T''HH:mm:ss.SSS', 'TimeZone', 'local');
+end
+t = posixtime(d);
 end
 
 
@@ -418,6 +546,25 @@ end
 if ~isempty(b.rules_task)
     fprintf('rules events: %d rows\n', height(b.rules_task.rows));
 end
+fit = b.clock_fit;
+if ~isempty(fit)
+    fprintf('clock fit: verdict=%s rate=%.3f ticks/ms segments=%s\n', fit.verdict, ...
+            fit.rate, mat2str(fit.segments'));
+    for k = 1:numel(fit.bounds)
+        note = '';
+        if ~fit.bounds(k).fitted
+            note = ' (no offset: cannot be placed on video)';
+        end
+        fprintf('  segment %d: %s .. %s%s\n', fit.bounds(k).segment, ...
+                fit.bounds(k).first_host_iso, fit.bounds(k).last_host_iso, note);
+    end
+    if ~isempty(b.serial) && ~isempty(fit.bounds) ...
+            && max([b.serial.segment; 0]) + 1 ~= numel(fit.bounds)
+        fprintf(['  WARNING: the serial file has %d segment(s) by this script''s ' ...
+                 'count but the clock fit lists %d; trust the clock fit''s list\n'], ...
+                max([b.serial.segment; 0]) + 1, numel(fit.bounds));
+    end
+end
 if isempty(b.camera_sidecar)
     return
 end
@@ -438,12 +585,9 @@ if ~isempty(b.dlc_head)
     end
     fprintf('DLC head rows joined to frames: %d\n', sum(ismember(unwrap_block_ids(ids), dlcIds)));
 end
-fit = b.clock_fit;
 if isempty(fit)
     return
 end
-fprintf('clock fit: verdict=%s rate=%.3f ticks/ms segments=%s\n', fit.verdict, ...
-        fit.rate, mat2str(fit.segments'));
 % cam_timestamp (~1.7e16 ns) is above 2^53, so a double keeps it to about 2 ns:
 % fine at the millisecond scale of this fit.
 camT = str2double(frames.cam_timestamp);
@@ -458,8 +602,14 @@ end
 e = b.sensor_events;
 k = find(e.active & ismember(e.segment, fit.segments), 1);
 if ~isempty(k)
-    [~, j] = min(abs(camT - fw_ms_to_cam_ticks(e.ms(k), e.segment(k), fit)));
-    fprintf('first active %s%s at fw %d ms -> video frame %s\n', e.kind(k), ...
-            e.index(k), e.ms(k), frames.frame_idx(j));
+    ticks = apply_clock_fit(fit, e.ms(k), [], host_iso_to_unix(e.iso(k)));
+    if isnan(ticks)
+        fprintf('first active %s%s at fw %d ms -> not placed (no segment fits)\n', ...
+                e.kind(k), e.index(k), e.ms(k));
+    else
+        [~, j] = min(abs(camT - ticks));
+        fprintf('first active %s%s at fw %d ms -> video frame %s\n', e.kind(k), ...
+                e.index(k), e.ms(k), frames.frame_idx(j));
+    end
 end
 end

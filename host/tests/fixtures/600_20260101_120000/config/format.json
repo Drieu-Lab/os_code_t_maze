@@ -95,6 +95,7 @@
     "clock_fit_fields": {
       "method": "alignment method that produced the fit (led-fit)",
       "fit": "per-segment offset + rate (cam_ticks = offset[seg] + rate*fw_ms) + residual stats",
+      "segment_bounds": "per firmware-clock segment: first/last serial line, fw ms and host time, and whether it has an offset (sync_fit tool_version >= 5; ADR-0251)",
       "bindings": "per-LED serial channel + polarity + precision/recall/lag",
       "board_rect": "board search rectangle [x0,y0,x1,y1] in full-frame px",
       "board_poly": "board ROI outline (fiducial hull + margin) in full-frame px",

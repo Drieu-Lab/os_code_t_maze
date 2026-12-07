@@ -452,6 +452,128 @@ class TestClockFit(unittest.TestCase):
         self.assertEqual(d["offsets"].keys(), {"0"})
 
 
+# A serial capture with a reboot after line 3 and a garbled line + an
+# unreadable host stamp, each of which would step the count if it were counted.
+SEGMENTED_ROWS = [
+    (1, iso(HOST0 + 1.0), "1000,S,2,0"),
+    (2, iso(HOST0 + 1.2), "1200,S,2,1"),
+    (3, iso(HOST0 + 2.0), "2000,S,2,0"),
+    (4, iso(HOST0 + 3.0), "garbage"),
+    (5, "not-a-date", "10,S,2,1"),
+    (6, iso(HOST0 + 9.0), "0,PROTO,13"),
+    (7, iso(HOST0 + 10.0), "1000,S,2,1"),
+    (8, iso(HOST0 + 10.2), "1200,S,2,0"),
+]
+
+
+class TestSegmentBounds(unittest.TestCase):
+    """Where each firmware-clock segment sits (ADR-0251)."""
+
+    def test_two_segments_with_their_first_and_last_lines(self):
+        b = S.segment_bounds(SEGMENTED_ROWS)
+        self.assertEqual([x.segment for x in b], [0, 1])
+        self.assertEqual((b[0].first_line, b[0].last_line, b[0].n_lines), (1, 3, 3))
+        self.assertEqual((b[0].first_fw_ms, b[0].last_fw_ms), (1000, 2000))
+        self.assertEqual((b[1].first_line, b[1].last_line, b[1].n_lines), (6, 8, 3))
+        self.assertEqual((b[1].first_fw_ms, b[1].last_fw_ms), (0, 1200))
+        self.assertEqual(b[1].first_host_iso, SEGMENTED_ROWS[5][1])
+        self.assertAlmostEqual(b[1].first_host_unix_s, HOST0 + 9.0, places=3)
+        self.assertAlmostEqual(b[1].last_host_unix_s, HOST0 + 10.2, places=3)
+
+    def test_same_numbering_as_the_spans(self):
+        bounds = {x.segment: (x.first_line, x.last_line) for x in S.segment_bounds(SEGMENTED_ROWS)}
+        for spans in S.serial_spans(SEGMENTED_ROWS).values():
+            for s in spans:
+                lo, hi = bounds[s.segment]
+                self.assertTrue(lo <= s.ref0 <= hi and lo <= s.ref1 <= hi)
+        self.assertEqual(sorted({s.segment for v in S.serial_spans(SEGMENTED_ROWS).values()
+                                 for s in v}), [0, 1])
+
+    def test_single_segment_and_empty(self):
+        b = S.segment_bounds(SEGMENTED_ROWS[:3])
+        self.assertEqual(len(b), 1)
+        self.assertEqual(S.segment_bounds([]), [])
+
+
+class TestApplyClockFit(unittest.TestCase):
+    """apply_clock_fit / invert_clock_fit on a parsed clock_fit file (ADR-0251)."""
+
+    def setUp(self):
+        pairs = (TestClockFit._pairs(None, 60, 0)
+                 + TestClockFit._pairs(None, 60, 1, t_shift_ms=900_000.0, seed=1))
+        self.fit = clockfit.fit_clock(pairs)
+        bounds = S.segment_bounds(SEGMENTED_ROWS) + [
+            S.SegmentBound(2, 20, 30, 11, 0, 5000, iso(HOST0 + 50.0), iso(HOST0 + 55.0),
+                           HOST0 + 50.0, HOST0 + 55.0)]
+        self.doc = {"fit": self.fit.to_dict(), "verdict": "ok",
+                    "segment_bounds": clockfit.segment_bounds_record(bounds, self.fit)}
+
+    def test_record_marks_fitted_segments_and_their_camera_range(self):
+        rec = self.doc["segment_bounds"]
+        self.assertEqual([r["fitted"] for r in rec], [True, True, False])
+        self.assertEqual(rec[1]["cam_ticks_first"], self.fit.predict(0, 1))
+        self.assertIsNone(rec[2]["cam_ticks_last"])
+
+    def test_segment_from_both_stamps(self):
+        pick = lambda fw, t: clockfit.segment_of_event(self.doc, fw, t)
+        self.assertEqual(pick(1500, HOST0 + 1.5), 0)
+        self.assertEqual(pick(1100, HOST0 + 10.1), 1)
+        self.assertEqual(pick(3000, HOST0 + 53.0), 2)
+
+    def test_decision_stamped_before_the_new_segment_arrived(self):
+        # A trial's *_iso is when the PC acted; its echo (fw 50 ms, segment 1)
+        # arrives after the boot line. Both a ~60 ms lag and a few seconds of
+        # boot lines flushed late must still give segment 1, not segment 0.
+        self.assertEqual(clockfit.segment_of_event(self.doc, 50, HOST0 + 8.99), 1)
+        self.assertEqual(clockfit.segment_of_event(self.doc, 50, HOST0 + 6.0), 1)
+        self.assertEqual(clockfit.apply_clock_fit(self.doc, 50, host_unix_s=HOST0 + 8.99),
+                         self.fit.predict(50, 1))
+
+    def test_no_segment_fits_gives_none(self):
+        # fw in segment 1's range but the PC time is 30 s off its clocks
+        self.assertIsNone(clockfit.segment_of_event(self.doc, 500, HOST0 + 40.0))
+        self.assertIsNone(clockfit.apply_clock_fit(self.doc, 500, host_unix_s=HOST0 + 40.0))
+        # fw far outside every segment's range
+        self.assertIsNone(clockfit.segment_of_event(self.doc, 900_000, HOST0 + 9.5))
+        self.assertIsNone(clockfit.invert_clock_fit(self.doc, self.fit.predict(500, 1),
+                                                    host_unix_s=HOST0 + 40.0))
+
+    def test_apply_matches_predict_and_round_trips(self):
+        ticks = clockfit.apply_clock_fit(self.doc, 700.0, host_unix_s=HOST0 + 10.0)
+        self.assertEqual(ticks, self.fit.predict(700.0, 1))
+        fw, seg = clockfit.invert_clock_fit(self.doc, ticks, host_unix_s=HOST0 + 10.0)
+        self.assertEqual(seg, 1)
+        self.assertAlmostEqual(fw, 700.0, delta=1e-3)
+        self.assertEqual(clockfit.apply_clock_fit(self.doc, 700.0, segment=0),
+                         self.fit.predict(700.0, 0))
+
+    def test_unfitted_segment_gives_none(self):
+        self.assertEqual(clockfit.segment_of_event(self.doc, 10.0, HOST0 + 50.0), 2)
+        self.assertIsNone(clockfit.apply_clock_fit(self.doc, 10.0, host_unix_s=HOST0 + 50.0))
+        self.assertIsNone(clockfit.invert_clock_fit(self.doc, 1e16, segment=2))
+
+    def test_several_segments_need_a_segment_or_a_time(self):
+        with self.assertRaises(ValueError):
+            clockfit.apply_clock_fit(self.doc, 10.0)
+
+    def test_old_fit_without_bounds(self):
+        one = clockfit.fit_clock(TestClockFit._pairs(None, 60))
+        old = {"fit": one.to_dict(), "verdict": "ok"}
+        self.assertEqual(clockfit.apply_clock_fit(old, 5.0), one.predict(5.0, 0))
+        self.assertEqual(clockfit.apply_clock_fit(old, 5.0, host_unix_s=HOST0), one.predict(5.0, 0))
+        two = {"fit": self.fit.to_dict(), "verdict": "ok"}
+        with self.assertRaises(ValueError):
+            clockfit.apply_clock_fit(two, 5.0, host_unix_s=HOST0)
+
+    def test_failed_fit_says_so(self):
+        failed = {"fit": None, "verdict": "too_few_events",
+                  "segment_bounds": self.doc["segment_bounds"]}
+        for call in (lambda: clockfit.apply_clock_fit(failed, 5.0),
+                     lambda: clockfit.invert_clock_fit(failed, 5.0, host_unix_s=HOST0)):
+            with self.assertRaisesRegex(ValueError, "no clock fit.*too_few_events"):
+                call()
+
+
 class TestTypicalRate(unittest.TestCase):
     """A session too short to pin its drift uses the rig's typical rate (ADR-0209)."""
 

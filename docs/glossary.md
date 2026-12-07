@@ -83,6 +83,14 @@ every save in between. The coordinated records keep one as
 *about* the records, not a source of truth: if the log and a records file
 disagree, the records file wins.
 
+### Firmware clock segment
+A stretch of a session during which the Arduino's millisecond clock ran without
+restarting. A reboot or a mode switch sets that clock back to 0 and starts a
+new segment, so the same ms value can occur once per segment. The
+[clock fit](#clock-fit--drift) gives each segment its own offset and, from
+`sync_fit` v5, lists where each one starts and ends (`segment_bounds`,
+[ADR-0251](decisions/0251-clock-fit-segment-bounds.md)).
+
 ### Clock fit / drift
 No two clocks tick at exactly the same speed, so the camera's clock, the
 Arduino's `millis()`, the PC's wall clock and a neural recorder's sample counter

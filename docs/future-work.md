@@ -141,6 +141,7 @@ criteria).
 | [FW-0091](#fw-0091-log-cue-side-edits-to-the-roster-in-the-records-change-log) | Log cue-side (`high_tone_is_left`) edits to the roster in `records_changes.csv` | `ui/records_manager.py` (`_roster_as_rows`) | Proposed |
 | [FW-0092](#fw-0092-repair-the-five-cohort-1-bundles-with-glued-tone_off-lines) | Repair the five Cohort 1 bundles whose `TONE_OFF` lines were glued to the next line (pre-Reflash A1) | five archived `serial_<id>.csv`, offline readers, `sync_fit` | Proposed |
 | [FW-0093](#fw-0093-repair-the-rules-tabs-live-non-stem-reward-probability-control) | Repair the Rules tab's live non-stem reward probability control (disabled since the ADR-0068 split) | `ui/rules_view.py`, `core/rules_engine.py` | Deferred (not planned for Cohort 2) |
+| [FW-0094](#fw-0094-place-a-firmware-clock-segment-that-has-no-clock-fit-offset) | Place a firmware-clock segment that has no clock-fit offset (coarse host-clock fallback) | `core/sync/clockfit.py`, `tools/sync_fit.py`, examples | Proposed |
 
 ## Entries
 
@@ -4270,6 +4271,44 @@ way to close this entry is to remove the dead spinbox and Apply button from the
 Rules tab instead of repairing them.
 
 **ADR needed?** No (it restores ADR-0028's behaviour).
+
+### FW-0094: Place a firmware-clock segment that has no clock-fit offset
+
+- **Status:** Proposed
+- **Date added:** 2026-12-06
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/core/sync/clockfit.py` (`fit_clock`,
+  `apply_clock_fit`), `host/tmaze/tools/sync_fit.py` (`clock_fit_dict`),
+  `examples/load_bundle_minimal.{py,m}`
+- **Related ADRs:** [ADR-0251](decisions/0251-clock-fit-segment-bounds.md),
+  [ADR-0209](decisions/0209-typical-drift-rate-for-short-sessions.md),
+  [ADR-0184](decisions/0184-survive-a-mid-session-firmware-reset.md)
+
+**Motivation / context.** After an Arduino reboot or mode switch the firmware
+clock starts a new segment, and the clock fit gives each segment its own
+offset, measured from LED blinks matched in that segment. A segment in which no
+blink was matched (a few minutes after a late reboot, or a stretch with the
+board out of view) gets no offset. `apply_clock_fit` then returns `None` for
+its events, although the drift rate is shared and known. Found while building
+WP-3C3, 2026-12-06. No recorded bundle has more than one segment yet.
+
+**Sketch of approach.** For an unfitted segment, estimate its offset from the
+host clock. Each serial line's host stamp, plus the session's measured host lag
+(`fit.host_lag_median_s`, about 60 ms), maps firmware ms to host time, and the
+sidecar's `host_unix_s` maps host time to camera ticks. Write this as a
+separate `coarse_offsets` entry with its own uncertainty (the host stamps
+jitter by tens of ms), mark those segments `fitted: false, coarse: true` in
+`segment_bounds`, and have `apply_clock_fit` use it only when the caller asks
+(`allow_coarse=True`).
+
+**Evaluation / acceptance.** On a fitted multi-segment session, drop one
+segment's pairs. The coarse offset should land within about 2 frames (80 ms) of
+the real one. The examples should give the same numbers.
+
+**Effort / risk.** Small to medium. The risk is a reader mixing coarse and
+fitted times without noticing, so the default must stay "no answer".
+
+**ADR needed?** Yes (a second, coarser kind of offset in the clock fit file).
 
 ## Completed
 

@@ -11,12 +11,16 @@ Two layers, no rig and (mostly) no OpenCV:
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import io
 import json
 import os
 import shutil
 import tempfile
 import unittest
+from datetime import datetime
+from typing import List
 from unittest import mock
 
 from tmaze.core.phase3 import bundle_format as BF
@@ -78,6 +82,110 @@ def _synthetic_run() -> sync_fit.SyncRun:
     return sync_fit.SyncRun(SID, header, [_Blob(0, 970.0, 702.0)], 22.0,
                             {0: "S2_a"}, result, [bs], events, None, None,
                             (0, 500), 0.20, 0.06, None, sensor_polarity=polarity)
+
+
+TWO_SEG_RATE = 1_000_000.0
+TWO_SEG_OFFSETS = {0: 5_000_000_000.0, 1: 5_000_000_000.0 + 1_000_000.0 * 101_000}
+TWO_SEG_HOST0 = 1_700_000_000.0
+
+
+def _host_iso(t: float) -> str:
+    return datetime.fromtimestamp(t).isoformat(timespec="milliseconds")
+
+
+def two_segment_serial_lines() -> List[str]:
+    """A serial capture whose firmware clock restarts (a reboot 100 s in): 20
+    beam crossings per segment, as ``<iso>,<firmware line>`` rows."""
+    lines = []
+    for seg, fw0 in ((0, 1000), (1, 0)):
+        host_seg = TWO_SEG_HOST0 + 100.0 * seg
+        if seg == 1:
+            lines.append(f"{_host_iso(host_seg)},0,PROTO,13")
+        for i in range(20):
+            c0 = fw0 + 800 + i * 1000
+            for ms, bit in ((c0, 0), (c0 + 200, 1)):
+                lines.append(f"{_host_iso(host_seg + (ms - fw0) / 1000)},{ms},S,2,{bit}")
+    return lines
+
+
+def two_segment_run(min_pairs: int = 10) -> sync_fit.SyncRun:
+    """A SyncRun over ``two_segment_serial_lines``: one beam LED, dark while
+    S2=0 (legacy polarity), seen 40 ms late on the camera, with each segment's
+    camera offset in ``TWO_SEG_OFFSETS``."""
+    rows = S.parse_serial_csv(l + "\n" for l in two_segment_serial_lines())
+    events = S.serial_spans(rows)
+    dark = [S.Span("blob0", s.host_t0 + 0.04, s.host_t1 + 0.04,
+                   TWO_SEG_OFFSETS[s.segment] + TWO_SEG_RATE * (s.clk0 + 40),
+                   TWO_SEG_OFFSETS[s.segment] + TWO_SEG_RATE * (s.clk1 + 40),
+                   1000 + 2 * k, 1001 + 2 * k, 0, 1e-9)
+            for k, s in enumerate(events["S2=0"])]
+    bs = pipeline.BlobSpans(0, [], dark)
+    result = pipeline.analyze([bs], events, min_matched=3, min_pairs=min_pairs,
+                              sensor_polarity=BF.POLARITY_LEGACY)
+    polarity = sync_fit.SensorPolarity(BF.POLARITY_LEGACY, sync_fit.SRC_DECLARED,
+                                       BF.POLARITY_LEGACY, S.infer_polarity(events))
+    return sync_fit.SyncRun(SID, {"fps": "25"}, [], 22.0, {0: "S2_a"}, result, [bs], events,
+                            None, None, (0, 500), 0.20, 0.06, None, sensor_polarity=polarity,
+                            segment_bounds=S.segment_bounds(rows))
+
+
+class TestSegmentBoundsInClockFit(unittest.TestCase):
+    """clock_fit_<id>.json lists each firmware-clock segment (ADR-0251)."""
+
+    def test_two_segments_fitted_and_placed(self):
+        d = sync_fit.clock_fit_dict(two_segment_run())
+        self.assertEqual(d["tool_version"], 5)
+        self.assertEqual(sorted(d["fit"]["offsets"]), ["0", "1"])
+        sb = d["segment_bounds"]
+        self.assertEqual([b["segment"] for b in sb], [0, 1])
+        self.assertTrue(all(b["fitted"] for b in sb))
+        self.assertEqual((sb[1]["first_fw_ms"], sb[1]["first_line"]), (0, 41))
+        self.assertAlmostEqual(sb[1]["first_host_unix_s"], TWO_SEG_HOST0 + 100.0, places=2)
+        # the +40 ms camera lag is part of the offset
+        self.assertAlmostEqual(sb[1]["cam_ticks_first"],
+                               TWO_SEG_OFFSETS[1] + TWO_SEG_RATE * 40, delta=TWO_SEG_RATE)
+        want = TWO_SEG_OFFSETS[1] + TWO_SEG_RATE * (5800 + 40)
+        got = clockfit.apply_clock_fit(d, 5800, host_unix_s=TWO_SEG_HOST0 + 105.8)
+        self.assertAlmostEqual(got, want, delta=TWO_SEG_RATE)
+        fw, seg = clockfit.invert_clock_fit(d, want, host_unix_s=TWO_SEG_HOST0 + 105.8)
+        self.assertEqual(seg, 1)
+        self.assertAlmostEqual(fw, 5800, delta=1)
+
+    def test_round_trip_through_the_file(self):
+        run = two_segment_run()
+        with tempfile.TemporaryDirectory() as dd:
+            fp = os.path.join(dd, "clock_fit.json")
+            sync_fit.write_clock_fit(fp, run)
+            with open(fp, encoding="utf-8") as f:
+                back = json.load(f)
+        self.assertEqual(back["segment_bounds"], sync_fit.clock_fit_dict(run)["segment_bounds"])
+
+    def test_failed_fit_still_lists_the_segments(self):
+        d = sync_fit.clock_fit_dict(two_segment_run(min_pairs=1000))
+        self.assertIsNone(d["fit"])
+        self.assertEqual([b["fitted"] for b in d["segment_bounds"]], [False, False])
+
+    def _report(self, run) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sync_fit.print_report(run, "somewhere")
+        return out.getvalue()
+
+    def test_report_lists_the_segments(self):
+        text = self._report(two_segment_run())
+        self.assertIn("firmware clock segments: 2", text)
+        self.assertNotIn("NO OFFSET", text)
+        self.assertEqual(self._report(two_segment_run(min_pairs=1000)).count("NO OFFSET"), 2)
+
+    def test_read_serial_gives_the_bounds(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "serial.csv")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("# wall_clock_iso,firmware_line (ms,TYPE,payload...)\n")
+                f.write("\n".join(two_segment_serial_lines()) + "\n")
+            events, bounds = sync_fit._read_serial(d, "x", serial_path=p)
+        self.assertEqual([b.segment for b in bounds], [0, 1])
+        self.assertEqual({s.segment for s in events["S2=0"]}, {0, 1})
 
 
 class TestPureBuilders(unittest.TestCase):

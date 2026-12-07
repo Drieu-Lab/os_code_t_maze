@@ -34,8 +34,10 @@ from tmaze.core.phase3.excursion_log import ExcursionLog
 from tmaze.core.phase3.phase3_log import Phase3Log
 from tmaze.core.phase3.trial_sequence import LEFT, TrialConfig, TrialSequence
 from tmaze.core.session.bundle_audit import rebase_stream as rig_rebase
-from tmaze.core.sync import spans
+from tmaze.core.sync import clockfit, spans
 from tmaze.core.sync.clockfit import ClockFit
+from tmaze.tools import sync_fit
+from tests.test_sync_fit import TWO_SEG_HOST0, two_segment_run, two_segment_serial_lines
 
 HOST = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLE = os.path.join(os.path.dirname(HOST), "examples", "load_bundle_minimal.py")
@@ -332,6 +334,13 @@ class TestClockFit(unittest.TestCase):
                          int(r["frame_idx"]))
         self.assertEqual(self.fit["verdict"], "ok")
 
+    def test_old_fit_without_bounds_needs_no_segment(self):
+        self.assertEqual(self.fit["segment_bounds"], [])
+        for fw in (4894643, 4900000.5):
+            self.assertEqual(L.apply_clock_fit(self.fit, fw), L.fw_ms_to_cam_ticks(fw, 0, self.fit))
+            self.assertEqual(L.apply_clock_fit(self.fit, fw, host_unix_s=0.0),
+                             L.fw_ms_to_cam_ticks(fw, 0, self.fit))
+
     def test_segments_count_firmware_clock_restarts(self):
         with tempfile.TemporaryDirectory() as d:
             rows = L.read_serial(_write(d, "s.csv", (
@@ -340,6 +349,87 @@ class TestClockFit(unittest.TestCase):
                 "2026-08-01T10:00:02.0-04:00,12,MODE,FREE\n"
                 "2026-08-01T10:00:03.0-04:00,1012,S,2,1\n")))
         self.assertEqual([r["segment"] for r in rows], [0, 0, 1, 1])
+
+
+class TestMultiSegmentClockFit(unittest.TestCase):
+    """Trap 6 with a firmware reboot: a bundle whose serial file and clock fit
+    are written by the rig's own code (no recorded bundle has a reset yet)."""
+
+    SID = "000_20261206_120000"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = os.path.join(cls.tmp.name, cls.SID)
+        os.makedirs(os.path.join(root, "serial"))
+        os.makedirs(os.path.join(root, "sync"))
+        _write(root, f"session_{cls.SID}.json", json.dumps({"session_id": cls.SID}))
+        _write(os.path.join(root, "serial"), f"serial_{cls.SID}.csv",
+               "# wall_clock_iso,firmware_line\n" + "\n".join(two_segment_serial_lines()) + "\n")
+        run = two_segment_run()
+        cls.path = os.path.join(root, "sync", f"clock_fit_{cls.SID}.json")
+        sync_fit.write_clock_fit(cls.path, run)
+        with open(cls.path, encoding="utf-8") as fh:
+            cls.doc = json.load(fh)
+        cls.b = L.load_bundle(root)
+        cls.root = root
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_example_count_matches_the_fit_segment_list(self):
+        self.assertEqual(1 + max(r["segment"] for r in self.b["serial"]),
+                         len(self.b["clock_fit"]["segment_bounds"]))
+        text = "\n".join(L.summarize(self.b))
+        self.assertIn("segment 1:", text)
+        self.assertNotIn("WARNING", text)
+
+    def test_same_placement_as_the_rig(self):
+        fit = self.b["clock_fit"]
+        cases = ((TWO_SEG_HOST0 + 3.0, 3000.0, 0), (TWO_SEG_HOST0 + 105.8, 5800.0, 1),
+                 (TWO_SEG_HOST0 - 0.1, 900.0, 0),
+                 # decided by the PC just before the boot line arrived
+                 (TWO_SEG_HOST0 + 99.9, 300.0, 1),
+                 # fits no segment: neither range holds 51000 ms
+                 (TWO_SEG_HOST0 + 50.0, 51000.0, None))
+        for host, fw, want in cases:
+            self.assertEqual(L.segment_of_event(fit, fw, host), want)
+            self.assertEqual(clockfit.segment_of_event(self.doc, fw, host), want)
+            rig = clockfit.apply_clock_fit(self.doc, fw, host_unix_s=host)
+            self.assertEqual(L.apply_clock_fit(fit, fw, host_unix_s=host), rig)
+            if rig is None:
+                continue
+            ex_fw, ex_seg = L.invert_clock_fit(fit, rig, host_unix_s=host)
+            rig_fw, rig_seg = clockfit.invert_clock_fit(self.doc, rig, host_unix_s=host)
+            self.assertEqual((ex_seg, rig_seg), (want, want))
+            self.assertAlmostEqual(ex_fw, rig_fw, places=6)
+
+    def test_trial_row_iso_picks_the_segment(self):
+        iso_after_reboot = datetime.fromtimestamp(TWO_SEG_HOST0 + 105.8).isoformat(
+            timespec="milliseconds")
+        fit = self.b["clock_fit"]
+        self.assertEqual(L.segment_of_event(fit, 5800.0, L.host_iso_to_unix(iso_after_reboot)), 1)
+
+    def test_summary_warns_when_its_count_disagrees(self):
+        b = dict(self.b)
+        b["clock_fit"] = dict(b["clock_fit"])
+        b["clock_fit"]["segment_bounds"] = b["clock_fit"]["segment_bounds"][:1]
+        text = "\n".join(L.summarize(b))
+        self.assertIn("WARNING: the serial file has 2 segment(s)", text)
+
+    def test_several_segments_refuse_a_guess(self):
+        with self.assertRaises(ValueError):
+            L.apply_clock_fit(self.b["clock_fit"], 100.0)
+
+    def test_unfitted_segment_gives_none_in_both(self):
+        fit = dict(self.b["clock_fit"])
+        fit["offsets"] = {0: fit["offsets"][0]}
+        doc = json.loads(json.dumps(self.doc))
+        del doc["fit"]["offsets"]["1"]
+        host = TWO_SEG_HOST0 + 105.0
+        self.assertIsNone(L.apply_clock_fit(fit, 10.0, host_unix_s=host))
+        self.assertIsNone(clockfit.apply_clock_fit(doc, 10.0, host_unix_s=host))
 
 
 class TestAnglesAndTime(unittest.TestCase):

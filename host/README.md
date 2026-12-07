@@ -137,7 +137,7 @@ and Tk. Each module's docstring has the details.
 
 | `core/sync/` | What it is for |
 |--------|----------------|
-| `spans.py`, `matching.py`, `clockfit.py`, `pipeline.py` | Board-LED blinks vs serial events -> a video-to-Arduino clock fit (ADR-0153). |
+| `spans.py`, `matching.py`, `clockfit.py`, `pipeline.py` | Board-LED blinks vs serial events -> a video-to-Arduino clock fit (ADR-0153); `clockfit.apply_clock_fit` applies a saved fit per firmware-clock segment (ADR-0251). |
 | `led_map.py`, `board_layout.py`, `event_frames.py`, `exclusive.py`, `typical_rate.py` | The LED map, LEDs per channel, LED-change frames, one-active groups, and the typical drift rate (ADR-0196, 0201, 0209). |
 
 ### `io/` - serial, TCP and processes

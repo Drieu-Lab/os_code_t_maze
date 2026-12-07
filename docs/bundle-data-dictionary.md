@@ -155,11 +155,29 @@ firmware_ms   = (cam_timestamp - offsets[segment]) / rate
 ```
 
 `rate` and `offsets` are under `fit`; use only fits whose `verdict` is `ok`
-([glossary: clock fit](glossary.md#clock-fit--drift)). `segment` counts firmware
-clock restarts: start at 0 and add one each time the ms value in the serial
-file goes backwards, **counting from the first line of the whole file**. The fit
-does not yet store where each segment begins (planned in WP-3C3). To place a
-serial event in the video: firmware ms -> camera ticks -> nearest
+([glossary: clock fit](glossary.md#clock-fit--drift)). `segment` counts
+[firmware clock segments](glossary.md#firmware-clock-segment): start at 0 and
+add one each time the ms value in the serial file goes backwards, **counting
+from the first line of the whole file**.
+
+Fits written by `sync_fit` v5 or later (December 2026 on) list every segment
+under `segment_bounds`: its first and last serial line, firmware ms and host
+time (`first_host_unix_s`, ...), and whether it was `fitted`
+([ADR-0251](decisions/0251-clock-fit-segment-bounds.md)). A firmware-ms value
+alone does not say its segment, because every segment starts near 0. Use the
+host time the same row carries (a trial row's `*_iso` twin of the `*_fw_ms`
+column, a frame's `host_unix_s`) together with the firmware ms: the segment is
+the one whose firmware ms range holds the value (give or take 1 s) and whose
+"host time minus firmware time" matches the event's within 5 s. Do not pick it
+by host time alone: a trial's `*_iso` is when the PC decided, which can come
+before the new segment's first line arrived. The examples'
+`segment_of_event` / `apply_clock_fit` / `invert_clock_fit` (and the rig's
+`tmaze.core.sync.clockfit`) do this and give `None` (NaN in MATLAB) for an
+event that fits no segment; skip such events. A segment with `fitted: false`
+had no matched LED blinks and cannot be placed.
+Older fits have no `segment_bounds`; all of them have a single segment.
+
+To place a serial event in the video: firmware ms -> camera ticks -> nearest
 `cam_timestamp` in the sidecar -> `frame_idx`. Typical residual spread is about
 10 ms (MAD). Sleep sessions without maze LED activity cannot be fitted.
 

@@ -30,9 +30,10 @@ other; the clock fit runs on the own-clock stamps (clockfit.py).
 
 Firmware-clock **segments**: the firmware's session clock restarts on a MODE
 switch (ADR-0064). Serial parsing numbers segments by watching for the ms
-value to run backwards, so the fit can give each segment its own offset. In the
-48 sessions recorded to date there is never a mid-session MODE switch, so this
-is a safety net.
+value to run backwards, so the fit can give each segment its own offset, and
+``segment_bounds`` records where each one starts and ends (docs/decisions/0251).
+In the 48 sessions recorded to date there is never a mid-session MODE switch, so
+this is a safety net.
 
 Stdlib-only; see docs/design/cross-stream-sync-design.md (Phase 1) and
 tests/test_sync_core.py.
@@ -208,6 +209,68 @@ def parse_serial_csv(lines: Iterable[str]) -> List[Tuple[int, str, str]]:
     return out
 
 
+class _SerialRow(NamedTuple):
+    line_no: int
+    iso: str
+    fw: str                       # the firmware line as received
+    t: float                      # host POSIX seconds
+    parsed: protocol.ParsedLine
+    segment: int
+
+
+def _segmented(rows: Sequence[Tuple[int, str, str]]) -> Iterable[_SerialRow]:
+    """The rows the sync uses, each with its firmware-clock segment. The ONE
+    place segments are counted, so the spans and ``segment_bounds`` always
+    agree on the numbering: a row whose ms runs backwards (by more than 1 ms)
+    starts a new segment. Unparsable rows and host stamps are skipped."""
+    segment = 0
+    prev_ms: Optional[int] = None
+    for line_no, iso, fw in rows:
+        p = protocol.parse(fw)
+        if p is None:
+            continue
+        try:
+            t = iso_to_unix(iso)
+        except ValueError:
+            continue
+        if prev_ms is not None and p.ms < prev_ms - 1:
+            segment += 1                       # firmware clock ran backwards: MODE reset
+        prev_ms = p.ms
+        yield _SerialRow(line_no, iso, fw, t, p, segment)
+
+
+@dataclass(frozen=True)
+class SegmentBound:
+    """Where one firmware-clock segment sits in the serial capture: its first
+    and last line, firmware ms and host stamp (as written and as POSIX s)."""
+    segment: int
+    first_line: int
+    last_line: int
+    n_lines: int
+    first_fw_ms: int
+    last_fw_ms: int
+    first_host_iso: str
+    last_host_iso: str
+    first_host_unix_s: float
+    last_host_unix_s: float
+
+
+def segment_bounds(rows: Sequence[Tuple[int, str, str]]) -> List[SegmentBound]:
+    """Serial rows -> one ``SegmentBound`` per firmware-clock segment, in order
+    (docs/decisions/0251). Same numbering as ``serial_spans``."""
+    out: List[SegmentBound] = []
+    for r in _segmented(rows):
+        if out and out[-1].segment == r.segment:
+            b = out[-1]
+            out[-1] = replace(b, last_line=r.line_no, n_lines=b.n_lines + 1,
+                              last_fw_ms=r.parsed.ms, last_host_iso=r.iso,
+                              last_host_unix_s=r.t)
+        else:
+            out.append(SegmentBound(r.segment, r.line_no, r.line_no, 1, r.parsed.ms,
+                                    r.parsed.ms, r.iso, r.iso, r.t, r.t))
+    return out
+
+
 def serial_spans(rows: Sequence[Tuple[int, str, str]], default_sol_ms: int = 300
                  ) -> Dict[str, List[Span]]:
     """Serial rows -> spans per channel (see module docstring for the channels).
@@ -223,22 +286,10 @@ def serial_spans(rows: Sequence[Tuple[int, str, str]], default_sol_ms: int = 300
     """
     out: Dict[str, List[Span]] = {}
     last_edge: Dict[str, Tuple[float, int, bool, int, int]] = {}   # sensor -> (t, ms, active, line, seg)
-    segment = 0
-    prev_ms: Optional[int] = None
-    for line_no, iso, fw in rows:
-        p = protocol.parse(fw)
-        if p is None:
-            continue
-        try:
-            t = iso_to_unix(iso)
-        except ValueError:
-            continue
-        if prev_ms is not None and p.ms < prev_ms - 1:
-            segment += 1                       # firmware clock ran backwards: MODE reset
-        prev_ms = p.ms
-
+    for r in _segmented(rows):
+        line_no, t, p, segment = r.line_no, r.t, r.parsed, r.segment
         if p.type in ("S", "L"):
-            edge = protocol.classify(fw)
+            edge = protocol.classify(r.fw)
             e = edge.sensor if p.type == "S" else edge.lick
             if e is None:
                 continue

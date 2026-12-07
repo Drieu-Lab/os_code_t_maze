@@ -20,6 +20,7 @@ import csv
 import json
 import os
 import sys
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 # Camera frame counter (cam_block_id) runs 1..65535, then starts again at 1
@@ -336,14 +337,107 @@ def join_dlc_to_sidecar(frames: List[Dict[str, str]],
 
 def load_clock_fit(path: str) -> Dict[str, Any]:
     """``sync/clock_fit_<id>.json`` (written by tmaze.tools.sync_fit) -> rate,
-    per-segment offsets, verdict. Only trust a fit whose verdict is ``ok``."""
+    per-segment offsets, segment bounds, verdict. Only trust a fit whose verdict
+    is ``ok``. Fits written before December 2026 have no ``segment_bounds``
+    (they all have one segment)."""
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)
     fit = doc.get("fit") or {}
     return {"rate": float(fit["rate"]),
             "offsets": {int(k): float(v) for k, v in fit["offsets"].items()},
+            "segment_bounds": doc.get("segment_bounds") or [],
             "verdict": doc.get("verdict", fit.get("verdict")),
             "mad_ms": (fit.get("residual_ms") or {}).get("mad_ms")}
+
+
+def host_iso_to_unix(iso: str) -> float:
+    """A host ISO stamp (``*_iso`` columns, serial file) -> POSIX seconds, the
+    axis of the sidecar's ``host_unix_s`` and of ``segment_bounds``. Stamps
+    without a UTC offset (before format v4) are read as the PC's local time."""
+    return datetime.fromisoformat(iso).timestamp()
+
+
+# An event belongs to a segment only if its firmware ms lies in the segment's
+# range (give or take 1 s) and its host time agrees with the segment's
+# host-minus-firmware offset to within 5 s. Same constants as the rig's
+# tmaze.core.sync.clockfit (docs/decisions/0251).
+SEGMENT_FW_MARGIN_MS = 1000.0
+SEGMENT_HOST_TOL_S = 5.0
+
+
+def _segment_mismatch_s(b: Dict[str, Any], fw_ms: float, host_unix_s: float) -> Optional[float]:
+    """Seconds between an event's host time and where this segment's clocks
+    put it; None if the event cannot belong to the segment. Host stamps of
+    serial lines are arrival times (never early), so the smaller of the first-
+    and last-line offsets is the better one."""
+    if not (float(b["first_fw_ms"]) - SEGMENT_FW_MARGIN_MS <= fw_ms
+            <= float(b["last_fw_ms"]) + SEGMENT_FW_MARGIN_MS):
+        return None
+    offset = min(float(b["first_host_unix_s"]) - float(b["first_fw_ms"]) / 1000.0,
+                 float(b["last_host_unix_s"]) - float(b["last_fw_ms"]) / 1000.0)
+    miss = abs(host_unix_s - fw_ms / 1000.0 - offset)
+    return miss if miss <= SEGMENT_HOST_TOL_S else None
+
+
+def _only_segment(fit: Dict[str, Any]) -> int:
+    if len(fit["segment_bounds"]) <= 1 and len(fit["offsets"]) == 1:
+        return next(iter(fit["offsets"]))
+    if not fit["segment_bounds"]:
+        raise ValueError("clock fit has several segments but no segment_bounds: "
+                         "re-run python -m tmaze.tools.sync_fit <bundle> --refit")
+    raise ValueError("clock fit has several segments: pass segment= or host_unix_s=")
+
+
+def segment_of_event(fit: Dict[str, Any], fw_ms: float, host_unix_s: float) -> Optional[int]:
+    """The firmware clock segment of an event stamped ``fw_ms`` on the Arduino
+    and ``host_unix_s`` on the PC; None when no segment fits both. Do not use
+    "the segment that started last before this time": a trial file's ``*_iso``
+    is when the PC acted, which can come before the first line of the new
+    segment reached it. Same rule as ``tmaze.core.sync.clockfit.segment_of_event``."""
+    if not fit["segment_bounds"]:
+        return _only_segment(fit)
+    cands = [(m, int(b["segment"])) for b in fit["segment_bounds"]
+             for m in [_segment_mismatch_s(b, fw_ms, host_unix_s)] if m is not None]
+    return min(cands)[1] if cands else None
+
+
+def apply_clock_fit(fit: Dict[str, Any], fw_ms: float, segment: Optional[int] = None,
+                    host_unix_s: Optional[float] = None) -> Optional[float]:
+    """Firmware ms -> camera ticks. The segment is ``segment`` when given, else
+    ``segment_of_event`` with ``host_unix_s`` (the event's host time, e.g. from
+    the trial row's matching ``*_iso`` column), else the only one. None when no
+    segment fits or it has no offset (no LED blinks were matched in it)."""
+    if segment is not None:
+        seg: Optional[int] = segment
+    elif host_unix_s is not None:
+        seg = segment_of_event(fit, fw_ms, host_unix_s)
+    else:
+        seg = _only_segment(fit)
+    if seg is None or seg not in fit["offsets"]:
+        return None
+    return fw_ms_to_cam_ticks(fw_ms, seg, fit)
+
+
+def invert_clock_fit(fit: Dict[str, Any], ticks: float, segment: Optional[int] = None,
+                     host_unix_s: Optional[float] = None) -> Optional[Tuple[float, int]]:
+    """Camera ticks -> (firmware ms, segment). With ``host_unix_s`` (a video
+    frame's sidecar stamp) each fitted segment is tried and kept only if the
+    firmware ms it gives fits that segment. None when none does."""
+    if segment is None and host_unix_s is not None and fit["segment_bounds"]:
+        cands = []
+        for b in fit["segment_bounds"]:
+            seg_b = int(b["segment"])
+            if seg_b not in fit["offsets"]:
+                continue
+            m = _segment_mismatch_s(b, cam_ticks_to_fw_ms(ticks, seg_b, fit), host_unix_s)
+            if m is not None:
+                cands.append((m, seg_b))
+        seg = min(cands)[1] if cands else None
+    else:
+        seg = segment if segment is not None else _only_segment(fit)
+    if seg is None or seg not in fit["offsets"]:
+        return None
+    return cam_ticks_to_fw_ms(ticks, seg, fit), seg
 
 
 def fw_ms_to_cam_ticks(fw_ms: float, segment: int, fit: Dict[str, Any]) -> float:
@@ -445,6 +539,20 @@ def summarize(b: Dict[str, Any]) -> List[str]:
         lines.append(f"excursions: {len(b['phase3_excursions'][1])} rows, proto={proto}{note}")
     if b.get("rules_task") is not None:
         lines.append(f"rules events: {len(b['rules_task'][1])} rows")
+    fit = b.get("clock_fit")
+    if fit is not None:
+        lines.append(f"clock fit: verdict={fit['verdict']} rate={fit['rate']:.3f} ticks/ms "
+                     f"segments={sorted(fit['offsets'])}")
+        for s in fit["segment_bounds"]:
+            lines.append(f"  segment {s['segment']}: {s['first_host_iso']} .. "
+                         f"{s['last_host_iso']}"
+                         + ("" if s["fitted"] else " (no offset: cannot be placed on video)"))
+        n_seg = 1 + max((r["segment"] for r in b.get("serial") or []), default=0)
+        if (b.get("serial") is not None and fit["segment_bounds"]
+                and n_seg != len(fit["segment_bounds"])):
+            lines.append(f"  WARNING: the serial file has {n_seg} segment(s) by this "
+                         "script's count but the clock fit lists "
+                         f"{len(fit['segment_bounds'])}; trust the clock fit's list")
     if b.get("camera_sidecar") is not None:
         header, frames = b["camera_sidecar"]
         ids = [i for i in _ints(frames, "cam_block_id") if i is not None]
@@ -453,16 +561,16 @@ def summarize(b: Dict[str, Any]) -> List[str]:
         if b.get("dlc_head") is not None:
             joined = join_dlc_to_sidecar(frames, b["dlc_head"][1])
             lines.append(f"DLC head rows joined to frames: {len(joined)}")
-        fit = b.get("clock_fit")
         events = b.get("sensor_events") or []
         if fit is not None:
-            lines.append(f"clock fit: verdict={fit['verdict']} rate={fit['rate']:.3f} ticks/ms "
-                         f"segments={sorted(fit['offsets'])}")
             first = next((e for e in events if e["active"] and e["segment"] in fit["offsets"]), None)
             if first is not None:
-                ticks = fw_ms_to_cam_ticks(first["ms"], first["segment"], fit)
+                ticks = apply_clock_fit(fit, first["ms"],
+                                        host_unix_s=host_iso_to_unix(first["iso"]))
+                where = ("not placed (no segment fits)" if ticks is None
+                         else f"video frame {nearest_frame(frames, ticks)}")
                 lines.append(f"first active {first['kind']}{first['index']} at fw {first['ms']} ms "
-                             f"-> video frame {nearest_frame(frames, ticks)}")
+                             f"-> {where}")
     return lines
 
 

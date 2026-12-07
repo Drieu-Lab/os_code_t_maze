@@ -36,6 +36,10 @@ doc section 3.7):
   is uncertain by more than ``RATE_SE_MAX_PPM`` (short, or few matched edges)
   uses the typical rate instead; its offsets are still its own. Which rate was
   used, and the session's own estimate, are always recorded (ADR-0209).
+- **Applying a saved fit.** ``apply_clock_fit`` / ``invert_clock_fit`` work on
+  the parsed ``clock_fit_<id>.json`` (what an analysis script holds) and pick
+  the segment whose firmware-ms range and host-minus-firmware offset both fit
+  the event, from the file's ``segment_bounds`` (ADR-0251). examples/load_bundle_minimal.{py,m} carry twins of them.
 
 Stdlib-only; tests in tests/test_sync_core.py.
 """
@@ -48,6 +52,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from tmaze.core.sync.matching import mad, median
+from tmaze.core.sync.spans import SegmentBound
 
 ON, OFF = "on", "off"
 
@@ -320,3 +325,131 @@ def fit_clock(pairs: Sequence[Pair], min_pairs: int = 30, max_pairs: int = 20000
         typical_rate=prior.rate if prior is not None else None,
         rate_far_from_typical=far,
     )
+
+
+# ------------------------------------------------------ applying a saved fit
+
+def segment_bounds_record(bounds: Sequence[SegmentBound], fit: Optional[ClockFit]) -> List[dict]:
+    """``segment_bounds`` as written to ``clock_fit_<id>.json``: each serial
+    segment, whether the fit has an offset for it, and if so the camera-tick
+    range its first..last line maps to (ADR-0251)."""
+    out = []
+    for b in bounds:
+        d = dict(vars(b))
+        fitted = fit is not None and b.segment in fit.offsets
+        d["fitted"] = fitted
+        d["cam_ticks_first"] = fit.predict(b.first_fw_ms, b.segment) if fitted else None
+        d["cam_ticks_last"] = fit.predict(b.last_fw_ms, b.segment) if fitted else None
+        out.append(d)
+    return out
+
+
+# An event belongs to a segment only if its firmware ms lies within the
+# segment's first..last line (give or take SEGMENT_FW_MARGIN_MS) AND its host
+# time agrees with the segment's host-minus-firmware clock offset to within
+# SEGMENT_HOST_TOL_S. The tolerance covers the ~60 ms serial lag, a trial
+# decision stamped before its echo arrives, host/Arduino drift over a long
+# segment (~0.5 s in 3 h) and small Windows clock steps; a reboot or MODE
+# switch moves the offset by the previous segment's whole length (ADR-0251).
+SEGMENT_FW_MARGIN_MS = 1000.0
+SEGMENT_HOST_TOL_S = 5.0
+
+
+def _host_minus_fw_s(b: dict) -> float:
+    """The segment's host-minus-firmware clock offset (s). A line's host stamp
+    is its ARRIVAL, never earlier than the event, so the smaller of the first-
+    and last-line estimates is the less delayed one."""
+    return min(float(b["first_host_unix_s"]) - float(b["first_fw_ms"]) / 1000.0,
+               float(b["last_host_unix_s"]) - float(b["last_fw_ms"]) / 1000.0)
+
+
+def _mismatch_s(b: dict, fw_ms: float, host_unix_s: float) -> Optional[float]:
+    """How far (s) an event's host time is from where this segment's clocks put
+    it, or None if the event cannot belong to the segment."""
+    if not (float(b["first_fw_ms"]) - SEGMENT_FW_MARGIN_MS <= fw_ms
+            <= float(b["last_fw_ms"]) + SEGMENT_FW_MARGIN_MS):
+        return None
+    miss = abs(host_unix_s - fw_ms / 1000.0 - _host_minus_fw_s(b))
+    return miss if miss <= SEGMENT_HOST_TOL_S else None
+
+
+def _best(cands: List[Tuple[float, int]]) -> Optional[int]:
+    return min(cands)[1] if cands else None
+
+
+def segment_of_event(doc: dict, fw_ms: float, host_unix_s: float) -> Optional[int]:
+    """The firmware-clock segment an event stamped ``fw_ms`` on the Arduino and
+    ``host_unix_s`` on the PC belongs to, from the parsed ``clock_fit_<id>.json``.
+    None when no segment fits both stamps (never a guess). A fit written before
+    ``segment_bounds`` existed (tool_version < 5) is accepted when it has a
+    single offset; with several it cannot say, so it raises."""
+    bounds = doc.get("segment_bounds")
+    if not bounds:
+        return _only_segment(doc)
+    return _best([(m, int(b["segment"])) for b in bounds
+                  for m in [_mismatch_s(b, fw_ms, host_unix_s)] if m is not None])
+
+
+def _only_segment(doc: dict) -> int:
+    bounds = doc.get("segment_bounds") or []
+    offsets = (doc.get("fit") or {}).get("offsets") or {}
+    if len(bounds) <= 1 and len(offsets) == 1:
+        return int(next(iter(offsets)))
+    if not bounds:
+        raise ValueError("this clock fit has several segments but no segment_bounds "
+                         "(written before tool_version 5): re-run "
+                         "python -m tmaze.tools.sync_fit <bundle> --refit")
+    raise ValueError("this clock fit has several segments: pass segment= or host_unix_s=")
+
+
+def _fit_params(doc: dict) -> Tuple[Dict[str, float], float]:
+    fit = doc.get("fit")
+    if not fit:
+        raise ValueError(f"no clock fit in this file (verdict {doc.get('verdict')!r})")
+    return ({k: float(v) for k, v in (fit.get("offsets") or {}).items()},
+            float(fit["rate"]))
+
+
+def apply_clock_fit(doc: dict, fw_ms: float, *, segment: Optional[int] = None,
+                    host_unix_s: Optional[float] = None) -> Optional[float]:
+    """Firmware ms -> camera ticks (``offset[segment] + rate * fw_ms``) from a
+    parsed ``clock_fit_<id>.json``. The segment is ``segment`` when given, else
+    ``segment_of_event`` with ``host_unix_s`` (the event's host stamp, e.g. a
+    trial row's ``*_iso`` twin), else the only one. None when no segment fits
+    the event or it has no offset (no LED edges matched in it). Check
+    ``doc["verdict"]`` first."""
+    offsets, rate = _fit_params(doc)
+    if segment is not None:
+        seg: Optional[int] = segment
+    elif host_unix_s is not None:
+        seg = segment_of_event(doc, fw_ms, host_unix_s)
+    else:
+        seg = _only_segment(doc)
+    if seg is None or str(seg) not in offsets:
+        return None
+    return offsets[str(seg)] + rate * fw_ms
+
+
+def invert_clock_fit(doc: dict, cam_ticks: float, *, segment: Optional[int] = None,
+                     host_unix_s: Optional[float] = None) -> Optional[Tuple[float, int]]:
+    """Camera ticks -> (firmware ms, segment): the inverse of
+    ``apply_clock_fit``. With ``host_unix_s`` (a video frame's sidecar stamp)
+    each fitted segment is tried and kept only if the firmware ms it gives
+    fits that segment (``segment_of_event``'s test). None when none does."""
+    offsets, rate = _fit_params(doc)
+    bounds = doc.get("segment_bounds")
+    if segment is None and host_unix_s is not None and bounds:
+        cands = []
+        for b in bounds:
+            off = offsets.get(str(b["segment"]))
+            if off is None:
+                continue
+            m = _mismatch_s(b, (cam_ticks - off) / rate, host_unix_s)
+            if m is not None:
+                cands.append((m, int(b["segment"])))
+        seg = _best(cands)
+    else:
+        seg = segment if segment is not None else _only_segment(doc)
+    if seg is None or str(seg) not in offsets:
+        return None
+    return (cam_ticks - offsets[str(seg)]) / rate, seg
