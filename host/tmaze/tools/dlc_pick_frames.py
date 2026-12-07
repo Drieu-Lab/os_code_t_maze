@@ -63,14 +63,20 @@ def candidates(sidecar: Sequence[Dict[str, str]], dlc: Sequence[Dict[str, str]],
                cutoff: float = 0.6
                ) -> Tuple[List[P.Candidate], Dict[int, Dict[str, str]]]:
     """Frames that may be picked, and the DLC row of each (by frame_idx)."""
-    if dlc and dlc[0].get("cam_block_id_unwrapped"):   # written since ADR-0250
+    dlc_has = bool(dlc) and bool(dlc[0].get("cam_block_id_unwrapped"))  # since ADR-0250
+    if dlc_has:
         keys = [int(r["cam_block_id_unwrapped"]) for r in dlc]
     else:
         keys = P.unwrap_block_ids(int(r["cam_block_id"]) for r in dlc)
     by_key: Dict[int, Dict[str, str]] = {}
     for k, r in zip(keys, dlc):
         by_key.setdefault(k, r)
-    side_keys = P.unwrap_block_ids(int(r["cam_block_id"]) for r in sidecar)
+    # From format 8 the sidecar has the column too, counted from the same start
+    # frame as the head file's (docs/decisions/0252).
+    if dlc_has and sidecar and sidecar[0].get("cam_block_id_unwrapped"):
+        side_keys = [int(r["cam_block_id_unwrapped"]) for r in sidecar]
+    else:
+        side_keys = P.unwrap_block_ids(int(r["cam_block_id"]) for r in sidecar)
     out: List[P.Candidate] = []
     rows: Dict[int, Dict[str, str]] = {}
     for k, s in zip(side_keys, sidecar):

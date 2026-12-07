@@ -1,5 +1,6 @@
 """
-test_bundle_format.py - the S/L sensor-polarity provenance in format.json.
+test_bundle_format.py - the S/L sensor-polarity provenance in format.json, and
+the format 8 file and column lists (docs/decisions/0252).
 
 Covers the ADR-0164 provenance: the run's firmware serial proto (seen on the
 ``0,PROTO`` handshake) is recorded into the bundle's ``config/format.json`` and
@@ -11,6 +12,8 @@ Run from host/:  python -m unittest tests.test_bundle_format
 """
 from __future__ import annotations
 
+import ast
+import inspect
 import unittest
 
 from tmaze.core.phase3 import bundle_format as bf
@@ -64,6 +67,75 @@ class TestBackfillFirmwareProto(unittest.TestCase):
 
     def test_nothing_learned_is_no_change(self):
         self.assertIsNone(bf.backfill_firmware_proto(bf.format_manifest(), None))
+
+
+def _stream_keys_set_in(module) -> set:
+    """String keys passed to ``_set_stream_path`` / ``set_stream`` in a module's
+    source; a bare name is looked up on the module (constants like
+    NOTES_STREAM_KEY), and names that aren't constants (loop variables) skipped."""
+    tree = ast.parse(inspect.getsource(module))
+    keys = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("_set_stream_path", "set_stream") and node.args):
+            continue
+        arg = node.args[0]
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            keys.add(arg.value)
+        elif isinstance(arg, ast.Name) and isinstance(getattr(module, arg.id, None), str):
+            keys.add(getattr(module, arg.id))
+    return keys
+
+
+class TestFormatV8Contract(unittest.TestCase):
+    """docs/decisions/0252: format.json lists every bundle file and its columns,
+    and the hand-kept column lists equal the writers'."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.man = bf.format_manifest(firmware_proto=9)
+
+    def test_every_manifest_stream_key_is_documented(self):
+        from tmaze.tools import sync_fit
+        from tmaze.ui import session_controller as SC
+        keys = (_stream_keys_set_in(SC) | _stream_keys_set_in(sync_fit)
+                | {k for k, _ in SC._CAMERA_COMPANIONS})
+        self.assertGreater(len(keys), 15)
+        self.assertEqual(sorted(keys - set(self.man["files"])), [])
+        self.assertEqual(sorted(set(self.man["files"]) - keys), [])
+
+    def test_column_references_point_at_blocks_that_exist(self):
+        for key, entry in self.man["files"].items():
+            cols = entry.get("columns")
+            if isinstance(cols, str):
+                self.assertIn(cols, self.man, key)
+
+    def test_sidecar_columns_match_the_camera_writer(self):
+        from tmaze.ui import camera_view as CV
+        self.assertEqual(list(self.man["sidecar_columns"]), list(CV.sidecar_header()))
+        self.assertEqual(list(self.man["sidecar_columns"])[-1], "cam_block_id_unwrapped")
+
+    def test_rules_columns_match_the_rules_writer(self):
+        from tmaze.ui import rules_view
+        self.assertEqual(self.man["files"]["rules_task"]["columns"],
+                         list(rules_view.RULES_LOG_COLUMNS))
+
+    def test_dlc_head_fixed_columns_match_the_writer(self):
+        from tmaze.core import dlc_head
+        cols = self.man["files"]["dlc_head"]["columns"]
+        self.assertEqual(cols[:len(dlc_head.FIXED_COLUMNS)], list(dlc_head.FIXED_COLUMNS))
+        self.assertEqual(dlc_head.columns(["nose"])[len(dlc_head.FIXED_COLUMNS):],
+                         [c.replace("<part>", "nose") for c in bf.DLC_PART_COLUMNS])
+
+    def test_excursions_proto_and_outcomes(self):
+        ex = self.man["excursions"]
+        self.assertEqual(ex["proto"], 2)
+        self.assertEqual(ex["outcome_labels"], ["scored", "uncued", "denied"])
+
+    def test_frame_counter_cycle_and_head_axes(self):
+        self.assertEqual((self.man["cam_block_id"]["first"],
+                          self.man["cam_block_id"]["cycle"]), (1, 65535))
+        self.assertEqual(self.man["head_dir_deg"]["ninety"][:10], "image down")
 
 
 if __name__ == "__main__":

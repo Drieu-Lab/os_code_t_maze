@@ -94,6 +94,7 @@ WELL_TEMPLATE = "well_reward_with_excursion"
 # estimator on the tracking worker (maze_pipeline; ADR-0041). See ADR-0026.
 from tmaze.paths import host_dir
 from tmaze.core import config_problems
+from tmaze.core.phase3.bundle_format import RULES_LOG_COLUMNS  # the rule-event log's column row (ADR-0252)
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
 
 try:
@@ -1160,9 +1161,7 @@ class RulesControlView(VisionActuator):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             self._log_file = open(path, "w", newline="")
             self._log_writer = csv.writer(self._log_file)
-            self._log_writer.writerow(
-                ["idx", "host_unix_s", "firmware_mode", "event", "rule_id",
-                 "port", "pulse_ms", "detail"])
+            self._log_writer.writerow(list(RULES_LOG_COLUMNS))
             self._log_file.flush()
             self._log_idx = 0
             self._log_path = path

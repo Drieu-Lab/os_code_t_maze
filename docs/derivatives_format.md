@@ -3,7 +3,7 @@
 The layout and rules for [derived data](glossary.md#derived-data-pipeline-manifest-stale):
 results computed from the session bundles after recording. The decision and
 its reasons are in [ADR-0226](decisions/0226-derived-data-folder.md). This page
-is the spec other repos (`drieu_lab_analysis`) mirror; the rig repo's
+is the spec any tool that writes derived data must follow; the rig repo's
 implementation is `host/tmaze/core/derivatives.py` (rules) and
 `host/tmaze/io/derivatives_io.py` (reading/writing).
 
@@ -122,4 +122,4 @@ delete it by hand once that run is known to be dead.
 | --- | --- | --- |
 | `dlc_best_iter1` | `python -m tmaze.tools.dlc_offline` (ADR-0227, 0229) | `<sid>_dlc.csv` (DeepLabCut's standard CSV: four header rows - scorer, individuals, bodyparts, coords - then one row per video frame, the first column is the frame index = the sidecar's `frame_idx`; each row is the best-scoring candidate skeleton on that frame, blank when none; no likelihood cut-off applied). `raw/` holds DeepLabCut's `_full`, `_meta` and `_assemblies` pickles unless the run used `--no-raw`. `params.found_frames` counts frames with any body part found. A video with no animal in it is done with no CSV, only the manifest, with `params.no_animal: true` (ADR-0228) |
 | `dlc_full_iter1` | `dlc_offline` before ADR-0229 (no longer written; kept for comparison) | `<sid>_dlc.csv` + `<sid>_dlc.h5`: DeepLabCut's stitched track, same CSV layout. It drops many frames where the rat was found (ADR-0229) and can stop before the last frame; join on the frame index |
-| `movement_derivatives_v1` | `python -m tmaze_analysis.movement_derivatives` (`drieu_lab_analysis`, its ADR-0172) | `<sid>_movement.csv`: per camera frame, the smoothed head / body position, direction, speed and turning rate, in pixels and maze centimetres; upstream `dlc_best_iter1` |
+| `movement_derivatives_v1` | `python -m tmaze_analysis.movement_derivatives` in the former analysis repo `drieu_lab_analysis` (its ADR-0172), which is no longer kept in step with this repo; existing folders stay readable | `<sid>_movement.csv`: per camera frame, the smoothed head / body position, direction, speed and turning rate, in pixels and maze centimetres; upstream `dlc_best_iter1` |

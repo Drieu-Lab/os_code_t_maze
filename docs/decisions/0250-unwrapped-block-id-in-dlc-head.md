@@ -1,6 +1,6 @@
 # ADR 0250: Write a never-restarting frame counter into the DLC head file, unwrapped by the shortest step
 
-- **Status:** Accepted
+- **Status:** Accepted (counting from each file's own first row superseded by ADR-0252: both files count from a shared anchor, and the sidecar carries the column too)
 - **Date:** 2026-12-06
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/core/camera_health.py` (new `BlockIdUnwrapper`),
@@ -10,7 +10,7 @@
   `host/tmaze/tools/dlc_pick_frames.py` (`candidates`),
   `examples/load_bundle_minimal.py` / `.m` (`unwrap_block_ids`, the DLC join),
   `docs/bundle-data-dictionary.md` (Trap 5)
-- **Supersedes / Superseded by:** — (finishes the open point at the end of ADR-0241)
+- **Supersedes / Superseded by:** — (finishes the open point at the end of ADR-0241); partly superseded by ADR-0252
 
 ## Context
 

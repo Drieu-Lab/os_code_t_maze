@@ -1,5 +1,5 @@
 {
-  "format_version": 7,
+  "format_version": 8,
   "proto": 13,
   "firmware_proto": 8,
   "sensor_polarity": "corrected",
@@ -125,5 +125,200 @@
     "task_src": "which point the task used: com (switch off) / dlc (DLC-Live head_center) / dlc_hold (last head_center, <= hold_s old) / com_fallback (switch on, no trusted head); blank = no track result",
     "task_x": "x of the point the task used (full-frame px); blank = none",
     "task_y": "y of the point the task used (full-frame px); blank = none"
+  },
+  "files": {
+    "phase3_task": {
+      "path": "task/phase3_<id>.csv",
+      "what": "Phase 3: one row per trial attempt; '# word key=value' header lines",
+      "columns": "columns"
+    },
+    "phase3_excursions": {
+      "path": "task/phase3_<id>_excursions.csv",
+      "what": "Phase 3: one row per trip away from the hub; first line has proto=",
+      "columns": "excursions"
+    },
+    "rules_task": {
+      "path": "task/rules_<id>.csv",
+      "what": "Rules Shaping: one row per rule event; no '#' lines",
+      "columns": [
+        "idx",
+        "host_unix_s",
+        "firmware_mode",
+        "event",
+        "rule_id",
+        "port",
+        "pulse_ms",
+        "detail"
+      ]
+    },
+    "serial_full": {
+      "path": "serial/serial_<id>.csv",
+      "what": "every firmware line received, verbatim, stamped at receipt; '#' lines, no column row; firmware_line = ms,TYPE,payload... (firmware/PROTOCOL.md)",
+      "columns": [
+        "wall_clock_iso",
+        "firmware_line"
+      ]
+    },
+    "camera_video": {
+      "path": "video/<id>.mp4 (H.264) or video/<id>.mkv (FFV1)",
+      "what": "the video; its own timestamps are nominal, use the sidecar (stream_notes.camera_video)"
+    },
+    "camera_codec": {
+      "path": null,
+      "what": "not a file: the codec label of camera_video (h264 / ffv1)"
+    },
+    "camera_sidecar": {
+      "path": "video/<id>.csv",
+      "what": "one row per saved frame; '# key: value' header lines",
+      "columns": "sidecar_columns"
+    },
+    "dlc_head": {
+      "path": "video/<id>_dlc_head.csv",
+      "what": "DeepLabCut-Live head points per frame (head tracking on); '# key: value' header lines (docs/decisions/0224)",
+      "columns": [
+        "cam_block_id",
+        "cam_block_id_unwrapped",
+        "dlc_status",
+        "dlc_latency_ms",
+        "crop_x0",
+        "crop_y0",
+        "crop_w",
+        "crop_h",
+        "crop_src",
+        "<part>_x",
+        "<part>_y",
+        "<part>_likelihood"
+      ]
+    },
+    "camera_stats": {
+      "path": "video/<id>_camera_stats.json",
+      "what": "frame counts and drops, measured frame rate (fps_measured), camera transport and acquisition settings"
+    },
+    "camera_background": {
+      "path": "video/<id>_background.png",
+      "what": "empty-rig reference image the tracker used"
+    },
+    "summary_json": {
+      "path": "summary/session_summary_<id>.json",
+      "what": "behaviour and water summary written at Stop"
+    },
+    "summary_text": {
+      "path": "summary/session_summary_<id>.txt",
+      "what": "the same summary as text"
+    },
+    "notes_events": {
+      "path": "summary/notes_<id>.jsonl",
+      "what": "operator and automatic notes, one JSON object per line"
+    },
+    "animal_state": {
+      "path": "config/animal_state.json",
+      "what": "the rat's weight and water state at Start"
+    },
+    "session_meta": {
+      "path": "config/session_meta.json",
+      "what": "trainer, stage and reward settings for this session"
+    },
+    "config_dir": {
+      "path": "config/",
+      "what": "copies of the settings that ran (zones, task and rules settings, calibrations, models, a loaded .pfs), format.json and runtime_params.json (live tracker, maze-state and camera settings); config_snapshot.json lists them"
+    },
+    "config_snapshot": {
+      "path": "config/config_snapshot.json",
+      "what": "index of config/: each copied file's source, size and SHA-256, and which expected files were missing"
+    },
+    "sync_clock_fit": {
+      "path": "sync/clock_fit_<id>.json",
+      "what": "video-to-firmware clock fit, added later by sync_fit",
+      "columns": "sync"
+    },
+    "sync_led_events": {
+      "path": "sync/led_events_<id>.csv",
+      "what": "board LED edges matched to serial events, added later by sync_fit",
+      "columns": "sync"
+    }
+  },
+  "sidecar_columns": {
+    "frame_idx": "0-based index of the saved frame = its frame number in the video file",
+    "host_unix_s": "host wall-clock epoch seconds at frame grab",
+    "rig_ms": "latest firmware ms seen at grab; resets on MODE, not a clock",
+    "cam_block_id": "camera frame counter, 1..65535 then restarts at 1 (see cam_block_id)",
+    "cam_timestamp": "camera hardware-clock tick at exposure (ns; header cam_timestamp_tick_hz)",
+    "host_unix_s_written": "host wall-clock epoch seconds when the row was written",
+    "track_state": "tracker state (TRACKING / ACQUIRING / LOST ...)",
+    "track_detected": "1 when the tracker found the rat this result",
+    "track_cx": "rat centre-of-mass x (full-frame px)",
+    "track_cy": "rat centre-of-mass y (full-frame px)",
+    "track_smooth_cx": "smoothed centre-of-mass x (full-frame px)",
+    "track_smooth_cy": "smoothed centre-of-mass y (full-frame px)",
+    "track_area": "rat blob area (px^2)",
+    "track_elongation": "rat blob elongation",
+    "track_solidity": "rat blob solidity",
+    "track_confidence": "tracker confidence 0..1",
+    "blocker_detected": "1 when the blocker was found",
+    "blocker_cx": "blocker centre x (full-frame px)",
+    "blocker_cy": "blocker centre y (full-frame px)",
+    "track_src_block_id": "cam_block_id of the frame the track_* / head_* / task_* result was computed on (docs/decisions/0040)",
+    "head_status": "ok / leap (jump not yet confirmed; points held) / none (no tracked blob); blank = head tracking off",
+    "head_valid": "1 when the head points can be trusted (status ok), else 0",
+    "head_x": "head centre x (full-frame px, learned head network)",
+    "head_y": "head centre y (full-frame px, learned head network)",
+    "neck_x": "neck x (full-frame px, learned head network)",
+    "neck_y": "neck y (full-frame px, learned head network)",
+    "tail_base_x": "tail base x (full-frame px, learned head network)",
+    "tail_base_y": "tail base y (full-frame px, learned head network)",
+    "nose_x": "nose x (full-frame px, learned head network)",
+    "nose_y": "nose y (full-frame px, learned head network)",
+    "right_ear_x": "rat's right ear x (full-frame px, learned head network)",
+    "right_ear_y": "rat's right ear y (full-frame px, learned head network)",
+    "left_ear_x": "rat's left ear x (full-frame px, learned head network)",
+    "left_ear_y": "rat's left ear y (full-frame px, learned head network)",
+    "head_dir_deg": "head direction neck -> head centre, degrees, image axes (0 = right, 90 = down)",
+    "task_src": "which point the task used: com (switch off) / dlc (DLC-Live head_center) / dlc_hold (last head_center, <= hold_s old) / com_fallback (switch on, no trusted head); blank = no track result",
+    "task_x": "x of the point the task used (full-frame px); blank = none",
+    "task_y": "y of the point the task used (full-frame px); blank = none",
+    "cam_block_id_unwrapped": "cam_block_id with the restarts taken out, counted from the header's block_id_anchor like the DLC head file's column: join the two on it (format 8+, docs/decisions/0252)"
+  },
+  "cam_block_id": {
+    "first": 1,
+    "last": 65535,
+    "cycle": 65535,
+    "rule": "unwrap by the shortest step: each id moves from the previous one by the smallest distance around the cycle, forward or back; DLC head rows can be one frame out of order (docs/decisions/0241, 0250)",
+    "unwrapped_column": "cam_block_id_unwrapped",
+    "anchor_header": "block_id_anchor",
+    "anchor_note": "the newest grabbed frame's cam_block_id when recording started; the sidecar and the DLC head file both unwrap from it, so their unwrapped ids match (format 8+; docs/decisions/0252)"
+  },
+  "head_dir_deg": {
+    "units": "degrees",
+    "from": "neck",
+    "to": "head centre",
+    "zero": "image right (+x)",
+    "ninety": "image down (+y; image rows count downward)",
+    "range": "(-180, 180]",
+    "note": "image axes, so positive is clockwise on screen; negate for the usual counter-clockwise angle"
+  },
+  "excursions": {
+    "proto": 2,
+    "columns": [
+      "event_index",
+      "iso",
+      "mono",
+      "type",
+      "side",
+      "outcome",
+      "linked_trial",
+      "sched_state",
+      "bias",
+      "cue_dwell_s"
+    ],
+    "type_labels": [
+      "up-stem",
+      "non-stem"
+    ],
+    "outcome_labels": [
+      "scored",
+      "uncued",
+      "denied"
+    ],
+    "note": "proto 1 files (before docs/decisions/0239) mark every stem trip scored; from proto 2 scored / uncued / denied is the task's own decision"
   }
 }

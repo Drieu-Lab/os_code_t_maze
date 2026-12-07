@@ -291,6 +291,17 @@ class TestBlockIdWrap(unittest.TestCase):
         self.assertEqual(L.join_dlc_to_sidecar(frames, with_col).keys(),
                          L.join_dlc_to_sidecar(frames, plain).keys())
 
+    def test_format_8_joins_on_both_written_columns(self):
+        # ADR-0252: the video started at 65534 and the sidecar's first row (2) is
+        # past the restart. Unwrapping the sidecar on its own would call it 2
+        # and miss the DLC row, which says 65537 like the sidecar's column.
+        frames = [{"frame_idx": "0", "cam_block_id": "2", "cam_block_id_unwrapped": "65537"},
+                  {"frame_idx": "1", "cam_block_id": "3", "cam_block_id_unwrapped": "65538"}]
+        dlc = [{"cam_block_id": "65535", "cam_block_id_unwrapped": "65535", "x": "a"},
+               {"cam_block_id": "3", "cam_block_id_unwrapped": "65538", "x": "b"}]
+        joined = L.join_dlc_to_sidecar(frames, dlc)
+        self.assertEqual({k: v["x"] for k, v in joined.items()}, {1: "b"})
+
     def test_real_fixture_join_matches_the_rig(self):
         b = L.load_bundle(REAL)
         frames, dlc = b["camera_sidecar"][1], b["dlc_head"][1]

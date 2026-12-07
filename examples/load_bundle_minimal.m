@@ -577,13 +577,21 @@ ids = str2double(frames.cam_block_id);
 fprintf('video sidecar: %d frames, %d cam_block_id restart(s)\n', height(frames), ...
         sum(diff(ids) < -floor(65535 / 2)));
 if ~isempty(b.dlc_head)
-    % Files written since December 2026 already carry the unwrapped value.
-    if ismember('cam_block_id_unwrapped', b.dlc_head.rows.Properties.VariableNames)
+    % DLC head files written since December 2026 already carry the unwrapped
+    % value; from format 8 the sidecar does too, counted from the same start
+    % frame, so join on both columns (docs/decisions/0252).
+    dlcHas = ismember('cam_block_id_unwrapped', b.dlc_head.rows.Properties.VariableNames);
+    if dlcHas
         dlcIds = str2double(b.dlc_head.rows.cam_block_id_unwrapped);
     else
         dlcIds = unwrap_block_ids(str2double(b.dlc_head.rows.cam_block_id));
     end
-    fprintf('DLC head rows joined to frames: %d\n', sum(ismember(unwrap_block_ids(ids), dlcIds)));
+    if dlcHas && ismember('cam_block_id_unwrapped', frames.Properties.VariableNames)
+        frameIds = str2double(frames.cam_block_id_unwrapped);
+    else
+        frameIds = unwrap_block_ids(ids);
+    end
+    fprintf('DLC head rows joined to frames: %d\n', sum(ismember(frameIds, dlcIds(~isnan(dlcIds)))));
 end
 if isempty(fit)
     return

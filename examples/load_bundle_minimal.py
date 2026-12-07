@@ -315,19 +315,24 @@ def _ints(rows: List[Dict[str, str]], column: str) -> List[Optional[int]]:
 def join_dlc_to_sidecar(frames: List[Dict[str, str]],
                         dlc_rows: List[Dict[str, str]]) -> Dict[int, Dict[str, str]]:
     """{sidecar frame_idx: DLC head row} matched on the unwrapped cam_block_id.
-    Each file is unwrapped on its own, in its own row order, then joined. DLC
-    head files written since December 2026 already carry the unwrapped value
-    (``cam_block_id_unwrapped``); older ones are unwrapped here."""
+
+    Bundles from format 8 on (December 2026) have ``cam_block_id_unwrapped`` in
+    BOTH files, counted from the same start frame, so they are joined on it
+    directly. In older bundles each file is unwrapped on its own, in its own row
+    order (a DLC head file may already carry the column), then joined
+    (docs/decisions/0250, 0252)."""
     def keyed(rows):
         pairs = [(r, b) for r, b in zip(rows, _ints(rows, "cam_block_id")) if b is not None]
         return [(r, u) for (r, _), u in zip(pairs, unwrap_block_ids([b for _, b in pairs]))]
-    if dlc_rows and "cam_block_id_unwrapped" in dlc_rows[0]:
-        dlc_by_id = {u: r for r, u in zip(dlc_rows, _ints(dlc_rows, "cam_block_id_unwrapped"))
-                     if u is not None}
-    else:
-        dlc_by_id = {u: r for r, u in keyed(dlc_rows)}
+
+    def written(rows):
+        return [(r, u) for r, u in zip(rows, _ints(rows, "cam_block_id_unwrapped"))
+                if u is not None]
+    dlc_has = bool(dlc_rows) and "cam_block_id_unwrapped" in dlc_rows[0]
+    side_has = bool(frames) and "cam_block_id_unwrapped" in frames[0]
+    dlc_by_id = {u: r for r, u in (written(dlc_rows) if dlc_has else keyed(dlc_rows))}
     out: Dict[int, Dict[str, str]] = {}
-    for r, u in keyed(frames):
+    for r, u in (written(frames) if side_has and dlc_has else keyed(frames)):
         if u in dlc_by_id:
             out[int(r["frame_idx"])] = dlc_by_id[u]
     return out

@@ -3,9 +3,10 @@
 # width: 1280
 # height: 1024
 # start_wall_clock: 2026-01-01 12:00:00
-frame_idx,host_unix_s,track_state,track_smooth_cx,track_smooth_cy,track_confidence
-0,1000000.10,TRACKING,640.0,700.0,0.95
-1,1000000.20,TRACKING,642.0,560.0,0.94
-2,1000000.30,ACQUIRING,,,0.0
-3,1000000.40,TRACKING,648.0,300.0,0.90
-4,1000000.50,TRACKING,520.0,260.0,0.88
+# block_id_anchor: 65533
+frame_idx,host_unix_s,cam_block_id,track_state,track_smooth_cx,track_smooth_cy,track_confidence,cam_block_id_unwrapped
+0,1000000.10,65534,TRACKING,640.0,700.0,0.95,65534
+1,1000000.20,65535,TRACKING,642.0,560.0,0.94,65535
+2,1000000.30,1,ACQUIRING,,,0.0,65536
+3,1000000.40,2,TRACKING,648.0,300.0,0.90,65537
+4,1000000.50,3,TRACKING,520.0,260.0,0.88,65538

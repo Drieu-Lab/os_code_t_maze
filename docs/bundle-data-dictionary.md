@@ -13,8 +13,13 @@ package (`tmaze`):
   R2020b+, no toolboxes: `matlab -batch "addpath('examples'); load_bundle_minimal('<bundle_dir>');"`.
 
 Each bundle also describes itself in `config/format.json` (token lists, trial
-column meanings, stream notes). Column lists are not repeated here; read them
-from `format.json`, the file's own column row, or the ADRs linked below.
+column meanings, stream notes). From format 8 (December 2026) it also lists
+every file below under `files` with its columns, the whole sidecar column row
+under `sidecar_columns`, how `cam_block_id` wraps (`cam_block_id`), the axes of
+`head_dir_deg` and the excursions file's version and labels
+([ADR-0252](decisions/0252-complete-format-json-and-shared-block-id-anchor.md)).
+Column lists are not repeated here; read them from `format.json`, the file's own
+column row, or the ADRs linked below.
 
 ## File map
 
@@ -29,13 +34,13 @@ the name under `streams` in the manifest.
 | `task/rules_<id>.csv` | `rules_task` | Rules Shaping sessions only: one row per rule event; no `#` lines ([ADR-0245](decisions/0245-rules-shaping-session-mode.md)) | host |
 | `serial/serial_<id>.csv` | `serial_full` | Every firmware line received during the session, verbatim ([ADR-0178](decisions/0178-full-verbatim-per-session-serial-capture.md)); grammar in [`firmware/PROTOCOL.md`](../firmware/PROTOCOL.md). Before ADR-0178: `serial/sensors_<id>.csv`, beams and licks only | host at receipt + firmware ms |
 | `video/<id>.mp4` or `.mkv` | `camera_video` | The video (H.264 or lossless FFV1) | see Trap 7 |
-| `video/<id>.csv` | `camera_sidecar` | One row per saved frame: `frame_idx`, `host_unix_s`, `rig_ms`, `cam_block_id`, `cam_timestamp`, tracker `track_*`, `track_src_block_id`, `head_*`, `task_*` ([ADR-0181](decisions/0181-camera-clock-facts-in-the-sidecar.md)) | camera + host |
+| `video/<id>.csv` | `camera_sidecar` | One row per saved frame: `frame_idx`, `host_unix_s`, `rig_ms`, `cam_block_id`, `cam_timestamp`, tracker `track_*`, `track_src_block_id`, `head_*`, `task_*`; from format 8 a last column `cam_block_id_unwrapped` ([ADR-0181](decisions/0181-camera-clock-facts-in-the-sidecar.md), [0252](decisions/0252-complete-format-json-and-shared-block-id-anchor.md)) | camera + host |
 | `video/<id>_dlc_head.csv` | `dlc_head` (schema 6+) | DeepLabCut-Live head points per frame, keyed by `cam_block_id`; files from December 2026 also have `cam_block_id_unwrapped` ([ADR-0224](decisions/0224-dlc-live-head-preview.md), [ADR-0250](decisions/0250-unwrapped-block-id-in-dlc-head.md)) | camera frame id |
-| `video/<id>_camera_stats.json` | `camera_stats` (schema 6+) | Frame counts and drops, measured frame rate `fps_measured` | - |
+| `video/<id>_camera_stats.json` | `camera_stats` (schema 6+) | Frame counts and drops, measured frame rate `fps_measured`; camera settings (from WP-3C4 also exposure, gain, frame-rate setting, pixel format under `settings.acquisition`) | - |
 | `video/<id>_background.png` | `camera_background` (schema 6+) | Empty-rig reference image | - |
 | `summary/session_summary_<id>.{json,txt}` | `summary_json`, `summary_text` | Behaviour and water summary written at Stop ([ADR-0071](decisions/0071-session-behavioral-summary.md)) | - |
 | `summary/notes_<id>.jsonl` | `notes_events` | Operator and automatic notes | host |
-| `config/` | `config_dir`, `config_snapshot` | Copies of the settings that ran, `format.json`, `session_meta.json`, `animal_state.json` ([ADR-0072](decisions/0072-per-session-config-snapshot.md)) | - |
+| `config/` | `config_dir`, `config_snapshot` | Copies of the settings that ran (zones, task and rules settings, reward and lens calibrations, DLC and LED-board settings, the rat and blocker models, a loaded camera `.pfs`), `format.json`, `runtime_params.json` (live tracker, maze-state and camera settings), `session_meta.json`, `animal_state.json`; `config_snapshot.json` lists each copy with its checksum ([ADR-0072](decisions/0072-per-session-config-snapshot.md)) | - |
 | `sync/clock_fit_<id>.json`, `sync/led_events_<id>.csv` | `sync_clock_fit`, `sync_led_events` | Video-to-firmware clock fit, added later by `python -m tmaze.tools.sync_fit` ([ADR-0154](decisions/0154-sync-stream-manifest-format-registration.md)) | camera + firmware |
 
 Session-level records (weights, water, annotations, the session registry) live
@@ -138,6 +143,13 @@ do. DLC head files from December 2026 carry the result as
 sidecar's `cam_block_id` the same way and join on it
 ([ADR-0250](decisions/0250-unwrapped-block-id-in-dlc-head.md)).
 
+From format 8 the sidecar has `cam_block_id_unwrapped` too, as its last
+column, and both files count from the same frame (the `block_id_anchor` header
+line in each), so **join the two written columns directly**; no unwrapping is
+needed. When only the DLC file has the column (format 7), unwrap the sidecar
+yourself as above
+([ADR-0252](decisions/0252-complete-format-json-and-shared-block-id-anchor.md)).
+
 `track_src_block_id` is the `cam_block_id` of the frame the tracker actually
 analysed. The `track_*` columns are the latest finished tracker result, often a
 frame or two old, so join tracker output on `track_src_block_id`, not on the
@@ -220,7 +232,9 @@ times come from the sidecar: `cam_timestamp` (camera clock) or `host_unix_s`
 ## Keeping this current
 
 When a writer changes a file's layout, update this page, `format.json`
-(`bundle_format.FORMAT_VERSION`), and both examples together; the tests in
+(`bundle_format.FORMAT_VERSION` and its `files` / `sidecar_columns` lists), and
+both examples together. `host/tests/test_bundle_format.py` fails when a stream
+key or a sidecar column is missing from `format.json`; the tests in
 `host/tests/test_load_bundle_example.py` run the Python example on the golden
 fixture, a trimmed real bundle (`host/tests/fixtures/real_trimmed/`) and small
 files written by the rig's own writers.

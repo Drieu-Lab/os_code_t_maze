@@ -150,7 +150,10 @@ does not restart when a recording starts, so any session can contain one. Code
 that compares two frame numbers must count across the restart (modular
 arithmetic), or "frame 1 after frame 65535" looks like going back in time
 (ADR-0241). *Unwrapping* turns such a counter into one that never restarts, by
-adding a full cycle (65535) at each restart (ADR-0250).
+adding a full cycle (65535) at each restart (ADR-0250). Two files that unwrap
+the same counter must start counting from the same frame, the *anchor*, or the
+same frame can get different numbers; the video sidecar and the DLC head file
+share one, written as `block_id_anchor` in each header (ADR-0252).
 
 ### Credential
 A fact about *where the animal is in the current trip* that something must have

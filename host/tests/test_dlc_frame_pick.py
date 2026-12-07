@@ -72,6 +72,22 @@ class TestCandidates(unittest.TestCase):
         self.assertEqual([c.frame_idx for c in cands], [0, 1, 2, 3])
         self.assertIs(rows[2], dlc[1])
 
+    def test_sidecar_column_is_used_when_both_files_have_it(self):
+        # Format 8 (ADR-0252): the video started at 65533, so the sidecar's
+        # first row (2) is already past the restart. Unwrapping the sidecar on
+        # its own would call it 2; the written column says 65537, like the DLC.
+        zones = ZoneMap.from_dict({"zones": [
+            {"name": "HUB", "polygon_norm": [[0, 0], [1, 0], [1, 1], [0, 1]]}]})
+        side = [{"frame_idx": "0", "cam_block_id": "2", "cam_block_id_unwrapped": "65537",
+                 "track_state": "TRACKING", "track_cx": "10", "track_cy": "10"}]
+        dlc = [{"cam_block_id": "65535", "cam_block_id_unwrapped": "65535",
+                "dlc_status": "low", "head_center_likelihood": "0.2", "neck_likelihood": "0.9"},
+               {"cam_block_id": "2", "cam_block_id_unwrapped": "65537",
+                "dlc_status": "low", "head_center_likelihood": "0.3", "neck_likelihood": "0.9"}]
+        cands, rows = T.candidates(side, dlc, zones, 100, 100, ["well_side"])
+        self.assertEqual([(c.frame_idx, c.likelihood) for c in cands], [(0, 0.3)])
+        self.assertIs(rows[0], dlc[1])
+
 
 if __name__ == "__main__":
     unittest.main()

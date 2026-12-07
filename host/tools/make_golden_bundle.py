@@ -101,20 +101,24 @@ _ZONES: Dict[str, Any] = {
 }
 
 # A short fixed video sidecar (one invalid ACQUIRING row among valid TRACKING
-# frames) so the tracking table / NWB position series have real content.
+# frames) so the tracking table / NWB position series have real content. Its
+# cam_block_id crosses the 65535 -> 1 restart, and the trailing
+# cam_block_id_unwrapped counts from the block_id_anchor header (format 8,
+# ADR-0252).
 _SIDECAR = (
     "# animal: 600\n"
     "# session_id: 600_20260101_120000\n"
     "# width: 1280\n"
     "# height: 1024\n"
     "# start_wall_clock: 2026-01-01 12:00:00\n"
-    "frame_idx,host_unix_s,track_state,track_smooth_cx,track_smooth_cy,"
-    "track_confidence\n"
-    "0,1000000.10,TRACKING,640.0,700.0,0.95\n"
-    "1,1000000.20,TRACKING,642.0,560.0,0.94\n"
-    "2,1000000.30,ACQUIRING,,,0.0\n"
-    "3,1000000.40,TRACKING,648.0,300.0,0.90\n"
-    "4,1000000.50,TRACKING,520.0,260.0,0.88\n"
+    "# block_id_anchor: 65533\n"
+    "frame_idx,host_unix_s,cam_block_id,track_state,track_smooth_cx,track_smooth_cy,"
+    "track_confidence,cam_block_id_unwrapped\n"
+    "0,1000000.10,65534,TRACKING,640.0,700.0,0.95,65534\n"
+    "1,1000000.20,65535,TRACKING,642.0,560.0,0.94,65535\n"
+    "2,1000000.30,1,ACQUIRING,,,0.0,65536\n"
+    "3,1000000.40,2,TRACKING,648.0,300.0,0.90,65537\n"
+    "4,1000000.50,3,TRACKING,520.0,260.0,0.88,65538\n"
 )
 
 
