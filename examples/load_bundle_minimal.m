@@ -351,14 +351,24 @@ function out = unwrap_block_ids(ids)
 % Each id moves from the previous one by the shortest step around the cycle,
 % forward or back: DLC head rows can be one frame out of order, also right at a
 % restart (65533, 1, 65535, 3), and that must not count as two restarts
-% (docs/decisions/0250).
+% (docs/decisions/0250). A blank id (NaN) stays NaN and is stepped over, so it
+% does not turn every later value into NaN.
 out = ids;
-for k = 2:numel(ids)
-    step = mod(ids(k) - out(k - 1), 65535);
-    if step > floor(65535 / 2)
-        step = step - 65535;
+last = NaN;
+for k = 1:numel(ids)
+    if isnan(ids(k))
+        continue
     end
-    out(k) = out(k - 1) + step;
+    if isnan(last)
+        last = ids(k);
+    else
+        step = mod(ids(k) - last, 65535);
+        if step > floor(65535 / 2)
+            step = step - 65535;
+        end
+        last = last + step;
+    end
+    out(k) = last;
 end
 end
 
