@@ -63,7 +63,10 @@ def candidates(sidecar: Sequence[Dict[str, str]], dlc: Sequence[Dict[str, str]],
                cutoff: float = 0.6
                ) -> Tuple[List[P.Candidate], Dict[int, Dict[str, str]]]:
     """Frames that may be picked, and the DLC row of each (by frame_idx)."""
-    keys = P.unwrap_block_ids(int(r["cam_block_id"]) for r in dlc)
+    if dlc and dlc[0].get("cam_block_id_unwrapped"):   # written since ADR-0250
+        keys = [int(r["cam_block_id_unwrapped"]) for r in dlc]
+    else:
+        keys = P.unwrap_block_ids(int(r["cam_block_id"]) for r in dlc)
     by_key: Dict[int, Dict[str, str]] = {}
     for k, r in zip(keys, dlc):
         by_key.setdefault(k, r)

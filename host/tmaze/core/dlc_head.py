@@ -44,8 +44,10 @@ SRC_ROI = "roi"     # no recent CoM: the rig ROI's bounding box
 CROP_SOURCES = (SRC_COM, SRC_HOLD, SRC_ROI)
 DEFAULT_HOLD_S = 1.0
 
-FIXED_COLUMNS = ("cam_block_id", "dlc_status", "dlc_latency_ms", "crop_x0", "crop_y0",
-                 "crop_w", "crop_h", "crop_src")
+# cam_block_id_unwrapped = cam_block_id plus 65535 per counter restart since the
+# file began (docs/decisions/0250).
+FIXED_COLUMNS = ("cam_block_id", "cam_block_id_unwrapped", "dlc_status", "dlc_latency_ms",
+                 "crop_x0", "crop_y0", "crop_w", "crop_h", "crop_src")
 
 
 def crop_box(cx: float, cy: float, size: int, width: int, height: int) -> Tuple[int, int]:
@@ -161,9 +163,11 @@ def _num(v: Optional[float], fmt: str) -> str:
     return "" if v is None else format(v, fmt)
 
 
-def row(sample: DlcHeadSample, parts: Sequence[str]) -> List[str]:
-    out = ["" if sample.block_id is None else str(sample.block_id), sample.status,
-           _num(sample.latency_ms, ".2f"), _num(sample.crop_x0, "d"), _num(sample.crop_y0, "d"),
+def row(sample: DlcHeadSample, parts: Sequence[str],
+        unwrapped: Optional[int] = None) -> List[str]:
+    """One file row; ``unwrapped`` is the frame's ``cam_block_id_unwrapped``."""
+    out = ["" if sample.block_id is None else str(sample.block_id), _num(unwrapped, "d"),
+           sample.status, _num(sample.latency_ms, ".2f"), _num(sample.crop_x0, "d"), _num(sample.crop_y0, "d"),
            _num(sample.crop_w, "d"), _num(sample.crop_h, "d"), sample.crop_src]
     for p in parts:
         v = sample.points.get(p)
@@ -178,8 +182,10 @@ def header_lines(info: Dict[str, object], crop_px: int, pcutoff: float,
     fields = {
         "dlc_head": "DeepLabCut-Live head preview (docs/decisions/0224, 0225)",
         "join_key": ("cam_block_id = the video sidecar's cam_block_id; it restarts at 1 "
-                     "after 65535, so count the restarts in both files before joining "
-                     "(tmaze.core.dlc_frame_pick.unwrap_block_ids)"),
+                     "after 65535. cam_block_id_unwrapped adds 65535 per restart since "
+                     "this file began; unwrap the sidecar's cam_block_id the same way "
+                     "(tmaze.core.dlc_frame_pick.unwrap_block_ids) and join on that. "
+                     "Rows can be one frame out of order (docs/decisions/0250)"),
         "crop_px": crop_px,
         "pcutoff": pcutoff,
         "crop_src": "com = tracker CoM; hold = last CoM <= hold_s old; roi = ROI bounding box",

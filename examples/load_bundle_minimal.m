@@ -348,13 +348,17 @@ end
 function out = unwrap_block_ids(ids)
 % cam_block_id runs 1..65535 then restarts at 1; add 65535 per restart so the
 % difference between two values is the true number of frames between them.
+% Each id moves from the previous one by the shortest step around the cycle,
+% forward or back: DLC head rows can be one frame out of order, also right at a
+% restart (65533, 1, 65535, 3), and that must not count as two restarts
+% (docs/decisions/0250).
 out = ids;
-offset = 0;
 for k = 2:numel(ids)
-    if ids(k) < ids(k - 1) - floor(65535 / 2)
-        offset = offset + 65535;
+    step = mod(ids(k) - out(k - 1), 65535);
+    if step > floor(65535 / 2)
+        step = step - 65535;
     end
-    out(k) = ids(k) + offset;
+    out(k) = out(k - 1) + step;
 end
 end
 
@@ -416,7 +420,12 @@ ids = str2double(frames.cam_block_id);
 fprintf('video sidecar: %d frames, %d cam_block_id restart(s)\n', height(frames), ...
         sum(diff(ids) < -floor(65535 / 2)));
 if ~isempty(b.dlc_head)
-    dlcIds = unwrap_block_ids(str2double(b.dlc_head.rows.cam_block_id));
+    % Files written since December 2026 already carry the unwrapped value.
+    if ismember('cam_block_id_unwrapped', b.dlc_head.rows.Properties.VariableNames)
+        dlcIds = str2double(b.dlc_head.rows.cam_block_id_unwrapped);
+    else
+        dlcIds = unwrap_block_ids(str2double(b.dlc_head.rows.cam_block_id));
+    end
     fprintf('DLC head rows joined to frames: %d\n', sum(ismember(unwrap_block_ids(ids), dlcIds)));
 end
 fit = b.clock_fit;

@@ -13,7 +13,8 @@ Also ``unwrap_block_ids``: the camera's ``cam_block_id`` counts to 65535 and
 starts again at 1 (docs/decisions/0241), and it does not restart with the
 recording, so a session can cross a restart at any point and one longer than
 65,535 frames (~44 min at 25 fps) holds the same id twice. Joining the two files on the raw id pairs
-frames ~44 min apart; join on the unwrapped id instead.
+frames ~44 min apart; join on the unwrapped id instead. Head files from
+docs/decisions/0250 on carry it already (``cam_block_id_unwrapped``).
 """
 
 from __future__ import annotations
@@ -21,9 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Sequence
 
-BLOCK_ID_PERIOD = 65536
-# A drop this large between consecutive rows is a restart, not dropped frames.
-_RESTART_DROP = BLOCK_ID_PERIOD // 2
+from tmaze.core.camera_health import BlockIdUnwrapper
 
 # Region name -> the zones (tmaze.core.maze_state) it covers.
 REGIONS: Dict[str, Sequence[str]] = {
@@ -35,17 +34,12 @@ REGIONS: Dict[str, Sequence[str]] = {
 
 
 def unwrap_block_ids(ids: Iterable[int]) -> List[int]:
-    """Each id plus 65536 per restart seen so far, so every frame is unique.
-    The ids must be in recording order."""
-    out: List[int] = []
-    offset, prev = 0, None
-    for i in ids:
-        i = int(i)
-        if prev is not None and i < prev - _RESTART_DROP:
-            offset += BLOCK_ID_PERIOD
-        out.append(i + offset)
-        prev = i
-    return out
+    """Each id plus 65535 per restart seen so far, so every frame is unique and
+    the difference between two values is the number of frames between them.
+    The ids must be in recording order; a row one frame late, even right at a
+    restart, is fine (docs/decisions/0250)."""
+    u = BlockIdUnwrapper()
+    return [u.feed(int(i)) for i in ids]
 
 
 BODY_PARTS = ("neck", "mid_spine_neck", "mid_spine_tail", "tail_base")

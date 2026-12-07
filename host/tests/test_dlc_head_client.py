@@ -148,12 +148,31 @@ class TestClientAgainstHelper(unittest.TestCase):
         with open(path, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
         body = [l for l in lines if not l.startswith("#")]
-        self.assertEqual(body[0].split(","), DH.columns(PARTS))
-        self.assertTrue(body[1].startswith("1,ok,"))
-        self.assertTrue(body[1].split(",")[7] == DH.SRC_COM)
-        self.assertTrue(body[2].startswith("2,no_blob,"))
+        cols = DH.columns(PARTS)
+        self.assertEqual(body[0].split(","), cols)
+        first = dict(zip(cols, body[1].split(",")))
+        self.assertTrue(body[1].startswith("1,1,ok,"))
+        self.assertEqual(first["crop_src"], DH.SRC_COM)
+        self.assertTrue(body[2].startswith("2,2,no_blob,"))
         self.assertTrue(any(l.startswith("# model_file") for l in lines))
         self.assertIn("# roi_fallback: on", lines)
+
+
+class TestRecorderUnwrap(unittest.TestCase):
+    def test_unwrapped_column_across_the_restart_with_a_late_row(self):
+        # An answer can be written after the next frame's skipped row (two
+        # writer threads), also right at the counter restart (ADR-0250).
+        path = os.path.join(tempfile.mkdtemp(), "s_dlc_head.csv")
+        rec = C._Recorder(path, ["# x: y"], PARTS)
+        for b, status in ((65534, DH.STATUS_OK), (1, DH.STATUS_SKIPPED),
+                          (65535, DH.STATUS_OK), (None, DH.STATUS_NO_BLOB),
+                          (2, DH.STATUS_SKIPPED)):
+            rec.write(DH.DlcHeadSample(b, status))
+        rec.close()
+        with open(path, encoding="utf-8") as fh:
+            body = [l.split(",")[:2] for l in fh.read().splitlines() if not l.startswith("#")]
+        self.assertEqual(body[1:], [["65534", "65534"], ["1", "65536"], ["65535", "65535"],
+                                    ["", ""], ["2", "65537"]])
 
 
 class TestFailures(unittest.TestCase):

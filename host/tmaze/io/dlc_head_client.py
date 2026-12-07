@@ -38,6 +38,7 @@ from typing import Callable, Optional, Tuple
 from tmaze.core import dlc_head as DH
 from tmaze.core import dlc_head_protocol as P
 from tmaze.core import task_position as TP
+from tmaze.core.camera_health import BlockIdUnwrapper
 from tmaze.core.recent_tally import RecentTally
 from tmaze.io.cpu_affinity import pin_off_avoided
 from tmaze.paths import host_dir
@@ -115,6 +116,7 @@ class _Recorder:
             self._fh.write(line + "\n")
         self._w = csv.writer(self._fh)
         self._w.writerow(DH.columns(parts))
+        self._unwrap = BlockIdUnwrapper()   # docs/decisions/0250
         self._last_flush = time.monotonic()
         self.path = path
         self.rows = 0
@@ -123,7 +125,9 @@ class _Recorder:
         with self._lock:
             if self._fh is None:
                 return
-            self._w.writerow(DH.row(sample, self._parts))
+            unwrapped = (None if sample.block_id is None
+                         else self._unwrap.feed(sample.block_id))
+            self._w.writerow(DH.row(sample, self._parts, unwrapped))
             self.rows += 1
             now = time.monotonic()
             if now - self._last_flush >= 1.0:   # bound a crash's loss to ~1 s

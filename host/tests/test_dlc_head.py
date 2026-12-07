@@ -121,9 +121,11 @@ class TestSampleAndFile(unittest.TestCase):
         s = DH.DlcHeadSample(12, DH.STATUS_OK, 16.25, 100, 200,
                              {"nose": (101.234, 202.5, 0.98765)},
                              crop_w=448, crop_h=448, crop_src=DH.SRC_HOLD)
-        r = dict(zip(cols, DH.row(s, PARTS)))
-        self.assertEqual((r["cam_block_id"], r["dlc_status"], r["dlc_latency_ms"]),
-                         ("12", "ok", "16.25"))
+        self.assertEqual(cols[:2], ["cam_block_id", "cam_block_id_unwrapped"])
+        r = dict(zip(cols, DH.row(s, PARTS, 65547)))
+        self.assertEqual((r["cam_block_id"], r["cam_block_id_unwrapped"], r["dlc_status"],
+                          r["dlc_latency_ms"]), ("12", "65547", "ok", "16.25"))
+        self.assertEqual(dict(zip(cols, DH.row(s, PARTS)))["cam_block_id_unwrapped"], "")
         self.assertEqual((r["crop_x0"], r["crop_y0"], r["crop_w"], r["crop_h"], r["crop_src"]),
                          ("100", "200", "448", "448", "hold"))
         self.assertEqual((r["nose_x"], r["nose_y"], r["nose_likelihood"]),
@@ -132,8 +134,8 @@ class TestSampleAndFile(unittest.TestCase):
 
     def test_skipped_row_is_blank_after_status(self):
         r = DH.row(DH.DlcHeadSample(None, DH.STATUS_SKIPPED), PARTS)
-        self.assertEqual(r[:2], ["", "skipped"])
-        self.assertTrue(all(v == "" for v in r[2:]))
+        self.assertEqual(r[:3], ["", "", "skipped"])
+        self.assertTrue(all(v == "" for v in r[3:]))
 
     def test_header_lines(self):
         lines = DH.header_lines({"model_file": "m.pt", "model_sha256": "abc"}, 448, 0.6,

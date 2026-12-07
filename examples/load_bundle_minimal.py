@@ -23,7 +23,7 @@ import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 # Camera frame counter (cam_block_id) runs 1..65535, then starts again at 1
-# (docs/decisions/0241). A drop bigger than half the cycle is a restart.
+# (docs/decisions/0241). Unwrapping takes the shortest step around this cycle.
 CAM_BLOCK_ID_CYCLE = 65535
 
 # Firmware serial protocol from which a beam/lick state of 1 means "broken /
@@ -283,14 +283,21 @@ def excursion_proto(header: Dict[str, str]) -> int:
 def unwrap_block_ids(ids: List[int]) -> List[int]:
     """cam_block_id in recording order -> a counter that never restarts.
     65535 is followed by 1, so 65535, 1, 2 becomes 65535, 65536, 65537 and the
-    difference between two values is the true number of frames between them."""
+    difference between two values is the true number of frames between them.
+
+    Each id moves from the previous one by the shortest step around the cycle,
+    forward or back. DLC head rows can be one frame out of order, also right at
+    a restart (65533, 1, 65535, 3); "every big drop is a restart" would count
+    that as two restarts and lose every row after it (docs/decisions/0250)."""
     out: List[int] = []
-    offset, prev = 0, None
     for i in ids:
-        if prev is not None and i < prev - CAM_BLOCK_ID_CYCLE // 2:
-            offset += CAM_BLOCK_ID_CYCLE
-        out.append(i + offset)
-        prev = i
+        if not out:
+            out.append(i)
+            continue
+        step = (i - out[-1]) % CAM_BLOCK_ID_CYCLE
+        if step > CAM_BLOCK_ID_CYCLE // 2:
+            step -= CAM_BLOCK_ID_CYCLE
+        out.append(out[-1] + step)
     return out
 
 
@@ -307,11 +314,17 @@ def _ints(rows: List[Dict[str, str]], column: str) -> List[Optional[int]]:
 def join_dlc_to_sidecar(frames: List[Dict[str, str]],
                         dlc_rows: List[Dict[str, str]]) -> Dict[int, Dict[str, str]]:
     """{sidecar frame_idx: DLC head row} matched on the unwrapped cam_block_id.
-    Each file is unwrapped on its own, in its own row order, then joined."""
+    Each file is unwrapped on its own, in its own row order, then joined. DLC
+    head files written since December 2026 already carry the unwrapped value
+    (``cam_block_id_unwrapped``); older ones are unwrapped here."""
     def keyed(rows):
         pairs = [(r, b) for r, b in zip(rows, _ints(rows, "cam_block_id")) if b is not None]
         return [(r, u) for (r, _), u in zip(pairs, unwrap_block_ids([b for _, b in pairs]))]
-    dlc_by_id = {u: r for r, u in keyed(dlc_rows)}
+    if dlc_rows and "cam_block_id_unwrapped" in dlc_rows[0]:
+        dlc_by_id = {u: r for r, u in zip(dlc_rows, _ints(dlc_rows, "cam_block_id_unwrapped"))
+                     if u is not None}
+    else:
+        dlc_by_id = {u: r for r, u in keyed(dlc_rows)}
     out: Dict[int, Dict[str, str]] = {}
     for r, u in keyed(frames):
         if u in dlc_by_id:

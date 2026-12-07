@@ -141,7 +141,8 @@ runs out, like a car odometer. The camera's frame number (`cam_block_id`) counts
 does not restart when a recording starts, so any session can contain one. Code
 that compares two frame numbers must count across the restart (modular
 arithmetic), or "frame 1 after frame 65535" looks like going back in time
-(ADR-0241).
+(ADR-0241). *Unwrapping* turns such a counter into one that never restarts, by
+adding a full cycle (65535) at each restart (ADR-0250).
 
 ### Credential
 A fact about *where the animal is in the current trip* that something must have

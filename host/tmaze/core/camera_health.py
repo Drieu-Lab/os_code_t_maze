@@ -21,6 +21,38 @@ def block_id_step(older: int, newer: int) -> int:
     return (int(newer) - int(older)) % CAM_BLOCK_ID_MODULUS
 
 
+class BlockIdUnwrapper:
+    """Turns BlockIDs, fed in recording order, into a count that never
+    restarts: each id moves from the previous one by the shortest step around
+    the 1..65535 cycle, forward or back, so 65535, 1 becomes 65535, 65536.
+
+    Shortest step, not "a big drop is a restart": the DLC head file is written
+    from two threads, so a row can come one frame late, also right at a restart
+    (``65533, 1, 65535, 3``), and that must not count as two restarts. Each
+    value is the raw id plus 65535 per restart; see docs/decisions/0250."""
+
+    def __init__(self) -> None:
+        self._raw: Optional[int] = None
+        self._unwrapped = 0
+
+    def feed(self, block_id) -> Optional[int]:
+        """The unwrapped id, or None for a blank / non-numeric id (which
+        leaves the count untouched)."""
+        try:
+            raw = int(block_id)
+        except (TypeError, ValueError):
+            return None
+        if self._raw is None:
+            self._unwrapped = raw
+        else:
+            step = block_id_step(self._raw, raw)
+            if step > CAM_BLOCK_ID_MODULUS // 2:
+                step -= CAM_BLOCK_ID_MODULUS
+            self._unwrapped += step
+        self._raw = raw
+        return self._unwrapped
+
+
 def fps_measured(saved_frames: int,
                  first_host_unix_s: Optional[float],
                  last_host_unix_s: Optional[float]) -> Optional[float]:

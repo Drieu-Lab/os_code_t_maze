@@ -270,6 +270,25 @@ class TestBlockIdWrap(unittest.TestCase):
         rig_join = sorted(i for i, u in enumerate(rig_f) if u in set(rig_d))
         self.assertEqual(sorted(joined), rig_join)
 
+    def test_late_row_at_the_restart_matches_the_rig(self):
+        # 3 Cohort 1 head files have this; the old rule lost every later row (ADR-0250).
+        dlc_ids = [65533, 1, 65535, 3, 2, 5]
+        self.assertEqual(L.unwrap_block_ids(dlc_ids), rig_unwrap(dlc_ids))
+        ids = [65533, 65534, 65535, 1, 2, 3, 4, 5]
+        frames = [{"frame_idx": str(i), "cam_block_id": str(b)} for i, b in enumerate(ids)]
+        dlc = [{"cam_block_id": str(b)} for b in dlc_ids]
+        self.assertEqual(sorted(L.join_dlc_to_sidecar(frames, dlc)), [0, 2, 3, 4, 5, 7])
+
+    def test_written_unwrapped_column_gives_the_same_join(self):
+        dlc_ids = [65533, 1, 65535, 3, 2, 5]
+        ids = [65533, 65534, 65535, 1, 2, 3, 4, 5]
+        frames = [{"frame_idx": str(i), "cam_block_id": str(b)} for i, b in enumerate(ids)]
+        plain = [{"cam_block_id": str(b)} for b in dlc_ids]
+        with_col = [{"cam_block_id": str(b), "cam_block_id_unwrapped": str(u)}
+                    for b, u in zip(dlc_ids, rig_unwrap(dlc_ids))]
+        self.assertEqual(L.join_dlc_to_sidecar(frames, with_col).keys(),
+                         L.join_dlc_to_sidecar(frames, plain).keys())
+
     def test_real_fixture_join_matches_the_rig(self):
         b = L.load_bundle(REAL)
         frames, dlc = b["camera_sidecar"][1], b["dlc_head"][1]

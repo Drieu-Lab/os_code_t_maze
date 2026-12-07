@@ -14,8 +14,41 @@ from __future__ import annotations
 
 import unittest
 
-from tmaze.core.camera_health import (account_block_gap, block_id_step, fps_measured,
-                                      recording_deltas)
+from tmaze.core.camera_health import (BlockIdUnwrapper, account_block_gap, block_id_step,
+                                      fps_measured, recording_deltas)
+
+
+def unwrap(ids):
+    u = BlockIdUnwrapper()
+    return [u.feed(i) for i in ids]
+
+
+class TestBlockIdUnwrapper(unittest.TestCase):
+    """ADR-0250: a count that never restarts, safe for rows one frame late."""
+
+    def test_restart_adds_one_cycle(self):
+        self.assertEqual(unwrap([65534, 65535, 1, 2]), [65534, 65535, 65536, 65537])
+        self.assertEqual(unwrap([65534, 2]), [65534, 65537])        # 65535 and 1 dropped
+
+    def test_first_id_is_kept_as_is(self):
+        self.assertEqual(unwrap([36896, 36897]), [36896, 36897])
+
+    def test_rows_one_frame_late_across_the_restart(self):
+        # Seen in 600_20261102_150401 / 602_20261109_142308 / 602_20261119_144414.
+        self.assertEqual(unwrap([65533, 1, 65535, 3, 2, 5]),
+                         [65533, 65536, 65535, 65538, 65537, 65540])
+        self.assertEqual(unwrap([10, 12, 11]), [10, 12, 11])
+
+    def test_two_restarts(self):
+        out = unwrap([65535, 1, 65535, 1])
+        self.assertEqual(out, [65535, 65536, 65535, 65536])   # back and forth by one
+        out = unwrap(list(range(65530, 65536)) + list(range(1, 65536)) + [1, 2])
+        self.assertEqual(out[-1], 65530 + len(out) - 1)
+
+    def test_blank_ids_are_skipped_without_losing_the_count(self):
+        u = BlockIdUnwrapper()
+        self.assertEqual([u.feed(65535), u.feed(""), u.feed(None), u.feed("1")],
+                         [65535, None, None, 65536])
 
 
 class TestBlockIdStep(unittest.TestCase):

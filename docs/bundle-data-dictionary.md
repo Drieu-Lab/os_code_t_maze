@@ -30,7 +30,7 @@ the name under `streams` in the manifest.
 | `serial/serial_<id>.csv` | `serial_full` | Every firmware line received during the session, verbatim ([ADR-0178](decisions/0178-full-verbatim-per-session-serial-capture.md)); grammar in [`firmware/PROTOCOL.md`](../firmware/PROTOCOL.md). Before ADR-0178: `serial/sensors_<id>.csv`, beams and licks only | host at receipt + firmware ms |
 | `video/<id>.mp4` or `.mkv` | `camera_video` | The video (H.264 or lossless FFV1) | see Trap 7 |
 | `video/<id>.csv` | `camera_sidecar` | One row per saved frame: `frame_idx`, `host_unix_s`, `rig_ms`, `cam_block_id`, `cam_timestamp`, tracker `track_*`, `track_src_block_id`, `head_*`, `task_*` ([ADR-0181](decisions/0181-camera-clock-facts-in-the-sidecar.md)) | camera + host |
-| `video/<id>_dlc_head.csv` | `dlc_head` (schema 6+) | DeepLabCut-Live head points per frame, keyed by `cam_block_id` ([ADR-0224](decisions/0224-dlc-live-head-preview.md)) | camera frame id |
+| `video/<id>_dlc_head.csv` | `dlc_head` (schema 6+) | DeepLabCut-Live head points per frame, keyed by `cam_block_id`; files from December 2026 also have `cam_block_id_unwrapped` ([ADR-0224](decisions/0224-dlc-live-head-preview.md), [ADR-0250](decisions/0250-unwrapped-block-id-in-dlc-head.md)) | camera frame id |
 | `video/<id>_camera_stats.json` | `camera_stats` (schema 6+) | Frame counts and drops, measured frame rate `fps_measured` | - |
 | `video/<id>_background.png` | `camera_background` (schema 6+) | Empty-rig reference image | - |
 | `summary/session_summary_<id>.{json,txt}` | `summary_json`, `summary_text` | Behaviour and water summary written at Stop ([ADR-0071](decisions/0071-session-behavioral-summary.md)) | - |
@@ -126,6 +126,17 @@ At 25 frames per second that is every 44 minutes; the long recording
 silently pairs frames 44 minutes apart, so **unwrap first**: add 65535 at each
 restart, separately in each file, then join. The DLC head header in Cohort 1
 files says the counter "restarts at 0"; that text was wrong, it restarts at 1.
+
+DLC head rows are not always in frame order: an answer can be written one row
+after the next frame's `skipped` row, also right at a restart
+(`65533, 1, 65535, 3`). "Every big drop is a restart" counts that as two
+restarts and loses every later row (three Cohort 1 sessions have this). Unwrap
+by the **shortest step** instead: each id moves from the previous one by the
+smallest distance around the 1..65535 cycle, forward or back, as both examples
+do. DLC head files from December 2026 carry the result as
+`cam_block_id_unwrapped`, counted from the file's first row; unwrap the
+sidecar's `cam_block_id` the same way and join on it
+([ADR-0250](decisions/0250-unwrapped-block-id-in-dlc-head.md)).
 
 `track_src_block_id` is the `cam_block_id` of the frame the tracker actually
 analysed. The `track_*` columns are the latest finished tracker result, often a

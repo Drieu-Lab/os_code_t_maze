@@ -8,10 +8,14 @@ from tmaze.tools import dlc_pick_frames as T
 
 
 class TestUnwrap(unittest.TestCase):
-    def test_restart_adds_a_period_and_small_drops_do_not(self):
-        self.assertEqual(P.unwrap_block_ids([65534, 65535, 0, 1]), [65534, 65535, 65536, 65537])
+    def test_restart_adds_one_cycle_and_small_drops_do_not(self):
+        # The counter runs 1..65535 then restarts at 1 (ADR-0241).
+        self.assertEqual(P.unwrap_block_ids([65534, 65535, 1, 2]), [65534, 65535, 65536, 65537])
         self.assertEqual(P.unwrap_block_ids([10, 12, 11]), [10, 12, 11])
-        self.assertEqual(P.unwrap_block_ids([65535, 0, 65535, 0]), [65535, 65536, 131071, 131072])
+
+    def test_a_late_row_at_the_restart_is_not_a_second_restart(self):
+        # ADR-0250: the old rule made this 65533, 65536, 131070, ...
+        self.assertEqual(P.unwrap_block_ids([65533, 1, 65535, 3]), [65533, 65536, 65535, 65538])
 
 
 class TestPick(unittest.TestCase):
@@ -42,7 +46,7 @@ class TestCandidates(unittest.TestCase):
         zones = ZoneMap.from_dict({"zones": [
             {"name": "HUB", "polygon_norm": [[0, 0], [0.5, 0], [0.5, 1], [0, 1]]},
             {"name": "CENTRAL_STEM", "polygon_norm": [[0.5, 0], [1, 0], [1, 1], [0.5, 1]]}]})
-        ids = [65534, 65535, 0, 1]
+        ids = [65534, 65535, 1, 2]
         side = [{"frame_idx": str(i), "cam_block_id": str(b), "track_state": "TRACKING",
                  "track_cx": "10", "track_cy": "10"} for i, b in enumerate(ids)]
         side[1]["track_state"] = "LOST"
@@ -53,6 +57,20 @@ class TestCandidates(unittest.TestCase):
         cands, rows = T.candidates(side, dlc, zones, 100, 100, ["well_side"])
         self.assertEqual([(c.frame_idx, c.likelihood) for c in cands], [(2, 0.2)])
         self.assertIs(rows[2], dlc[2])
+
+    def test_unwrapped_column_is_used_when_present(self):
+        zones = ZoneMap.from_dict({"zones": [
+            {"name": "HUB", "polygon_norm": [[0, 0], [1, 0], [1, 1], [0, 1]]}]})
+        ids = [65534, 65535, 1, 2]
+        side = [{"frame_idx": str(i), "cam_block_id": str(b), "track_state": "TRACKING",
+                 "track_cx": "10", "track_cy": "10"} for i, b in enumerate(ids)]
+        # Late row at the restart; the written column has it right (ADR-0250).
+        order = [(65534, 65534), (1, 65536), (65535, 65535), (2, 65537)]
+        dlc = [{"cam_block_id": str(b), "cam_block_id_unwrapped": str(u), "dlc_status": "low",
+                "head_center_likelihood": "0.2", "neck_likelihood": "0.9"} for b, u in order]
+        cands, rows = T.candidates(side, dlc, zones, 100, 100, ["well_side"])
+        self.assertEqual([c.frame_idx for c in cands], [0, 1, 2, 3])
+        self.assertIs(rows[2], dlc[1])
 
 
 if __name__ == "__main__":
