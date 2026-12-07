@@ -22,6 +22,9 @@ it editable once per machine, from the repo root:
 pip install -e .
 ```
 
+Setting up a new or rebuilt PC (all three Python envs, camera, `Z:`, Arduino):
+[`docs/day0-setup.md`](docs/day0-setup.md).
+
 The `python -m tmaze.<layer>.<name>` commands then run from any directory. The
 `.bat` launchers (`start_rig.bat`, `run_tests.bat`) and the `tools/...` scripts
 are run from `host/`. Every `python -m` tool lists its options with `--help`.
@@ -52,8 +55,8 @@ does this for you. The click-by-click day is in
 | `maze_state_validate` | Beam-vs-vision agreement and latency check for the maze-state estimator (ADR-0025, 0045). | `python -m tmaze.tools.maze_state_validate --selftest` |
 | `sync_fit --map` | Builds the board-LED map `host/led_map.json` from a mapping session (ADR-0153, 0196). | `python -m tmaze.tools.sync_fit <bundle_dir> --map [--serial <rig_logger csv>]` |
 | `rig_config` | Prints the pin map the host reads from `firmware/common/rig_config.h` (ADR-0021). | `python -m tmaze.core.rig_config` |
-| `export_dlc_live` | Exports a trained DeepLabCut model for the DLC-Live head preview; runs in the `dlclivegui` env (ADR-0224). | `cd host`, `$env:PYTHONPATH = (Get-Location).Path`, then `C:\Users\Celine\anaconda3\envs\dlclivegui\python.exe -m tmaze.tools.export_dlc_live` |
-| `dlc_head_server` | DLC-Live helper process; normally started by the Tracking tab, run by hand only to test it (ADR-0224). | `cd host`, `$env:PYTHONPATH = (Get-Location).Path`, then `C:\Users\Celine\anaconda3\envs\dlclivegui\python.exe -m tmaze.tools.dlc_head_server --model head_models\dlc\<file>.pt` |
+| `export_dlc_live` | Exports a trained DeepLabCut model for the DLC-Live head preview; runs in the `dlclivegui` env (ADR-0224). | `cd host`, `$env:PYTHONPATH = (Get-Location).Path`, then `<anaconda3>\envs\dlclivegui\python.exe -m tmaze.tools.export_dlc_live` |
+| `dlc_head_server` | DLC-Live helper process; normally started by the Tracking tab, run by hand only to test it (ADR-0224). | `cd host`, `$env:PYTHONPATH = (Get-Location).Path`, then `<anaconda3>\envs\dlclivegui\python.exe -m tmaze.tools.dlc_head_server --model head_models\dlc\<file>.pt` |
 | `maze_gui` | Legacy live monitor for sensors, licks and solenoid buttons; water fired here is not counted in any session (ADR-0256). | `python -m tmaze.ui.maze_gui` |
 | `legacy/test_sensors_licks.py` | Unmaintained bring-up tool that opens the serial port directly; never run it alongside the broker (ADR-0256). | `python legacy/test_sensors_licks.py` (from `host/`) |
 

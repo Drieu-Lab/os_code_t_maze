@@ -147,6 +147,7 @@ criteria).
 | [FW-0097](#fw-0097-reconnect-the-camera-after-it-fails-to-open-or-is-lost) | Reconnect the camera after it fails to open or is lost, instead of needing an app restart | `ui/camera_view.py` (`_grab_loop`) | Proposed |
 | [FW-0098](#fw-0098-expire-the-pending-reward-echo-so-a-top-up-cant-stamp-the-prime) | Expire the pending reward echo so a lost prime echo doesn't let a top-up stamp `reward_cmd_fw_ms` | `ui/phase3_controller.py` | Proposed |
 | [FW-0099](#fw-0099-collect-start-provenance-before-t0-or-off-the-tk-thread) | Collect Start provenance (two git calls, up to 20 s) before t0 or off the Tk thread | `ui/session_controller.py`, `core/provenance.py` | Proposed |
+| [FW-0100](#fw-0100-move-the-cameras-ip-mac-and-orientation-into-config) | Move the camera's IP, MAC and orientation from `camera_view.py` constants into a tracked config file | `ui/camera_view.py` | Proposed |
 
 ## Entries
 
@@ -4480,6 +4481,40 @@ t0, the Phase 3 binding and the camera start are not separated by its delay.
 **Effort / risk.** Small, but in `session_controller.py`, so reviewer chat.
 
 **ADR needed?** Only if the commit is cached across sessions.
+
+### FW-0100: Move the camera's IP, MAC and orientation into config
+
+- **Status:** Proposed
+- **Date added:** 2026-12-07
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/camera_view.py` (`CAMERA_IP`, `CAMERA_MAC`,
+  `CAMERA_SERIAL`, `ORIENTATION`, the device picker, `_orient`),
+  `docs/day0-setup.md`, `docs/config-reference.md`
+- **Related ADRs:** [ADR-0258](decisions/0258-machine-local-overrides-and-day0.md),
+  [ADR-0147](decisions/0147-camera-source-drop-accounting-and-gige-tuning.md)
+
+**Motivation / context.** Handover review `[B-16]`, left out of WP-3D1. The
+camera is chosen by a fixed IP (`192.168.3.3`) and MAC address written into the
+code, and the image is rotated by a fixed `ORIENTATION = "rot180"`. A
+replacement camera or a remounted one means editing Python. A swap is rare,
+and the PC rebuild in `docs/day0-setup.md` keeps the same camera, so this was
+not needed for the handover.
+
+**Sketch of approach.** A small tracked `host/camera.json`
+(`ip`, `mac`, `serial`, `orientation`) read once at start-up, with the current
+values as defaults when the file is absent. Orientation changes what is
+recorded, so it belongs in the tracked file (and the bundle snapshot), not in
+`machine_local.json`. Report a broken file through `config_problems`
+(ADR-0243).
+
+**Evaluation / acceptance.** A test loads each orientation and an unknown
+value (refused, default kept); with the file absent the camera opens exactly
+as today; a dry run with animal `000` records the orientation in the bundle.
+
+**Effort / risk.** Small, but `camera_view.py` runs during every session:
+dry run before the gate.
+
+**ADR needed?** Yes (a new tracked config file and its place in the snapshot).
 
 ## Completed
 

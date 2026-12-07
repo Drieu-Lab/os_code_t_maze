@@ -35,6 +35,10 @@ This project spans **two sibling folders**:
     and [`docs/config-reference.md`](docs/config-reference.md) — every settings
     file and which one wins. Update them when a change alters what the operator
     clicks or sees, or how a settings file is read.
+  - [`docs/day0-setup.md`](docs/day0-setup.md) — rebuilding the rig PC (or a new
+    account) from scratch: the three Python envs (exact versions in `envs/`),
+    symlinks, camera network, `Z:`, Arduino, and `host/machine_local.json`.
+    Update it when a setup step, an env or a machine-specific setting changes.
   - [`docs/notes/`](docs/notes/) — the human-owned **capture inbox** (raw bug /
     idea jottings). Read it for context and triage it (see "Triage the capture
     inbox" below); don't treat it as authoritative.
