@@ -276,6 +276,25 @@ class TestDiscovery(unittest.TestCase):
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_skips_bundles_labelled_test(self):
+        # A bench run recorded under a real rat's id (docs/decisions/0254).
+        import json
+        import os
+        import tempfile
+        import shutil
+        root = tempfile.mkdtemp()
+        try:
+            self._make_bundle(root, "600_20260720_090000")
+            bench = self._make_bundle(root, "600_20260721_110000")
+            with open(os.path.join(bench, "session_600_20260721_110000.json"),
+                      "w", encoding="utf-8") as fh:
+                json.dump({"test": True}, fh)
+            refs = discover_sessions("600", roots=[root], ignore=set())
+            self.assertEqual([r.session_id for r in refs],
+                             ["600_20260720_090000"])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
     def test_blank_animal_yields_nothing(self):
         self.assertEqual(discover_sessions("", roots=["."]), [])
 

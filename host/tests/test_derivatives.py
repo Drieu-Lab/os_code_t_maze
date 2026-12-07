@@ -182,6 +182,25 @@ class TestFolderIO(unittest.TestCase):
             DIO.SessionLock(self.folder, alive=lambda pid: None).acquire()
 
 
+class TestSessionBundles(unittest.TestCase):
+    def test_skips_ignored_and_test_labelled_bundles(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = tmp.name
+        for sid, manifest in (("600_20261201_100000", {}),
+                              ("600_20261201_110000", {"test": True}),
+                              ("600_20261201_120000", {})):
+            os.makedirs(os.path.join(root, sid))
+            with open(os.path.join(root, sid, f"session_{sid}.json"), "w",
+                      encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+        with mock.patch("tmaze.core.records.session_ignore.load_ignored",
+                        return_value={"600_20261201_120000"}):
+            got = DIO.session_bundles([root])
+        # The bench run (docs/decisions/0254) and the ignored one are left out.
+        self.assertEqual(list(got), ["600_20261201_100000"])
+
+
 class TestRoot(unittest.TestCase):
     def test_env_overrides_config(self):
         with mock.patch.dict(os.environ, {"TMAZE_DERIVATIVES_DIR": r"D:\deriv"}):

@@ -90,7 +90,8 @@ def remove_manifest(session_folder: str) -> None:
 def session_bundles(roots: Optional[Sequence[str]] = None) -> Dict[str, str]:
     """{session_id: bundle folder} across the recordings roots (rig disk first,
     then the archives; a session in two roots counts once), minus the sessions
-    in ``host/session_ignore.json`` - the same set the registry uses."""
+    in ``host/session_ignore.json`` and those labelled ``test`` (a bench run
+    moved in by hand; docs/decisions/0254) - the same set the registry uses."""
     from tmaze.core.records.session_ignore import load_ignored
     from tmaze.core.session import session_registry as R
     from tmaze.paths import phase3_recordings_roots
@@ -101,7 +102,7 @@ def session_bundles(roots: Optional[Sequence[str]] = None) -> Dict[str, str]:
     out: Dict[str, str] = {}
     for _root, bundle in R.scan_roots_with_root(roots):
         sid = os.path.basename(os.path.normpath(bundle))
-        if sid not in ignored:
+        if sid not in ignored and not R.bundle_tags(bundle).is_test:
             out[sid] = bundle
     return out
 

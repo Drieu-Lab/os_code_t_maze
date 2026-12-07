@@ -256,7 +256,8 @@ def discover_sessions(animal: str,
     Reuses ``session_registry.scan_roots`` over ``paths.phase3_recordings_roots()``
     (the primary folder + any archives; docs/decisions/0113) so a split history is
     fully discovered, and honours the ``session_ignore`` list (ADR-0097) so test /
-    junk bundles never appear. Only real session BUNDLES are considered, so manual
+    junk bundles never appear; bundles labelled ``test`` are skipped too
+    (docs/decisions/0254). Only real session BUNDLES are considered, so manual
     ``host/data/`` runs (not bundles) are naturally excluded. A blank ``animal``,
     or a bundle without a trial CSV, yields nothing for that entry. Best-effort:
     unreadable roots simply contribute no sessions.
@@ -279,6 +280,10 @@ def discover_sessions(animal: str,
             continue
         csv_path = _first_trial_csv(bundle)
         if not csv_path:
+            continue
+        # A bench / test run saved under a real rat's id is not part of its
+        # history (docs/decisions/0254). Read last: one manifest per kept bundle.
+        if session_registry.bundle_tags(bundle).is_test:
             continue
         # Prefix the animal id so the operator can visually confirm the ghost is
         # animal-matched (the list is already filtered to ``want``, so this is a
