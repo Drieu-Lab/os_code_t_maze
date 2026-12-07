@@ -72,7 +72,7 @@ The chain of records is the audit trail.
 | [0024](0024-shared-host-protocol-parser.md) | Centralize host-side serial-protocol parsing in protocol.py | Accepted | 2026-07-06 |
 | [0025](0025-maze-state-module.md) | Discrete maze-state module (zones + direction + loops) over the tracker | Accepted | 2026-07-06 |
 | [0026](0026-reward-shaping-phases.md) | Host-side reward-shaping phases via a task-event layer and a credential-gated well rule | Accepted | 2026-07-06 |
-| [0027](0027-embed-acquisition-params-in-model.md) | Embed acquisition-time tracker settings in the saved model and restore them on load | Accepted | 2026-07-07 |
+| [0027](0027-embed-acquisition-params-in-model.md) | Embed acquisition-time tracker settings in the saved model and restore them on load | Accepted (partly superseded by [0253](0253-save-model-stores-current-settings.md)) | 2026-07-07 |
 | [0028](0028-probabilistic-phase-fade.md) | Fade Phase 1 into Phase 2a with a probabilistic non-stem reward, not a hard switch | Accepted | 2026-07-08 |
 | [0029](0029-comprehension-debt-guardrails.md) | Fight comprehension debt with advisory guardrails, not enforcement | Accepted | 2026-07-08 |
 | [0030](0030-prime-at-choice-entry.md) | Deliver the Phase 2a/2b shaping prime at choice-zone entry, and redefine 2b as stem-gated choice + choice-side anti-bias | Accepted | 2026-07-08 |
@@ -297,3 +297,4 @@ The chain of records is the audit trail.
 | [0250](0250-unwrapped-block-id-in-dlc-head.md) | Write a never-restarting frame counter (`cam_block_id_unwrapped`) into the DLC head file, and unwrap camera frame ids by the shortest step so a late row at a restart is not a second restart | Accepted (partly superseded by [0252](0252-complete-format-json-and-shared-block-id-anchor.md)) | 2026-12-06 |
 | [0251](0251-clock-fit-segment-bounds.md) | Record where each firmware-clock segment runs (`segment_bounds`) in the clock fit, and apply a saved fit from an event's firmware ms and host time (`apply_clock_fit` / `invert_clock_fit`, also in both examples) | Accepted | 2026-12-06 |
 | [0252](0252-complete-format-json-and-shared-block-id-anchor.md) | List every bundle file and its columns, the frame-counter cycle and the head-direction axes in `format.json` (format 8), and write `cam_block_id_unwrapped` into the video sidecar, counted from an anchor shared with the DLC head file | Accepted | 2026-12-07 |
+| [0253](0253-save-model-stores-current-settings.md) | Save model stores the tracker settings in force at Save (not those at registration), keeps the registration settings for reference, and names changed measurement settings | Accepted | 2026-12-07 |

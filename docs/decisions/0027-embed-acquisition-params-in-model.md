@@ -1,6 +1,6 @@
 # ADR 0027: Embed acquisition-time tracker settings in the saved model and restore them on load
 
-- **Status:** Accepted
+- **Status:** Accepted (which settings Save stores - registration-time - superseded by ADR-0253: the settings in force at Save)
 - **Date:** 2026-07-07
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tracker.py` (`RatModel.save`/`load`, `RatTracker.load_model`,
@@ -10,7 +10,7 @@
   `host/tooltip_text.py`, `host/test_tracker_model.py` (new); saved `.npz` model
   format
 - **Supersedes / Superseded by:** — (extends ADR-0014 model persistence; relates
-  to ADR-0017 live scoring knobs)
+  to ADR-0017 live scoring knobs); partly superseded by ADR-0253
 
 ## Context
 

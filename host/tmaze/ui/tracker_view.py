@@ -46,7 +46,7 @@ from tmaze.ui.gui_deps import Image, ImageTk, cv2, missing_dependency, np
 from tmaze.ui.preview import PreviewLoop, safe_after
 from tmaze.ui.still_frame_editor import _StillFrameEditorBase
 from tmaze.ui.tooltips import tip
-from tmaze.vision.tracker import TRACK_COLUMNS, track_row
+from tmaze.vision.tracker import TRACK_COLUMNS, changed_shaping_fields, track_row
 
 
 def _share(counts: dict) -> str:
@@ -664,13 +664,32 @@ class TrackerControlView:
         if not path:
             return
         try:
+            model = self._tracker.get_model()
+            changes = changed_shaping_fields(
+                model.registration_params() if model is not None else None,
+                self._tracker.get_params())
             self._tracker.save_model(path)
             self._model_path = path
             self._remember_paths()
             self._model_status.set(f"model: saved {os.path.basename(path)}")
             self._notify("model", "save", path)
+            if changes:
+                messagebox.showinfo("Save model", self._save_model_message(changes))
         except Exception as e:
             messagebox.showerror("Save model", f"{type(e).__name__}: {e}")
+
+    @staticmethod
+    def _save_model_message(changes) -> str:
+        """What to tell the operator when the saved settings change how the rat
+        is measured, compared with when the model was registered (ADR-0253)."""
+        lines = [f"  - {name}: {old} -> {new}" for name, old, new in changes]
+        return ("Model saved with your current settings; Load will bring these "
+                "back.\n\nThese settings change how the rat's outline is measured "
+                "and differ from when the model was registered:\n"
+                + "\n".join(lines)
+                + "\n\nThe model's size and shape were learned with the old values. "
+                  "If tracking gets worse, register the rat again with the new "
+                  "settings.")
 
     def _load_model(self) -> None:
         path = filedialog.askopenfilename(

@@ -164,8 +164,8 @@ the next steps refuse to draw conclusions when the tracker isn't sure, so a
 brief loss of the rat never produces a bogus "the rat went left."
 
 You save the appearance model and the ROI outline to disk so you don't have to
-re-teach them every session; the model even remembers the exact tuning it was
-built under (ADR-0027).
+re-teach them every session; the model also remembers the tuning that was set
+when you saved it, and Load puts it back (ADR-0027, ADR-0253).
 
 ---
 

@@ -226,6 +226,28 @@ class TestTrackerTabOptions(unittest.TestCase):
         tr._blocker_model = RatModel()           # a finished blocker registration
         self.assertIsNone(v.active_blocker_model_path())
 
+    def test_save_model_names_shaping_changes_since_registration(self):
+        """ADR-0253: the save message lists measurement settings that differ
+        from registration; no message when nothing differs."""
+        from tmaze.vision.tracker import RatModel, TrackerParams
+        v, tr = self._view()
+        model = RatModel()
+        model.acq_params = replace(TrackerParams(), thresh=19)
+        tr.set_model(model)
+        tr.update_params(thresh=19)
+        path = os.path.join(self.tmp, "m.npz")
+        with mock.patch.object(TV.filedialog, "asksaveasfilename", return_value=path), \
+                mock.patch.object(TV.messagebox, "showinfo") as info, \
+                mock.patch.object(tr, "save_model", return_value=True) as save:
+            v._save_model()
+            info.assert_not_called()
+            tr.update_params(thresh=10)
+            v._save_model()
+        self.assertEqual(save.call_count, 2)
+        info.assert_called_once()
+        self.assertIn("thresh: 19 -> 10", info.call_args[0][1])
+        self.assertEqual(v.active_model_path(), path)
+
     def test_on_event_reports_file_changes(self):
         events = []
         opts = replace(WORKBENCH, on_event=lambda *e: events.append(e))

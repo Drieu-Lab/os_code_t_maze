@@ -1,4 +1,5 @@
-"""Headless tests for RatModel settings persistence (see docs/decisions/0027).
+"""Headless tests for RatModel settings persistence (see docs/decisions/0027,
+and 0253 for Save storing the current settings).
 
 Covers the acquisition-time TrackerParams that are stored in the saved model
 .npz and restored on load:
@@ -126,6 +127,86 @@ class TestLoadModelRestore(unittest.TestCase):
         after = trk.get_params()
         self.assertEqual(after.thresh, 77)
         self.assertEqual(after.proc_max_w, 512)
+
+
+def _model_built_with(params) -> RatModel:
+    np = tracker.np
+    m = RatModel()
+    m.acq_params = params
+    m.add_sample(np.ones((tracker.HIST_H_BINS, tracker.HIST_S_BINS), np.float64),
+                 tracker.compute_form_vector(500.0, 2.0, 0.9))
+    m.recompute(params)
+    return m
+
+
+@unittest.skipUnless(_HAVE_NUMPY and _HAVE_CV2, "numpy + OpenCV required")
+class TestSaveStoresCurrentSettings(unittest.TestCase):
+    """docs/decisions/0253: Save stores the settings in force at Save, so Load
+    brings back what the operator saw (the bug: saved at thresh 10, reloaded 19)."""
+
+    def setUp(self):
+        from tmaze.vision.tracker import RatTracker
+        self.registered = replace(TrackerParams(), thresh=19)
+        self.trk = RatTracker(self.registered)
+        self.trk.set_model(_model_built_with(self.registered))
+        self.dir = tempfile.mkdtemp(prefix="test_tracker_save_")
+
+    def test_saved_threshold_comes_back_on_load(self):
+        self.trk.update_params(thresh=10, accept_score=0.7)
+        path = os.path.join(self.dir, "m.npz")
+        self.assertTrue(self.trk.save_model(path))
+        self.trk.update_params(thresh=30, accept_score=0.4)
+        self.trk.load_model(path)
+        self.assertEqual(self.trk.get_params().thresh, 10)
+        self.assertEqual(self.trk.get_params().accept_score, 0.7)
+
+    def test_registration_settings_are_kept_for_provenance(self):
+        self.trk.update_params(thresh=10)
+        path = os.path.join(self.dir, "m.npz")
+        self.trk.save_model(path)
+        loaded = RatModel.load(path)
+        self.assertEqual(loaded.acq_params.thresh, 10)
+        self.assertEqual(loaded.built_params.thresh, 19)
+        # Saving the reloaded model again keeps the ORIGINAL registration values.
+        self.trk.load_model(path)
+        self.trk.update_params(thresh=12)
+        path2 = os.path.join(self.dir, "m2.npz")
+        self.trk.save_model(path2)
+        again = RatModel.load(path2)
+        self.assertEqual((again.acq_params.thresh, again.built_params.thresh), (12, 19))
+
+    def test_save_does_not_change_the_live_model(self):
+        live = self.trk.get_model()
+        self.trk.update_params(thresh=10)
+        self.trk.save_model(os.path.join(self.dir, "m.npz"))
+        self.assertIs(self.trk.get_model(), live)
+        self.assertEqual(live.acq_params.thresh, 19)
+        self.assertIsNone(live.built_params)
+
+    def test_blocker_save_stores_current_settings_too(self):
+        self.trk._blocker_model = _model_built_with(self.registered)
+        self.trk.update_params(thresh=10)
+        path = os.path.join(self.dir, "b.npz")
+        self.assertTrue(self.trk.save_blocker_model(path))
+        loaded = RatModel.load(path)
+        self.assertEqual((loaded.acq_params.thresh, loaded.built_params.thresh), (10, 19))
+
+    def test_file_saved_before_the_change_reads_its_settings_as_registration(self):
+        path = os.path.join(self.dir, "old.npz")
+        _model_built_with(self.registered).save(path)
+        loaded = RatModel.load(path)
+        self.assertIsNone(loaded.built_params)
+        self.assertEqual(loaded.registration_params().thresh, 19)
+
+
+class TestChangedShapingFields(unittest.TestCase):
+    def test_lists_only_shaping_knobs_that_differ(self):
+        built = replace(TrackerParams(), thresh=19)
+        now = replace(built, thresh=10, accept_score=0.9)
+        self.assertEqual(tracker.changed_shaping_fields(built, now), [("thresh", 19, 10)])
+
+    def test_unknown_registration_settings_give_nothing(self):
+        self.assertEqual(tracker.changed_shaping_fields(None, TrackerParams()), [])
 
 
 if __name__ == "__main__":

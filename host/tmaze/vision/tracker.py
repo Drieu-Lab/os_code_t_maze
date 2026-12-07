@@ -48,7 +48,8 @@ not steal the track:
     unambiguous-frame check (+ optional sample cap) to avoid learning an intruder.
 
   - Persistence: RatModel save/load (.npz, sufficient statistics + the
-    acquisition-time TrackerParams, restored on load - see docs/decisions/0027)
+    TrackerParams in force at Save, restored on load - see docs/decisions/0027,
+    0253)
     and ROI save/load (.json), so a model, its tuning, and the maze outline can
     be reused across sessions.
 
@@ -69,6 +70,7 @@ snapshot_result) may be called from another thread (Tk) and are guarded by a loc
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -76,7 +78,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import asdict, dataclass, field, fields, replace
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from tmaze.core.head_filter import HeadSample
 from tmaze.core.task_position import TaskPoint, TaskPositionSelector
@@ -237,7 +239,8 @@ class TrackerParams:
 
 
 # --- parameter groups persisted with a saved model (see docs/decisions/0027) ---
-# The acquisition-time TrackerParams are stored in the .npz and, on load, the
+# The TrackerParams in force at Save (docs/decisions/0253) are stored in the
+# .npz, beside the registration-time ones for provenance, and, on load, the
 # full tuned operating point is restored (no opt-out) EXCEPT the provenance-only
 # group. Two orthogonal reasons a knob matters, both served by restoring:
 #   * correctness - the SHAPING knobs change the *measured* blob (proc geometry +
@@ -468,10 +471,15 @@ class RatModel:
         self.hist_bins = (HIST_H_BINS, HIST_S_BINS)
         self.animal = ""
         self.date = ""
-        # Acquisition-time tracker settings this model was built under, restored
-        # on load so the tuned operating point comes back with it (see
-        # docs/decisions/0027). None for models saved before this was added.
+        # Tracker settings restored on load (docs/decisions/0027): the ones in
+        # force when the model was SAVED (docs/decisions/0253); for a model just
+        # registered and not yet saved, the registration settings. None for
+        # models saved before ADR-0027.
         self.acq_params: Optional["TrackerParams"] = None
+        # The settings the model's statistics were measured under (registration),
+        # kept for provenance. None = the same as acq_params (files saved before
+        # ADR-0253, and a freshly registered model).
+        self.built_params: Optional["TrackerParams"] = None
         # Learned ORANGE range for a blocker model (see docs/decisions/0034):
         # 1-D histograms of the tape pixels' H/S/V accumulated during
         # registration, from which robust bounds (orange_lo/hi as (H,S,V)) are
@@ -618,6 +626,8 @@ class RatModel:
         if self.acq_params is not None:
             extra["acq_params_json"] = np.array(json.dumps(asdict(self.acq_params)))
             extra["proc_max_w"] = np.int64(self.acq_params.proc_max_w)
+        if self.built_params is not None:
+            extra["built_params_json"] = np.array(json.dumps(asdict(self.built_params)))
         # Blocker models carry a learned orange range + its tape histograms
         # (additive keys; rat models simply have tape_n == 0). See ADR-0034.
         if self.tape_n > 0:
@@ -662,20 +672,40 @@ class RatModel:
             m.tape_s = np.asarray(d["tape_s"], np.float64)
             m.tape_v = np.asarray(d["tape_v"], np.float64)
             m.tape_n = int(d["tape_n"])
-        # Restore the acquisition-time params (additive/optional key; older models
-        # simply lack it and load with acq_params=None). Only known dataclass
-        # fields are used, so extra/missing keys don't break forward/back compat.
-        if "acq_params_json" in d:
-            try:
-                raw = json.loads(str(d["acq_params_json"]))
-                valid = {f.name for f in fields(TrackerParams)}
-                m.acq_params = TrackerParams(
-                    **{k: v for k, v in raw.items() if k in valid})
-            except Exception:
-                m.acq_params = None
+        # Restore the stored params (additive/optional keys; older models
+        # simply lack them and load with None). Only known dataclass fields are
+        # used, so extra/missing keys don't break forward/back compat.
+        m.acq_params = _params_from_npz(d, "acq_params_json")
+        m.built_params = _params_from_npz(d, "built_params_json")
         m.recompute(params or TrackerParams())
         m.coverage_ok = bool(int(d["coverage_ok"])) if "coverage_ok" in d else m.coverage_ok
         return m
+
+    def registration_params(self) -> Optional["TrackerParams"]:
+        """The settings the model's statistics were measured under."""
+        return self.built_params if self.built_params is not None else self.acq_params
+
+
+def _params_from_npz(d, key: str) -> Optional["TrackerParams"]:
+    """A TrackerParams stored as JSON under ``key`` in a model file, or None."""
+    if key not in d:
+        return None
+    try:
+        raw = json.loads(str(d[key]))
+        valid = {f.name for f in fields(TrackerParams)}
+        return TrackerParams(**{k: v for k, v in raw.items() if k in valid})
+    except Exception:
+        return None
+
+
+def changed_shaping_fields(built: Optional["TrackerParams"],
+                           current: "TrackerParams") -> List[Tuple[str, Any, Any]]:
+    """(field, registration value, current value) for each MODEL_SHAPING_FIELDS
+    knob that differs; [] when the registration settings are unknown."""
+    if built is None:
+        return []
+    return [(f, getattr(built, f), getattr(current, f)) for f in MODEL_SHAPING_FIELDS
+            if getattr(built, f) != getattr(current, f)]
 
 
 @dataclass
@@ -995,19 +1025,34 @@ class RatTracker:
         with self._lock:
             self._model = None
 
-    def save_model(self, path: str) -> bool:
-        with self._lock:
-            model = self._model
+    def _copy_for_save(self, model: Optional[RatModel]) -> Optional[RatModel]:
+        """A copy of ``model`` whose stored settings are the CURRENT ones, keeping
+        the registration settings as ``built_params`` (docs/decisions/0253).
+        Call under ``self._lock``: the tracking thread updates the live model
+        under it, so the copy is never half-updated."""
         if model is None:
+            return None
+        snap = copy.deepcopy(model)
+        snap.built_params = model.registration_params()
+        snap.acq_params = replace(self._params)
+        return snap
+
+    def save_model(self, path: str) -> bool:
+        """Save the rat model with the settings in force now, so Load brings back
+        what the operator saw when saving (docs/decisions/0253)."""
+        with self._lock:
+            snap = self._copy_for_save(self._model)
+        if snap is None:
             return False
-        model.save(path)
+        snap.save(path)
         return True
 
     def load_model(self, path: str, restore: bool = True) -> bool:
-        """Load a model and (by default) restore its acquisition-time settings.
+        """Load a model and (by default) restore its stored settings (those in
+        force when it was saved; docs/decisions/0253).
 
         The full tuned operating point (MODEL_REAPPLY_FIELDS) is re-applied so a
-        reloaded model is scored under the settings it was built with; the
+        reloaded model is scored under the settings it was saved with; the
         provenance-only knobs (reg_*/adapt_*) are left as the current session's.
         A restored proc_max_w invalidates the reference (re-grab background).
         Older models without stored settings load unchanged (restore is a no-op).
@@ -1074,10 +1119,10 @@ class RatTracker:
 
     def save_blocker_model(self, path: str) -> bool:
         with self._lock:
-            model = self._blocker_model
-        if model is None:
+            snap = self._copy_for_save(self._blocker_model)
+        if snap is None:
             return False
-        model.save(path)
+        snap.save(path)
         return True
 
     def load_blocker_model(self, path: str) -> bool:
@@ -1353,8 +1398,8 @@ class RatTracker:
                 built = self._reg if self._reg.n > 0 else None
                 self._reg = None
                 if built is not None:
-                    # Capture the settings this model was built under, so a later
-                    # save/load restores the tuned operating point (ADR-0027).
+                    # The settings this model was built under; Save replaces
+                    # them with the settings in force then (ADR-0027, 0253).
                     built.acq_params = replace(params)
                     with self._lock:
                         self._model = built

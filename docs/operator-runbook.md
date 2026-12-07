@@ -48,7 +48,12 @@ appear on screen.
 1. Empty maze: **Grab background** (and **Save background...** if the maze or
    lighting changed).
 2. **Load model...** for the rat model if it isn't loaded, then **Enable
-   tracking**.
+   tracking**. Loading puts back the tracking settings the model was saved
+   with. If you change a setting and want to keep it, **Save model...** again:
+   it stores the settings as they are now. A message lists any outline setting
+   (such as the threshold) that now differs from when the rat was registered;
+   if tracking gets worse, register the rat again. A model you register and
+   never save is not copied into the session folder.
 3. Optional: **Track head (DLC-Live)** and **Use head for task (CoM fallback)**.
 4. Leave the camera's **Load .pfs...** alone. It is locked while recording, and
    the rig works with its built-in camera settings.
