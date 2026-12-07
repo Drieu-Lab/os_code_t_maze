@@ -27,6 +27,10 @@ host/records_manager.json
 # docs/decisions/0159).
 host/rig_prefs.json
 
+# This PC's interpreter paths and CPU avoid-list, when they differ from the
+# tracked defaults (docs/decisions/0258, docs/day0-setup.md).
+host/machine_local.json
+
 # Learned appearance models (per-animal .npz; binary, kept in external backup).
 # The per-rig GEOMETRY files (roi_polygon/landmarks/zones/rig_scale) are now
 # VERSIONED as fixed rig parameters - see docs/decisions/0072 (supersedes the

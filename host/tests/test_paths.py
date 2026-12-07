@@ -47,6 +47,11 @@ class TestRecordingsBase(_PrefsFixture):
         self.assertEqual(str(paths.camera_output_dir()),
                          paths._DEFAULT_CAMERA_OUTPUT_DIR)
 
+    def test_default_is_under_the_signed_in_account(self):
+        # docs/decisions/0258: no account name in the code.
+        self.assertEqual(paths._DEFAULT_CAMERA_OUTPUT_DIR,
+                         str(Path.home() / "Documents" / "t-maze_recordings"))
+
     def test_env_overrides_default(self):
         os.environ[paths._RECORDINGS_ENV] = r"D:\env_recordings"
         self.assertEqual(str(paths.camera_output_dir()), r"D:\env_recordings")

@@ -7,26 +7,53 @@ without touching the shared DeepLabCut project. Run it in the ``dlclivegui``
 env (it needs torch + yaml), from host/:
 
   $env:PYTHONPATH = (Get-Location).Path
-  C:\\Users\\Celine\\anaconda3\\envs\\dlclivegui\\python.exe -m tmaze.tools.export_dlc_live
+  <dlclivegui env>\\python.exe -m tmaze.tools.export_dlc_live
 
-The default is the iteration-1 full-size model (shuffle 1, snapshot-best-140),
-written to host/head_models/dlc/ (git-ignored: ~115 MB). It refuses a config
-whose body-part links were pruned: DeepLabCut's evaluate step keeps only some
-of them, and a pruned model loses the head in live use. See docs/decisions/0224.
+The default training folder is the one ``host/dlc_offline.json`` points at
+(the DLC project in ``dlc_config``, its current iteration, the configured
+shuffle), so the project location lives in one file (docs/decisions/0258).
+The default snapshot is snapshot-best-140, written to host/head_models/dlc/
+(git-ignored: ~115 MB). It refuses a config whose body-part links were
+pruned: DeepLabCut's evaluate step keeps only some of them, and a pruned model
+loses the head in live use. See docs/decisions/0224.
 """
 
 from __future__ import annotations
 
 import argparse
+import glob
+import json
 import os
+import re
 import sys
 from typing import Optional, Sequence
 
 from tmaze.paths import host_dir
 
-DEFAULT_TRAIN = (r"Z:\Ravi\dlc\drieu_rat_model-Ravi-2026-10-07\dlc-models-pytorch"
-                 r"\iteration-1\drieu_rat_modelOct7-trainset95shuffle1\train")
+OFFLINE_CONFIG = "dlc_offline.json"
 DEFAULT_SNAPSHOT = "snapshot-best-140"
+
+
+def default_train_dir(offline_config: Optional[str] = None) -> Optional[str]:
+    """``<project>/dlc-models-pytorch/iteration-<N>/*shuffle<S>/train`` for the
+    project, iteration and shuffle ``dlc_offline.json`` names; None when the
+    files can't be read or exactly one folder doesn't match."""
+    path = offline_config or str(host_dir() / OFFLINE_CONFIG)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+        dlc_config = raw["dlc_config"]
+        shuffle = int(raw.get("shuffle", 1))
+        with open(dlc_config, encoding="utf-8") as fh:
+            m = re.search(r"^iteration:\s*(\d+)", fh.read(), re.MULTILINE)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not m:
+        return None
+    found = glob.glob(os.path.join(os.path.dirname(dlc_config), "dlc-models-pytorch",
+                                   f"iteration-{m.group(1)}", f"*shuffle{shuffle}",
+                                   "train"))
+    return found[0] if len(found) == 1 else None
 
 
 def default_out(train_dir: str, snapshot: str) -> str:
@@ -52,10 +79,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     import yaml
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--train-dir", default=DEFAULT_TRAIN)
+    ap.add_argument("--train-dir", default=None,
+                    help="the model's train/ folder (default: from host/dlc_offline.json)")
     ap.add_argument("--snapshot", default=DEFAULT_SNAPSHOT, help="name without .pt")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
+    a.train_dir = a.train_dir or default_train_dir()
+    if not a.train_dir:
+        ap.error("could not find the train/ folder from host/dlc_offline.json "
+                 "(is the Z: drive mapped?); pass --train-dir")
 
     with open(os.path.join(a.train_dir, "pytorch_config.yaml")) as fh:
         cfg = yaml.safe_load(fh)

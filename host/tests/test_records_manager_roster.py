@@ -153,5 +153,56 @@ class TestShowRetiredToggle(unittest.TestCase):
         self.assertEqual(m.d_animal["values"], ["600"])
 
 
+class _Banner:
+    def __init__(self):
+        self.foreground = None
+
+    def configure(self, foreground=None):
+        self.foreground = foreground
+
+
+class FakeBannerManager:
+    """Just what the top banner reads."""
+
+    _refresh_status_banner = RM.RecordsManager._refresh_status_banner
+
+    def __init__(self, roster_problem):
+        self.roster_problem = roster_problem
+        self.registry_rows, self.on_disk_sessions = [], []
+        self.ignored_sessions = set()
+        self.banner_var, self.banner = _Var(), _Banner()
+
+    def _excel_has_unsynced_edits(self):
+        return False
+
+    def _registry_built_str(self):
+        return "never"
+
+    def _refresh_git_label(self):
+        pass
+
+
+class TestRosterProblemBanner(unittest.TestCase):
+    """docs/decisions/0258: no guessed 600/601/602 roster; the banner says why
+    the list is empty."""
+
+    def test_problem_leads_the_banner_in_red(self):
+        m = FakeBannerManager("animals.json not found at X: no rats listed")
+        m._refresh_status_banner()
+        self.assertTrue(m.banner_var.get().startswith("animals.json not found at X"))
+        self.assertIn("Registry:", m.banner_var.get())
+        self.assertEqual(m.banner.foreground, "#b00020")
+
+    def test_no_problem_leaves_the_banner_as_before(self):
+        m = FakeBannerManager("")
+        m._refresh_status_banner()
+        self.assertTrue(m.banner_var.get().startswith("Registry:"))
+        self.assertEqual(m.banner.foreground, "#555")
+
+    def test_no_fallback_roster_in_the_code(self):
+        with open(RM.__file__, encoding="utf-8") as fh:
+            self.assertNotIn('["600", "601", "602"]', fh.read())
+
+
 if __name__ == "__main__":
     unittest.main()

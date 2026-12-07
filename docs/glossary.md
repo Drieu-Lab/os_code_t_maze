@@ -410,6 +410,12 @@ animal starting to use the tone?" — the cue weight climbing above the
 history weights is the emergence signature a single accuracy number hides. See
 ADR-0112.
 
+### Machine-local settings (`machine_local.json`)
+A small settings file that git ignores, so it stays on one PC. It holds what
+differs between machines: where a Python environment is installed, and which
+CPU cores to avoid. Settings that change what a session records are never put
+there. See [`day0-setup.md`](day0-setup.md) and ADR-0258.
+
 ### Medial axis / skeleton (spine)
 The centre line of a shape: the points that sit exactly midway between two
 edges, each with the radius of the largest circle that fits inside the shape

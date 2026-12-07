@@ -457,6 +457,22 @@ def load_records(path: Optional[str] = None) -> List[Dict[str, object]]:
     return normalize_records(raw["animals"])
 
 
+def roster_problem(path: Optional[str] = None) -> str:
+    """Why the roster has no rats, for the operator: ``""`` when the file reads
+    and lists at least one rat, else one line naming the file. The Records
+    Manager shows it instead of guessing a roster (docs/decisions/0258)."""
+    p = path or animals_json_path()
+    if not os.path.exists(p):
+        return f"animals.json not found at {p}: no rats listed"
+    try:
+        recs = load_records_for_write(p)
+    except RecordsFileError:
+        return f"animals.json could not be read at {p}: no rats listed"
+    if not recs:
+        return f"animals.json at {p} lists no rats"
+    return ""
+
+
 def load_records_for_write(path: Optional[str] = None) -> List[Dict[str, object]]:
     """Like :func:`load_records`, but distinguish "absent" from "unreadable".
 

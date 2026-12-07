@@ -9,9 +9,8 @@
 # from the `host/` directory once this env is active.
 #
 # Version policy: the lower bounds below are floors known to work, not an exact
-# lock. To reproduce the rig exactly, regenerate a full lock ON THE RIG PC with
-#   conda env export --no-builds > environment.lock.yml
-# and commit that alongside this file. See CONTRIBUTING.md.
+# lock. The exact versions on the rig PC, for this env and the two DeepLabCut
+# envs, are in envs/ (see envs/README.md and docs/day0-setup.md; ADR-0258).
 name: drieu_t_maze
 channels:
   - conda-forge
@@ -31,6 +30,9 @@ dependencies:
   # build_session_training_log.py). The Records Manager GUI shells out to those
   # builders with this env's interpreter, so the env must have openpyxl (ADR-0085).
   - openpyxl>=3.1
+  # psutil keeps the rig programs off the faulty CPU cores (ADR-0240) and lets
+  # dlc_offline see whether the rig is running (ADR-0227).
+  - psutil>=5.9
   # pypylon (Basler SDK) is not on conda-forge; install it with pip into the env.
   - pip>=24.0
   - pip:

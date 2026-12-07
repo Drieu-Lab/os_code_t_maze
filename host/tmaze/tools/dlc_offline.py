@@ -49,7 +49,8 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import tmaze
 from tmaze.core import derivatives as D
-from tmaze.core.cpu_policy import AVOID_CPUS
+from tmaze.core import machine_config
+from tmaze.core.cpu_policy import avoid_cpus
 from tmaze.core.offline_track import find_video
 from tmaze.core.session.session_registry import bundle_tags
 from tmaze.io import derivatives_io as DIO
@@ -77,15 +78,23 @@ class OfflineConfig:
     device: str = "cuda"
     keep_raw: bool = True
     rig_check_s: float = 30.0
-    # Override only; the rig's list lives in core.cpu_policy (ADR-0240).
-    avoid_cpus: List[int] = field(default_factory=lambda: list(AVOID_CPUS))
+    # Override only; this machine's list comes from core.cpu_policy (ADR-0240, 0258).
+    avoid_cpus: List[int] = field(default_factory=lambda: list(avoid_cpus()))
 
 
 def load_config(path: str = DEFAULT_CONFIG) -> OfflineConfig:
+    """Read host/dlc_offline.json; the interpreter and the extra site-packages
+    folder can be set per machine (docs/decisions/0258)."""
     with open(path, encoding="utf-8") as fh:
         raw = json.load(fh)
     keys = OfflineConfig.__dataclass_fields__
-    return OfflineConfig(**{k: v for k, v in raw.items() if k in keys})
+    cfg = OfflineConfig(**{k: v for k, v in raw.items() if k in keys})
+    local = machine_config.load_local()
+    cfg.python = machine_config.resolve_python(
+        cfg.python, local.get(machine_config.DLC_OFFLINE_PYTHON))
+    cfg.extra_site_packages = str(local.get(
+        machine_config.DLC_OFFLINE_EXTRA_SITE_PACKAGES, cfg.extra_site_packages))
+    return cfg
 
 
 # ------------------------------------------------------------ model checks

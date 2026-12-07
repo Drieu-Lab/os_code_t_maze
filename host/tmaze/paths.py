@@ -42,8 +42,10 @@ def _report_unreadable(name: str, path, error, consequence: str) -> None:
 # here that isn't landmark-resolved: it defaults to the rig PC's folder but can
 # be overridden per-machine via the TMAZE_RECORDINGS_DIR env var, so the box
 # isn't hardcoded and tests can point elsewhere (see docs/decisions/0088).
+# Relative to the signed-in account, so another account gets its own folder
+# (on the rig: C:\Users\Celine\Documents\t-maze_recordings; docs/decisions/0258).
 _RECORDINGS_ENV = "TMAZE_RECORDINGS_DIR"
-_DEFAULT_CAMERA_OUTPUT_DIR = r"C:\Users\Celine\Documents\t-maze_recordings"
+_DEFAULT_CAMERA_OUTPUT_DIR = str(Path.home() / "Documents" / "t-maze_recordings")
 
 # Extra, read-only ARCHIVE recordings roots (older sessions moved off the rig PC
 # when its disk fills, e.g. Z:\Ravi\phase3_recordings). Discovery scans these in

@@ -3,8 +3,8 @@
 Each rig program calls ``pin_off_avoided()`` as it starts, so it is pinned
 however it was launched (``start_rig.bat`` or by hand); the threads it starts,
 including the video encoder's, inherit the setting. The list comes from
-``tmaze.core.cpu_policy`` (docs/decisions/0240). Pinning is a precaution: it
-never raises and never stops a program from starting.
+``tmaze.core.cpu_policy`` (docs/decisions/0240, 0258). Pinning is a
+precaution: it never raises and never stops a program from starting.
 """
 
 from __future__ import annotations
@@ -12,19 +12,22 @@ from __future__ import annotations
 import sys
 from typing import Iterable, List, Optional
 
-from tmaze.core.cpu_policy import AVOID_CPUS, allowed_cpus
+from tmaze.core.cpu_policy import allowed_cpus, avoid_cpus
 
 
 def pin_off_avoided(pid: Optional[int] = None,
-                    avoid: Iterable[int] = AVOID_CPUS,
+                    avoid: Optional[Iterable[int]] = None,
                     label: str = "",
                     psutil_module=None) -> Optional[List[int]]:
-    """Restrict process ``pid`` (default: this one) to every CPU except ``avoid``.
+    """Restrict process ``pid`` (default: this one) to every CPU except ``avoid``
+    (default: this machine's list, :func:`~tmaze.core.cpu_policy.avoid_cpus`).
 
     Returns the CPU list applied, or None if pinning was not possible.
     ``psutil_module`` is for tests.
     """
     try:
+        if avoid is None:
+            avoid = avoid_cpus()
         psutil = psutil_module
         if psutil is None:
             import psutil  # type: ignore

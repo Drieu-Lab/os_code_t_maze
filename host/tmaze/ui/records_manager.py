@@ -412,9 +412,12 @@ class RecordsManager:
         # The roster as on disk: the daily views follow it, not the Roster
         # tab's unsaved edits in self.roster.
         self.saved_roster = list(self.roster)
+        # No rats -> say why in the banner rather than guess a roster
+        # (docs/decisions/0258).
+        self.roster_problem = animals.roster_problem(self.animals_path)
         # Every rat (Sessions filter, trace colours) vs the rats the daily views
         # list (Dashboard, Daily form + filter, span dialog).
-        self.all_animal_ids = [r["id"] for r in self.roster] or ["600", "601", "602"]
+        self.all_animal_ids = [r["id"] for r in self.roster]
         self.animal_ids = (animals.active_ids(self.roster, self.show_retired)
                            if self.roster else list(self.all_animal_ids))
         self.daily_rows = daily_log.load_rows(self.daily_path)
@@ -2248,7 +2251,7 @@ class RecordsManager:
         # that would clear an in-progress Daily form.)
         self._refresh_sessions()
         self._refresh_dashboard()
-        self._refresh_git_label()
+        self._refresh_status_banner()   # also the git label
 
     # ---- Dashboard tab ----------------------------------------------------
     def _build_dashboard_tab(self) -> None:
@@ -2627,6 +2630,10 @@ class RecordsManager:
         else:
             self.banner_var.set(reg + "   |   Daily Excel in sync")
             self.banner.configure(foreground="#555")
+        problem = getattr(self, "roster_problem", "")
+        if problem:
+            self.banner_var.set(problem + "   |   " + self.banner_var.get())
+            self.banner.configure(foreground="#b00020")
         self._refresh_git_label()
 
     # ---- Commit records (ADR-0155) ---------------------------------------

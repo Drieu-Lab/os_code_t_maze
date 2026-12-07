@@ -25,7 +25,7 @@ from tmaze.core.records.animals import (
     KNOWN_FIELDS, active_ids, apply_roster_edit, carry_hidden_fields,
     load_records,
     load_records_for_write, load_registry, normalize_records, parse_registry,
-    resources_root, validate_records, write_records)
+    resources_root, roster_problem, validate_records, write_records)
 
 _SAMPLE = (
     '{"schema_version": 1, "animals": ['
@@ -741,6 +741,32 @@ def load_records_from(doc):
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
         return load_records(path)
+
+
+class TestRosterProblem(unittest.TestCase):
+    """No rats -> one line saying why, instead of a guessed roster
+    (docs/decisions/0258)."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.path = os.path.join(self._dir.name, "animals.json")
+
+    def _write(self, text):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_each_reason_names_the_file(self):
+        self.assertIn("not found", roster_problem(self.path))
+        self._write('{"animals": [')
+        self.assertIn("could not be read", roster_problem(self.path))
+        self._write('{"animals": []}')
+        self.assertIn("lists no rats", roster_problem(self.path))
+        self.assertIn(self.path, roster_problem(self.path))
+
+    def test_a_roster_with_rats_is_fine(self):
+        self._write('{"schema_version": 5, "animals": [{"id": "700"}]}')
+        self.assertEqual(roster_problem(self.path), "")
 
 
 if __name__ == "__main__":

@@ -91,7 +91,8 @@ and Tk. Each module's docstring has the details.
 | `rules_engine.py` | Position-based reward rules for the shaping phases (ADR-0023, 0026). |
 | `behavior_stats.py` | Live Phase 2a training readout. |
 | `camera_health.py`, `disk_space.py` | Camera frame-drop accounting and the free-disk-space display. |
-| `cpu_policy.py` | The logical processors rig programs stay off (the faulty core, ADR-0240). |
+| `cpu_policy.py` | The logical processors rig programs stay off (the faulty core, ADR-0240; per machine, ADR-0258). |
+| `machine_config.py` | This PC's interpreter paths and CPU list from the git-ignored `host/machine_local.json`, and the same-name conda env lookup (ADR-0258). |
 | `provenance.py`, `timeutil.py`, `recent_tally.py` | Session provenance (code, env, firmware), ISO time stamps, and rolling event counts. |
 | `derivatives.py` | Rules of the derived-data folder (ADR-0226). |
 | `dlc_best.py`, `dlc_frame_pick.py` | One rat's track from DeepLabCut candidates (ADR-0229), and which frames to label next (ADR-0231). |

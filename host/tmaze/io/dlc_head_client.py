@@ -37,7 +37,7 @@ from typing import Callable, Optional, Tuple
 
 from tmaze.core import dlc_head as DH
 from tmaze.core import dlc_head_protocol as P
-from tmaze.core import runtime_errors
+from tmaze.core import machine_config, runtime_errors
 from tmaze.core import task_position as TP
 from tmaze.core.camera_health import BlockIdUnwrapper
 from tmaze.core.recent_tally import RecentTally
@@ -73,11 +73,15 @@ class DlcHeadConfig:
 
 
 def load_config(path: Optional[str] = None) -> DlcHeadConfig:
-    """Read host/dlc_head.json (model_path relative to host/ unless absolute)."""
+    """Read host/dlc_head.json (model_path relative to host/ unless absolute).
+    The interpreter can be set per machine (docs/decisions/0258)."""
     path = path or str(host_dir() / CONFIG_FILE)
     with open(path, encoding="utf-8") as fh:
         raw = json.load(fh)
     cfg = DlcHeadConfig(**{k: v for k, v in raw.items() if not k.startswith("_")})
+    local = machine_config.load_local()
+    cfg.python = machine_config.resolve_python(
+        cfg.python, local.get(machine_config.DLC_HEAD_PYTHON))
     if not os.path.isabs(cfg.model_path):
         cfg.model_path = str(host_dir() / cfg.model_path)
     return cfg

@@ -3,9 +3,8 @@
 #
 #   pip install -r requirements.txt
 #
-# Versions below are lower bounds known to work, not an exact lock. For a
-# byte-for-byte reproduction of the rig PC, run `pip freeze` (or
-# `conda env export`) ON THE RIG and commit that lock. See ../CONTRIBUTING.md.
+# Versions below are lower bounds known to work, not an exact lock. The exact
+# versions on the rig PC are in ../envs/ (see ../docs/day0-setup.md).
 
 pyserial>=3.5
 matplotlib>=3.8
@@ -28,6 +27,10 @@ av>=12.0
 # shells out to those builders with this env's interpreter, so it must be present.
 # See docs/decisions/0085.
 openpyxl>=3.1
+
+# psutil keeps the rig programs off the faulty CPU cores (ADR-0240) and lets
+# dlc_offline see whether the rig is running (ADR-0227).
+psutil>=5.9
 
 # NOTE: the offline cross-session ANALYSIS layer (pandas / statsmodels / pyarrow /
 # pynwb + the analysis notebooks) was carved into its own repo,

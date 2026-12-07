@@ -167,8 +167,17 @@ both maze-state views (display and the fast one that drives cues) go into
   environments, `config.yaml` on `Z:\`, how often to check the rig is closed).
   Hand-edit; unknown keys are dropped.
 
-Both hold paths under `C:\Users\Celine` and `Z:\Ravi`; moving to another PC
-or account means editing them.
+Both name interpreters under `C:\Users\Celine`. On another account an env of
+the same name next to the running one is used instead; anything else is set
+in `host/machine_local.json` (below), not by editing these files.
+
+- **`host/machine_local.json`** (**git-ignored**, this PC only, optional): this
+  machine's `dlc_head_python`, `dlc_offline_python`,
+  `dlc_offline_extra_site_packages` and `avoid_cpus` (the CPU cores the rig
+  keeps off; default 10 and 11). These win over the tracked files; any other
+  key is refused. Broken or refused keys are listed at start-up. See
+  [`day0-setup.md`](day0-setup.md) and
+  [ADR-0258](decisions/0258-machine-local-overrides-and-day0.md).
 
 ### Storage
 
