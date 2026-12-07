@@ -38,6 +38,14 @@ size are fixed at that moment. A session can only record a Phase 3 run once
 Phase 3 is armed. See ADR-0060 and ADR-0248, and
 [`operator-runbook.md`](operator-runbook.md).
 
+### Bench / test run
+A session recorded only to test the rig (a dry run, a flash check, a demo,
+hardware bring-up), not a rat's real session. Ticking the yellow **Bench / Test
+Run** switch on the Session panel saves it to `bench_tests\` beside the real
+recordings and labels it `test`, so the session list, integrity check, water
+total and DLC leave it out. See ADR-0254 and
+[`operator-runbook.md`](operator-runbook.md).
+
 ### Behavioural mode (mode decomposition)
 A named *style* of behaving that an animal falls into for a stretch of trials —
 e.g. *disengaged*, *side-bias* (keeps picking one arm), *alternating* (keeps

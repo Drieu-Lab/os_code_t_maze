@@ -235,9 +235,26 @@ git switch --detach pre-gate-1b
 
 ## Bench and test sessions
 
-Until the Bench/Test switch arrives, use animal id **`000`** for every dry run,
-flash check or demo. Afterwards, add the session id to the `ignore` list in
-`host/session_ignore.json` and commit it in the code repo:
+For a flash check, a demo or hardware testing, tick the yellow **Bench / Test
+Run** switch on the Session panel (Storage row) before **Start**, and use animal
+id **`000`**. A yellow banner shows while it is ticked. The run is saved to
+`<recordings folder>\bench_tests\` and is left out of the session list, the
+integrity check, the water total, `sync_fit --all`, DLC and the training log. No
+weight is asked. See ADR-0254.
+
+- The switch is off each time Experiment Control opens, and can't be changed
+  while a session records. It stays on after **Stop**: untick it before the
+  next real rat.
+- If the Animal ID is a real rat, Start asks first: **No** if this is the rat's
+  real session (untick the switch), **Yes** only for a bench run. The question
+  needs the roster (`animals.json`): on a PC that can't read it there is no
+  question, so check the switch yourself.
+- Don't move bench runs into `phase3_recordings`.
+
+**Gate dry runs** test the real save path, so they run with the switch **off**
+and animal `000` (the status line reminds you). Afterwards, add the session id
+to the `ignore` list in `host/session_ignore.json` and commit it in the code
+repo:
 
 ```json
 {"schema_version": 1, "ignore": ["000_20261205_143607", "..."]}

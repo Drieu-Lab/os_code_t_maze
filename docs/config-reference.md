@@ -195,7 +195,8 @@ or account means editing them.
   the Notes window (**Manage tags**).
 - **`host/session_ignore.json`** (tracked): session ids left out of the
   session list, integrity check, `sync_fit --all`, DLC and the training log
-  (bench and test runs). Hand-edit, commit.
+  (gate dry runs and test runs recorded without the Bench / Test Run switch,
+  which keeps its own runs out without this file; ADR-0254). Hand-edit, commit.
 - **`host/rig_log_categories.json`** (created the first time someone edits the
   list; commit it then): the rig-note categories. Records Manager, **Rig log**
   tab, **Edit categories...**. Missing: the built-in list (bug, rig hardware,

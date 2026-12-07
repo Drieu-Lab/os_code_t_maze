@@ -143,6 +143,7 @@ criteria).
 | [FW-0093](#fw-0093-repair-the-rules-tabs-live-non-stem-reward-probability-control) | Repair the Rules tab's live non-stem reward probability control (disabled since the ADR-0068 split) | `ui/rules_view.py`, `core/rules_engine.py` | Deferred (not planned for Cohort 2) |
 | [FW-0094](#fw-0094-place-a-firmware-clock-segment-that-has-no-clock-fit-offset) | Place a firmware-clock segment that has no clock-fit offset (coarse host-clock fallback) | `core/sync/clockfit.py`, `tools/sync_fit.py`, examples | Proposed |
 | [FW-0095](#fw-0095-keep-an-unsaved-tracker-model-with-the-session) | Keep an unsaved rat or blocker model with the session (today the bundle gets no model and the offline replay silently uses the default) | `ui/session_controller.py`, `ui/experiment_control.py` (`gather_config_inputs`), `ui/tracker_view.py`, `vision/tracker.py` | Proposed |
+| [FW-0096](#fw-0096-list-and-clean-up-old-bench--test-runs) | List and clean up old Bench / Test Runs in `bench_tests\` (full bundles with video, never cleaned) | `bench_tests\`, `ui/session_controller.py` (Storage dialog) | Proposed |
 
 ## Entries
 
@@ -4353,6 +4354,35 @@ and `offline_track` picks the bundle copy.
 **Effort / risk.** Small; it touches Session Start, so land it between sessions.
 
 **ADR needed?** Yes for (b) (Start writes a new kind of file); no for (a).
+
+### FW-0096: List and clean up old bench / test runs
+
+- **Status:** Proposed
+- **Date added:** 2026-12-07
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `<recordings base>\bench_tests\`,
+  `host/tmaze/ui/session_controller.py` (Storage dialog), possibly a small
+  `host/tmaze/tools/` program
+- **Related ADRs:** [ADR-0254](decisions/0254-bench-test-run-switch.md),
+  [ADR-0151](decisions/0151-recordings-folder-picker-and-low-disk-warning.md)
+
+**Motivation / context.** Found in WP-2A. Bench / Test Runs are full bundles,
+video included (several GB per run), written to `bench_tests\` beside the real
+recordings. No tool lists that folder or removes old runs, so it grows on the
+rig disk until the low-space warning fires. Ephys bring-up will add many runs.
+
+**Sketch of approach.** A read-only listing first (size and date per bench run,
+e.g. in the Storage dialog), then an explicit "delete bench runs older than N
+days" action that asks before deleting and never touches `phase3_recordings`.
+Deleting only folders whose manifest says `test: true` keeps a misplaced real
+session safe.
+
+**Evaluation / acceptance.** A test folder with old and new bench runs plus a
+real bundle: only old `test: true` runs are offered for deletion.
+
+**Effort / risk.** Small; deleting data needs a confirmation and a test.
+
+**ADR needed?** Yes, if it deletes anything automatically.
 
 ## Completed
 

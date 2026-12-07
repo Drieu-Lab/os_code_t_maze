@@ -40,6 +40,12 @@ stream ``rules_task``), and on Stop reports the rule-fired reward water in the
 summary's ``estimated_water``. Nothing of Phase 3 (stats, cap, water target, cue
 mapping) is written into such a bundle. The mode is fixed from Start to Stop.
 
+Either kind can be a **Bench / Test Run** (the yellow switch; docs/decisions/
+0254): the bundle is then written under ``bench_tests/`` beside the recordings
+root (a folder no records tool scans), labelled ``test: true``, and Start asks
+no weight. With an Animal ID the roster knows, Start asks first. The switch is
+off at every launch and locked while a session records.
+
 In Phase 3 Cued mode,
 Start REQUIRES Phase 3 to already be armed (the "Arm Phase 3" checkbox on); if it
 is not, Start refuses and does nothing. The button no longer arms Phase 3 itself,
@@ -138,6 +144,12 @@ from tmaze.paths import host_dir, phase3_recordings_root
 # Single-sourced from tmaze.paths so this fallback and the rig's real output
 # agree (env-overridable via TMAZE_RECORDINGS_DIR; see docs/decisions/0088).
 DEFAULT_RECORDINGS_ROOT = str(phase3_recordings_root())
+# Bench / test runs are written beside the recordings root, in a folder no
+# records tool scans, and labelled ``test`` (docs/decisions/0254).
+BENCH_TESTS_SUBDIR = "bench_tests"
+# The dry-run animal id (docs/operator-runbook.md "Bench and test sessions").
+DRY_RUN_ANIMAL = "000"
+_BENCH_BG = "#FFD800"
 
 # Per-session subfolders (one per stream family).
 VIDEO_SUBDIR = "video"
@@ -265,6 +277,8 @@ class SessionControlView:
         # (docs/decisions/0091). None -> the field stays a pure log label.
         self._dispatcher = dispatcher
         self._recordings_root = recordings_root or DEFAULT_RECORDINGS_ROOT
+        # Whether the session being recorded is a bench run, fixed at Start.
+        self._session_bench = False
         # Provider of the runtime bits the config snapshot can't read from a file:
         # ``{"files": {name: path}, "params": {...}}`` - extra files to copy (lens
         # calibration, active model) + live scalars (camera transform, tracker /
@@ -395,6 +409,11 @@ class SessionControlView:
         # Read-only readout of the session mode (docs/decisions/0245); it and
         # the stage follow the Task tab's selector on the fast poll below.
         self._mode_var = tk.StringVar(value="")
+        # The Bench / Test Run switch (docs/decisions/0254). Off at every
+        # launch and never saved, so a forgotten switch can't outlive the day.
+        self._bench_var = tk.BooleanVar(value=False)
+        self._bench_cb: Optional[tk.Checkbutton] = None
+        self._bench_banner: Optional[tk.Label] = None
         # Keep the dispatcher's active liquid in sync with the "Reward" field, live
         # (on every edit) and from the restored sticky value (docs/decisions/0091).
         self._reward_type_var.trace_add("write", self._apply_active_liquid)
@@ -662,6 +681,8 @@ class SessionControlView:
         try:
             mode = self._display_mode()
             text = f"Mode: {session_start.session_mode_label(mode)}"
+            if self._display_bench():
+                text += " - BENCH"
             if self._mode_var.get() != text:
                 self._mode_var.set(text)
             if not self._active:
@@ -670,6 +691,66 @@ class SessionControlView:
                     self._stage_var.set(stage)
         except tk.TclError:
             pass
+
+    # ------------------------------------------------- bench / test run
+    def _display_bench(self) -> bool:
+        """Whether the session being recorded is a bench run, else whether the
+        next Start would be one (docs/decisions/0254)."""
+        if self._active:
+            return self._session_bench
+        try:
+            return bool(self._bench_var.get())
+        except tk.TclError:
+            return False
+
+    def _bench_root(self) -> str:
+        """The folder bench runs are written to: ``bench_tests`` beside the
+        recordings root, which no records tool scans (docs/decisions/0254).
+        Derived each time, so it follows a Storage-dialog folder change."""
+        parent = os.path.dirname(os.path.normpath(self._recordings_root))
+        return os.path.join(parent, BENCH_TESTS_SUBDIR)
+
+    def _refresh_bench_banner(self) -> None:
+        """Show the yellow banner row while the switch is ticked; lock the
+        switch while a session records (its kind was fixed at Start)."""
+        try:
+            if self._bench_banner is not None:
+                if self._display_bench():
+                    self._bench_banner.grid(row=4, column=0, columnspan=3,
+                                            sticky="we", padx=6, pady=(0, 4))
+                else:
+                    self._bench_banner.grid_remove()
+            if self._bench_cb is not None:
+                self._bench_cb.configure(
+                    state="disabled" if self._active else "normal")
+        except tk.TclError:
+            pass
+        self._refresh_mode_readout()
+
+    def _confirm_bench_run(self, raw_animal: str) -> bool:
+        """With the switch on and an Animal ID the roster knows (retired rats
+        included), ask before recording: a real session saved as a bench run
+        is missing from the records and the water total (docs/decisions/0254).
+        Other ids (``000``, blank, unknown) start without asking."""
+        canonical = (self._current_registry().normalize(raw_animal)
+                     if raw_animal else None)
+        if canonical is None:
+            return True
+        title = "Session - Bench / Test Run"
+        message = (f"Bench / Test Run is ticked, but the Animal ID is rat "
+                   f"{canonical}.\n\n"
+                   f"This run will NOT count as a session for rat {canonical}: "
+                   "it is saved to bench_tests and left out of the records, "
+                   "the water total and DLC.\n\nStart the bench run?\n"
+                   "(No = don't start; nothing is recorded. Untick Bench / "
+                   "Test Run for a real session.)")
+        if self._confirm is not None:
+            return bool(self._confirm(title, message))
+        try:
+            return bool(messagebox.askyesno(title, message, parent=self.frame,
+                                            default=messagebox.NO))
+        except tk.TclError:
+            return False
 
     def _phase3_armed(self) -> Optional[bool]:
         """Whether Phase 3 is armed, or None when there is no Phase 3
@@ -739,7 +820,8 @@ class SessionControlView:
         ttk.Button(frm, text="Browse...", command=_browse).grid(
             row=1, column=2, padx=(4, 8))
         ttk.Label(frm, text="Session bundles are written under "
-                            "<folder>\\phase3_recordings.",
+                            "<folder>\\phase3_recordings; Bench / Test Runs "
+                            "under <folder>\\bench_tests.",
                   font=("TkDefaultFont", 8), foreground="#777").grid(
             row=2, column=0, columnspan=3, sticky="w", **pad)
 
@@ -897,6 +979,20 @@ class SessionControlView:
         ttk.Label(storage, textvariable=self._mode_var,
                   font=("TkDefaultFont", 8, "bold")).pack(side="left",
                                                           padx=(12, 0))
+        # Bench / Test Run switch (docs/decisions/0254): a classic Tk widget,
+        # because Windows ttk themes ignore background colours. The banner row
+        # below appears only while it is ticked.
+        self._bench_cb = tk.Checkbutton(
+            storage, text="Bench / Test Run", variable=self._bench_var,
+            command=self._refresh_bench_banner, bg=_BENCH_BG,
+            activebackground=_BENCH_BG, font=("TkDefaultFont", 8, "bold"))
+        self._bench_cb.pack(side="left", padx=(12, 0))
+        self._bench_banner = tk.Label(
+            root, bg=_BENCH_BG, font=("TkDefaultFont", 9, "bold"),
+            anchor="w", justify="left", wraplength=360,
+            text=("BENCH / TEST RUN: saved to bench_tests, not counted as a "
+                  "rat session (no records, no water total, no DLC)"))
+        self._refresh_bench_banner()
         self._refresh_mode_readout()
         self._update_disk_free()
 
@@ -1453,7 +1549,8 @@ class SessionControlView:
                 return reg
         return self._animals
 
-    def _collect_pre_session_state(self, animal: str, date: str):
+    def _collect_pre_session_state(self, animal: str, date: str,
+                                   ask: bool = True):
         """Look up today's husbandry row and, if it has no weight, ask for one -
         BEFORE Start mints the session, starts its clock or touches disk, so the
         prompt can't push ``t0`` ahead of the video and a declined Start leaves
@@ -1462,7 +1559,8 @@ class SessionControlView:
         Returns ``(table, row, weight)`` for :meth:`_write_animal_state`, or
         :data:`ABORT_START` if the operator chose not to start. ``row`` is set
         only when today's row has a weight; ``weight`` is the typed value or None
-        (skip)."""
+        (skip). ``ask`` False never prompts: a bench run weighs no rat
+        (docs/decisions/0254)."""
         table = daily_log.load()          # best-effort; empty if resources absent
         row = table.for_date(animal, date)
         # Only prefill from the daily table when today's row actually has a
@@ -1470,6 +1568,8 @@ class SessionControlView:
         # dialog rather than freezing an empty pre_session_weight (#4).
         if daily_log.row_has_weight(row):
             return table, row, None
+        if not ask:
+            return table, None, None
         weight = self._ask_pre_session_weight(animal)
         if weight is ABORT_START:
             return ABORT_START
@@ -1661,17 +1761,25 @@ class SessionControlView:
 
         raw_animal = (self._animal_text() or self._learned_animal or "").strip()
         animal, id_warning = self._resolve_animal_id(raw_animal)
+        # Bench / Test Run (docs/decisions/0254): fixed here until Stop. A
+        # rostered rat's id asks first, before anything exists on disk.
+        bench = self._display_bench()
+        if bench and not self._confirm_bench_run(raw_animal):
+            self._set_status("Start cancelled (Bench / Test Run is ticked)")
+            return
         session_date = time.strftime("%Y-%m-%d")   # husbandry-join key (docs/decisions/0077)
         # Any weight prompt runs HERE, before the session id, clock, folders and
         # t0 exist: typing a weight must not skew t0, and declining to start
         # must leave nothing on disk (docs/decisions/0239).
-        pre_state = self._collect_pre_session_state(animal, session_date)
+        pre_state = self._collect_pre_session_state(animal, session_date,
+                                                    ask=not bench)
         if pre_state is ABORT_START:
             self._set_status("Start cancelled (no pre-session weight)")
             return
         stamp = time.strftime("%Y%m%d_%H%M%S")
         self._session_id = f"{animal}_{stamp}"
         self._mode = mode
+        self._session_bench = bench
         # Start the session clock now that the session is committed; its span
         # drives the Phase 3 stats panel's session line (docs/decisions/0060).
         self._session_timer.reset()
@@ -1680,7 +1788,8 @@ class SessionControlView:
         # Per-session folder tree: <root>/<session_id>/{video,task,serial}/ with the
         # manifest at its root (docs/decisions/0049). Create it up front so every
         # stream has a home even if one recorder doesn't start.
-        self._session_dir = os.path.join(self._recordings_root, self._session_id)
+        root = self._bench_root() if bench else self._recordings_root
+        self._session_dir = os.path.join(root, self._session_id)
         self._video_dir = os.path.join(self._session_dir, VIDEO_SUBDIR)
         task_dir = os.path.join(self._session_dir, TASK_SUBDIR)
         serial_dir = os.path.join(self._session_dir, SERIAL_SUBDIR)
@@ -1695,9 +1804,9 @@ class SessionControlView:
 
         # The session labels go into both the manifest and session_meta.json
         # (docs/decisions/0244): a Phase 3 Cued or a Rules Shaping task session
-        # (docs/decisions/0245).
+        # (docs/decisions/0245), labelled ``test`` for a bench run (ADR-0254).
         self._session_tags = session_meta.new_session_tags(
-            self._session_id, session_mode=mode)
+            self._session_id, session_mode=mode, test=bench)
         self._manifest = SessionManifest(
             session_id=self._session_id, animal=animal, t0=clock_snapshot(),
             **self._session_tags.as_dict())
@@ -1774,6 +1883,13 @@ class SessionControlView:
         # (docs/decisions/0075).
         if id_warning:
             notes.append(id_warning)
+        if bench:
+            notes.append("BENCH / TEST RUN -> bench_tests")
+        elif animal == DRY_RUN_ANIMAL:
+            # A 000 run without the switch lands among the real sessions
+            # (gate dry runs do this on purpose; docs/decisions/0254).
+            notes.append("000: tick Bench / Test Run next time, or add this "
+                         "id to host/session_ignore.json")
         # Rules Shaping: reward the rules gave between arming and this Start is
         # in no session's water, so say so in the notes and the status line
         # (docs/decisions/0245).
@@ -1840,6 +1956,7 @@ class SessionControlView:
         self._operator_pulses = []
         self._active = True
         self._start_btn.configure(text="Stop session")
+        self._refresh_bench_banner()
         self._resolve_paths()   # first pass + schedules the poll
         extra = f"  [{'; '.join(notes)}]" if notes else ""
         self._set_status(f"ACTIVE  {self._session_id}{extra}")
@@ -1910,6 +2027,7 @@ class SessionControlView:
             self._start_btn.configure(text="Start session")
         except tk.TclError:
             pass
+        self._refresh_bench_banner()
         # Repeat any write-failure warning at Stop (docs/decisions/0174) so a disk
         # fault that struck during the run is not lost when the status changes; the
         # session still closes cleanly. _set_status prepends _write_warn().

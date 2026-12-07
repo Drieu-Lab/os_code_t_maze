@@ -467,6 +467,16 @@ class TestSessionModes(unittest.TestCase):
         a = ba.audit_bundle(mode_bundle("passive", manual=0))
         self.assertEqual(a.issues, [])
 
+    def test_bench_run_label_audits_like_a_real_session(self):
+        # A Bench / Test Run is checked like any session (docs/decisions/0254).
+        for b in (good_bundle(),
+                  mode_bundle("rules", rule_pulses=2,
+                              task_stream=ba.RULES_TASK_STREAM)):
+            b.manifest["test"] = True
+            b.session_meta = {"test": True}
+            self.assertTrue(b.tags.is_test)
+            self.assertEqual(ba.audit_bundle(b).issues, [])
+
     def test_phase3_without_trial_csv_still_warns(self):
         b = mode_bundle("phase3", manual=0)
         self.assertEqual({"files:unlisted:phase3_task"}, keys(ba.audit_bundle(b)))
