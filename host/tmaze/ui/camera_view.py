@@ -53,7 +53,7 @@ from tmaze.core import protocol  # noqa: E402  (shared serial-line parser; see d
 from tmaze.core import head_columns  # noqa: E402  (learned head-point sidecar columns; ADR-0220)
 from tmaze.core import task_position  # noqa: E402  (the task's point + its sidecar columns; ADR-0230)
 from tmaze.core.task_position import com_of  # noqa: E402
-from tmaze.core.camera_health import account_block_gap, fps_measured, recording_deltas  # noqa: E402  (pure BlockID-gap accounting + per-recording deltas + measured fps; ADR-0147)
+from tmaze.core.camera_health import BlockIdUnwrapper, account_block_gap, fps_measured, recording_deltas  # noqa: E402  (pure BlockID-gap accounting + per-recording deltas + measured fps; ADR-0147)
 from tmaze.core.records.animals import resources_root  # noqa: E402  (sibling resources-repo resolver)
 from tmaze.core.session.bundle_audit import SIDECAR_ANIMAL_PLACEHOLDER  # noqa: E402
 from tmaze.paths import camera_output_dir  # noqa: E402  (single source for the recordings root; ADR-0088)
@@ -164,6 +164,11 @@ UNDISTORT_ALPHA = 0.0
 # so grab->write processing latency is measurable offline (S4/S5, docs/decisions/0182).
 SIDECAR_COLUMNS = ("frame_idx", "host_unix_s", "rig_ms", "cam_block_id",
                    "cam_timestamp", "host_unix_s_written")
+# cam_block_id with the 1..65535 restarts taken out, counted from the header's
+# block_id_anchor (the newest frame at Start) exactly as the DLC head file counts,
+# so the two files' unwrapped ids always match. Written LAST so readers that index
+# the older columns by position keep working (docs/decisions/0252).
+SIDECAR_UNWRAPPED_COLUMN = ("cam_block_id_unwrapped",)
 
 # Nominal camera-clock tick rate (Hz) for GigE Vision: the device timestamp counts
 # in nanoseconds. Written into the sidecar header as the fallback when the camera's
@@ -200,6 +205,14 @@ H264_THREADS = 4
 # sidecar and camera_stats; a Start while it is still closing is refused rather
 # than mixing two recordings (docs/decisions/0240).
 WRITER_CLOSE_TIMEOUT_S = 5.0
+
+
+def sidecar_header() -> tuple:
+    """The sidecar's column row, in order. format.json documents the same list
+    (``bundle_format``'s ``sidecar_columns``; a test keeps them equal)."""
+    return (SIDECAR_COLUMNS + TRACK_COLUMNS + TRACK_SRC_COLUMN
+            + head_columns.HEAD_COLUMNS + task_position.TASK_COLUMNS
+            + SIDECAR_UNWRAPPED_COLUMN)
 
 
 def sidecar_animal(explicit: Optional[str], learned: Optional[str]) -> str:
@@ -260,6 +273,7 @@ class _RecParams:
     codec: str = "ffv1"     # "ffv1" (lossless) or "h264" (compressed)
     crf: int = DEFAULT_CRF  # H.264 quality (ignored for FFV1)
     stats_path: str = ""    # companion <id>_camera_stats.json written at close (ADR-0147)
+    block_id_anchor: Optional[int] = None  # newest grabbed BlockID at Start (ADR-0252)
 
 
 class _VideoWriter:
@@ -360,6 +374,8 @@ class CameraView:
         self._ui_calls: "queue.SimpleQueue" = queue.SimpleQueue()
         self._latest_lock = threading.Lock()
         self._latest_frame = None              # most recent BGR numpy frame (preview)
+        self._latest_block_id: Optional[int] = None  # its BlockID (the recording anchor)
+        self._rec_unwrapper = BlockIdUnwrapper()     # encode thread only; reset per recording
 
         # Optional markerless tracker (shared RatTracker injected by
         # experiment_control.py). Tracking is OFF by default - flipped on from the
@@ -1130,6 +1146,7 @@ class CameraView:
 
         with self._latest_lock:
             frame = self._latest_frame
+            anchor = self._latest_block_id
         if frame is None:
             self._show_warning("No frames yet - cannot start recording.")
             return False
@@ -1218,6 +1235,9 @@ class CameraView:
             "calibration": (os.path.basename(calib["path"]) if calib else ""),
             "calib_rms": calib_rms,
             "background": bg_name,
+            # Where cam_block_id_unwrapped (sidecar and DLC head file) counts
+            # from; blank = each file counts from its own first row (ADR-0252).
+            "block_id_anchor": "" if anchor is None else anchor,
         }
         # Learned head tracking on/off + its model, as set at record start
         # (docs/decisions/0220).
@@ -1235,12 +1255,12 @@ class CameraView:
         self._rec_params = _RecParams(
             video_path=base + ext, csv_path=base + ".csv",
             fps=self._cam_fps, size=(w, h), header=header, codec=codec, crf=crf,
-            stats_path=base + "_camera_stats.json")
+            stats_path=base + "_camera_stats.json", block_id_anchor=anchor)
         # DeepLabCut-Live head points go to their own file, joined to the
         # sidecar by cam_block_id (docs/decisions/0224).
         if dlc is not None:
             try:
-                dlc.start_recording(base + "_dlc_head.csv")
+                dlc.start_recording(base + "_dlc_head.csv", anchor_block_id=anchor)
             except OSError as e:
                 self._show_warning(f"DLC head file not opened: {e}")
 
@@ -1378,6 +1398,7 @@ class CameraView:
 
                     with self._latest_lock:
                         self._latest_frame = frame
+                        self._latest_block_id = block_id
                     with self._counters_lock:
                         self._counters.grabbed += 1
 
@@ -1565,8 +1586,8 @@ class CameraView:
             for k, v in params.header.items():
                 csv_file.write(f"# {k}: {v}\n")
             csv_writer = csv.writer(csv_file)
-            csv_writer.writerow(SIDECAR_COLUMNS + TRACK_COLUMNS + TRACK_SRC_COLUMN
-                                + head_columns.HEAD_COLUMNS + task_position.TASK_COLUMNS)
+            csv_writer.writerow(sidecar_header())
+            self._rec_unwrapper = BlockIdUnwrapper(params.block_id_anchor)
             self._post(self._set_conn_status,
                        f"Recording -> {os.path.basename(params.video_path)}")
             return writer, csv_file, csv_writer
@@ -1581,10 +1602,12 @@ class CameraView:
             # Wall time at WRITE (after processing), so grab->write latency is
             # measurable against host_unix_s (grab time); docs/decisions/0182.
             written = time.time()
+            unwrapped = self._rec_unwrapper.feed(block_id)
             csv_writer.writerow(
                 [idx, f"{host_unix_s:.6f}", rig_ms, block_id, cam_ts,
                  f"{written:.6f}"]
-                + list(track) + [track_src] + list(head) + list(task))
+                + list(track) + [track_src] + list(head) + list(task)
+                + ["" if unwrapped is None else unwrapped])
             # Track the saved-frame grab-time span for fps_measured (S5).
             if self._rec_first_hu is None:
                 self._rec_first_hu = host_unix_s

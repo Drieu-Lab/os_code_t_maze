@@ -108,7 +108,8 @@ class _Recorder:
     """The session's trial file. Written from two threads (answers from the
     receive thread, skipped/no_blob rows from the track worker), so locked."""
 
-    def __init__(self, path: str, header: list, parts: list):
+    def __init__(self, path: str, header: list, parts: list,
+                 anchor_block_id: Optional[int] = None):
         self._lock = threading.Lock()
         self._parts = parts
         self._fh = open(path, "w", newline="", encoding="utf-8")
@@ -116,7 +117,7 @@ class _Recorder:
             self._fh.write(line + "\n")
         self._w = csv.writer(self._fh)
         self._w.writerow(DH.columns(parts))
-        self._unwrap = BlockIdUnwrapper()   # docs/decisions/0250
+        self._unwrap = BlockIdUnwrapper(anchor_block_id)   # docs/decisions/0250, 0252
         self._last_flush = time.monotonic()
         self.path = path
         self.rows = 0
@@ -364,15 +365,19 @@ class DlcHeadClient:
                 "window_s": self._tally.window_s, "since": self._tally_since}
 
     # ------------------------------------------------------------ recording
-    def start_recording(self, path: str) -> Optional[str]:
+    def start_recording(self, path: str,
+                        anchor_block_id: Optional[int] = None) -> Optional[str]:
         """Open the session's trial file; returns its path, or None if the
-        helper isn't ready (then nothing is written)."""
+        helper isn't ready (then nothing is written). ``anchor_block_id`` is
+        the video recording's anchor, so both files unwrap the BlockID from
+        the same frame (docs/decisions/0252)."""
         self.stop_recording()
         if self.state != STATE_READY:
             return None
         header = DH.header_lines(self.info, self.cfg.crop_px, self.cfg.pcutoff,
-                                 self.cfg.hold_s, self.cfg.roi_fallback)
-        self._recorder = _Recorder(path, header, self.parts)
+                                 self.cfg.hold_s, self.cfg.roi_fallback,
+                                 block_id_anchor=anchor_block_id)
+        self._recorder = _Recorder(path, header, self.parts, anchor_block_id)
         self._tally.reset()
         self._tally_since = SINCE_RECORDING
         return path

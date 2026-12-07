@@ -176,16 +176,20 @@ def row(sample: DlcHeadSample, parts: Sequence[str],
 
 
 def header_lines(info: Dict[str, object], crop_px: int, pcutoff: float,
-                 hold_s: float = DEFAULT_HOLD_S, roi_fallback: bool = True) -> List[str]:
+                 hold_s: float = DEFAULT_HOLD_S, roi_fallback: bool = True,
+                 block_id_anchor: Optional[int] = None) -> List[str]:
     """``# key: value`` lines for the top of the trial file (same style as the
-    video sidecar). ``info`` is the helper's hello (model file, sha256, versions)."""
+    video sidecar). ``info`` is the helper's hello (model file, sha256, versions).
+    ``block_id_anchor`` is where ``cam_block_id_unwrapped`` counts from, shared
+    with the video sidecar (docs/decisions/0252); blank when unknown."""
     fields = {
         "dlc_head": "DeepLabCut-Live head preview (docs/decisions/0224, 0225)",
         "join_key": ("cam_block_id = the video sidecar's cam_block_id; it restarts at 1 "
-                     "after 65535. cam_block_id_unwrapped adds 65535 per restart since "
-                     "this file began; unwrap the sidecar's cam_block_id the same way "
-                     "(tmaze.core.dlc_frame_pick.unwrap_block_ids) and join on that. "
-                     "Rows can be one frame out of order (docs/decisions/0250)"),
+                     "after 65535. cam_block_id_unwrapped adds 65535 per restart, "
+                     "counted from block_id_anchor, the same as the sidecar's "
+                     "cam_block_id_unwrapped column: join on those. Rows can be one "
+                     "frame out of order (docs/decisions/0250, 0252)"),
+        "block_id_anchor": "" if block_id_anchor is None else block_id_anchor,
         "crop_px": crop_px,
         "pcutoff": pcutoff,
         "crop_src": "com = tracker CoM; hold = last CoM <= hold_s old; roi = ROI bounding box",

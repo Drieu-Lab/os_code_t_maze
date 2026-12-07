@@ -29,11 +29,19 @@ class BlockIdUnwrapper:
     Shortest step, not "a big drop is a restart": the DLC head file is written
     from two threads, so a row can come one frame late, also right at a restart
     (``65533, 1, 65535, 3``), and that must not count as two restarts. Each
-    value is the raw id plus 65535 per restart; see docs/decisions/0250."""
+    value is the raw id plus 65535 per restart; see docs/decisions/0250.
 
-    def __init__(self) -> None:
+    ``anchor`` is a BlockID seen just before the first fed id (the newest frame
+    when recording started). Counting from it, rather than from each file's own
+    first row, gives the sidecar and the DLC head file the same unwrapped value
+    for the same frame even when a restart falls between their first rows
+    (docs/decisions/0252). None = count from the first fed id."""
+
+    def __init__(self, anchor: Optional[int] = None) -> None:
         self._raw: Optional[int] = None
         self._unwrapped = 0
+        if anchor is not None:
+            self._raw = self._unwrapped = int(anchor)
 
     def feed(self, block_id) -> Optional[int]:
         """The unwrapped id, or None for a blank / non-numeric id (which

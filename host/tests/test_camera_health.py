@@ -50,6 +50,19 @@ class TestBlockIdUnwrapper(unittest.TestCase):
         self.assertEqual([u.feed(65535), u.feed(""), u.feed(None), u.feed("1")],
                          [65535, None, None, 65536])
 
+    def test_anchor_removes_the_start_offset_mismatch(self):
+        # ADR-0252: the video started at 65534; the sidecar's first row is
+        # 65535 and the DLC file's first row is 2 (past the restart). Without
+        # the anchor the DLC file would read 2 for a frame the sidecar calls
+        # 65537; with the shared anchor both agree.
+        side, dlc = BlockIdUnwrapper(65534), BlockIdUnwrapper(65534)
+        self.assertEqual([side.feed(i) for i in (65535, 1, 2)], [65535, 65536, 65537])
+        self.assertEqual([dlc.feed(i) for i in (2, 3)], [65537, 65538])
+        self.assertEqual(BlockIdUnwrapper().feed(2), 2)
+
+    def test_anchor_allows_a_row_from_just_before_it(self):
+        self.assertEqual(BlockIdUnwrapper(1).feed(65535), 0)
+
 
 class TestBlockIdStep(unittest.TestCase):
     def test_steps(self):

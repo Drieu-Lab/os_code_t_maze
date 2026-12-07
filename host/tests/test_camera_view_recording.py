@@ -17,6 +17,7 @@ Run from host/:  python -m unittest tests.test_camera_view_recording
 
 from __future__ import annotations
 
+import csv
 import io
 import os
 import queue
@@ -82,6 +83,7 @@ def _make_view(out_dir: str) -> "CV.CameraView":
     v._ui_calls = queue.SimpleQueue()
     v._latest_lock = threading.Lock()
     v._latest_frame = np.zeros((4, 6, 3), dtype=np.uint8)
+    v._latest_block_id = None
     v._queue = queue.Queue(maxsize=64)
     v._rec_params = None
     v._counters_lock = threading.Lock()
@@ -425,6 +427,69 @@ class SidecarAnimalTest(unittest.TestCase):
         self.assertTrue(v.start_recording("600_20261204_120000", out_dir=out,
                                           animal="600"))
         self.assertEqual(v._rec_params.header["animal"], "600")
+
+
+class _FakeVideoWriter:
+    def __init__(self, *args, **kwargs):
+        self.frames = 0
+
+    def write(self, frame):
+        self.frames += 1
+
+
+class SidecarUnwrappedColumnTest(unittest.TestCase):
+    """ADR-0252: the sidecar's last column is cam_block_id unwrapped from the
+    anchor taken at Start, the same anchor handed to the DLC head file."""
+
+    def test_start_takes_the_newest_frames_block_id_as_the_anchor(self):
+        out = tempfile.mkdtemp(prefix="test_camera_anchor_")
+        v = _make_view(out)
+        v._latest_block_id = 65534
+        self.assertTrue(v.start_recording("600_20261207_120000", out_dir=out))
+        self.assertEqual(v._rec_params.block_id_anchor, 65534)
+        self.assertEqual(v._rec_params.header["block_id_anchor"], 65534)
+
+    def test_the_dlc_head_file_gets_the_same_anchor(self):
+        out = tempfile.mkdtemp(prefix="test_camera_anchor_dlc_")
+        v = _make_view(out)
+        v._latest_block_id = 4242
+        dlc = mock.Mock()
+        dlc.cfg.pcutoff = 0.6
+        with mock.patch.object(CV, "dlc_head_of", return_value=dlc):
+            self.assertTrue(v.start_recording("600_20261207_120000", out_dir=out))
+        dlc.start_recording.assert_called_once()
+        args, kwargs = dlc.start_recording.call_args
+        self.assertTrue(args[0].endswith("600_20261207_120000_dlc_head.csv"))
+        self.assertEqual(kwargs["anchor_block_id"], 4242)
+        self.assertEqual(v._rec_params.block_id_anchor, 4242)
+
+    def test_sidecar_ends_with_the_unwrapped_id(self):
+        out = tempfile.mkdtemp(prefix="test_camera_unwrap_")
+        v = CV.CameraView.__new__(CV.CameraView)
+        v._ui_calls = queue.SimpleQueue()
+        v._counters_lock = threading.Lock()
+        v._counters = CV._Counters()
+        v._rec_first_hu = v._rec_last_hu = None
+        v._encode_error_posted = False
+        params = CV._RecParams(
+            video_path=os.path.join(out, "s.mp4"),
+            csv_path=os.path.join(out, "s.csv"), fps=25.0, size=(6, 4),
+            header={"block_id_anchor": 65534}, block_id_anchor=65534)
+        frame = np.zeros((4, 6, 3), dtype=np.uint8)
+        with mock.patch.object(CV, "_VideoWriter", _FakeVideoWriter):
+            writer, csv_file, csv_writer = v._open_outputs(params)
+            self.assertIsNotNone(writer)
+            for idx, block in enumerate((65535, 1, "", 2)):
+                meta = (1000.0 + idx, "", block, "", ("",) * len(CV.TRACK_COLUMNS),
+                        "", ("",) * len(CV.head_columns.HEAD_COLUMNS),
+                        ("",) * len(CV.task_position.TASK_COLUMNS))
+                self.assertTrue(v._write_frame(writer, csv_writer, idx, frame, meta))
+            csv_file.close()
+        with open(params.csv_path, newline="") as fh:
+            rows = [r for r in csv.reader(fh) if not r[0].startswith("#")]
+        self.assertEqual(rows[0][-1], "cam_block_id_unwrapped")
+        self.assertEqual([len(r) for r in rows], [len(rows[0])] * len(rows))
+        self.assertEqual([r[-1] for r in rows[1:]], ["65535", "65536", "", "65537"])
 
 
 if __name__ == "__main__":

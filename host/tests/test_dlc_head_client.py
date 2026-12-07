@@ -156,6 +156,14 @@ class TestClientAgainstHelper(unittest.TestCase):
         self.assertTrue(body[2].startswith("2,2,no_blob,"))
         self.assertTrue(any(l.startswith("# model_file") for l in lines))
         self.assertIn("# roi_fallback: on", lines)
+        self.assertIn("# block_id_anchor: ", lines)
+
+    def test_recording_header_names_the_anchor(self):
+        path = os.path.join(tempfile.mkdtemp(), "s_dlc_head.csv")
+        self.assertEqual(self.client.start_recording(path, anchor_block_id=41), path)
+        self.client.stop_recording()
+        with open(path, encoding="utf-8") as fh:
+            self.assertIn("# block_id_anchor: 41", fh.read().splitlines())
 
 
 class TestRecorderUnwrap(unittest.TestCase):
@@ -173,6 +181,18 @@ class TestRecorderUnwrap(unittest.TestCase):
             body = [l.split(",")[:2] for l in fh.read().splitlines() if not l.startswith("#")]
         self.assertEqual(body[1:], [["65534", "65534"], ["1", "65536"], ["65535", "65535"],
                                     ["", ""], ["2", "65537"]])
+
+    def test_anchor_counts_from_the_video_start_frame(self):
+        # The video's anchor (65535) came before this file's first row (2),
+        # which is past the restart: the row must read 65537, as the sidecar
+        # does for the same frame, not 2 (ADR-0252).
+        path = os.path.join(tempfile.mkdtemp(), "s_dlc_head.csv")
+        rec = C._Recorder(path, ["# x: y"], PARTS, anchor_block_id=65535)
+        rec.write(DH.DlcHeadSample(2, DH.STATUS_SKIPPED))
+        rec.close()
+        with open(path, encoding="utf-8") as fh:
+            body = [l.split(",")[:2] for l in fh.read().splitlines() if not l.startswith("#")]
+        self.assertEqual(body[1:], [["2", "65537"]])
 
 
 class TestFailures(unittest.TestCase):
