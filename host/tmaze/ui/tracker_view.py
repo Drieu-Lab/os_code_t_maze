@@ -201,6 +201,9 @@ class TrackerControlView:
         # to snapshot the active model into the session config (docs/decisions/0072).
         self._model_path: Optional[str] = None
         self._blocker_path: Optional[str] = None   # same, for the blocker model
+        # The model objects those files describe (see _remember_paths).
+        self._model_path_for = None
+        self._blocker_path_for = None
         self._closed = False
 
         missing = self._missing_dependency()
@@ -663,6 +666,7 @@ class TrackerControlView:
         try:
             self._tracker.save_model(path)
             self._model_path = path
+            self._remember_paths()
             self._model_status.set(f"model: saved {os.path.basename(path)}")
             self._notify("model", "save", path)
         except Exception as e:
@@ -678,6 +682,7 @@ class TrackerControlView:
             before = self._tracker.get_params()
             self._tracker.load_model(path)
             self._model_path = path
+            self._remember_paths()
             m = self._tracker.get_model()
             self._model_status.set(
                 f"model: {os.path.basename(path)} (n={m.n}, "
@@ -727,16 +732,30 @@ class TrackerControlView:
         self._model_status.set("model: none")
         self._notify("model", "clear")
 
+    def _remember_paths(self) -> None:
+        """Note which model objects the remembered files describe. A file stops
+        counting once the tracker holds a different model (a finished
+        registration, a clear), so Session Start never copies a stale file; a
+        registration that captured nothing keeps the old model and its file
+        (FW-0079, FW-0080)."""
+        self._model_path_for = self._tracker.get_model()
+        self._blocker_path_for = self._tracker.get_blocker_model()
+
     def active_model_path(self) -> Optional[str]:
-        """Path of the appearance model currently loaded/saved (``.npz``), or None.
+        """Path of the appearance model currently in the tracker (``.npz``), or
+        None when that model has no file (registered and not saved).
 
         Read by the Session panel to copy the active model into the session's
         config snapshot (docs/decisions/0072)."""
+        if self._tracker.get_model() is not self._model_path_for:
+            return None
         return self._model_path
 
     def active_blocker_model_path(self) -> Optional[str]:
-        """Path of the blocker model currently loaded/saved, or None (none, or
+        """Path of the blocker model currently in the tracker, or None (none, or
         built from captures and not saved)."""
+        if self._tracker.get_blocker_model() is not self._blocker_path_for:
+            return None
         return self._blocker_path
 
     def set_active_paths(self, model_path: Optional[str],
@@ -744,6 +763,7 @@ class TrackerControlView:
         """Record which files a host loaded into the tracker itself."""
         self._model_path = model_path
         self._blocker_path = blocker_path
+        self._remember_paths()
 
     def refresh_from_tracker(self) -> None:
         """Re-read sliders + the enrich checkbox after a host changed the
@@ -776,7 +796,6 @@ class TrackerControlView:
                 "Blocker", "Capture at least one sample (at a few placements) first.")
             return
         self._tracker.finalize_blocker_model()
-        self._blocker_path = None
         self._notify("blocker", "register")
 
     def _cancel_blocker(self) -> None:
@@ -805,6 +824,7 @@ class TrackerControlView:
         try:
             self._tracker.save_blocker_model(path)
             self._blocker_path = path
+            self._remember_paths()
             self._blocker_status.set(f"blocker: saved {os.path.basename(path)}")
             self._notify("blocker", "save", path)
         except Exception as e:
@@ -819,6 +839,7 @@ class TrackerControlView:
         try:
             self._tracker.load_blocker_model(path)
             self._blocker_path = path
+            self._remember_paths()
             self._notify("blocker", "load", path)
         except Exception as e:
             messagebox.showerror("Load blocker", f"{type(e).__name__}: {e}")

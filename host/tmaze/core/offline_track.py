@@ -32,10 +32,11 @@ from tmaze.core.session.session_config import sha256_file
 
 TOOL_VERSION = 1
 
-# The CURRENT models, the only ones chosen automatically (older ones are being
-# archived). One shared rat model covers rats 600/601/602; bundles never snapshot
-# the blocker model, so it is always this default unless overridden. Both live in
-# host/ratmodels/. Change these when the current models change.
+# The CURRENT models, the fallbacks when a bundle has no snapshot of its own
+# (older ones are being archived). One shared rat model covers rats 600/601/602.
+# Bundles snapshot the blocker model only since WP-3C4 (FW-0079), and only when
+# it was loaded or saved from a file. Both live in host/ratmodels/. Change these
+# when the current models change.
 FALLBACK_MODEL_NAME = "animal_ratmodel_messed_up_lamp_settings.npz"
 FALLBACK_BLOCKER_MODEL_NAME = "animal_blockermodel.npz"
 
@@ -141,12 +142,13 @@ def _require_file(path: str, what: str) -> None:
         raise FileNotFoundError(f"{what} not found: {path}")
 
 
-def _snapshot_model(config_dir: str) -> Optional[str]:
-    """The rat model the session snapshotted (``config/model_<name>.npz``)."""
+def _snapshot_model(config_dir: str, prefix: str = "model_") -> Optional[str]:
+    """The model the session snapshotted: the rat model is
+    ``config/model_<name>.npz``, the blocker ``config/blocker_model_<name>.npz``."""
     if not os.path.isdir(config_dir):
         return None
     names = sorted(n for n in os.listdir(config_dir)
-                   if n.startswith("model_") and n.endswith(".npz"))
+                   if n.startswith(prefix) and n.endswith(".npz"))
     return os.path.join(config_dir, names[0]) if names else None
 
 
@@ -224,7 +226,7 @@ def resolve_settings(bundle: str, overrides: Overrides = Overrides(), *,
             notes.append("no snapshot model and no current model file: "
                          "tracking without an appearance model")
 
-    # Blocker model: never snapshotted, so the current default unless overridden.
+    # Blocker model: override -> session snapshot (FW-0079) -> current default.
     blocker: Optional[FileChoice] = None
     if overrides.no_blocker:
         notes.append("blocker model off (--no-blocker)")
@@ -232,8 +234,11 @@ def resolve_settings(bundle: str, overrides: Overrides = Overrides(), *,
         _require_file(overrides.blocker_model, "--blocker-model")
         blocker = _choice(overrides.blocker_model, SRC_OVERRIDE)
     else:
+        snap = _snapshot_model(config_dir, "blocker_model_")
         fallback = os.path.join(ratmodels_dir, FALLBACK_BLOCKER_MODEL_NAME)
-        if os.path.isfile(fallback):
+        if snap:
+            blocker = _choice(snap, SRC_BUNDLE)
+        elif os.path.isfile(fallback):
             blocker = _choice(fallback, SRC_FALLBACK)
 
     def pick(override: Optional[str], flag: str, snap_name: str) -> Optional[FileChoice]:

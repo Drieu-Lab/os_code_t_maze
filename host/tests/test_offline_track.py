@@ -95,6 +95,25 @@ class TestResolveSettings(_TmpCase):
         self.assertIn("current model", joined)
         self.assertIn("median background", joined)
 
+    def test_snapshotted_blocker_beats_the_default(self):
+        """FW-0079: the session's own blocker model is used, not today's
+        default; an explicit override still wins, and the blocker copy is
+        never mistaken for the rat model."""
+        self._video()
+        cfg = os.path.join(self.bundle, "config")
+        _touch(os.path.join(cfg, "blocker_model_animal_blockermodel.npz"))
+        _touch(os.path.join(self.models, OT.FALLBACK_MODEL_NAME))
+        _touch(os.path.join(self.models, OT.FALLBACK_BLOCKER_MODEL_NAME))
+        s = OT.resolve_settings(self.bundle, ratmodels_dir=self.models)
+        self.assertEqual(s.blocker_model.source, OT.SRC_BUNDLE)
+        self.assertTrue(s.blocker_model.path.endswith(
+            "blocker_model_animal_blockermodel.npz"))
+        self.assertEqual(s.model.source, OT.SRC_FALLBACK)
+        other = _touch(os.path.join(self.tmp, "blk.npz"))
+        s = OT.resolve_settings(self.bundle, OT.Overrides(blocker_model=other),
+                                ratmodels_dir=self.models)
+        self.assertEqual(s.blocker_model.source, OT.SRC_OVERRIDE)
+
     def test_no_model_anywhere_is_model_free(self):
         self._video()
         s = OT.resolve_settings(self.bundle, ratmodels_dir=self.models)

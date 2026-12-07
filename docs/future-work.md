@@ -128,8 +128,8 @@ criteria).
 | [FW-0076](#fw-0076-overlay-snippet-export-from-the-offline-tracker) | Overlay snippet export from the offline tracker: diagnostic + task layers, clip by trials or time | new core plan + `vision/` drawing shell, `tools/offline_track.py` | Proposed |
 | [FW-0077](#fw-0077-further-offline-tracker-evaluation) | Further offline evaluation: per-run stats, A/B comparison of runs, per-frame video-quality indicators | `core/offline_track.py`, `tools/` | Proposed |
 | [FW-0078](#fw-0078-retire-the-analysis-repos-render_overlay) | Retire `drieu_lab_analysis` `render_overlay` / `video_overlay` once FW-0076 lands (the rig owns overlay clips) | `drieu_lab_analysis` | Blocked (on FW-0076) |
-| [FW-0079](#fw-0079-snapshot-the-blocker-model-into-the-bundle) | Snapshot the active blocker model into the session's `config/` at Start, like the rat model | `ui/experiment_control.py` (`config_inputs`), `ui/tracker_view.py` | Proposed |
-| [FW-0080](#fw-0080-register-rat-should-forget-the-loaded-model-path) | Live Tracking tab: "Register rat" after "Load model" still reports the loaded file, so the session snapshot copies the old model | `ui/tracker_view.py` | Proposed |
+| [FW-0079](#fw-0079-snapshot-the-blocker-model-into-the-bundle) | Snapshot the active blocker model into the session's `config/` at Start, like the rat model | `ui/experiment_control.py` (`gather_config_inputs`), `ui/tracker_view.py` | Done (WP-3C4) |
+| [FW-0080](#fw-0080-register-rat-should-forget-the-loaded-model-path) | Live Tracking tab: "Register rat" after "Load model" still reports the loaded file, so the session snapshot copies the old model | `ui/tracker_view.py` | Done (WP-3C4) |
 | [FW-0081](#fw-0081-head-points-in-the-offline-re-track) | Offline re-track writes the learned head-point columns too | `tools/offline_track`, `vision/offline_tracker.py` | Proposed |
 | [FW-0083](#fw-0083-give-the-slow-am-cue-enough-time-in-the-cue-zone) | Give the slow (2 Hz) AM-noise cue enough time: measure cue-zone dwell vs the cue's first loudness peak, and lengthen the zone or hold the choice if needed | `zones.json`, `core/phase3/*`, `drieu_lab_analysis.cue_latency` | Proposed |
 | [FW-0084](#fw-0084-neutral-cue-a--cue-b-names-across-both-repos) | Replace HIGH/LOW (and `high_tone_is_left`) with neutral cue A / cue B names across both repos, so the data no longer names a tone | `core/phase3/*`, `animals.json`, `drieu_lab_analysis` | Proposed |
@@ -142,6 +142,7 @@ criteria).
 | [FW-0092](#fw-0092-repair-the-five-cohort-1-bundles-with-glued-tone_off-lines) | Repair the five Cohort 1 bundles whose `TONE_OFF` lines were glued to the next line (pre-Reflash A1) | five archived `serial_<id>.csv`, offline readers, `sync_fit` | Proposed |
 | [FW-0093](#fw-0093-repair-the-rules-tabs-live-non-stem-reward-probability-control) | Repair the Rules tab's live non-stem reward probability control (disabled since the ADR-0068 split) | `ui/rules_view.py`, `core/rules_engine.py` | Deferred (not planned for Cohort 2) |
 | [FW-0094](#fw-0094-place-a-firmware-clock-segment-that-has-no-clock-fit-offset) | Place a firmware-clock segment that has no clock-fit offset (coarse host-clock fallback) | `core/sync/clockfit.py`, `tools/sync_fit.py`, examples | Proposed |
+| [FW-0095](#fw-0095-keep-an-unsaved-tracker-model-with-the-session) | Keep an unsaved rat or blocker model with the session (today the bundle gets no model and the offline replay silently uses the default) | `ui/session_controller.py`, `ui/experiment_control.py` (`gather_config_inputs`), `ui/tracker_view.py`, `vision/tracker.py` | Proposed |
 
 ## Entries
 
@@ -3818,11 +3819,15 @@ removed modules.
 
 ### FW-0079: Snapshot the blocker model into the bundle
 
-- **Status:** Proposed
+- **Status:** Done (2026-12-07, WP-3C4; extends ADR-0072, no ADR): Session
+  Start copies the loaded/saved blocker as `config/blocker_model_<name>.npz`
+  and `offline_track.resolve_settings` prefers it (source `bundle`). A blocker
+  finished and never saved has no file to copy (see FW-0095)
 - **Date added:** 2026-10-10
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
-- **Area / modules:** `host/tmaze/ui/experiment_control.py` (`config_inputs`),
-  `host/tmaze/ui/tracker_view.py` (an `active_blocker_model_path()`),
+- **Area / modules:** `host/tmaze/ui/experiment_control.py`
+  (`gather_config_inputs`), `host/tmaze/ui/tracker_view.py` (an
+  `active_blocker_model_path()`),
   `host/tmaze/core/offline_track.py` (prefer the snapshot)
 - **Related ADRs:** [ADR-0211](decisions/0211-offline-tracking-of-recorded-video.md),
   [ADR-0072](decisions/0072-per-session-config-snapshot.md),
@@ -3846,11 +3851,15 @@ between sessions.
 
 ### FW-0080: Register rat should forget the loaded model path
 
-- **Status:** Proposed
+- **Status:** Done (2026-12-07, WP-3C4; a bug fix under ADR-0072): the tab
+  remembers which model object each file describes and reports the path only
+  while the tracker still holds that object. A finished registration (rat or
+  blocker) therefore drops it, and one that captured nothing keeps it. The
+  Start-time warning for an unsaved model moved to FW-0095
 - **Date added:** 2026-10-10
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/ui/tracker_view.py` (`_toggle_register`,
-  `active_model_path`); read by `ui/experiment_control.py` (`config_inputs`)
+  `active_model_path`); read by `ui/experiment_control.py` (`gather_config_inputs`)
 - **Related ADRs:** [ADR-0072](decisions/0072-per-session-config-snapshot.md),
   [ADR-0213](decisions/0213-offline-workbench-hosts-the-tracking-tab.md)
 
@@ -4309,6 +4318,41 @@ the real one. The examples should give the same numbers.
 fitted times without noticing, so the default must stay "no answer".
 
 **ADR needed?** Yes (a second, coarser kind of offset in the clock fit file).
+
+### FW-0095: Keep an unsaved tracker model with the session
+
+- **Status:** Proposed
+- **Date added:** 2026-12-07
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/session_controller.py` (Start),
+  `host/tmaze/ui/experiment_control.py` (`gather_config_inputs`),
+  `host/tmaze/ui/tracker_view.py` (`active_model_path`,
+  `active_blocker_model_path`), `host/tmaze/vision/tracker.py`
+  (`save_model`, `save_blocker_model`), `host/tmaze/core/offline_track.py`
+- **Related ADRs:** [ADR-0072](decisions/0072-per-session-config-snapshot.md),
+  [ADR-0211](decisions/0211-offline-tracking-of-recorded-video.md)
+
+**Motivation / context.** Found in WP-3C4 (FW-0079 / FW-0080). Session Start
+copies the rat and blocker models into `config/` only when they came from a
+file. A rat registered (or a blocker finished) and never saved exists only in
+memory, so the bundle gets no model at all. The offline re-tracker then falls
+back to today's default model and only says so in a note, so a replay can use
+a model the session never ran with.
+
+**Sketch of approach.** Two options. (a) At Start, warn on the Session panel
+when the tracker has a model with no file ("rat model not saved"). (b) At Start,
+have the tracker write its in-memory model straight into `config/` (taking the
+model under the tracker's lock, as `save_model` already does), named
+`model_unsaved_<session>.npz`. (b) keeps the replay exact without asking the
+operator to do anything.
+
+**Evaluation / acceptance.** Register a rat without saving, start a `000`
+session: the bundle holds the model (b) or the operator saw the warning (a),
+and `offline_track` picks the bundle copy.
+
+**Effort / risk.** Small; it touches Session Start, so land it between sessions.
+
+**ADR needed?** Yes for (b) (Start writes a new kind of file); no for (a).
 
 ## Completed
 

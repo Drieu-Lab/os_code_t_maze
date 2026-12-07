@@ -183,6 +183,31 @@ class SnapshotTest(unittest.TestCase):
         self.assertIn("led_map.json", out2["present"])
         self.assertTrue(os.path.isfile(os.path.join(dest2, "led_map.json")))
 
+    def test_every_expected_file_lands_in_config(self):
+        """Every host file and every named extra lands in config/ (the
+        end-to-end check from Experiment Control's side is in
+        test_experiment_control_snapshot)."""
+        for name in session_config.HOST_CONFIG_FILES:
+            _write(os.path.join(self.host, name), "{}")
+        extras_dir = os.path.join(self.root, "elsewhere")
+        os.makedirs(extras_dir)
+        extras = {}
+        for name in ("camera_calibration.json", "model_rat.npz",
+                     "blocker_model_blk.npz", "pfs_cam.pfs", "head_net.json"):
+            extras[name] = os.path.join(extras_dir, name)
+            _write(extras[name], "x")
+        dest = os.path.join(self.root, "config")
+        out = session_config.write_config_snapshot(
+            dest, extra_sources=extras, runtime_params={"tracker": {}},
+            format_manifest={"format_version": 0}, host_dir=self.host)
+        self.assertEqual(out["missing"], [])
+        expected = set(session_config.HOST_CONFIG_FILES) | set(extras) | {
+            "config_snapshot.json", "runtime_params.json", "format.json"}
+        self.assertEqual(set(os.listdir(dest)), expected)
+        for name in ("reward_calibration.csv", "dlc_head.json",
+                     "led_board_layout.json", "sync_clock_rate.json"):
+            self.assertIn(name, session_config.HOST_CONFIG_FILES)
+
 
 if __name__ == "__main__":
     unittest.main()

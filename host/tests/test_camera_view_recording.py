@@ -322,6 +322,7 @@ class ReloadPfsTest(unittest.TestCase):
         v = _make_view(tempfile.mkdtemp(prefix="test_camera_pfs_"))
         calls = []
         v._pfs_lock = threading.Lock()
+        v._pfs_loaded = None
         v._pfs_path, v._pfs_pending = "rig.pfs", True
         v._configure_transport = lambda cam: calls.append("transport") or {
             "packet_size": 8192}
@@ -332,6 +333,62 @@ class ReloadPfsTest(unittest.TestCase):
                                  "fps", "start"])
         self.assertEqual(v._cam_settings, {"packet_size": 8192})
         self.assertFalse(v._pfs_pending)
+        self.assertEqual(v.current_pfs_path(), "rig.pfs")
+
+    def test_a_failed_pfs_load_is_not_reported_as_loaded(self):
+        v = _make_view(tempfile.mkdtemp(prefix="test_camera_pfs_"))
+        v._pfs_lock = threading.Lock()
+        v._pfs_loaded = None
+        v._pfs_path, v._pfs_pending = "bad.pfs", True
+        v._post = lambda fn, *a: None
+        pylon = _FakePylon([])
+        pylon.FeaturePersistence.Load.side_effect = RuntimeError("bad file")
+        with mock.patch.object(CV, "pylon", pylon):
+            v._apply_pfs_if_pending(_FakeCamera([]))
+        self.assertIsNone(v.current_pfs_path())
+
+
+class _Node:
+    def __init__(self, value):
+        self._value = value
+
+    def GetValue(self):
+        return self._value
+
+
+class AcquisitionReadoutTest(unittest.TestCase):
+    """WP-3C4: the image-shaping camera settings are read (never written) and
+    saved with the session, whichever node names this camera model has."""
+
+    def test_reads_the_nodes_present_and_skips_the_rest(self):
+        cam = type("Cam", (), {})()
+        cam.ExposureTimeAbs = _Node(9500.0)
+        cam.GainRaw = _Node(36)
+        cam.PixelFormat = _Node("BayerRG8")
+        cam.AcquisitionFrameRateEnable = _Node(False)
+        got = CV.CameraView._read_acquisition(cam)
+        self.assertEqual(got, {"ExposureTimeAbs": 9500.0, "GainRaw": 36,
+                               "PixelFormat": "BayerRG8",
+                               "AcquisitionFrameRateEnable": False})
+
+    def test_a_failing_node_is_skipped(self):
+        class Broken:
+            def GetValue(self):
+                raise RuntimeError("not readable")
+        cam = type("Cam", (), {})()
+        cam.Gain = Broken()
+        cam.ExposureTime = _Node(12000.0)
+        self.assertEqual(CV.CameraView._read_acquisition(cam),
+                         {"ExposureTime": 12000.0})
+
+    def test_accessor_returns_a_copy(self):
+        v = _make_view(tempfile.mkdtemp(prefix="test_camera_acq_"))
+        v._cam_settings = {"packet_size": 8192,
+                           "acquisition": {"ExposureTime": 12000.0}}
+        got = v.camera_settings()
+        got["packet_size"] = 0
+        self.assertEqual(v._cam_settings["packet_size"], 8192)
+        self.assertEqual(got["acquisition"], {"ExposureTime": 12000.0})
 
 
 @unittest.skipIf(CV.av is None, "PyAV not installed")

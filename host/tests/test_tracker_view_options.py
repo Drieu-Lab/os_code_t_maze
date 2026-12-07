@@ -193,6 +193,39 @@ class TestTrackerTabOptions(unittest.TestCase):
         v._clear_blocker()
         self.assertIsNone(v.active_blocker_model_path())
 
+    def test_a_new_model_forgets_the_loaded_model_file(self):
+        """FW-0080: after Load model -> Register rat -> finish, no file
+        describes the tracker's model, so Session Start must copy nothing."""
+        from tmaze.vision.tracker import RatModel
+        v, tr = self._view()
+        tr.set_model(RatModel())
+        v.set_active_paths("loaded.npz", "blk.npz")
+        tr.set_model(RatModel())                 # what a finished registration does
+        self.assertIsNone(v.active_model_path())
+        self.assertEqual(v.active_blocker_model_path(), "blk.npz")
+
+    def test_a_registration_that_captured_nothing_keeps_the_file(self):
+        """Register -> Finish with no rat in view keeps the loaded model
+        tracking, so its file must still be copied at Start."""
+        from tmaze.vision.tracker import RatModel
+        v, tr = self._view()
+        tr.set_model(RatModel())
+        v.set_active_paths("loaded.npz", None)
+        with mock.patch.object(tr, "is_registering", return_value=True), \
+                mock.patch.object(tr, "finalize_registration") as fin:
+            v._toggle_register()
+        fin.assert_called_once()
+        self.assertEqual(v.active_model_path(), "loaded.npz")
+
+    def test_a_new_blocker_forgets_the_loaded_blocker_file(self):
+        from tmaze.vision.tracker import RatModel
+        v, tr = self._view()
+        tr._blocker_model = RatModel()
+        v.set_active_paths(None, "blk.npz")
+        self.assertEqual(v.active_blocker_model_path(), "blk.npz")
+        tr._blocker_model = RatModel()           # a finished blocker registration
+        self.assertIsNone(v.active_blocker_model_path())
+
     def test_on_event_reports_file_changes(self):
         events = []
         opts = replace(WORKBENCH, on_event=lambda *e: events.append(e))

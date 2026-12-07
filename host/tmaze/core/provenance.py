@@ -34,6 +34,10 @@ PACKAGES = ("pypylon", "opencv-python", "av", "numpy", "pyserial", "Pillow", "tm
 # process's working directory (the tool/GUI can be launched from anywhere).
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
+# Session Start runs git on the Tk thread; on Windows a GUI launched without its
+# own console would otherwise flash a console window per call (0 elsewhere).
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 
 def code_commit(cwd: Optional[str] = None) -> str:
     """The code repo's short commit sha (``+dirty`` when the tree has uncommitted
@@ -45,13 +49,15 @@ def code_commit(cwd: Optional[str] = None) -> str:
     where = cwd or _HERE
     try:
         head = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
-                              cwd=where, capture_output=True, text=True, timeout=10)
+                              cwd=where, capture_output=True, text=True, timeout=10,
+                              creationflags=_NO_WINDOW)
         if head.returncode != 0:
             return "unknown"
         sha = head.stdout.strip() or "unknown"
         dirty = subprocess.run(["git", "status", "--porcelain",
                                 "--untracked-files=no"], cwd=where,
-                               capture_output=True, text=True, timeout=10)
+                               capture_output=True, text=True, timeout=10,
+                               creationflags=_NO_WINDOW)
         if dirty.returncode == 0 and dirty.stdout.strip():
             sha += "+dirty"
         return sha

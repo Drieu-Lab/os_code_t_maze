@@ -336,6 +336,77 @@ def session_task_wiring(task_tab) -> dict:
     }
 
 
+def gather_config_inputs(cam, tracker, pipeline, tracker_view) -> dict:
+    """Runtime bits for the per-session config snapshot (ADR-0072) that don't
+    live in a host/*.json: extra files to copy (lens calibration, .pfs, tracker
+    and blocker models, head_net.json) + live values (camera transform and
+    settings, tracker / maze params). session_config finds the host/*.json
+    itself. Any argument may be None (that part wasn't built), and every read
+    is guarded so a snapshot never breaks Session Start."""
+    files = {}
+    params = {}
+    try:
+        params["camera"] = {"orientation": ORIENTATION,
+                            "undistort_alpha": UNDISTORT_ALPHA}
+        # Hash the calibration ACTUALLY loaded into the camera (P5,
+        # docs/decisions/0180), so a "Load calibration..." file is what the
+        # snapshot records; fall back to the default constant when none is
+        # loaded (or the camera isn't up).
+        calib_path = None
+        if cam is not None:
+            try:
+                calib_path = cam.current_calibration_path()
+            except Exception:
+                calib_path = None
+        calib_path = calib_path or CALIBRATION_PATH
+        if calib_path:
+            files["camera_calibration.json"] = calib_path
+        # Exposure / gain / frame-rate setting as read off the camera,
+        # and the .pfs it loaded, if any (WP-3C4).
+        if cam is not None:
+            params["camera"]["settings"] = cam.camera_settings()
+            pfs = cam.current_pfs_path()
+            if pfs and os.path.isfile(pfs):
+                files["pfs_" + os.path.basename(pfs)] = pfs
+    except Exception:
+        pass
+    if tracker is not None:
+        try:
+            params["tracker"] = dataclasses.asdict(tracker.get_params())
+        except Exception:
+            pass
+        # The learned head network's description, when it runs
+        # (the sidecar header names the .onnx and its SHA-256).
+        try:
+            if tracker.get_head() is not None:
+                from tmaze.vision.head_live import default_model_path
+                hj = os.path.join(os.path.dirname(default_model_path()),
+                                  "head_net.json")
+                if os.path.isfile(hj):
+                    files["head_net.json"] = hj
+        except Exception:
+            pass
+    if pipeline is not None:
+        try:
+            params["maze_state"] = dataclasses.asdict(pipeline.params)
+            # The fast view is the one that fires cues and rewards
+            # (ADR-0042); maze_state above is the debounced display one.
+            params["maze_state_fast"] = dataclasses.asdict(pipeline.fast_params)
+        except Exception:
+            pass
+    if tracker_view is not None:
+        try:
+            mp = tracker_view.active_model_path()
+            if mp and os.path.isfile(mp):
+                files["model_" + os.path.basename(mp)] = mp
+            bp = tracker_view.active_blocker_model_path()
+            if bp and os.path.isfile(bp):
+                files["blocker_model_" + os.path.basename(bp)] = bp
+        except Exception:
+            pass
+    return {"files": files, "params": params}
+
+
 def build_mode_controls(parent: tk.Misc, client: RigClient,
                         mode_var: tk.StringVar,
                         session_active: Callable[[], bool] = lambda: False) -> None:
@@ -1169,52 +1240,9 @@ def main() -> int:
         def behavior_summary():
             b = behavior_ref.get("behavior")
             return b.behavior_summary() if b is not None else None
-        # Runtime bits for the per-session config snapshot (ADR-0072) that don't
-        # live in a host/*.json: extra files to copy (the lens calibration JSON,
-        # the active tracker model) + live scalars (camera transform, tracker /
-        # maze params). session_config finds the host/*.json itself. All reads
-        # are guarded so a snapshot never breaks Session Start.
         def config_inputs():
-            files = {}
-            params = {}
-            try:
-                params["camera"] = {"orientation": ORIENTATION,
-                                    "undistort_alpha": UNDISTORT_ALPHA}
-                # Hash the calibration ACTUALLY loaded into the camera (P5,
-                # docs/decisions/0180), so a "Load calibration..." file is what the
-                # snapshot records; fall back to the default constant when none is
-                # loaded (or the camera isn't up).
-                cam = camera_ref.get("cam")
-                calib_path = None
-                if cam is not None:
-                    try:
-                        calib_path = cam.current_calibration_path()
-                    except Exception:
-                        calib_path = None
-                calib_path = calib_path or CALIBRATION_PATH
-                if calib_path:
-                    files["camera_calibration.json"] = calib_path
-            except Exception:
-                pass
-            if tracker is not None:
-                try:
-                    params["tracker"] = dataclasses.asdict(tracker.get_params())
-                except Exception:
-                    pass
-            if pipeline is not None:
-                try:
-                    params["maze_state"] = dataclasses.asdict(pipeline.params)
-                except Exception:
-                    pass
-            tvw = tracker_view_ref.get("tv")
-            if tvw is not None:
-                try:
-                    mp = tvw.active_model_path()
-                    if mp and os.path.isfile(mp):
-                        files["model_" + os.path.basename(mp)] = mp
-                except Exception:
-                    pass
-            return {"files": files, "params": params}
+            return gather_config_inputs(camera_ref.get("cam"), tracker, pipeline,
+                                        tracker_view_ref.get("tv"))
         # The Task tab's Controller selector decides what Start records - a
         # Phase 3 Cued or a Rules Shaping session - and the Rules tab supplies
         # the latter's event file and reward count (docs/decisions/0245). Both

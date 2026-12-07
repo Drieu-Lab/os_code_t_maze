@@ -2210,8 +2210,9 @@ class SessionControlView:
         tab loaded and is running (ADR-0245). The injected
         ``config_inputs`` provider supplies the
         extras that aren't plain host files (the lens calibration JSON, the active
-        tracker model) and the live scalars
-        (camera transform, tracker/maze params). Best-effort: any failure just
+        rat and blocker models, a loaded .pfs, head_net.json) and the live scalars
+        (camera transform + acquisition settings, tracker params, both maze-state
+        views; WP-3C4). Best-effort: any failure just
         leaves the snapshot partial and returns False - never breaks Start.
         Returns True when every expected source was captured.
         """

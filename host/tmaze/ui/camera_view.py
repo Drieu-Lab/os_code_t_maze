@@ -115,6 +115,16 @@ TARGET_PACKET_SIZE = 8192     # GevSCPSPacketSize target, CLAMPED to the node ma
 INTER_PACKET_DELAY = 0        # GevSCPD ticks; raise only if resends persist after jumbo
 TRANSPORT_STATS_INTERVAL_S = 1.0  # how often the grab thread refreshes Basler stream stats
 
+# Camera settings that shape the image, read (never written) at open and after a
+# .pfs load and saved with each session; both naming styles, as Basler models use
+# one or the other.
+ACQUISITION_NODES = (
+    "ExposureAuto", "ExposureTime", "ExposureTimeAbs", "ExposureTimeRaw",
+    "GainAuto", "Gain", "GainRaw", "GainAbs",
+    "AcquisitionFrameRateEnable", "AcquisitionFrameRate", "AcquisitionFrameRateAbs",
+    "PixelFormat", "Width", "Height", "BalanceWhiteAuto", "Gamma",
+)
+
 # Smoothing factor for the displayed tracker.process() time (exponential moving
 # average). Small alpha => stable readout that still tracks sustained load; the
 # separate peak-hold catches transient spikes. Diagnostic only (see #260720).
@@ -392,6 +402,9 @@ class CameraView:
         self._pfs_lock = threading.Lock()
         self._pfs_path: Optional[str] = None
         self._pfs_pending = False
+        # The .pfs the camera actually loaded (None = camera defaults), for the
+        # session config snapshot; a chosen file that failed to load is not it.
+        self._pfs_loaded: Optional[str] = None
 
         # Applied transport settings (packet size, buffers, ...), written by the
         # grab thread at open and read for the recording provenance (ADR-0147).
@@ -794,6 +807,20 @@ class CameraView:
         calib = self._undistorter.calibration
         path = calib.get("path") if calib else None
         return path or None
+
+    def current_pfs_path(self) -> Optional[str]:
+        """Path of the ``.pfs`` file the camera last loaded successfully, or
+        ``None`` when it runs on its own defaults (the usual case; ADR-0147)."""
+        with self._pfs_lock:
+            return self._pfs_loaded
+
+    def camera_settings(self) -> dict:
+        """The camera settings read by the grab thread at open / after a .pfs
+        load: transport values plus ``acquisition`` (exposure, gain, frame-rate
+        setting, pixel format) keyed by camera node name. A copy; empty before
+        the camera opens."""
+        with self._cam_settings_lock:
+            return dict(self._cam_settings)
 
     def _maybe_undistort(self, arr):
         """Undistort a raw BGR frame if a matching calibration is active.
@@ -1260,6 +1287,8 @@ class CameraView:
                 return
             camera = pylon.InstantCamera(factory.CreateDevice(device))
             camera.Open()
+            with self._pfs_lock:
+                self._pfs_loaded = None   # only a .pfs loaded on this connection counts
             self._apply_pfs_if_pending(camera)
             settings = self._configure_transport(camera)  # buffers + packet size (ADR-0147)
             with self._cam_settings_lock:
@@ -1735,7 +1764,23 @@ class CameraView:
             settings["inter_packet_delay"] = int(camera.GevSCPD.GetValue())
         except Exception:
             pass
+        settings["acquisition"] = self._read_acquisition(camera)
         return settings
+
+    @staticmethod
+    def _read_acquisition(camera) -> dict:
+        """Read-only snapshot of the image-shaping camera settings, keyed by the
+        node name that answered (Basler models differ: ``ExposureTime`` vs
+        ``ExposureTimeAbs``, ``Gain`` vs ``GainRaw``). Missing nodes are left
+        out; nothing is written to the camera."""
+        out: dict = {}
+        for name in ACQUISITION_NODES:
+            try:
+                val = getattr(camera, name).GetValue()
+            except Exception:
+                continue
+            out[name] = val if isinstance(val, (bool, int, float, str)) else str(val)
+        return out
 
     def _refresh_transport_stats(self, camera) -> None:
         """Cache the Basler stream-grabber statistics into the counters (guarded).
@@ -1813,6 +1858,8 @@ class CameraView:
         if path:
             try:
                 pylon.FeaturePersistence.Load(path, camera.GetNodeMap(), True)
+                with self._pfs_lock:
+                    self._pfs_loaded = path
             except Exception as e:
                 self._post(self._set_conn_status, f".pfs load failed: {e}")
 
@@ -1825,6 +1872,8 @@ class CameraView:
         try:
             camera.StopGrabbing()
             pylon.FeaturePersistence.Load(path, camera.GetNodeMap(), True)
+            with self._pfs_lock:
+                self._pfs_loaded = path
             # A .pfs can carry its own (often 1500 B) packet size and buffer
             # count; put the rig's transport settings back (ADR-0147, ADR-0240).
             settings = self._configure_transport(camera)

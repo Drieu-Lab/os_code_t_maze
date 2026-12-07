@@ -107,8 +107,8 @@ Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.
 - Missing: every tone at 100 % and its nominal frequency. Broken: the last good
   values are kept and the file is listed at start-up.
 
-**`host/reward_calibration.csv`** (tracked; **not** in the bundle; the bundle
-records the resolved pulse width and its source instead). Measured dispensed volume per
+**`host/reward_calibration.csv`** (tracked; in the bundle from WP-3C4, beside
+the resolved pulse width and its source). Measured dispensed volume per
 pulse width, per port and liquid.
 - Edit: `python -m tmaze.tools.reward_calibrate` (never with a rat on the maze).
 - Bad rows are skipped and named on the red arm line. Re-read at every arm.
@@ -135,9 +135,14 @@ redo them if the camera or maze moves.
 - **`host/landmarks.json`**: wells and beam positions. Setup tab, **Tracking**.
 - **`host/rig_scale.json`**: centimetres per pixel. Rules tab, **Save scale**.
 
-The rat appearance model and background images are saved by hand from the
-Tracking tab (git-ignored `host/ratmodels/`); the model in use is copied into
-the bundle.
+The rat appearance model, the blocker model and background images are saved by
+hand from the Tracking tab (git-ignored `host/ratmodels/`). The rat and blocker
+models in use are copied into the bundle (`config/model_<name>.npz`,
+`config/blocker_model_<name>.npz`) when they were loaded or saved from a file; a
+model registered and never saved has no file to copy. When head tracking is on,
+`host/head_models/head_net.json` is copied too. The live tracker settings and
+both maze-state views (display and the fast one that drives cues) go into
+`config/runtime_params.json`.
 
 ### Clock sync (board LEDs)
 
@@ -147,15 +152,15 @@ the bundle.
   rebuild if the board or camera moves.
 - **`host/led_board_search.json`** (tracked): the area searched for the board.
   Tracking tab, **Define LED board region**.
-- **`host/led_board_layout.json`** (tracked): how many LEDs each beam and lick
+- **`host/led_board_layout.json`** (tracked; in the bundle): how many LEDs each beam and lick
   lights. Hand-edit only when the board is rewired (developer review).
-- **`host/sync_clock_rate.json`** (tracked): the typical camera-vs-Arduino
+- **`host/sync_clock_rate.json`** (tracked; in the bundle): the typical camera-vs-Arduino
   clock drift, written by the sync tools and used to steady short sessions.
   Missing: each session uses its own estimate.
 
 ### DeepLabCut
 
-- **`host/dlc_head.json`** (tracked): the live head-tracking helper (which
+- **`host/dlc_head.json`** (tracked; in the bundle): the live head-tracking helper (which
   Python, which model, crop, likelihood cut-off). Hand-edit. Required when
   **Track head (DLC-Live)** is ticked.
 - **`host/dlc_offline.json`** (tracked): the offline DeepLabCut run (Python
@@ -203,7 +208,11 @@ or account means editing them.
 - **`host/camera_default_acA1300-60gc_21758384.pfs`** (tracked): a saved Basler
   camera setup. Not loaded automatically; **Load .pfs...** on the camera panel
   (locked while recording). The network tuning is applied by the code after
-  any load.
+  any load. A loaded `.pfs` is copied into the bundle as `config/pfs_<name>.pfs`;
+  either way the camera's exposure, gain, frame-rate setting and pixel format,
+  as read off the camera, are saved under `settings.acquisition` in both
+  `config/runtime_params.json` (inside `camera`) and
+  `video/<id>_camera_stats.json`.
 - Set in the code, not in a file (a code change to alter): camera IP / MAC and
   the image rotation (`host/tmaze/ui/camera_view.py`), video encoder threads
   (`H264_THREADS = 4`, ADR-0240), and the processor cores the rig programs stay

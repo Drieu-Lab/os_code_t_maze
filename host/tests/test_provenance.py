@@ -72,6 +72,20 @@ class TestCodeCommit(unittest.TestCase):
             # A temp dir outside any repo -> git rev-parse fails -> "unknown".
             self.assertEqual(provenance.code_commit(cwd=d), "unknown")
 
+    def test_git_runs_without_a_console_window(self):
+        """[A-19]: git is started with CREATE_NO_WINDOW (0 off Windows)."""
+        import subprocess
+        from unittest import mock
+
+        done = subprocess.CompletedProcess([], 0, stdout="abc1234\n", stderr="")
+        with mock.patch.object(provenance.subprocess, "run",
+                               return_value=done) as run:
+            provenance.code_commit()
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs.get("creationflags"),
+                             getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
 
 if __name__ == "__main__":
     unittest.main()

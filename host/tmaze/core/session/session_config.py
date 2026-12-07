@@ -60,6 +60,10 @@ HOST_CONFIG_FILES = (
     "led_map.json",      # sync_fit --map - board-LED sync map (fiducials + bindings; ADR-0153/0154).
     # Best-effort like the rest: absent until a mapping session exists, so most
     # bundles record present=false until then.
+    "reward_calibration.csv",  # reward_calibration - pulse ms -> uL per (port, liquid) (ADR-0091)
+    "dlc_head.json",     # dlc_head_client.CONFIG_FILE - DeepLabCut-Live settings (ADR-0224)
+    "led_board_layout.json",   # sync.board_layout - LED board description sync_fit reads
+    "sync_clock_rate.json",    # sync.typical_rate - typical drift sync_fit falls back to
 )
 
 
