@@ -305,5 +305,21 @@ class TestRealRepo(unittest.TestCase):
         self.assertEqual(self._tracked_in_head(), ["records/rig/rig_log.jsonl"])
 
 
+class GitRunnerTests(unittest.TestCase):
+    def test_git_runs_without_a_console_window(self):
+        """[A-19]/WP-3B5: git is started with CREATE_NO_WINDOW (0 off Windows),
+        as in provenance (ADR-0256)."""
+        from unittest import mock
+        from tmaze.core.records import records_git
+
+        done = subprocess.CompletedProcess([], 0, stdout="true\n", stderr="")
+        with mock.patch.object(records_git.subprocess, "run",
+                               return_value=done) as run:
+            rc, out, _err = git_runner("C:/nowhere")(["rev-parse"], None)
+        self.assertEqual((rc, out), (0, "true\n"))
+        self.assertEqual(run.call_args.kwargs.get("creationflags"),
+                         getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -333,8 +333,8 @@ or `cam_timestamp` to the session axis; nothing else there changes.
 
 Before writing production code, the question "can the LEDs actually be read out
 of the H.264 video?" was put to a real session with a throwaway tool,
-`python -m tmaze.tools.led_sync_prototype` (kept in the repo as an exploratory
-runnable, like `blob_tracker_prototype`; see `PROGRAMS.md`). Session
+`led_sync_prototype` (kept for the record in `host/legacy/` since ADR-0256, run as
+`python legacy/led_sync_prototype.py` from `host/`; see `PROGRAMS.md`). Session
 `600_20260903_134552`: rat 600, 39 min, H.264 at CRF 18, 24.96 fps, 58,231
 frames, undistorted, `cam_timestamp` on every frame. Board crop
 `x 800–1120, y 470–800` in the recorded frame.

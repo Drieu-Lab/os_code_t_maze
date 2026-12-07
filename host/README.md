@@ -45,8 +45,9 @@ Arduino Due  <--USB serial (protocol v11)-->  tmaze.io.rig_broker  <--TCP localh
 - Offline tools (`sync_fit`, `dlc_offline`, `build_session_registry`,
   `offline_track`, ...) read finished bundles. See
   [`PROGRAMS.md`](../PROGRAMS.md) for every command.
-- `tmaze.ui.maze_gui` and `tools/test_sensors_licks.py` are **legacy** bring-up
-  tools; don't copy their style.
+- `tmaze.ui.maze_gui` is a **legacy** bring-up tool; don't copy its style.
+  Retired scripts live in [`legacy/`](legacy/README.md), outside the package and
+  unmaintained (ADR-0256).
 
 ## Run
 

@@ -54,8 +54,8 @@ does this for you. The click-by-click day is in
 | `rig_config` | Prints the pin map the host reads from `firmware/common/rig_config.h` (ADR-0021). | `python -m tmaze.core.rig_config` |
 | `export_dlc_live` | Exports a trained DeepLabCut model for the DLC-Live head preview; runs in the `dlclivegui` env (ADR-0224). | `cd host`, `$env:PYTHONPATH = (Get-Location).Path`, then `C:\Users\Celine\anaconda3\envs\dlclivegui\python.exe -m tmaze.tools.export_dlc_live` |
 | `dlc_head_server` | DLC-Live helper process; normally started by the Tracking tab, run by hand only to test it (ADR-0224). | `cd host`, `$env:PYTHONPATH = (Get-Location).Path`, then `C:\Users\Celine\anaconda3\envs\dlclivegui\python.exe -m tmaze.tools.dlc_head_server --model head_models\dlc\<file>.pt` |
-| `maze_gui` | Legacy live monitor for sensors, licks and solenoid flush buttons. | `python -m tmaze.ui.maze_gui` |
-| `tools/test_sensors_licks.py` | Legacy bring-up tool that opens the serial port directly; never run it alongside the broker. | `python tools/test_sensors_licks.py` (from `host/`) |
+| `maze_gui` | Legacy live monitor for sensors, licks and solenoid buttons; water fired here is not counted in any session (ADR-0256). | `python -m tmaze.ui.maze_gui` |
+| `legacy/test_sensors_licks.py` | Unmaintained bring-up tool that opens the serial port directly; never run it alongside the broker (ADR-0256). | `python legacy/test_sensors_licks.py` (from `host/`) |
 
 ### Firmware (Arduino Due)
 
@@ -89,7 +89,7 @@ Arduino IDE (board **Arduino Due (Programming Port)**, ADR-0065). See
 | `head_point_eval` | Scores head-point estimators against DeepLabCut labels or predictions. | `python -m tmaze.tools.head_point_eval --dlc-project <dlc_project> --recordings-root <phase3_recordings>` |
 | `head_point_dataset` | Builds training/test data for the learned head-point models. | `python -m tmaze.tools.head_point_dataset --recordings-root <phase3_recordings> --predictions <folder> --dlc-project <dlc_project> --out <dir>` |
 | `train_head_net` | Trains the learned head-point models; runs in the `DEEPLABCUT` env without installing `tmaze`. | `cd host` then `python -m tmaze.tools.train_head_net --data <dataset_dir> --out <models_dir>` |
-| `led_sync_prototype` | Exploratory board-LED sync probe that seeded `sync_fit`; writes only to `--out`. | `python -m tmaze.tools.led_sync_prototype <bundle_dir> --out <folder>` |
+| `legacy/led_sync_prototype.py` | Unmaintained board-LED sync probe that seeded `sync_fit`; writes only to `--out` (ADR-0256). | `python legacy/led_sync_prototype.py <bundle_dir> --out <folder>` (from `host/`) |
 | `examples/load_bundle_minimal.py` | Stand-alone bundle reader for analysts (no `tmaze` import); prints a summary and handles every trap in `docs/bundle-data-dictionary.md`. | `python examples/load_bundle_minimal.py <bundle_dir>` (from the repo root, any Python 3.8+) |
 | `examples/load_bundle_minimal.m` | MATLAB twin of the reader above (R2020b+, no toolboxes). | `matlab -batch "addpath('examples'); load_bundle_minimal('<bundle_dir>');"` (from the repo root) |
 

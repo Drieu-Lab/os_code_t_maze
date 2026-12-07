@@ -1,7 +1,7 @@
 """
 sync_fit.py - line up a session's video and Arduino clocks from the board LEDs.
 
-The production tool the Slice 0 spike (``led_sync_prototype``) grew into. It
+The production tool the Slice 0 spike (``host/legacy/led_sync_prototype.py``) grew into. It
 reads one recorded session bundle, reads the rig's indicator LEDs out of the
 video (``tmaze.vision.led_detector``), matches each LED's blinks against the
 serial log and fits ``cam_timestamp <-> firmware ms`` (``tmaze.core.sync``), and

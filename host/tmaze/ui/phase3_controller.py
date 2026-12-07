@@ -140,6 +140,11 @@ SEED_MASK = 0xFFFFFFFF          # normalise a pinned seed to a stable 32-bit ran
 PHASE3_TOPUP_COOLDOWN_MS = 0
 PHASE3_LICK_DEBOUNCE_MS = 150
 
+# SOL echoes that can stamp a trial's reward_cmd_fw_ms: the reward spouts R1-R3
+# (columns 0-2 of SOLENOID_TABLE in firmware/common/rig_config.h). Columns 3/4 are
+# the drain and rinse, which never carry reward (docs/decisions/0256).
+REWARD_SOLS = (0, 1, 2)
+
 # Versioned config file for the config-driven Phase 3 reward/cue/sequence params
 # (FW-0024, ADR-0070); absent -> built-in defaults. Same host/ location + pattern
 # as rules.json (docs/decisions/0031).
@@ -549,8 +554,9 @@ class Phase3ControlView(VisionActuator):
             return
         # A solenoid / reward echo carries the reward pulse on the firmware clock
         # (docs/decisions/0165); route its ms to stamp the trial's reward_cmd_fw_ms.
-        if (info.reward is not None or info.sol is not None) \
-                and info.parsed is not None:
+        # A drain/rinse SOL echo is not a reward and must not stamp it (ADR-0256).
+        reward_sol = info.sol is not None and info.sol[1] in REWARD_SOLS
+        if (info.reward is not None or reward_sol) and info.parsed is not None:
             self._enqueue_act(("reward_ack", info.parsed.ms))
             return
         lick = info.lick

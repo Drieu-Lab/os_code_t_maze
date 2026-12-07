@@ -145,6 +145,8 @@ criteria).
 | [FW-0095](#fw-0095-keep-an-unsaved-tracker-model-with-the-session) | Keep an unsaved rat or blocker model with the session (today the bundle gets no model and the offline replay silently uses the default) | `ui/session_controller.py`, `ui/experiment_control.py` (`gather_config_inputs`), `ui/tracker_view.py`, `vision/tracker.py` | Proposed |
 | [FW-0096](#fw-0096-list-and-clean-up-old-bench--test-runs) | List and clean up old Bench / Test Runs in `bench_tests\` (full bundles with video, never cleaned) | `bench_tests\`, `ui/session_controller.py` (Storage dialog) | Proposed |
 | [FW-0097](#fw-0097-reconnect-the-camera-after-it-fails-to-open-or-is-lost) | Reconnect the camera after it fails to open or is lost, instead of needing an app restart | `ui/camera_view.py` (`_grab_loop`) | Proposed |
+| [FW-0098](#fw-0098-expire-the-pending-reward-echo-so-a-top-up-cant-stamp-the-prime) | Expire the pending reward echo so a lost prime echo doesn't let a top-up stamp `reward_cmd_fw_ms` | `ui/phase3_controller.py` | Proposed |
+| [FW-0099](#fw-0099-collect-start-provenance-before-t0-or-off-the-tk-thread) | Collect Start provenance (two git calls, up to 20 s) before t0 or off the Tk thread | `ui/session_controller.py`, `core/provenance.py` | Proposed |
 
 ## Entries
 
@@ -4418,6 +4420,66 @@ then opens.
 reload; a retry must not race a recording start. Needs a rig check.
 
 **ADR needed?** Yes (retry timing and what happens to a running recording).
+
+### FW-0098: Expire the pending reward echo so a top-up can't stamp the prime
+
+- **Status:** Proposed
+- **Date added:** 2026-12-07
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/phase3_controller.py` (`_pending_reward_ack_index`,
+  `_process_reward_ack`), `host/tmaze/core/phase3/phase3_log.py` (`reward_acked`)
+- **Related ADRs:** [ADR-0165](decisions/0165-firmware-clock-twins-for-cue-and-reward.md),
+  [ADR-0256](decisions/0256-reward-echoes-and-legacy-folder.md),
+  [ADR-0247](decisions/0247-firmware-line-truncation-and-flash-script.md)
+
+**Motivation / context.** Found in WP-3B5 while checking `[A-22]`. After a prime
+fires, the trial waits for the first reward echo to stamp `reward_cmd_fw_ms`. If
+the prime's own echo never reaches the host (a line the Due dropped, counted in
+`TXDROP` since ADR-0247), the trial keeps waiting, and its first lick top-up
+echo, seconds later, stamps the prime's firmware time. `bundle_audit` accepts it,
+because a real `REWARD` line exists at that time.
+
+**Sketch of approach.** Remember the monotonic time the prime fired; in
+`_process_reward_ack`, drop the pending index (leave the cell blank) if the echo
+arrives more than about 1 s later. Optionally also match the echo's pulse width
+to the prime's `prime_ms`.
+
+**Evaluation / acceptance.** A wiring test: prime fires, no echo, a top-up echo
+2 s later leaves `reward_cmd_fw_ms` blank; a normal echo within the window still
+stamps it.
+
+**Effort / risk.** Small. Touches the actuation thread's bookkeeping only.
+
+**ADR needed?** Yes, short (the window value).
+
+### FW-0099: Collect Start provenance before t0 or off the Tk thread
+
+- **Status:** Proposed
+- **Date added:** 2026-12-07
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/session_controller.py` (`_start_session`,
+  the `provenance.collect` call), `host/tmaze/core/provenance.py`
+- **Related ADRs:** [ADR-0180](decisions/0180-provenance-block-in-the-session-manifest.md),
+  [ADR-0256](decisions/0256-reward-echoes-and-legacy-folder.md)
+
+**Motivation / context.** Found in WP-3B5 while checking the Start git calls.
+`provenance.collect` runs two git commands (10 s timeout each) on the Tk thread
+after t0 is taken and before the Phase 3 log and camera are bound to the
+session. A slow or locked repo (antivirus scan, a git process left running)
+would stall that window by up to 20 s; the session clock would already be
+running while nothing records.
+
+**Sketch of approach.** Either call `provenance.code_commit()` once at program
+start (and again only if the tree could have changed), or call
+`provenance.collect` before t0 and pass the result in. The firmware fields are
+already back-filled later (`_backfill_firmware_provenance`).
+
+**Evaluation / acceptance.** A wiring test with a slow fake `code_commit` shows
+t0, the Phase 3 binding and the camera start are not separated by its delay.
+
+**Effort / risk.** Small, but in `session_controller.py`, so reviewer chat.
+
+**ADR needed?** Only if the commit is cached across sessions.
 
 ## Completed
 

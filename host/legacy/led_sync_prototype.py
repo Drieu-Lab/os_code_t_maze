@@ -30,9 +30,12 @@ What it does, in order:
 Everything is written to --out (figures + summary.json + bindings.csv); the
 bundle itself is never touched.
 
-Run (env drieu_t_maze, any directory):
-    python -m tmaze.tools.led_sync_prototype <bundle_dir> --out <folder>
-    python -m tmaze.tools.led_sync_prototype <bundle_dir> --out <folder> \
+Legacy since docs/decisions/0256: kept for the record, not maintained; use
+`sync_fit` for real sessions.
+
+Run (env drieu_t_maze, from host/):
+    python legacy/led_sync_prototype.py <bundle_dir> --out <folder>
+    python legacy/led_sync_prototype.py <bundle_dir> --out <folder> \
         --crop 800 470 1120 800 --start-min 0 --minutes 6
 """
 

@@ -78,7 +78,7 @@ digraph os_code_t_maze {
             shape=ellipse, style="filled,dashed", fillcolor="#eeeeee"];
     maze   [label="maze_gui\n(legacy monitor)",
             shape=ellipse, style="filled,dashed", fillcolor="#eeeeee"];
-    legacy [label="tools/test_sensors_licks.py\n(legacy, direct serial)",
+    legacy [label="legacy/test_sensors_licks.py\n(legacy, direct serial)",
             shape=ellipse, style="filled,dashed", fillcolor="#eeeeee"];
 
     // ---- Helper process (separate conda env) ----

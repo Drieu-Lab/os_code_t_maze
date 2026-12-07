@@ -53,6 +53,11 @@ GitRun = Callable[[Sequence[str], Optional[str]], Tuple[int, str, str]]
 
 _GIT_TIMEOUT_S = 60
 
+# The Records Manager runs git from its Tk thread; on Windows a GUI launched
+# without its own console would otherwise flash a console window per call (0
+# elsewhere), as in tmaze.core.provenance.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 
 def git_runner(repo_dir: str) -> GitRun:
     """The one subprocess edge: a runner that executes ``git`` in ``repo_dir``."""
@@ -62,7 +67,7 @@ def git_runner(repo_dir: str) -> GitRun:
             proc = subprocess.run(
                 ["git", *args], cwd=repo_dir, input=stdin_text,
                 capture_output=True, text=True, encoding="utf-8",
-                timeout=_GIT_TIMEOUT_S)
+                timeout=_GIT_TIMEOUT_S, creationflags=_NO_WINDOW)
         except FileNotFoundError:
             return 127, "", "git was not found on this machine's PATH"
         except (OSError, subprocess.SubprocessError) as e:

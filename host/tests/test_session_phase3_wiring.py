@@ -506,6 +506,22 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertNotIn(("cue_ack", 13500, None), captured)
         self.assertIn(("cue_ack", 14000, 77), captured)
 
+    def test_only_reward_spout_sol_echoes_count_as_reward_echoes(self):
+        """[A-22]: a drain (sol 3) or rinse (sol 4) echo is never a reward, so it
+        must not stamp reward_cmd_fw_ms; the R1-R3 spouts (sol 0-2) and REWARD
+        lines still do (docs/decisions/0256)."""
+        captured = []
+        self.phase3._enqueue_act = captured.append
+        self.phase3.apply(protocol.classify("20000,SOL,2,3,300"))
+        self.phase3.apply(protocol.classify("20100,SOL,2,4,150"))
+        self.assertEqual([c for c in captured if c[0] == "reward_ack"], [])
+        for i, sol in enumerate((0, 1, 2)):
+            self.phase3.apply(protocol.classify(f"{21000 + i},SOL,2,{sol},365"))
+        self.phase3.apply(protocol.classify("22000,REWARD,2,MANUAL,365"))
+        self.assertEqual([c for c in captured if c[0] == "reward_ack"],
+                         [("reward_ack", 21000), ("reward_ack", 21001),
+                          ("reward_ack", 21002), ("reward_ack", 22000)])
+
     def test_firmware_echoes_stamp_the_trial_fw_ms_cells(self):
         """End of the wiring: the actuation thread binds the echo ms to the pending
         trial's choice_cue_on_fw_ms / reward_cmd_fw_ms (docs/decisions/0165), and a

@@ -122,7 +122,8 @@ _COLUMN_DOC: Dict[str, str] = {
     "choice_cue_on_fw_ms": "firmware hardware-clock ms of the choice cue onset, "
                            "from the CUE,ON echo (see docs/decisions/0165)",
     "reward_cmd_fw_ms": "firmware hardware-clock ms of the prime reward pulse, from "
-                        "the first SOL/REWARD echo (see docs/decisions/0165)",
+                        "the first reward-spout SOL or REWARD echo; drain/rinse "
+                        "echoes never count (see docs/decisions/0165, 0256)",
     "return_cue_on_fw_ms": "firmware hardware-clock ms of the return cue onset, from "
                            "the CUE,ON echo (blank when the return cue is disabled; "
                            "see docs/decisions/0166)",

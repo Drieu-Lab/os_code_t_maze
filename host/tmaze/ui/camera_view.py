@@ -176,7 +176,7 @@ SIDECAR_UNWRAPPED_COLUMN = ("cam_block_id_unwrapped",)
 # GevTimestampTickFrequency node can't be read, so an offline reader can convert
 # raw cam_timestamp ticks -> seconds. tick_hz_source records whether it came from
 # the node ("node") or this default ("default"); an offline fit can supersede it
-# with a measured value (see tools/led_sync_prototype.py).
+# with a measured value (see host/legacy/led_sync_prototype.py).
 CAM_TICK_HZ_DEFAULT = 1_000_000_000
 
 # Extra sidecar column written after TRACK_COLUMNS. Tracking now runs on its own

@@ -155,11 +155,12 @@ Only then open the shells (`tmaze/vision/tracker.py`, `tmaze/ui/camera_view.py`,
 `tmaze/ui/tracker_view.py`) — they are large and mix Tk + threading + OpenCV.
 
 ### Legacy files — don't copy their style
-[`host/tmaze/ui/maze_gui.py`](host/tmaze/ui/maze_gui.py) and
-[`host/tools/test_sensors_licks.py`](host/tools/test_sensors_licks.py) predate the
-conventions above (no docstrings, untyped, hand-rolled line parsing). They still
-work, but they are **not** the pattern to imitate; when you touch them,
-migrate them toward the current style rather than extending the old one.
+[`host/tmaze/ui/maze_gui.py`](host/tmaze/ui/maze_gui.py) predates the
+conventions above (no docstrings, untyped). It still works, but it is **not**
+the pattern to imitate; when you touch it, migrate it toward the current style
+rather than extending the old one. Retired scripts sit in
+[`host/legacy/`](host/legacy/README.md), outside the `tmaze` package; they are
+not maintained or tested (ADR-0256).
 
 ## Running the tests
 

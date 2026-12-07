@@ -32,7 +32,7 @@ Canonical sources, kept deliberately un-duplicated here:
   `tmaze.io.rig_io`, guard optional deps via `tmaze.ui.gui_deps`.
 - No magic numbers (named constant or `# see docs/decisions/NNNN`); comments
   explain why, not what; no new abstraction until 2–3 real callers.
-- `tmaze.ui.maze_gui` and `tools/test_sensors_licks.py` are legacy — don't copy them.
+- `tmaze.ui.maze_gui` and everything in `host/legacy/` are legacy — don't copy them.
 - Any pure-core change ships a `tests/test_*.py`; run `run_tests.bat` (or
   `python -m unittest discover -s tests -t .`) from `host/`.
 
