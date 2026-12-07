@@ -871,10 +871,13 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     @staticmethod
     def _expected_task_files(csv_name):
-        """The two files a Phase 3 session writes into task/: the trial CSV and its
-        paired excursion-event log (ADR-0109), in os.listdir sorted order ('.'
-        sorts before '_', so the trial CSV comes first)."""
-        return sorted([csv_name, csv_name[:-4] + "_excursions.csv"])
+        """The files a Phase 3 session writes into task/: the trial CSV, its
+        paired excursion-event log (ADR-0109) and the session's manual-pulse
+        file (ADR-0257), in os.listdir sorted order ('.' sorts before '_', so
+        the trial CSV comes before its excursions)."""
+        sid = csv_name[len("phase3_"):-4]
+        return sorted([csv_name, csv_name[:-4] + "_excursions.csv",
+                       f"manual_pulses_{sid}.csv"])
 
     # --------------------------------------------------------------- tests
     def test_arming_before_start_still_lands_data_in_the_session_folder(self):
@@ -1969,6 +1972,35 @@ class SessionPhase3WiringTest(unittest.TestCase):
                          {"ul": round(expected, 1), "pulses": 2})
         self.assertEqual(summary["reward_port"], "center")
         self.assertEqual(summary["reward_liquid"], rv.normalize_liquid(liquid))
+
+    def test_solenoid_test_presses_go_into_the_manual_pulse_file(self):
+        """ADR-0257: a header-only file from Start, one row per press while
+        recording (any valve), the firmware time from its SOL echo, and nothing
+        for presses before Start or after Stop."""
+        from tmaze.core.session import manual_pulse_log as mpl
+        self.session.note_operator_pulse(2, 1, 300, counted=True)   # before Start
+        self._arm()
+        sdir = self._start_session()
+        sid = self.session._session_id
+        path = os.path.join(sdir, "task", mpl.filename(sid))
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(mpl.parse_csv(fh.read()), [])
+        self.assertEqual(self.session._manifest.streams[mpl.STREAM_KEY],
+                         f"task/{mpl.filename(sid)}")
+
+        self.session.note_operator_pulse(2, 1, 300, counted=True)
+        self.session.apply(protocol.classify("30000,SOL,2,1,300"))
+        self.session.note_operator_pulse(2, 3, 250, counted=False)
+        self.session._stop_session()
+        self.session.note_operator_pulse(2, 1, 300, counted=True)   # after Stop
+
+        with open(path, encoding="utf-8") as fh:
+            rows = mpl.parse_csv(fh.read())
+        self.assertEqual([(r["valve"], r["pulse_ms"], r["counted"], r["fw_ms"])
+                          for r in rows],
+                         [("R2", "300", "1", "30000"), ("DRAIN", "250", "0", "")])
+        self.assertNotEqual(rows[0]["ul"], "")
+        self.assertEqual(rows[1]["ul"], "")
 
     def _assert_one_reward_send_failed_note(self, events):
         notes = [e["text"] for e in events if e["tag"] == AUTO_SEND_FAILED]

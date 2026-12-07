@@ -478,9 +478,11 @@ def shutdown_rig(modules, stop_client: Callable[[], None], *,
 
 
 def fire_solenoid(send, port: int, sol: int, ms: int, *, reward_sol: int,
-                  on_reward_fire=None) -> bool:
+                  on_reward_fire=None, on_fire=None) -> bool:
     """Send ``R<port><sol>,<ms>`` and, ONLY if it reached the wire, attribute a
-    reward-spout fire (``sol == reward_sol``) to ``on_reward_fire(port, ms)``.
+    reward-spout fire (``sol == reward_sol``) to ``on_reward_fire(port, ms)``
+    and report every fire, any valve, to ``on_fire(port, sol, ms, counted)``
+    (``counted`` = it is a reward-spout fire; docs/decisions/0257).
 
     Returns whether the command was sent. ``RigClient.send`` returns False on a
     dropped broker socket instead of raising, so an unchecked send used to count
@@ -491,11 +493,16 @@ def fire_solenoid(send, port: int, sol: int, ms: int, *, reward_sol: int,
         sent = send(f"R{port}{sol},{ms}") is not False
     except Exception:
         sent = False
+    if sent and on_fire is not None:
+        try:
+            on_fire(port, sol, ms, sol == reward_sol)
+        except Exception as exc:
+            runtime_errors.report("manual_pulse", exc, prefix="pulse file: ")
     if sent and sol == reward_sol and on_reward_fire is not None:
         try:
             on_reward_fire(port, ms)
-        except Exception:
-            pass
+        except Exception as exc:
+            runtime_errors.report("manual_pulse", exc, prefix="water count: ")
     return sent
 
 
@@ -506,7 +513,7 @@ MANUAL_PULSE_MS = 365
 
 
 def build_solenoid_panel(parent: tk.Misc, client: RigClient,
-                         on_reward_fire=None) -> None:
+                         on_reward_fire=None, on_fire=None) -> None:
     """Solenoid mapping helper: fire R<port><sol> and watch Rig view markers.
 
     ``on_reward_fire`` (callable(port, ms)) is notified whenever the operator
@@ -514,7 +521,9 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient,
     reached the wire, so the Session panel can attribute that operator-triggered
     water at its source - the firmware echoes it identically to task reward on
     the wire, so this is the only place the two can be told apart
-    (docs/decisions/0084, 0238)."""
+    (docs/decisions/0084, 0238). ``on_fire`` (callable(port, sol, ms, counted))
+    is notified of every sent fire, for the bundle's manual-pulse file
+    (docs/decisions/0257)."""
     reward_sol = _RIG_CFG.reward_sol_index if _RIG_CFG.reward_sol_index is not None else 1
 
     sol_frame = ttk.LabelFrame(
@@ -534,7 +543,7 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient,
         ms = max(1, min(5000, ms))
         pulse_var.set(str(ms))
         if fire_solenoid(client.send, port, sol, ms, reward_sol=reward_sol,
-                         on_reward_fire=on_reward_fire):
+                         on_reward_fire=on_reward_fire, on_fire=on_fire):
             send_status_var.set("")
         else:
             send_status_var.set(f"R{port}{sol} NOT SENT (broker link down) - "
@@ -1173,8 +1182,16 @@ def main() -> int:
         s = session_ref.get("session")
         if s is not None and hasattr(s, "note_operator_reward"):
             s.note_operator_reward(ms, port=port)
+
+    # Every sent press, any valve, also goes into the bundle's manual-pulse
+    # file (docs/decisions/0257).
+    def on_operator_pulse(port: int, sol: int, ms: int, counted: bool) -> None:
+        s = session_ref.get("session")
+        if s is not None and hasattr(s, "note_operator_pulse"):
+            s.note_operator_pulse(port, sol, ms, counted=counted)
     build_solenoid_panel(rig_controls_left, client,
-                         on_reward_fire=on_operator_reward)
+                         on_reward_fire=on_operator_reward,
+                         on_fire=on_operator_pulse)
     build_cue_panel(rig_controls_left, client)
     build_reward_panel(rig_controls_left, reward_tally)
     build_lick_panel(rig_controls_left, lick_tally)

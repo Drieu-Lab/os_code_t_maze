@@ -1,5 +1,5 @@
 {
-  "format_version": 8,
+  "format_version": 9,
   "proto": 13,
   "firmware_proto": 8,
   "sensor_polarity": "corrected",
@@ -149,6 +149,22 @@
         "port",
         "pulse_ms",
         "detail"
+      ]
+    },
+    "manual_pulses": {
+      "path": "task/manual_pulses_<id>.csv",
+      "what": "every Experiment Control Solenoid-test press sent while recording, any valve; '#' header lines; counted=1 rows are the summary's manual_water (format 9+, docs/decisions/0257)",
+      "columns": [
+        "press",
+        "host_iso",
+        "port",
+        "sol",
+        "valve",
+        "pulse_ms",
+        "counted",
+        "ul",
+        "trial",
+        "fw_ms"
       ]
     },
     "serial_full": {

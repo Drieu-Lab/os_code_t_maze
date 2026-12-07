@@ -441,9 +441,11 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(meta["session_mode"], "rules")
         self.assertEqual(meta["stage"], "Phase 2a")
         self.assertEqual(meta["stage_source"], "auto")
-        # The rule-event file is in task/ and listed, from the moment of Start.
+        # The rule-event file is in task/ and listed, from the moment of Start
+        # (beside the manual-pulse file every session has, ADR-0257).
         task = os.path.join(self.session._session_dir, "task")
-        self.assertEqual(os.listdir(task), [f"rules_{sid}.csv"])
+        self.assertEqual(sorted(os.listdir(task)),
+                         [f"manual_pulses_{sid}.csv", f"rules_{sid}.csv"])
         self.assertEqual(manifest["streams"]["rules_task"], f"task/rules_{sid}.csv")
         self.assertNotIn("phase3_task", manifest["streams"])
         self.assertEqual(self.rules._log_status_text, f"log: rules_{sid}.csv")
@@ -780,8 +782,10 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertTrue(self.rules.is_armed())         # Stop left it ticked
         self.assertNotIn("rules disarmed", self.session._status_var.get())
         self.assertEqual(self._summary()["session_mode"], "phase3")
+        # No rules file; only the manual-pulse file every session has (ADR-0257).
         self.assertEqual(os.listdir(os.path.join(
-            self.session._session_dir, "task")), [])
+            self.session._session_dir, "task")),
+            [f"manual_pulses_{self.session._session_id}.csv"])
         # The bundle's rules.json is the plain file copy in a Phase 3 session.
         self.assertFalse(self._snapshot_entry("rules.json").get("rewritten"))
 
@@ -815,8 +819,10 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.session._start_session()
         self._rule_reward()
         self._rule_reward()
-        # One hand-given pulse from the Solenoid-test button, and its echo.
+        # One hand-given pulse from the Solenoid-test button (which reports it
+        # to both hooks, ADR-0257), and its echo.
         self.session.note_operator_reward(300, port=2)
+        self.session.note_operator_pulse(2, 1, 300, counted=True)
         self._serial("2000,REWARD,2,MANUAL,300")
         self.session._stop_session()
 

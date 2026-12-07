@@ -125,6 +125,7 @@ from tmaze.core import runtime_errors
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_calibration import KNOWN_LIQUIDS, liquid_label
 from tmaze.core.session.bundle_audit import RULES_TASK_STREAM
+from tmaze.core.session import manual_pulse_log
 from tmaze.core.session import session_config
 from tmaze.core.session import session_meta
 from tmaze.core.session import session_notes
@@ -185,6 +186,8 @@ SESSION_META_FILENAME = "session_meta.json"
 # into task/ (docs/decisions/0245). The name is the one the bundle checker
 # requires for a session labelled "rules" (docs/decisions/0244).
 RULES_TASK_STREAM_KEY = RULES_TASK_STREAM
+# Every Solenoid-test press sent during the recording, in task/ (docs/decisions/0257).
+MANUAL_PULSES_STREAM_KEY = manual_pulse_log.STREAM_KEY
 SESSION_META_DEFAULTS_PATH = os.path.join(str(host_dir()), "session_meta.json")
 # Sub-stage choices offered as the (optional) Stage override; blank keeps the
 # auto-derived phase. Free-text is still allowed via the combobox.
@@ -365,6 +368,10 @@ class SessionControlView:
         # the wire cannot tell them apart (docs/decisions/0084, supersedes 0078).
         # Reset at each Start.
         self._operator_pulses: list = []
+        # The same presses, every valve, with their firmware echo time, written
+        # to task/manual_pulses_<id>.csv (docs/decisions/0257). None when idle.
+        self._pulse_log: Optional[manual_pulse_log.ManualPulseLog] = None
+        self._pulse_path: Optional[str] = None
         # Operator notes for the current session as timestamped, editable entries
         # (docs/decisions/0074). The log buffers entries even before Start (so a
         # note jotted while setting up is not lost); on Start it is bound to a
@@ -517,6 +524,8 @@ class SessionControlView:
         # per session over the filtered set. Stamped at host receipt (ADR-0175).
         if self._active and self._serial_file is not None and info.raw:
             self._write_serial(info.raw, recv_wall=info.recv_wall)
+        if self._active and info.sol is not None:
+            self._pulse_echo(info)
 
     def _apply_active_liquid(self, *_args) -> None:
         """Push the "Reward" field's liquid to the shared dispatcher so per-fire
@@ -554,6 +563,50 @@ class SessionControlView:
             self._operator_pulses.append((port, float(ms)))
             self._add_auto_note(session_notes.AUTO_MANUAL_REWARD,
                                 f"manual reward {float(ms):.0f} ms (port {port})")
+
+    def note_operator_pulse(self, port: int, sol: int, ms: int, *,
+                            counted: bool) -> None:
+        """Record one SENT Solenoid-test press, any valve, in the session's
+        manual-pulse file (docs/decisions/0257). ``counted`` = a reward-spout
+        press, which :meth:`note_operator_reward` also adds to ``manual_water``.
+        A no-op unless a session is active; Tk thread, like the button."""
+        if not self._active or self._pulse_log is None:
+            return
+        ul = None
+        if counted:
+            try:
+                ul = reward_volume.reward_volume_ul(
+                    ms, port=port, liquid=self._reward_type_var.get())
+            except Exception:
+                ul = None
+        trial = self._current_trial_index()
+        self._pulse_log.add(host_iso=self._now_iso(), wall=time.time(),
+                            port=port, sol=sol, pulse_ms=ms, counted=counted,
+                            ul=ul, trial=trial + 1 if trial is not None else None)
+        self._write_pulse_log()
+
+    def _pulse_echo(self, info) -> None:
+        """Bind a SOL echo to the press it answers, if any (docs/decisions/0257)."""
+        if self._pulse_log is None or not self._pulse_log.rows \
+                or info.sol is None or info.parsed is None:
+            return
+        fields = info.parsed.fields
+        dur = fields[2].strip() if len(fields) > 2 else ""
+        port, sol = info.sol
+        wall = info.recv_wall if info.recv_wall is not None else time.time()
+        if self._pulse_log.echo(port, sol, info.parsed.ms, wall,
+                                dur_ms=int(dur) if dur.isdigit() else None):
+            self._write_pulse_log()
+
+    def _write_pulse_log(self) -> None:
+        if self._pulse_log is None or self._pulse_path is None:
+            return
+        try:
+            self._atomic_write(self._pulse_path, self._pulse_log.render())
+        except OSError as exc:
+            self._record_write_result("manual_pulses", self._pulse_path, exc)
+        else:
+            self._record_write_result("manual_pulses", self._pulse_path, None)
 
     def close(self) -> None:
         self._closed = True
@@ -1963,6 +2016,13 @@ class SessionControlView:
         if not self._open_serial(self._serial_path):
             notes.append("serial capture unavailable")
         self._set_stream_path("serial_full", self._serial_path)
+        # The manual-pulse file is written now, header only, so every bundle has
+        # one; each press then rewrites it (docs/decisions/0257).
+        self._pulse_log = manual_pulse_log.ManualPulseLog(self._session_id, animal)
+        self._pulse_path = os.path.join(
+            task_dir, manual_pulse_log.filename(self._session_id))
+        self._write_pulse_log()
+        self._set_stream_path(MANUAL_PULSES_STREAM_KEY, self._pulse_path)
 
         cam_started = self._camera_start(self._video_dir)
         if not cam_started:
@@ -2053,6 +2113,9 @@ class SessionControlView:
             self._note_new_rig_errors()
             self._write_manifest()
         self._close_serial()
+        self._write_pulse_log()
+        self._pulse_log = None
+        self._pulse_path = None
         # Release Phase 3's session context (it stays armed and running - ADR-0060).
         # Otherwise a re-arm between animals - the gate closing and reopening when
         # tracking is toggled - would mint its data file inside this now-closed

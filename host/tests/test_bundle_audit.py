@@ -88,6 +88,8 @@ def good_bundle(n_trials=3, manual=1) -> ba.BundleInputs:
     b.sidecar_span_s = (T0_S + 1, T0_S + end - 1)
     b.camera_stats = {"counters": {"grabbed": 100, "saved": 100, "src_drops": 0,
                                    "incomplete": 0, "queue_drops": 0}}
+    # The hand-given pulses plus one drain press, which is not counted.
+    b.manual_pulse_rows = [{"counted": "1"} for _ in range(manual)] + [{"counted": "0"}]
     return b
 
 
@@ -215,6 +217,27 @@ class TestRewards(unittest.TestCase):
         a = ba.audit_bundle(b)
         self.assertEqual([], a.issues)
         self.assertIn("rewards", a.not_checked)
+
+
+class TestManualPulses(unittest.TestCase):
+    """The manual-pulse file and the summary's manual_water (ADR-0257)."""
+
+    def test_file_and_summary_disagreeing_is_an_error(self):
+        b = good_bundle(manual=2)
+        b.manual_pulse_rows = b.manual_pulse_rows[1:]
+        self.assertEqual({"manual:file_vs_summary"}, keys(ba.audit_bundle(b)))
+
+    def test_a_bundle_without_the_file_is_not_checked(self):
+        b = good_bundle()
+        b.manual_pulse_rows = None
+        a = ba.audit_bundle(b)
+        self.assertEqual([], a.issues)
+        self.assertIn("manual", a.not_checked)
+
+    def test_a_header_only_file_matches_no_manual_water(self):
+        b = good_bundle(manual=0)
+        b.manual_pulse_rows = []
+        self.assertEqual([], ba.audit_bundle(b).issues)
 
 
 class TestCarriedOverTrials(unittest.TestCase):

@@ -66,6 +66,8 @@ SOURCE_HELP: Dict[str, str] = {
     "phase3_cue_send": "a Phase 3 cue command did not reach the Due",
     "firmware_txdrop": "the Due dropped serial lines (some beam/lick/event lines lost)",
     "session_summary": "building the end-of-session summary",
+    "manual_pulse": "recording a Solenoid-test press in the session (water "
+                    "count or manual_pulses file)",
 }
 
 

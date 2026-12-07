@@ -30,6 +30,7 @@ from tmaze.core.cue_command import STIMULI
 from tmaze.core.phase3 import excursion_log, phase3_log
 from tmaze.core.phase3.phase3_task import ABANDONED, CORRECT, INCORRECT, UNCUED
 from tmaze.core.phase3.trial_sequence import HIGH, LEFT, LOW, RIGHT
+from tmaze.core.session import manual_pulse_log
 
 # Bump when the format.json layout / semantics change; a reader can check it to
 # fail loudly on a newer format than it knows.
@@ -59,7 +60,9 @@ from tmaze.core.phase3.trial_sequence import HIGH, LEFT, LOW, RIGHT
 # both unwrap from the same frame. This manifest gains ``files`` (every bundle
 # file by manifest key, with its columns), ``sidecar_columns``, ``cam_block_id``,
 # ``head_dir_deg`` and ``excursions`` (its proto and labels).
-FORMAT_VERSION = 8
+# v9 (ADR-0257): a new task/manual_pulses_<id>.csv lists every Solenoid-test
+# press sent during the recording (``files.manual_pulses``).
+FORMAT_VERSION = 9
 
 # The firmware serial protocol version at/after which the body-beam (S) and lick
 # (L) state bit is CORRECTED (1 = broken/contact); below it the recorded meaning
@@ -273,6 +276,12 @@ def _files() -> Dict[str, Dict[str, Any]]:
             "path": "task/rules_<id>.csv",
             "what": "Rules Shaping: one row per rule event; no '#' lines",
             "columns": list(RULES_LOG_COLUMNS)},
+        manual_pulse_log.STREAM_KEY: {
+            "path": "task/manual_pulses_<id>.csv",
+            "what": "every Experiment Control Solenoid-test press sent while "
+                    "recording, any valve; '#' header lines; counted=1 rows are "
+                    "the summary's manual_water (format 9+, docs/decisions/0257)",
+            "columns": list(manual_pulse_log.COLUMNS)},
         "serial_full": {
             "path": "serial/serial_<id>.csv",
             "what": "every firmware line received, verbatim, stamped at receipt; '#' "

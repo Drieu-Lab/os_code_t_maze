@@ -17,6 +17,8 @@ in the summary - so they can be reconciled (docs/decisions/0204):
                 inside the session;
 - ``rewards``   serial reward pulses == rewarded trials + top-ups + hand-given
                 pulses, and each rewarded trial has its pulse;
+- ``manual``    the manual-pulse file's counted presses == the summary's
+                hand-given pulses (format 9+, docs/decisions/0257);
 - ``cues`` / ``licks``  each trial's firmware-clock stamps exist in the capture
                 (they are copied from those lines, so the match is exact);
 - ``serial``    no lines dropped by the firmware (``TXDROP``), no silences
@@ -131,6 +133,7 @@ class BundleInputs:
     animal_state: Optional[dict] = None
     firmware_proto: Optional[int] = None
     session_meta: Optional[dict] = None
+    manual_pulse_rows: Optional[List[dict]] = None   # None = no manual-pulse file
 
     @property
     def tags(self) -> SessionTags:
@@ -433,6 +436,26 @@ def check_rules_rewards(b: BundleInputs, sid: str, reward_ms: Sequence[int]
     return [], None
 
 
+def check_manual_pulses(b: BundleInputs, sid: str) -> Tuple[List[Issue], Optional[str]]:
+    """The manual-pulse file's ``counted`` rows and the summary's
+    ``manual_water`` come from the same button press (docs/decisions/0257), so
+    they must agree exactly."""
+    if b.manual_pulse_rows is None:
+        return [], "no manual-pulse file (format < 9, ADR-0257)"
+    manual = ((b.summary or {}).get("manual_water") or {}).get("pulses")
+    if not isinstance(manual, int):
+        return [], "no summary manual_water count"
+    if (_int((b.summary or {}).get("schema_version")) or 0) < MANUAL_OPERATOR_ONLY_FROM:
+        return [], "summary manual_water counts every pulse (pre-ADR-0084)"
+    counted = sum(1 for r in b.manual_pulse_rows
+                  if str(r.get("counted", "")).strip() == "1")
+    if counted != manual:
+        return [_issue("manual", ERROR, sid, "file_vs_summary",
+                       f"the manual-pulse file has {counted} counted presses, the "
+                       f"summary's manual_water {manual}")], None
+    return [], None
+
+
 def check_session_mode(b: BundleInputs, sid: str) -> List[Issue]:
     """An unknown ``session_mode`` label is reported; the bundle is then checked
     like a Phase 3 session (docs/decisions/0244)."""
@@ -597,6 +620,10 @@ def audit_bundle(b: BundleInputs) -> BundleAudit:
     else:
         for c in ("rewards", "cues", "licks", "serial"):
             res.not_checked[c] = "no serial capture"
+    issues, why = check_manual_pulses(b, sid)
+    res.issues += issues
+    if why:
+        res.not_checked["manual"] = why
     if b.summary is not None and b.trial_rows:
         res.issues += check_summary(b, sid)
     else:

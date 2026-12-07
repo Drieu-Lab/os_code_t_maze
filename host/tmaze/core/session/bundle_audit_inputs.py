@@ -18,7 +18,7 @@ from typing import Any, List, Optional
 
 from tmaze.core.phase3.phase3_log_reader import _parse_header
 from tmaze.core.records import parse_commented_csv
-from tmaze.core.session import session_serial
+from tmaze.core.session import manual_pulse_log, session_serial
 from tmaze.core.session.bundle_audit import BundleInputs, StreamFile, rebase_stream
 from tmaze.core.session.session_config import sha256_file
 from tmaze.core.sync import spans
@@ -100,6 +100,13 @@ def load_inputs(bundle: str) -> BundleInputs:
             b.trial_rows = parse_commented_csv(text).rows
         except ValueError:
             b.trial_rows = []
+
+    pulses = _text(os.path.join(bundle, "task", manual_pulse_log.filename(sid)))
+    if pulses is not None:
+        try:
+            b.manual_pulse_rows = manual_pulse_log.parse_csv(pulses)
+        except ValueError:
+            b.manual_pulse_rows = []
 
     capture = session_serial.resolve_capture_path(os.path.join(bundle, "serial"), sid)
     serial = _text(capture)

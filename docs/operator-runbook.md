@@ -98,7 +98,11 @@ appear on screen.
    a warning (for example a retired rat, or `rules not armed`).
 4. **Notes...** for anything about this rat and session. **Rig note...** for
    things about the rig itself (see "Rig notes" below).
-5. When the cap is reached the maze view shows `CAP REACHED` and the button
+5. Give hand rewards from **Solenoid test** only after Start. From then until
+   Stop, every press (any valve) is listed in the session's
+   `task/manual_pulses_<id>.csv`, and reward-spout presses count as water.
+   Presses before Start are in neither.
+6. When the cap is reached the maze view shows `CAP REACHED` and the button
    turns into **STOP SESSION - cap reached**. The task stops cueing and
    rewarding on its own.
 

@@ -2,6 +2,7 @@
 actually left the PC (docs/decisions/0238). Headless; no Tk window needed."""
 
 import unittest
+import unittest.mock
 
 from tmaze.ui.experiment_control import fire_solenoid
 
@@ -47,6 +48,38 @@ class FireSolenoidTest(unittest.TestCase):
         self.assertTrue(self._fire(2, 0, 300))
         self.assertEqual(self.sent, ["R20,300"])
         self.assertEqual(self.attributed, [])
+
+    def test_every_sent_fire_is_reported_for_the_pulse_file(self):
+        """ADR-0257: any valve, drain/rinse included; a failed send is not."""
+        fired = []
+
+        def fire(sol, result=True):
+            return fire_solenoid(lambda _c: result, 2, sol, 150,
+                                 reward_sol=REWARD_SOL,
+                                 on_fire=lambda *a: fired.append(a))
+        fire(REWARD_SOL)
+        fire(3)
+        fire(4)
+        fire(REWARD_SOL, result=False)
+        self.assertEqual(fired, [(2, 1, 150, True), (2, 3, 150, False),
+                                 (2, 4, 150, False)])
+
+    def test_a_failing_hook_reaches_the_error_badge(self):
+        """A press that can't be recorded is reported, not dropped silently."""
+        import io
+        from tmaze.core import runtime_errors
+
+        def boom(*_a):
+            raise RuntimeError("disk gone")
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        with unittest.mock.patch("sys.stderr", io.StringIO()):
+            self.assertTrue(fire_solenoid(lambda _c: True, 2, REWARD_SOL, 150,
+                                          reward_sol=REWARD_SOL,
+                                          on_reward_fire=boom, on_fire=boom))
+        err = runtime_errors.get("manual_pulse")
+        self.assertEqual(err.count, 2)
+        self.assertIn("disk gone", err.last_text)
 
 
 class ManualPulseDefaultTest(unittest.TestCase):
