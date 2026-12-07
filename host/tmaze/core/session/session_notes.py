@@ -114,6 +114,13 @@ AUTO_CONFIG_EDIT = "auto:config_edit"
 # Start. That water is not in the session's total, so the note records how many
 # pulses and about how much, for the operator to add to the day's water by hand.
 AUTO_RULES_PRE_START = "auto:rules_pre_start"
+# A background part of the rig reported an error while this session was recording
+# (docs/decisions/0255): the tracker, the cue/reward actuation thread, the camera,
+# the DeepLabCut helper, a Phase 3 command that did not reach the Due, or the Due
+# dropping serial lines. One note per part per session, at the first error; the
+# text names the part and the first message. A failed file write uses
+# AUTO_WRITE_FAILED instead.
+AUTO_RIG_ERROR = "auto:rig_error"
 
 
 def is_auto_tag(tag: Optional[str]) -> bool:

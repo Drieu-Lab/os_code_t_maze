@@ -20,7 +20,8 @@ extends ADR-0011's grab/encode split):
     on the worker thread the instant a result is published - the low-latency,
     low-jitter seam a future positional-cue gate consumes instead of the 100-150 ms
     Tk poll (see FW-0014). Callbacks are isolated (try/except) so one subscriber
-    cannot kill the worker.
+    cannot kill the worker; a failing one is reported to
+    ``tmaze.core.runtime_errors`` (the red error badge, ADR-0255), not hidden.
 
 Both are headless and thread-safe, so they are unit-tested directly
 (test_track_worker.py) while the camera_view shell that wires them stays a thin
@@ -31,6 +32,8 @@ from __future__ import annotations
 
 import threading
 from typing import Any, Callable, Optional, Tuple
+
+from tmaze.core import runtime_errors
 
 # One handed-off frame: (frame, block_id, cam_ts, monotonic_ts). frame is a BGR
 # numpy array; block_id/cam_ts may be None when the camera can't report them.
@@ -106,8 +109,10 @@ class TrackPublisher:
         for cb in subscribers:
             try:
                 cb(track_result, block_id, mono_ts)
-            except Exception:
-                pass
+            except Exception as exc:   # counted + shown, see ADR-0255
+                runtime_errors.report(
+                    "track_subscriber", exc,
+                    prefix=f"{getattr(cb, '__qualname__', 'callback')}: ")
 
     def snapshot(self) -> Optional[TrackItem]:
         """The freshest (track_result, block_id, monotonic_ts), or None."""

@@ -73,6 +73,7 @@ from tmaze.core.cue_gate import CHOICE, RETURN, CueGate, CueParams
 from tmaze.core.phase3.alternation import AlternationBlockConfig
 from tmaze.core.phase3.debias import DebiasBlockConfig
 from tmaze.core import config_problems
+from tmaze.core import runtime_errors
 from tmaze.core.phase3.phase3_config import (
     DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, config_changes, default_config,
     load_phase3_config, resolve_seed, reward_min_interval_ms,
@@ -1074,6 +1075,8 @@ class Phase3ControlView(VisionActuator):
         emit an ``auto:send_failed`` timeline note, so a dropped cue is visible and
         distinguishable from the animal simply not being cued by position."""
         self._send_fails += 1
+        runtime_errors.report("phase3_cue_send",
+                              f"{kind} cue not sent (trial {trial_index + 1})")
         self._emit_intervention(
             AUTO_SEND_FAILED,
             f"{kind} cue send failed (not on the wire) - no cue this trip",
@@ -1110,6 +1113,9 @@ class Phase3ControlView(VisionActuator):
             return False
         if self._cue_off_pending is None:
             self._send_fails += 1
+            runtime_errors.report(
+                "phase3_cue_send",
+                f"CUE_OFF not sent ({self._active_cue} cue may still be sounding)")
             self._emit_intervention(
                 AUTO_SEND_FAILED,
                 f"CUE_OFF send failed (not on the wire) - {self._active_cue} "
@@ -2084,6 +2090,9 @@ class Phase3ControlView(VisionActuator):
         is counted, so bump the status-line counter and leave an
         ``auto:send_failed`` note saying why this trial has no reward."""
         self._send_fails += 1
+        runtime_errors.report(
+            "phase3_reward_send",
+            f"R{fire.port}1,{fire.ms} ({fire.reason}) not sent - no water counted")
         self._emit_intervention(
             AUTO_SEND_FAILED,
             f"Reward {fire.reason} send failed (not on the wire) - "

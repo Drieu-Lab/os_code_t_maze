@@ -15,11 +15,14 @@ Run from host/:
 
 from __future__ import annotations
 
+import contextlib
+import io
 import threading
 import time
 import types
 import unittest
 
+from tmaze.core import runtime_errors
 from tmaze.vision.maze_pipeline import DEFAULT_QUEUE_MAX, MazeStatePipeline
 from tmaze.core.maze_state import HUB, LEFT_CHOICE, MazeStateParams
 from tmaze.tools.maze_state_validate import make_zone_map  # shared maze-layout fixture
@@ -249,15 +252,22 @@ class TestFastView(unittest.TestCase):
     def test_fast_callback_exception_is_isolated(self):
         """A raising fast subscriber must not stop other fast subscribers, the
         debounced fan-out, or the snapshot (it runs inline on the worker)."""
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
         pipe = MazeStatePipeline(make_zone_map(), MazeStateParams())
         good = []
         sub = pipe.register()
         pipe.subscribe_fast(lambda _b: (_ for _ in ()).throw(RuntimeError("boom")))
         pipe.subscribe_fast(good.append)
-        pipe.on_track(_tr(500, 900), block_id=5, mono_ts=5.0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            pipe.on_track(_tr(500, 900), block_id=5, mono_ts=5.0)
         self.assertEqual([b.block_id for b in good], [5])
         self.assertEqual([b.block_id for b in sub.drain()], [5])
         self.assertEqual(pipe.snapshot().block_id, 5)
+        # ...and the failure is counted for the red badge (ADR-0255).
+        err = runtime_errors.get("fast_view_subscriber")
+        self.assertEqual(err.count, 1)
+        self.assertIn("RuntimeError: boom", err.last_text)
 
 
 if __name__ == "__main__":

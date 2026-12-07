@@ -42,6 +42,8 @@ import queue
 import threading
 from typing import Optional
 
+from tmaze.core import runtime_errors
+
 # Bounded hand-off queue: several seconds of frames at 30-60 fps. The per-item
 # actuation work is tiny so it never backs up in practice; overflow drops the
 # newest item (counted) rather than growing unbounded or blocking the tracking
@@ -106,8 +108,9 @@ class VisionActuator:
                 continue
             try:
                 self._process_act_item(item, self._act_snapshot)
-            except Exception:
-                pass
+            except Exception as exc:   # keep the thread alive, but say so (ADR-0255)
+                runtime_errors.report("vision_actuation", exc,
+                                      prefix=f"{self._act_thread_name}: ")
 
     def _process_act_item(self, item, snapshot) -> None:
         """Handle one queued item (the sole caller of the engine / task cores).

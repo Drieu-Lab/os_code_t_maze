@@ -144,6 +144,7 @@ criteria).
 | [FW-0094](#fw-0094-place-a-firmware-clock-segment-that-has-no-clock-fit-offset) | Place a firmware-clock segment that has no clock-fit offset (coarse host-clock fallback) | `core/sync/clockfit.py`, `tools/sync_fit.py`, examples | Proposed |
 | [FW-0095](#fw-0095-keep-an-unsaved-tracker-model-with-the-session) | Keep an unsaved rat or blocker model with the session (today the bundle gets no model and the offline replay silently uses the default) | `ui/session_controller.py`, `ui/experiment_control.py` (`gather_config_inputs`), `ui/tracker_view.py`, `vision/tracker.py` | Proposed |
 | [FW-0096](#fw-0096-list-and-clean-up-old-bench--test-runs) | List and clean up old Bench / Test Runs in `bench_tests\` (full bundles with video, never cleaned) | `bench_tests\`, `ui/session_controller.py` (Storage dialog) | Proposed |
+| [FW-0097](#fw-0097-reconnect-the-camera-after-it-fails-to-open-or-is-lost) | Reconnect the camera after it fails to open or is lost, instead of needing an app restart | `ui/camera_view.py` (`_grab_loop`) | Proposed |
 
 ## Entries
 
@@ -4383,6 +4384,40 @@ real bundle: only old `test: true` runs are offered for deletion.
 **Effort / risk.** Small; deleting data needs a confirmation and a test.
 
 **ADR needed?** Yes, if it deletes anything automatically.
+
+### FW-0097: Reconnect the camera after it fails to open or is lost
+
+- **Status:** Proposed
+- **Date added:** 2026-12-07
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/camera_view.py` (`_grab_loop`, the grab
+  thread's start-up)
+- **Related ADRs:** [ADR-0255](decisions/0255-visible-runtime-errors.md),
+  [ADR-0147](decisions/0147-camera-source-drop-accounting-and-gige-tuning.md)
+
+**Motivation / context.** From handover review `[A-09]`, deferred in WP-3B2.
+When the camera cannot be opened (Pylon Viewer holding it, cable out) or the grab
+loop ends on an unexpected error, `_grab_loop` returns and nothing tries again:
+the camera stays down until Experiment Control is restarted. Since ADR-0255 the
+operator at least sees it (red badge, `camera_open` ongoing fault), but must
+still restart the program, which also restarts the tracker and loses its
+in-memory state.
+
+**Sketch of approach.** Run the open + grab in a retry loop: on failure wait a
+few seconds (backing off), try again while not stopping, and keep the status
+line saying "retrying". Never retry during a recording without saying so; a
+recording whose camera vanished should end its video cleanly and leave a note.
+`runtime_errors.resolve("camera_open")` already runs when grabbing starts.
+
+**Evaluation / acceptance.** With Pylon Viewer holding the camera at launch,
+closing the Viewer brings the preview back without a restart and the badge
+clears; a headless test drives the loop with a fake camera that fails twice and
+then opens.
+
+**Effort / risk.** Medium: the grab thread owns the camera and the `.pfs`
+reload; a retry must not race a recording start. Needs a rig check.
+
+**ADR needed?** Yes (retry timing and what happens to a running recording).
 
 ## Completed
 

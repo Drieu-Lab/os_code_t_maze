@@ -121,6 +121,7 @@ from tmaze.core.records import note_tags
 from tmaze.core.phase3 import phase3_config
 from tmaze.core.phase3 import phase3_stats
 from tmaze.core import protocol
+from tmaze.core import runtime_errors
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_calibration import KNOWN_LIQUIDS, liquid_label
 from tmaze.core.session.bundle_audit import RULES_TASK_STREAM
@@ -307,6 +308,12 @@ class SessionControlView:
         self._closed = False
 
         self._active = False
+        # Background errors during the session (docs/decisions/0255): the
+        # register position at Start, the parts already noted this session, and
+        # the Due's dropped-line count since Start.
+        self._err_mark = 0
+        self._err_noted: set = set()
+        self._txdrop = runtime_errors.TxDropWatch()
         # Wall-clock span of the Start->Stop session, surfaced to the Phase 3 stats
         # panel as its session clock (docs/decisions/0060). Reused pure core.
         self._session_timer = SessionTimer()
@@ -491,6 +498,18 @@ class SessionControlView:
             self._backfill_firmware_provenance()
         if proto is not None or ver is not None:
             self._backfill_format_manifest()
+        # The Due's dropped-line count arrives after each STATUS the broker sends
+        # on a quiet port; a rise during the session means lines were lost
+        # (docs/decisions/0247, 0255). Counts between sessions are fed too, so
+        # the last one before Start is the baseline.
+        dropped = protocol.tx_dropped_from(info.parsed)
+        if dropped is not None:
+            rise = self._txdrop.feed(dropped)
+            if rise and self._active:
+                runtime_errors.report(
+                    "firmware_txdrop",
+                    f"{rise} more serial lines dropped by the Due "
+                    f"({self._txdrop.dropped_since_reset} since Start)")
         # Capture the COMPLETE verbatim stream between Start and Stop into the
         # bundle (docs/decisions/0178): every line the session sees, not the old
         # sensor + central-port subset. The full stream keeps the cue echoes,
@@ -613,12 +632,32 @@ class SessionControlView:
         try:
             self._update_cap_alert()
             self._refresh_mode_readout()
+            self._note_new_rig_errors()
         finally:
             try:
                 self._cap_after = self.frame.after(
                     CAP_ALERT_POLL_MS, self._schedule_cap_poll)
             except tk.TclError:
                 self._cap_after = None
+
+    def _note_new_rig_errors(self) -> None:
+        """While recording, add one session note for each background part that
+        first reported an error since Start (docs/decisions/0255): a failed file
+        write as ``auto:write_failed``, anything else as ``auto:rig_error``. The
+        red badge in Experiment Control shows the running counts."""
+        if not self._active:
+            return
+        for err in runtime_errors.new_since(self._err_mark):
+            if err.source in self._err_noted:
+                continue
+            self._err_noted.add(err.source)
+            tag = (session_notes.AUTO_WRITE_FAILED
+                   if err.kind == runtime_errors.KIND_WRITE
+                   else session_notes.AUTO_RIG_ERROR)
+            try:
+                self._add_auto_note(tag, f"{err.source}: {err.first_text}")
+            except Exception:
+                pass
 
     def _update_cap_alert(self) -> None:
         """Turn the Start/Stop button red + loud while a session is active AND the
@@ -1784,6 +1823,12 @@ class SessionControlView:
         # drives the Phase 3 stats panel's session line (docs/decisions/0060).
         self._session_timer.reset()
         self._session_timer.start(time.time())
+        # A fresh error badge for this session; parts still broken stay red and
+        # get a note in this session (docs/decisions/0255).
+        self._err_mark = runtime_errors.mark()
+        runtime_errors.clear(keep_ongoing=True)
+        self._err_noted = set()
+        self._txdrop.reset()
 
         # Per-session folder tree: <root>/<session_id>/{video,task,serial}/ with the
         # manifest at its root (docs/decisions/0049). Create it up front so every
@@ -2001,7 +2046,11 @@ class SessionControlView:
             self._manifest.set_end(end)
             # Build + write the behavioral summary first, so the manifest it writes
             # next carries the summary file pointers (docs/decisions/0071).
+            # Background errors are noted before it (so the summary's notes carry
+            # them) and after it (a summary crash itself; docs/decisions/0255).
+            self._note_new_rig_errors()
             self._write_session_summary()
+            self._note_new_rig_errors()
             self._write_manifest()
         self._close_serial()
         # Release Phase 3's session context (it stays armed and running - ADR-0060).
@@ -2437,12 +2486,23 @@ class SessionControlView:
                 # (docs/decisions/0174); the stream pointers stay unset so the
                 # manifest never points at a file that isn't there.
                 self._record_write_result("summary", json_path, exc)
+                # Red badge too; the line above already added the note.
+                runtime_errors.report("session_summary", exc,
+                                      prefix="summary not saved: ",
+                                      kind=runtime_errors.KIND_WRITE)
+                self._err_noted.add("session_summary")
             else:
                 self._record_write_result("summary", json_path, None)
                 self._set_stream_path("summary_json", json_path)
                 self._set_stream_path("summary_text", text_path)
-        except Exception:
-            pass
+        except Exception as exc:
+            # A crash while BUILDING the summary must not break Stop, but it is
+            # not silent either: red badge, status-line warning, session note
+            # (docs/decisions/0255).
+            runtime_errors.report("session_summary", exc,
+                                  kind=runtime_errors.KIND_WRITE)
+            self._write_errors["summary"] = (
+                f"session_summary_{self._session_id}.json")
 
     def _rules_pulses(self) -> list:
         """``(port, pulse_ms)`` of the rule-fired reward pulses the Rules tab

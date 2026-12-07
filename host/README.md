@@ -80,6 +80,7 @@ and Tk. Each module's docstring has the details.
 | `line_router.py` | Fans each serial line out to the modules and resets them on a MODE switch. |
 | `rig_config.py` | Reads the pin map from `firmware/common/rig_config.h` (ADR-0021). |
 | `config_problems.py` | The list of settings files that could not be read, shown in one warning at start-up (ADR-0243). |
+| `runtime_errors.py` | The register of background errors (tracker, actuation, camera, DeepLabCut, Phase 3 sends, `TXDROP`): rate-limited console line, red badge, session notes (ADR-0255). |
 | `serial_liveness.py` | Decides when a quiet serial port is probed or declared dead (ADR-0062). |
 | `maze_state.py` | Tracker position -> discrete maze zone, direction and loops (ADR-0025). |
 | `task_events.py` | Maze state -> task vocabulary (`well_arrived`, `choice_entered`, ...) (ADR-0026). |

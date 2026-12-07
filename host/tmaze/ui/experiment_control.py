@@ -49,6 +49,7 @@ from typing import Callable, Optional
 
 from tmaze.core import protocol
 from tmaze.core import config_problems
+from tmaze.core import runtime_errors
 from tmaze.core import cue_calibration
 from tmaze.core.cue_command import (
     AM_HZ_MAX, AM_HZ_MIN, FAST_LABEL, SLOW_LABEL, am_cue_on, format_rate,
@@ -746,6 +747,72 @@ def build_lick_panel(parent: tk.Misc, tally: LickTally) -> None:
     tip(lick_reset_btn, "lick.reset")
 
 
+# Red error badge (docs/decisions/0255): how often it re-reads the register, and
+# its colours (white on red, readable on the Windows theme).
+ERROR_BADGE_POLL_MS = 1000
+_ERROR_BADGE_BG = "#c62828"
+_ERROR_BADGE_FG = "white"
+
+
+def build_error_badge(root: tk.Misc, status_label: tk.Misc) -> tk.Label:
+    """A red bar just above the status bar while any background part of the rig
+    has reported an error (``tmaze.core.runtime_errors``; docs/decisions/0255).
+    Hidden when there is nothing to show; click it for the details and a Clear
+    button. Clear and Session Start both keep the parts that are still broken.
+    Returns the badge label."""
+    badge = tk.Label(root, bg=_ERROR_BADGE_BG, fg=_ERROR_BADGE_FG,
+                     font=("TkDefaultFont", 10, "bold"), anchor="w",
+                     padx=6, pady=2, cursor="hand2")
+    shown = {"on": False}
+
+    def refresh() -> None:
+        text = runtime_errors.badge_text()
+        try:
+            if text:
+                badge.configure(text=text)
+                if not shown["on"]:
+                    badge.pack(side=tk.BOTTOM, fill=tk.X, after=status_label)
+                    shown["on"] = True
+            elif shown["on"]:
+                badge.pack_forget()
+                shown["on"] = False
+        except tk.TclError:
+            pass
+
+    def poll() -> None:
+        refresh()
+        try:
+            root.after(ERROR_BADGE_POLL_MS, poll)
+        except tk.TclError:
+            pass
+
+    def show_details(_event=None) -> None:
+        text = runtime_errors.details_text()
+        if not text:
+            return
+        win = tk.Toplevel(root)
+        win.title("Experiment Control - rig errors")
+        box = tk.Text(win, wrap="word", width=96, height=22)
+        box.insert("1.0", text)
+        box.configure(state="disabled")
+        box.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=6, pady=6)
+        bar = ttk.Frame(win)
+        bar.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(0, 6))
+
+        def clear() -> None:
+            runtime_errors.clear(keep_ongoing=True)   # still broken stays red
+            win.destroy()
+            refresh()
+
+        ttk.Button(bar, text="Clear", command=clear).pack(side=tk.RIGHT)
+        ttk.Button(bar, text="Close", command=win.destroy).pack(
+            side=tk.RIGHT, padx=(0, 6))
+
+    badge.bind("<Button-1>", show_details)
+    poll()
+    return badge
+
+
 def main() -> int:
     # Before any thread starts, so the camera, tracker and encoder threads all
     # stay off the faulty CPU core (docs/decisions/0240).
@@ -1033,8 +1100,9 @@ def main() -> int:
 
     # Status bar.
     status_var = tk.StringVar(value="Connecting...")
-    ttk.Label(root, textvariable=status_var, anchor="w").pack(
-        side=tk.BOTTOM, fill=tk.X)
+    status_label = ttk.Label(root, textvariable=status_var, anchor="w")
+    status_label.pack(side=tk.BOTTOM, fill=tk.X)
+    build_error_badge(root, status_label)
 
     # Current training mode, reflected from the firmware's 0,MODE,<name> lines.
     mode_var = tk.StringVar(value="Mode: (unknown)")

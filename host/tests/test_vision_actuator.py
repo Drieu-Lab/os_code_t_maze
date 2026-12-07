@@ -1,0 +1,60 @@
+"""
+test_vision_actuator.py - the shared actuation thread survives a failing item
+and reports it (docs/decisions/0043, 0255).
+
+No pipeline, no Tk: a minimal subclass drives the real ``_actuation_loop``.
+
+Run from host/:  python -m unittest tests.test_vision_actuator
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import threading
+import unittest
+
+from tmaze.core import runtime_errors
+from tmaze.io.vision_actuator import VisionActuator
+
+WAIT_S = 3.0
+
+
+class _Actuator(VisionActuator):
+    def __init__(self):
+        self._pipeline = None
+        self._init_actuator(thread_name="test-actuation")
+        self._act_snapshot = object()
+        self.done = []
+        self.second = threading.Event()
+
+    def _process_act_item(self, item, snapshot):
+        if item == "bad":
+            raise KeyError("missing zone")
+        self.done.append(item)
+        self.second.set()
+
+
+class ActuationLoopTest(unittest.TestCase):
+    def setUp(self):
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+
+    def test_a_failing_item_is_counted_and_the_thread_keeps_going(self):
+        act = _Actuator()
+        worker = threading.Thread(target=act._actuation_loop, daemon=True)
+        with contextlib.redirect_stderr(io.StringIO()):
+            worker.start()
+            act._enqueue_act("bad")
+            act._enqueue_act("good")
+            self.assertTrue(act.second.wait(WAIT_S), "thread stopped after the error")
+            act._stop_actuation()
+            worker.join(WAIT_S)
+        self.assertEqual(act.done, ["good"])
+        err = runtime_errors.get("vision_actuation")
+        self.assertEqual(err.count, 1)
+        self.assertIn("test-actuation: KeyError", err.last_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

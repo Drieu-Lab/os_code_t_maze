@@ -13,10 +13,13 @@ subscribe callback fan-out, callback-exception isolation, and clear().
 
 from __future__ import annotations
 
+import contextlib
+import io
 import threading
 import time
 import unittest
 
+from tmaze.core import runtime_errors
 from tmaze.vision.track_worker import LatestFrameSlot, TrackPublisher
 
 
@@ -86,6 +89,8 @@ class TestTrackPublisher(unittest.TestCase):
         self.assertEqual(seen, [("r0", 7, 1.5), ("r1", 8, 2.5)])
 
     def test_callback_exception_is_isolated(self):
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
         pub = TrackPublisher()
         seen = []
 
@@ -94,9 +99,14 @@ class TestTrackPublisher(unittest.TestCase):
 
         pub.subscribe(bad)
         pub.subscribe(lambda r, b, t: seen.append(r))
-        pub.publish("r0", 1, 1.0)          # must not raise
+        with contextlib.redirect_stderr(io.StringIO()):
+            pub.publish("r0", 1, 1.0)      # must not raise
         self.assertEqual(seen, ["r0"])     # good subscriber still ran
         self.assertEqual(pub.snapshot(), ("r0", 1, 1.0))
+        # ...but the failure is counted for the red badge (ADR-0255).
+        err = runtime_errors.get("track_subscriber")
+        self.assertEqual(err.count, 1)
+        self.assertIn("RuntimeError: boom", err.last_text)
 
     def test_clear_resets_snapshot(self):
         pub = TrackPublisher()

@@ -52,6 +52,7 @@ from tmaze.vision.calibration import Undistorter, load_calibration  # noqa: E402
 from tmaze.core import protocol  # noqa: E402  (shared serial-line parser; see docs/decisions/0024)
 from tmaze.core import head_columns  # noqa: E402  (learned head-point sidecar columns; ADR-0220)
 from tmaze.core import task_position  # noqa: E402  (the task's point + its sidecar columns; ADR-0230)
+from tmaze.core import runtime_errors  # noqa: E402  (red error badge + session notes; ADR-0255)
 from tmaze.core.task_position import com_of  # noqa: E402
 from tmaze.core.camera_health import BlockIdUnwrapper, account_block_gap, fps_measured, recording_deltas  # noqa: E402  (pure BlockID-gap accounting + per-recording deltas + measured fps; ADR-0147)
 from tmaze.core.records.animals import resources_root  # noqa: E402  (sibling resources-repo resolver)
@@ -331,13 +332,15 @@ class _VideoWriter:
         try:
             for packet in self.stream.encode(None):  # flush the encoder
                 self.container.mux(packet)
-        except Exception:
-            pass
+        except Exception as exc:   # the last frames are lost (ADR-0255)
+            runtime_errors.report("video_file", exc, prefix="encoder flush: ",
+                                  kind=runtime_errors.KIND_WRITE)
         finally:
             try:
                 self.container.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                runtime_errors.report("video_file", exc, prefix="video close: ",
+                                      kind=runtime_errors.KIND_WRITE)
 
 
 class CameraView:
@@ -1304,6 +1307,8 @@ class CameraView:
             device, factory = self._find_device()
             if device is None:
                 self._post(self._set_conn_status, "No Basler camera found")
+                runtime_errors.report("camera_open", "No Basler camera found",
+                                      ongoing=True)
                 return
             camera = pylon.InstantCamera(factory.CreateDevice(device))
             camera.Open()
@@ -1321,10 +1326,12 @@ class CameraView:
             camera.StartGrabbing(pylon.GrabStrategy_OneByOne)
             self._post(self._set_conn_status, self._describe_device(device))
             self._post(self._set_record_enabled, True)
+            runtime_errors.resolve("camera_open")
         except Exception as e:  # camera busy (Pylon Viewer open), unreachable, etc.
             self._post(self._set_conn_status,
                        f"Camera open failed: {type(e).__name__}: {e} "
                        "(is Pylon Viewer holding it?)")
+            runtime_errors.report("camera_open", e, ongoing=True)
             self._safe_close_camera(camera)
             return
 
@@ -1346,7 +1353,8 @@ class CameraView:
                 try:
                     grab = camera.RetrieveResult(
                         RETRIEVE_TIMEOUT_MS, pylon.TimeoutHandling_Return)
-                except Exception:
+                except Exception as exc:   # e.g. cable pulled: say so (ADR-0255)
+                    runtime_errors.report("camera_grab", exc)
                     continue
                 if grab is None:
                     continue
@@ -1422,6 +1430,12 @@ class CameraView:
                         self._enqueue(frame, meta)
                 finally:
                     grab.Release()
+        except Exception as exc:
+            # One bad frame (e.g. a failed Convert) ends the grab thread; the
+            # camera is closed below, so it stays down until the app restarts.
+            runtime_errors.report("camera_open", exc, prefix="grab loop stopped: ",
+                                  ongoing=True)
+            traceback.print_exc()
         finally:
             self._safe_stop_grabbing(camera)
             self._safe_close_camera(camera)
@@ -1447,7 +1461,8 @@ class CameraView:
             t0 = time.perf_counter()
             try:
                 result = tracker.process(frame)   # never let a hiccup kill the worker
-            except Exception:
+            except Exception as exc:
+                runtime_errors.report("tracker", exc)
                 result = None
             with self._counters_lock:
                 self._counters.note_track_ms((time.perf_counter() - t0) * 1000.0)
@@ -1461,8 +1476,8 @@ class CameraView:
                     result.task_point = selector().select(
                         block_id, mono_ts, com_of(result),
                         dlc.newest() if dlc is not None else None)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    runtime_errors.report("task_position", exc)
             self._track_pub.publish(result, block_id, mono_ts)
             # DeepLabCut-Live head preview: hand the helper a crop around the
             # rat, or the ROI box when the tracker has lost it; returns at once
@@ -1473,8 +1488,8 @@ class CameraView:
                     dlc.submit(block_id, frame,
                                result.centroid if result is not None else None,
                                get_roi() if get_roi is not None else None)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    runtime_errors.report("dlc_submit", exc)
 
     def _enqueue(self, frame, meta) -> None:
         try:
@@ -1560,8 +1575,9 @@ class CameraView:
                         try:
                             csv_file.flush()
                             os.fsync(csv_file.fileno())
-                        except (OSError, ValueError):
-                            pass
+                        except (OSError, ValueError) as exc:
+                            runtime_errors.report("video_sidecar", exc,
+                                                  kind=runtime_errors.KIND_WRITE)
                         last_sidecar_flush = now_mono
                     if not ok:
                         # Surface the failure and stop cleanly rather than
@@ -1638,14 +1654,16 @@ class CameraView:
         try:
             if writer is not None:
                 writer.close()
-        except Exception:
-            pass
+        except Exception as exc:   # the end of the video may be lost (ADR-0255)
+            runtime_errors.report("video_file", exc, prefix="video close: ",
+                                  kind=runtime_errors.KIND_WRITE)
         try:
             if csv_file is not None:
                 path = csv_file.name
                 csv_file.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            runtime_errors.report("video_sidecar", exc, prefix="CSV close: ",
+                                  kind=runtime_errors.KIND_WRITE)
         return path
 
     def _write_camera_stats(self, params: "Optional[_RecParams]") -> None:

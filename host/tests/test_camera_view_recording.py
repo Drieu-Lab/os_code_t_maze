@@ -24,6 +24,7 @@ import queue
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -490,6 +491,215 @@ class SidecarUnwrappedColumnTest(unittest.TestCase):
         self.assertEqual(rows[0][-1], "cam_block_id_unwrapped")
         self.assertEqual([len(r) for r in rows], [len(rows[0])] * len(rows))
         self.assertEqual([r[-1] for r in rows[1:]], ["65535", "65536", "", "65537"])
+
+
+class TrackLoopErrorTest(unittest.TestCase):
+    """A failing tracker / DLC hand-off keeps the worker alive and is counted
+    for the red badge, not swallowed (docs/decisions/0255)."""
+
+    def setUp(self):
+        CV.runtime_errors.clear()
+        self.addCleanup(CV.runtime_errors.clear)
+
+    def _run_one_frame(self, tracker) -> "CV.CameraView":
+        v = CV.CameraView.__new__(CV.CameraView)
+        v._stop = threading.Event()
+        v._counters_lock = threading.Lock()
+        v._counters = CV._Counters()
+        v._track_slot = CV.LatestFrameSlot()
+        v._track_pub = CV.TrackPublisher()
+        v._tracker = tracker
+        published = threading.Event()
+        v._track_pub.subscribe(lambda *_a: published.set())
+        worker = threading.Thread(target=v._track_loop, daemon=True)
+        with mock.patch("sys.stderr", io.StringIO()):
+            worker.start()
+            v._track_slot.put(np.zeros((4, 6, 3), dtype=np.uint8), 7, None, 1.0)
+            self.assertTrue(published.wait(WAIT_S), "worker never published")
+            v._stop.set()
+            v._track_slot.stop()
+            worker.join(WAIT_S)
+        return v
+
+    def test_tracker_exception_is_counted_and_publishes_none(self):
+        class Raising:
+            def process(self, _frame):
+                raise ValueError("bad frame")
+
+        v = self._run_one_frame(Raising())
+        self.assertEqual(v._track_pub.snapshot()[0], None)
+        err = CV.runtime_errors.get("tracker")
+        self.assertEqual(err.count, 1)
+        self.assertIn("ValueError: bad frame", err.last_text)
+
+    def test_dlc_submit_exception_is_counted(self):
+        class Dlc:
+            def newest(self):
+                return None
+
+            def submit(self, *_a):
+                raise RuntimeError("socket gone")
+
+        class Tracker:
+            def process(self, _frame):
+                return None
+
+            def get_dlc_head(self):
+                return Dlc()
+
+        self._run_one_frame(Tracker())
+        # The publish (which the test waits for) comes before the hand-off.
+        deadline = time.monotonic() + WAIT_S
+        while CV.runtime_errors.get("dlc_submit") is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertIn("socket gone", CV.runtime_errors.get("dlc_submit").last_text)
+
+    def test_task_position_exception_is_counted_and_still_publishes(self):
+        class Selector:
+            def select(self, *_a):
+                raise KeyError("head")
+
+        class Tracker:
+            task_position = Selector
+
+            def process(self, _frame):
+                return types.SimpleNamespace(centroid=(1.0, 2.0))
+
+        v = self._run_one_frame(Tracker())
+        self.assertIsNotNone(v._track_pub.snapshot()[0])
+        err = CV.runtime_errors.get("task_position")
+        self.assertEqual(err.count, 1)
+        self.assertIn("KeyError", err.last_text)
+
+
+class GrabLoopErrorTest(unittest.TestCase):
+    """The camera failing to open, a frame read failing and the grab loop
+    stopping all reach the red badge (docs/decisions/0255)."""
+
+    def setUp(self):
+        CV.runtime_errors.clear()
+        self.addCleanup(CV.runtime_errors.clear)
+        self.v = _make_view(tempfile.mkdtemp(prefix="test_camera_grab_"))
+        self.v._post = lambda fn, *a: None
+        self.v._pfs_lock = threading.Lock()
+        self.v._pfs_pending = False
+
+    def test_no_camera_found_is_an_ongoing_fault(self):
+        self.v._find_device = lambda: (None, None)
+        self.v._grab_loop()
+        err = CV.runtime_errors.get("camera_open")
+        self.assertTrue(err.ongoing)
+        self.assertIn("No Basler camera found", err.last_text)
+
+    def test_open_failure_is_an_ongoing_fault(self):
+        self.v._find_device = lambda: (object(), mock.Mock())
+        pylon = mock.Mock()
+        pylon.InstantCamera.side_effect = RuntimeError("held by Pylon Viewer")
+        with mock.patch.object(CV, "pylon", pylon):
+            self.v._grab_loop()
+        err = CV.runtime_errors.get("camera_open")
+        self.assertTrue(err.ongoing)
+        self.assertIn("held by Pylon Viewer", err.last_text)
+
+    def test_read_failure_counts_and_a_crash_stops_the_loop_visibly(self):
+        CV.runtime_errors.report("camera_open", "No Basler camera found",
+                                 ongoing=True, stream=io.StringIO())
+        v = self.v
+        v._find_device = lambda: (object(), mock.Mock())
+        for name in ("_apply_pfs_if_pending", "_read_fps", "_read_tick_hz",
+                     "_refresh_transport_stats"):
+            setattr(v, name, lambda *_a: None)
+        v._configure_transport = lambda cam: {}
+        v._describe_device = lambda dev: "camera"
+        bad_frame = mock.Mock()
+        bad_frame.IsValid.side_effect = ValueError("bad buffer")
+        pylon = mock.Mock()
+        pylon.InstantCamera.return_value.RetrieveResult.side_effect = [
+            RuntimeError("cable pulled"), bad_frame]
+        with mock.patch.object(CV, "pylon", pylon), \
+                mock.patch("sys.stderr", io.StringIO()):
+            v._grab_loop()
+        self.assertIn("cable pulled",
+                      CV.runtime_errors.get("camera_grab").last_text)
+        # Opening resolved the earlier fault; the crash is a new ongoing one.
+        err = CV.runtime_errors.get("camera_open")
+        self.assertEqual(err.count, 1)
+        self.assertTrue(err.ongoing)
+        self.assertEqual(err.last_text, "grab loop stopped: ValueError: bad buffer")
+        bad_frame.Release.assert_called_once()
+
+
+class VideoFileErrorTest(unittest.TestCase):
+    """Failed sidecar flushes and a failed video finish are counted as write
+    failures (docs/decisions/0255): data after them may not be on disk."""
+
+    def setUp(self):
+        CV.runtime_errors.clear()
+        self.addCleanup(CV.runtime_errors.clear)
+
+    def test_sidecar_flush_failure_is_a_write_failure(self):
+        out = tempfile.mkdtemp(prefix="test_camera_sidecar_")
+        v = _make_view(out)
+
+        class BrokenCsv:
+            def flush(self):
+                raise OSError("disk full")
+
+            def fileno(self):
+                return -1
+
+        def open_outputs(params):
+            v.opened.append(params)
+            return object(), BrokenCsv(), params
+
+        v._open_outputs = open_outputs
+        enc = threading.Thread(target=v._encode_loop, daemon=True)
+        v._encode_thread = enc
+        enc.start()
+        try:
+            self.assertTrue(v.start_recording("000_a", out_dir=out))
+            deadline = time.monotonic() + WAIT_S
+            while not v.opened and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(1.05)             # the sidecar is flushed once a second
+            v._enqueue(v._latest_frame, (1.0, "", "", "", (), "", (), ()))
+            while (CV.runtime_errors.get("video_sidecar") is None
+                   and time.monotonic() < deadline + 1.0):
+                time.sleep(0.01)
+            v.stop_recording()
+        finally:
+            v._stop.set()
+            enc.join(WAIT_S)
+        err = CV.runtime_errors.get("video_sidecar")
+        self.assertEqual(err.kind, CV.runtime_errors.KIND_WRITE)
+        self.assertIn("disk full", err.last_text)
+
+    def test_encoder_flush_and_container_close_failures_are_counted(self):
+        w = CV._VideoWriter.__new__(CV._VideoWriter)
+        w.stream = mock.Mock()
+        w.stream.encode.side_effect = RuntimeError("encoder gone")
+        w.container = mock.Mock()
+        w.container.close.side_effect = OSError("disk full")
+        with mock.patch("sys.stderr", io.StringIO()):
+            w.close()
+        err = CV.runtime_errors.get("video_file")
+        self.assertEqual(err.kind, CV.runtime_errors.KIND_WRITE)
+        self.assertEqual(err.count, 2)
+        self.assertEqual(err.first_text, "encoder flush: RuntimeError: encoder gone")
+        self.assertEqual(err.last_text, "video close: OSError: disk full")
+
+    def test_close_outputs_reports_and_still_returns_the_csv_path(self):
+        v = CV.CameraView.__new__(CV.CameraView)
+        writer = mock.Mock()
+        writer.close.side_effect = RuntimeError("mux failed")
+        csv_file = mock.Mock()
+        csv_file.name = "rec.csv"
+        csv_file.close.side_effect = OSError("disk full")
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(v._close_outputs(writer, csv_file), "rec.csv")
+        self.assertIn("mux failed", CV.runtime_errors.get("video_file").last_text)
+        self.assertEqual(CV.runtime_errors.get("video_sidecar").last_text,
+                         "CSV close: OSError: disk full")
 
 
 if __name__ == "__main__":

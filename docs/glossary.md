@@ -550,6 +550,12 @@ another *takes* them out in order. It is the thread-safe meeting point that lets
 producers (camera, serial reader) pass work to the single actuation
 [thread](#thread). See also [bounded queue](#bounded-queue).
 
+### Rate-limited log
+A console message that is printed the first time something happens and then at
+most once per fixed interval (here 30 s), with a count of the repeats left out.
+It keeps an error that repeats on every camera frame from flooding the window
+while still showing that it continues. See ADR-0255.
+
 ### Race condition / torn state
 A bug that appears only with unlucky *timing*: two [threads](#thread) touch the
 same data at once and their steps interleave, leaving it half-updated and

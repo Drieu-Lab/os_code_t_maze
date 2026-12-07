@@ -5,6 +5,8 @@ the rig-side client (tmaze.io.dlc_head_client) against the real helper loop
 dlclive is needed. See docs/decisions/0224.
 """
 
+import contextlib
+import io
 import os
 import socket
 import sys
@@ -16,6 +18,7 @@ import unittest
 import numpy as np
 
 from tmaze.core import dlc_head as DH
+from tmaze.core import runtime_errors
 from tmaze.io import dlc_head_client as C
 from tmaze.tools import dlc_head_server as S
 
@@ -196,6 +199,52 @@ class TestRecorderUnwrap(unittest.TestCase):
 
 
 class TestFailures(unittest.TestCase):
+    def setUp(self):
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+
+    def test_helper_lost_while_recording_is_an_ongoing_badge_fault(self):
+        # ADR-0255: the head file stops growing, so it must not be quiet.
+        helper = _FakeHelper()
+        client = _client(helper.port)
+        self.assertTrue(_wait(lambda: client.ready))
+        client.start_recording(os.path.join(tempfile.mkdtemp(), "s_dlc_head.csv"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            client._sock.shutdown(socket.SHUT_RDWR)
+            self.assertTrue(_wait(lambda: client.state == C.STATE_ERROR))
+        err = runtime_errors.get("dlc_helper")
+        self.assertTrue(err.ongoing)
+        self.assertIn("head file stops here", err.last_text)
+        client.close()                      # switched off on purpose: resolved
+        self.assertIsNone(runtime_errors.get("dlc_helper"))
+        helper.close()
+
+    def test_helper_ready_again_resolves_the_fault(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            runtime_errors.report("dlc_helper", "helper stopped", ongoing=True)
+        helper = _FakeHelper()
+        client = _client(helper.port)
+        try:
+            self.assertTrue(_wait(lambda: client.ready))
+            self.assertIsNone(runtime_errors.get("dlc_helper"))
+        finally:
+            client.close()
+            helper.close()
+
+    def test_head_file_write_failure_is_counted_as_a_write(self):
+        class Broken:
+            def write(self, _sample):
+                raise OSError("disk full")
+
+        client = C.DlcHeadClient(C.DlcHeadConfig(python="", model_path=""), spawn=False)
+        client._recorder = Broken()
+        with contextlib.redirect_stderr(io.StringIO()):
+            client._record(DH.DlcHeadSample(1, DH.STATUS_SKIPPED))
+        self.assertFalse(client.recording)  # stops writing, tracking carries on
+        err = runtime_errors.get("dlc_head_file")
+        self.assertEqual(err.kind, runtime_errors.KIND_WRITE)
+        self.assertIn("OSError: disk full", err.last_text)
+
     def test_hung_helper_turns_to_error(self):
         stop = threading.Event()
         helper = _FakeHelper(predict=lambda crop: (stop.wait(5), fake_predict(crop))[1])

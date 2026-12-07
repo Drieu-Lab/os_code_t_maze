@@ -168,6 +168,26 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 - If the Due reboots mid-session, Phase 3 recovers on its own; its status line
   shows `fw_reset:N` and the session notes record it. Mention it in **Notes...**.
 
+### Red error badge
+
+A red bar above the Experiment Control status bar ("! N rig problems ... - click
+for details") means a background part of the rig reported an error and kept
+running. Click it to see which part, how often and the last message. If it
+happens during a session, the session's notes already record it. What to do:
+
+| Part (in the details) | What to do |
+|---|---|
+| `phase3_reward_send`, `phase3_cue_send` | Commands are not reaching the Due: check the Rig Broker window (see "The Due stops responding"). Rewards that failed are not counted as water. |
+| `firmware_txdrop` | The Due skipped some beam/lick/event lines. Finish the session and mention it with **Rig note...**. |
+| `dlc_helper`, `dlc_head_file`, `dlc_submit` | Head tracking stopped; the task falls back to the body centre. Check the Tracking tab; restart DLC between sessions. |
+| `camera_open`, `camera_grab` | Check the camera cable and the camera status line; a camera that won't open needs Experiment Control restarted (between sessions). |
+| `video_sidecar`, `video_file`, `session_summary` | A file did not fully reach the disk (the end of the video, its per-frame CSV, or the summary). Check free disk space and note it with **Rig note...**. |
+| `tracker`, `task_position`, `vision_actuation`, `track_subscriber`, `fast_view_subscriber` | A software fault. Finish the session, note it with **Rig note...**, and send the console window's `[rig error]` lines to whoever maintains the rig. |
+
+**Clear** in the details window and Session Start both empty the badge, except
+for parts that are still broken (DeepLabCut helper stopped, camera not open):
+those stay red until they work again. See ADR-0255.
+
 ### Camera drops frames
 
 The camera status line shows `src-drop`, `q-drop` and `net:` counts. If they

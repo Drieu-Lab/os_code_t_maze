@@ -61,6 +61,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Deque, List, Optional
 
+from tmaze.core import runtime_errors
 from tmaze.core.maze_state import MazeStateEstimator, MazeStateParams, RatState, ZoneMap
 
 # A subscriber queue holds up to ~this many bundles before dropping the oldest.
@@ -173,8 +174,10 @@ class MazeStatePipeline:
         for cb in fast_cbs:
             try:
                 cb(fast_bundle)
-            except Exception:
-                pass
+            except Exception as exc:   # counted + shown, see ADR-0255
+                runtime_errors.report(
+                    "fast_view_subscriber", exc,
+                    prefix=f"{getattr(cb, '__qualname__', 'callback')}: ")
 
     # ------------------------------------------------------- Tk editing seam
     def set_zone_map(self, zone_map: ZoneMap) -> None:

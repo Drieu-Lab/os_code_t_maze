@@ -37,6 +37,7 @@ from typing import Callable, Optional, Tuple
 
 from tmaze.core import dlc_head as DH
 from tmaze.core import dlc_head_protocol as P
+from tmaze.core import runtime_errors
 from tmaze.core import task_position as TP
 from tmaze.core.camera_health import BlockIdUnwrapper
 from tmaze.core.recent_tally import RecentTally
@@ -178,6 +179,12 @@ class DlcHeadClient:
             if self.state == STATE_OFF:
                 return
             self.state, self.error = STATE_ERROR, why
+            # Lasting until the helper is ready again or switched off
+            # (ADR-0255). Reported under the lock so a close() racing this
+            # resolves after it, not before, and leaves no stale badge.
+            stops = " - the head file stops here" if self._recorder is not None else ""
+            runtime_errors.report("dlc_helper", f"{why.splitlines()[0]}{stops}",
+                                  ongoing=True)
         # Off-thread: may be called on the camera's track worker, and stopping
         # a hung helper can take seconds.
         threading.Thread(target=self._shutdown, args=(False,),
@@ -238,6 +245,7 @@ class DlcHeadClient:
                 return
             self._sock, self.info, self.parts = sock, info, list(info.get("parts", []))
             self.state = STATE_READY
+            runtime_errors.resolve("dlc_helper")
         threading.Thread(target=self._receive, name="dlc-head-recv", daemon=True).start()
 
     def close(self) -> None:
@@ -245,6 +253,7 @@ class DlcHeadClient:
         with self._lock:
             was = self.state
             self.state = STATE_OFF
+            runtime_errors.resolve("dlc_helper")   # switched off on purpose
         self._shutdown(send_bye=(was == STATE_READY))
         self.stop_recording()
 
@@ -397,8 +406,12 @@ class DlcHeadClient:
             try:
                 rec.write(sample)
             except Exception as e:   # a full disk must not stop tracking
-                print(f"[dlc_head_client] trial-file write failed: {e}", file=sys.stderr)
                 self._recorder = None
+                runtime_errors.report(
+                    "dlc_head_file", e,
+                    prefix="no head rows written after this: ",
+                    kind=runtime_errors.KIND_WRITE)
+                print(f"[dlc_head_client] trial-file write failed: {e}", file=sys.stderr)
 
 
 def _read_exact(sock: socket.socket) -> Callable[[int], bytes]:

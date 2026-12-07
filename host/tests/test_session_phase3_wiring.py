@@ -27,8 +27,10 @@ import tkinter as tk
 import unittest
 
 from tmaze.core import protocol
+from tmaze.core import runtime_errors
 from tmaze.core.session.session_notes import (
-    AUTO_CAP_REACHED, AUTO_FIRMWARE_RESET, AUTO_SEND_FAILED, AUTO_WRITE_FAILED)
+    AUTO_CAP_REACHED, AUTO_FIRMWARE_RESET, AUTO_RIG_ERROR, AUTO_SEND_FAILED,
+    AUTO_WRITE_FAILED)
 from tmaze.core.phase3.probe_blocks import ProbeBlockConfig
 from tmaze.core.phase3.session_cap import SessionCapConfig
 from tmaze.core.maze_state import (
@@ -149,6 +151,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         from tmaze.core import config_problems
         config_problems.clear()
         self.addCleanup(config_problems.clear)
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
         self.prefs_file = os.path.join(self.recordings, "rig_prefs_test.json")
         for _target, _new in (
                 ("tmaze.paths.prefs_path", lambda: Path(self.prefs_file)),
@@ -1256,6 +1260,110 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIn("DISK WRITE FAILED", status)
         self.assertIn("session_summary", status)
 
+    # ------------------------------ background errors (ADR-0255)
+    def _notes_tagged(self, tag):
+        return [e for e in self.session._notelog.entries() if e.tag == tag]
+
+    def _quiet(self):
+        import io
+        import unittest.mock as mock
+        p = mock.patch("sys.stderr", io.StringIO())
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_txdrop_rise_during_a_session_is_badged_and_noted_once(self):
+        self._quiet()
+        self._arm()
+        self.session.apply(protocol.classify("500,TXDROP,1"))
+        self.session.apply(protocol.classify("1000,TXDROP,3"))   # baseline
+        self.assertIsNone(runtime_errors.get("firmware_txdrop"))  # no session
+        self._start_session()
+        # Lost between Start and the broker's first quiet-port probe: counted.
+        self.session.apply(protocol.classify("3000,TXDROP,5"))
+        err = runtime_errors.get("firmware_txdrop")
+        self.assertEqual(err.count, 1)
+        self.assertIn("2 more serial lines", err.last_text)
+        self.assertIn("(2 since Start)", err.last_text)
+        self.session._note_new_rig_errors()
+        self.session.apply(protocol.classify("4000,TXDROP,9"))
+        self.session._note_new_rig_errors()
+        self.assertEqual(runtime_errors.get("firmware_txdrop").count, 2)
+        notes = self._notes_tagged(AUTO_RIG_ERROR)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("firmware_txdrop", notes[0].text)
+
+    def test_dlc_head_write_failure_in_a_session_is_a_write_failed_note(self):
+        self._quiet()
+        self._arm()
+        self._start_session()
+        runtime_errors.report("dlc_head_file", OSError("disk full"),
+                              kind=runtime_errors.KIND_WRITE)
+        self.session._note_new_rig_errors()
+        notes = self._notes_tagged(AUTO_WRITE_FAILED)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("dlc_head_file: OSError: disk full", notes[0].text)
+        self.assertEqual(self._notes_tagged(AUTO_RIG_ERROR), [])
+
+    def test_start_clears_one_off_errors_but_keeps_parts_still_broken(self):
+        self._quiet()
+        runtime_errors.report("tracker", "one bad frame")
+        runtime_errors.report("dlc_helper", "helper stopped", ongoing=True)
+        self._arm()
+        self._start_session()
+        self.assertIsNone(runtime_errors.get("tracker"))
+        self.assertIsNotNone(runtime_errors.get("dlc_helper"))
+        self.session._note_new_rig_errors()
+        notes = self._notes_tagged(AUTO_RIG_ERROR)
+        self.assertEqual([n.text for n in notes], ["dlc_helper: helper stopped"])
+
+    def test_no_note_outside_a_session(self):
+        self._quiet()
+        runtime_errors.report("tracker", "idle error")
+        self.session._note_new_rig_errors()
+        self.assertEqual(self._notes_tagged(AUTO_RIG_ERROR), [])
+
+    def test_summary_build_crash_is_reported_not_swallowed(self):
+        import unittest.mock as mock
+        self._quiet()
+        self._arm()
+        self._start_session()
+        with mock.patch("tmaze.ui.session_controller.session_summary.build_summary",
+                        side_effect=KeyError("cued")):
+            self.session._stop_session()
+        err = runtime_errors.get("session_summary")
+        self.assertEqual(err.kind, runtime_errors.KIND_WRITE)
+        self.assertIn("KeyError", err.last_text)
+        self.assertIn("DISK WRITE FAILED", self.session._status_var.get())
+        # The note landed in this session's notes file before the log was reset.
+        notes_dir = os.path.join(self.session._session_dir, "summary")
+        text = "".join(open(os.path.join(notes_dir, f), encoding="utf-8").read()
+                       for f in os.listdir(notes_dir) if f.startswith("notes_"))
+        self.assertIn("auto:write_failed", text)
+        self.assertIn("session_summary", text)
+
+    def test_summary_disk_write_failure_is_badged_with_one_note(self):
+        import unittest.mock as mock
+        self._quiet()
+        self._arm()
+        self._start_session()
+        real = self.session._atomic_write
+
+        def failing(path, data):
+            if "session_summary_" in os.path.basename(path):
+                raise OSError("disk full")
+            return real(path, data)
+
+        with mock.patch.object(self.session, "_atomic_write", side_effect=failing):
+            self.session._write_session_summary()
+        err = runtime_errors.get("session_summary")
+        self.assertEqual(err.kind, runtime_errors.KIND_WRITE)
+        self.assertEqual(err.last_text, "summary not saved: OSError: disk full")
+        self.assertIn("summary", self.session._write_errors)   # status warning
+        self.session._note_new_rig_errors()
+        notes = self._notes_tagged(AUTO_WRITE_FAILED)
+        self.assertEqual(len(notes), 1, [n.text for n in notes])
+        self.assertIn("summary write failed", notes[0].text)
+
     # ---------------------------------------------- auto-extend (ADR-0150)
     def _feed(self, state):
         """Publish the gate snapshot then fold one synthetic frame, exactly as the
@@ -1716,6 +1824,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIsNone(self.phase3._log._rows[0].choice_cue_on_iso)
         self.assertTrue(any(e["tag"] == AUTO_SEND_FAILED for e in events),
                         "expected an auto:send_failed note")
+        # ...and raised on the red badge (docs/decisions/0255).
+        self.assertIn("CHOICE cue not sent",
+                      runtime_errors.get("phase3_cue_send").last_text)
         # No tone played, so the commit is UNCUED: not scored, not rewarded, the
         # trial index does not advance.
         self.assertEqual(self.phase3._uncued, 1)
@@ -1766,6 +1877,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         notes = [e for e in events if e["tag"] == AUTO_SEND_FAILED]
         self.assertEqual(len(notes), 1)
         self.assertIn("CUE_OFF", notes[0]["text"])
+        self.assertIn("CUE_OFF not sent",
+                      runtime_errors.get("phase3_cue_send").last_text)
 
         # Still down: the next frames resend CUE_OFF (one note per episode) and
         # no new cue is started, even on a fresh hub -> stem departure.
@@ -1846,6 +1959,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(len(notes), 1, notes)
         self.assertTrue(notes[0].startswith("Reward "), notes)
         self.assertEqual(self.phase3._send_fails, 1)
+        # The red badge counts it too (docs/decisions/0255).
+        err = runtime_errors.get("phase3_reward_send")
+        self.assertEqual(err.count, 1)
+        self.assertIn("no water counted", err.last_text)
 
     def test_failed_reward_send_logs_no_reward_without_dispatcher(self):
         """The no-dispatcher fallback must not count a reward whose R command
