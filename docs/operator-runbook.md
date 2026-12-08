@@ -118,7 +118,16 @@ appear on screen.
 ### 8. Next rat
 
 - Change **Animal ID**.
-- Phase 3 stays armed after Stop. Re-arm only if a Start refusal asks you to.
+- **Phase 3 Cued: arm again for every rat.** On the Task tab, untick **Arm
+  Phase 3**, click **New** beside **Sequence seed**, then tick **Arm Phase 3**
+  again. This gives the rat its own trial sequence, reward size, cue side and
+  session cap. Check the red line, the **Pulse (ms)** box and the cap readout
+  as in step 4.
+- Never start a new rat on the previous rat's arm: it would continue that
+  rat's trial sequence and session cap.
+- Restarting the recording for the *same* rat (for example after a camera
+  problem) is different: press Stop, then Start, and leave **Arm Phase 3**
+  ticked. The trial sequence and the cap carry on.
 - Rules Shaping: Stop unticks **Arm rules**; tick it again.
 - Repeat from step 5.
 
