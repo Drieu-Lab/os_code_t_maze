@@ -60,6 +60,9 @@ from tmaze.core import task_position
 from tmaze.core.reward.reward_dispenser import (  # noqa: F401  (LickAt/CONJUNCTION_FRESH_S re-export)
     CONJUNCTION_FRESH_S, FireReward, LickAt, LogEvent, RewardTrigger, WellDispenser,
 )
+from tmaze.core.reward import reward_volume
+from tmaze.core.reward.reward_calibration import (
+    liquid_label, normalize_liquid, normalize_port)
 
 # Tracker state string that means "confirmed lock" (kept local so this core does
 # not import tracker.py / opencv). Must match tracker.STATE_TRACKING.
@@ -310,6 +313,11 @@ class PrimeAndLickTopupRule:
         el = self._elapsed_ms(now)
         return el is None or el >= self.topup_cooldown_ms
 
+    def set_pulse_ms(self, ms: int) -> None:
+        """Set the width this rule fires, keeping its visit state (the width
+        is sized when the rules are armed; docs/decisions/0263)."""
+        self.pulse_ms = int(ms)
+
     def _fire(self, now: float, reason: str) -> FireReward:
         self._last_fire_now = now
         self.fires += 1
@@ -461,6 +469,19 @@ class WellRewardWithExcursionRule:
     def armed(self, value: bool) -> None:
         self._trigger.armed = bool(value)
 
+    @property
+    def port(self) -> int:
+        return self._dispenser.port
+
+    @property
+    def pulse_ms(self) -> int:
+        return self._dispenser.pulse_ms
+
+    def set_pulse_ms(self, ms: int) -> None:
+        """Set the width the dispenser fires, keeping its visit state and the
+        Trigger's credit (sized when the rules are armed; docs/decisions/0263)."""
+        self._dispenser.pulse_ms = int(ms)
+
     def _earn_credential(self, task) -> List:
         """Delegate to the Trigger (kept for direct-drive tests of the fade)."""
         return self._trigger._earn_credential(task)
@@ -518,13 +539,180 @@ TEMPLATES = {
 
 
 def build_rule(params: dict, defaults: EngineDefaults):
-    """Construct a rule from its declarative params (picks a template)."""
+    """Construct a rule from its declarative params (picks a template).
+
+    A rule that gives ``reward_ul`` is built with a width of 0 ms, never the
+    template's default: its real width is set when the rules are armed
+    (:func:`resolve_rule_rewards`; docs/decisions/0263)."""
     name = params.get("template")
     cls = TEMPLATES.get(name)
     if cls is None:
         raise ValueError(
             f"unknown rule template {name!r}; known: {sorted(TEMPLATES)}")
+    rule_reward_ul(params)
+    if params.get("reward_ul") is not None:
+        params = dict(params, pulse_ms=0)
     return cls(params, defaults)
+
+
+# ===================== reward size, sized at arm (ADR-0263) ===================
+# A shaping reward is a volume where one is known: the rat's roster
+# ``reward_ul`` (the cell the cued task uses), else the profile rule's own
+# ``reward_ul``, else the rule's ``pulse_ms`` as typed. A volume becomes a
+# width through the measured calibration for the liquid in the line, with the
+# same two steps the cued task uses (pulse_ms_for_volume, round_pulse_ms).
+REWARD_SOURCE_ROSTER = "roster"
+REWARD_SOURCE_PROFILE_UL = "profile_ul"
+REWARD_SOURCE_PROFILE_MS = "profile_ms"
+
+# The width each template fires when its rule gives neither a volume nor a
+# pulse_ms (the constructors' defaults).
+_TEMPLATE_DEFAULT_PULSE_MS = {
+    PrimeAndLickTopupRule.TEMPLATE: 150,
+    WellRewardWithExcursionRule.TEMPLATE: 300,
+}
+
+
+class RewardSizeError(ValueError):
+    """A rule's reward cannot be sized; the message is for the operator."""
+
+
+@dataclass(frozen=True)
+class ResolvedReward:
+    """One rule's reward as armed: the width it fires and where it came from.
+    ``reward_ul`` is the volume it was sized from (None for a typed
+    ``pulse_ms``); ``ignored_pulse_ms`` is a typed width a volume overrode."""
+    rule_id: str
+    port: int
+    pulse_ms: int
+    source: str
+    reward_ul: Optional[float]
+    liquid: str
+    animal: str
+    ignored_pulse_ms: Optional[int] = None
+
+    def as_dict(self) -> dict:
+        return {"rule_id": self.rule_id, "port": self.port,
+                "reward_ul": self.reward_ul, "pulse_ms": self.pulse_ms,
+                "source": self.source, "liquid": self.liquid,
+                "animal": self.animal,
+                "ignored_pulse_ms": self.ignored_pulse_ms}
+
+
+def rule_reward_ul(params: dict) -> Optional[float]:
+    """The rule's ``reward_ul`` as a positive number, or None when absent.
+    Raises ValueError for a value that is not a positive number."""
+    raw = params.get("reward_ul")
+    if raw is None:
+        return None
+    try:
+        ul = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"rule {params.get('id', '?')!r}: reward_ul {raw!r} is not a "
+            "number") from None
+    if not math.isfinite(ul) or ul <= 0:
+        raise ValueError(
+            f"rule {params.get('id', '?')!r}: reward_ul must be above 0 uL "
+            f"(got {raw!r})")
+    return ul
+
+
+def resolve_rule_rewards(rules: List[dict], *, liquid: str,
+                         roster_ul: Optional[float] = None,
+                         animal: str = "") -> List[ResolvedReward]:
+    """Size the reward of every enabled rule for one arm.
+
+    ``roster_ul`` is the armed rat's ``reward_ul`` from animals.json (None when
+    the rat has none, is not on the roster, or the roster could not be read);
+    ``liquid`` is the liquid in the line. Raises :class:`RewardSizeError` when
+    a volume has to be converted and the calibration table holds no measured
+    curve for that port and liquid: the reward is refused rather than sized
+    on the water curve or the in-code point the volume lookup falls back to."""
+    liquid = normalize_liquid(liquid)
+    out: List[ResolvedReward] = []
+    for params in rules:
+        if not params.get("enabled", True):
+            continue
+        rule_id = str(params.get("id", params.get("template", "?")))
+        port = int(params.get("port", 2))
+        try:
+            profile_ul = rule_reward_ul(params)
+        except ValueError as e:
+            raise RewardSizeError(f"rules.json: {e}.") from None
+        typed = params.get("pulse_ms")
+        typed_ms = int(typed) if typed is not None else None
+        if roster_ul is not None:
+            ul, source = float(roster_ul), REWARD_SOURCE_ROSTER
+        elif profile_ul is not None:
+            ul, source = profile_ul, REWARD_SOURCE_PROFILE_UL
+        else:
+            ms = typed_ms if typed_ms is not None else \
+                _TEMPLATE_DEFAULT_PULSE_MS.get(params.get("template"), 300)
+            out.append(ResolvedReward(rule_id, port, int(ms),
+                                      REWARD_SOURCE_PROFILE_MS, None,
+                                      liquid, animal))
+            continue
+        if ul <= 0:
+            raise RewardSizeError(
+                f"animals.json: the reward_ul of rat {animal} must be above "
+                f"0 uL (got {ul:g}). Fix it in the Records Manager's Roster "
+                "tab.")
+        if not reward_volume.has_measured_curve(port, liquid):
+            raise RewardSizeError(
+                f"reward_calibration.csv has no measured curve for "
+                f"{liquid_label(liquid)} at the {normalize_port(port)} port, "
+                f"so the {ul:g} uL reward of rule {rule_id!r} cannot be "
+                "sized. Check the Reward field (Session panel) names the "
+                "liquid in the line, or measure that liquid with "
+                "reward_calibrate.")
+        ms = reward_volume.round_pulse_ms(reward_volume.pulse_ms_for_volume(
+            ul, port=port, liquid=liquid))
+        out.append(ResolvedReward(rule_id, port, ms, source, ul, liquid,
+                                  animal, ignored_pulse_ms=typed_ms))
+    return out
+
+
+def describe_rule_rewards(rewards: List[ResolvedReward]) -> Tuple[str, bool]:
+    """The Rules tab's reward line for one arm, and whether every reward came
+    from the rat's roster (the tab shows the line in orange otherwise)."""
+    lines = []
+    for r in rewards:
+        where = f"{liquid_label(r.liquid)}, {normalize_port(r.port)} port"
+        rat = r.animal or "(blank Animal ID)"
+        if r.source == REWARD_SOURCE_ROSTER:
+            text = (f"Reward {r.reward_ul:g} uL = {r.pulse_ms} ms "
+                    f"(roster, rat {rat}; {where})")
+        elif r.source == REWARD_SOURCE_PROFILE_UL:
+            text = (f"Reward {r.reward_ul:g} uL = {r.pulse_ms} ms "
+                    f"(profile default: rat {rat} has no roster volume; "
+                    f"{where})")
+        else:
+            text = (f"Reward {r.pulse_ms} ms as typed (no volume in the "
+                    f"roster or the profile; rat {rat})")
+        if r.ignored_pulse_ms is not None:
+            text += f"; pulse_ms {r.ignored_pulse_ms} ignored"
+        if len(rewards) > 1:
+            text = f"{r.rule_id}: {text}"
+        lines.append(text)
+    from_roster = bool(rewards) and all(
+        r.source == REWARD_SOURCE_ROSTER for r in rewards)
+    return "\n".join(lines), from_roster
+
+
+def apply_rule_rewards(engine: "RulesEngine",
+                       rewards: List[ResolvedReward]) -> None:
+    """Set each enabled rule's width from :func:`resolve_rule_rewards`, which
+    lists the enabled rules in the same order. The rules keep their state."""
+    enabled = [r for r in engine.rules if getattr(r, "enabled", True)]
+    if len(enabled) != len(rewards):
+        raise RewardSizeError(
+            "the rules changed while their rewards were sized; re-arm.")
+    for rule, reward in zip(enabled, rewards):
+        if rule.id != reward.rule_id:
+            raise RewardSizeError(
+                "the rules changed while their rewards were sized; re-arm.")
+        rule.set_pulse_ms(reward.pulse_ms)
 
 
 # ================================ the engine =================================
@@ -651,6 +839,7 @@ RULE_EDIT_FIELDS: Dict[str, List[Tuple[str, str]]] = {
     PrimeAndLickTopupRule.TEMPLATE: [
         ("enabled", "bool"),
         ("port", "int"),
+        ("reward_ul", "float"),
         ("pulse_ms", "int"),
         ("max_topups", "int"),
         ("lick_debounce_ms", "int"),
@@ -663,6 +852,7 @@ RULE_EDIT_FIELDS: Dict[str, List[Tuple[str, str]]] = {
     WellRewardWithExcursionRule.TEMPLATE: [
         ("enabled", "bool"),
         ("port", "int"),
+        ("reward_ul", "float"),
         ("pulse_ms", "int"),
         ("max_topups", "int"),
         ("lick_debounce_ms", "int"),

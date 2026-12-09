@@ -36,6 +36,18 @@ so the session records the settings it ran with.
    `animals.json` and `reward_calibration.csv` are re-read at every arm, and
    **Start session** is refused if either changed since (ADR-0248). When the
    roster sets the reward, the Pulse box is greyed with `set by animals.json`.
+
+   **Rules Shaping**, decided for each enabled rule when **Arm rules** is
+   ticked (ADR-0263):
+   1. the rat's `reward_ul` in `animals.json`;
+   2. else the rule's `reward_ul` in `rules.json` (the shipped profiles: 70);
+   3. else the rule's `pulse_ms`, used as typed.
+
+   A volume is converted as for Phase 3, for the rule's port and the
+   **Reward** liquid, but only on a measured curve: there is no fallback, the
+   arm is refused instead. `daily_water_ml` is not used. Both files are
+   re-read at every arm, and **Start session** is refused if either changed
+   since, or if the Animal ID is not the rat the rules were armed for.
 2. **Which side the high tone means:** the rat's `high_tone_is_left` in
    `animals.json` when it is `true` or `false`; when it is `null`,
    `phase3.json` `sequence.high_tone_is_left`. Read at arm. The bundle's
@@ -100,6 +112,11 @@ cues, trial sequence, session cap.
 Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.
 - Edit: the Rules editor on the Task tab (**Save to rules.json**, which
   disarms) or by hand, then **Reload rules.json**.
+- A rule's reward is `reward_ul` (uL, used when the rat has no roster volume)
+  or `pulse_ms` (ms, used only when neither the roster nor the rule gives a
+  volume). With both, `reward_ul` wins and the line under **Arm rules** says
+  the `pulse_ms` was ignored. A `reward_ul` that is not above 0 is refused on
+  save (ADR-0263).
 - Broken: the Rules tab has no profiles and the start-up list names the file.
 
 **`host/cue_calibration.json`** (tracked; in the bundle). Per-tone volume

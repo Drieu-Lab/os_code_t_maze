@@ -21,14 +21,15 @@ on the wire (REWARD,CENTER,<dur_ms> / REWARD,<port>,MANUAL,<dur_ms>).
 
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Set, Tuple
 
 from tmaze.core.reward.reward_calibration import (
     DEFAULT_REWARD_LIQUID,
     default_calibration_path,
-    load_calibration,
     normalize_liquid,
     normalize_port,
+    read_points,
+    to_lookup,
 )
 
 # Re-exported so existing callers can keep importing it from here.
@@ -36,6 +37,7 @@ __all__ = [
     "DEFAULT_REWARD_LIQUID", "DEFAULT_REWARD_PULSE_MS", "PULSE_MS_STEP",
     "reward_volume_ul", "pulse_ms_for_volume", "round_pulse_ms",
     "reload_calibration", "calibration_path", "format_volume",
+    "has_measured_curve",
 ]
 
 # Pulse widths derived from a target volume are rounded to this step (ms) so a
@@ -62,6 +64,10 @@ DEFAULT_REWARD_PULSE_MS = 300
 # calibration tool rewrites the file, or to point tests at a temp file).
 _CALIBRATION: Optional[Dict[Tuple[str, str], Dict[int, float]]] = None
 _CALIBRATION_PATH = None  # None -> the default host/reward_calibration.csv
+# The (port, liquid) pairs with at least one row that was actually measured
+# (n_pulses > 0), read together with _CALIBRATION. A seed row (n_pulses 0) is a
+# curve the lookup will use, but not a measurement (docs/decisions/0263).
+_MEASURED: Set[Tuple[str, str]] = set()
 
 
 def reload_calibration(path=None) -> None:
@@ -70,10 +76,12 @@ def reload_calibration(path=None) -> None:
     Call after the measurement tool rewrites the file, or from a test to point at
     a temporary file. Passing a path makes it the source for subsequent lookups.
     """
-    global _CALIBRATION, _CALIBRATION_PATH
+    global _CALIBRATION, _CALIBRATION_PATH, _MEASURED
     if path is not None:
         _CALIBRATION_PATH = path
-    _CALIBRATION = load_calibration(calibration_path())
+    points = read_points(calibration_path())
+    _CALIBRATION = to_lookup(points)
+    _MEASURED = {(pt.port, pt.liquid) for pt in points if pt.n_pulses > 0}
 
 
 def calibration_path():
@@ -86,6 +94,15 @@ def _calibration() -> Dict[Tuple[str, str], Dict[int, float]]:
     if _CALIBRATION is None:
         reload_calibration()
     return _CALIBRATION or {}
+
+
+def has_measured_curve(port: str | int, liquid: str) -> bool:
+    """True when the table holds measured rows (``n_pulses`` > 0) for exactly
+    this ``(port, liquid)``. Unlike the volume lookup there is no fallback to
+    water or the in-code point: a caller that must not size a reward on a
+    curve that was never measured asks this first (docs/decisions/0263)."""
+    _calibration()
+    return (normalize_port(port), normalize_liquid(liquid)) in _MEASURED
 
 
 def _curve_for(port: str, liquid: str) -> Dict[int, float]:

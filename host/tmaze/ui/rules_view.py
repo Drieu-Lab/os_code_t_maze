@@ -79,10 +79,15 @@ except Exception:  # pragma: no cover
 
 from tmaze.core.rules_engine import (
     DEBIAS_CREDENTIALS, NONSTEM_CREDENTIALS, RULE_EDIT_FIELDS,
-    RULE_FIELD_CHOICES, EngineDefaults, FireReward, LogEvent, RulesEngine, Scale,
-    coerce_rule_field, load_rules_config, resolve_landmark, save_rules_config,
-    set_rule_debias, validate_profile_rules,
+    RULE_FIELD_CHOICES, EngineDefaults, FireReward, LogEvent, RewardSizeError,
+    RulesEngine, Scale, apply_rule_rewards, coerce_rule_field,
+    describe_rule_rewards, load_rules_config, resolve_landmark,
+    resolve_rule_rewards, save_rules_config, set_rule_debias,
+    validate_profile_rules,
 )
+from tmaze.core.records import RecordsFileError, animals, changed_since, stamp_files
+from tmaze.core.reward import reward_volume
+from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID
 
 # The reward-shaping phases (1/2a/2b) all use this one template; the editor's
 # debias sub-form and conditional field enabling key off it. See ADR-0031.
@@ -125,6 +130,11 @@ PREVIEW_MAX_W = 640
 # Free Roam is the only firmware mode we actuate in (see module docstring).
 FREEROAM_TOKENS = ("FREEROAM", "FREE")
 
+# The reward line turns this colour when a reward is not the rat's roster
+# volume (the profile's default, a typed width, or a roster that could not be
+# read); the same orange as the gate line.
+REWARD_NOT_ROSTER_COLOUR = "#a05000"
+
 
 @dataclass(frozen=True)
 class _GateSnapshot:
@@ -151,8 +161,25 @@ class RulesControlView(VisionActuator):
     thread-safe rule-event log."""
 
     def __init__(self, parent: tk.Misc, tracker=None, camera=None, pipeline=None,
-                 send=None, dispatcher=None):
+                 send=None, dispatcher=None, animal_id=None,
+                 animal_registry=None, animals_path=None):
         self._parent = parent
+        # The reward is sized from the roster reward_ul of the rat in the
+        # Task tab's Animal ID box when "Arm rules" is ticked
+        # (docs/decisions/0263). ``animal_id`` is that box's getter; the
+        # roster is re-read at each arm unless one is injected (tests).
+        self._animal_id = animal_id
+        self._animal_registry = animal_registry
+        self._registry_injected = animal_registry is not None
+        self._animals_path = animals_path
+        # What the current arm sized (empty until a successful arm, and after
+        # every rebuild of the engine), the rat it was sized for, and the
+        # files read for it, stamped so Start can tell they changed.
+        self._armed_rewards: list = []
+        self._rewards_sized = False
+        self._armed_animal: Optional[str] = None
+        self._arm_stamps: dict = {}
+        self._reward_note = ""
         self._tracker = tracker
         self._camera = camera
         # Shared maze-state pipeline (ADR-0041/0042). This tab consumes the pipeline's
@@ -387,12 +414,36 @@ class RulesControlView(VisionActuator):
         bundle's copy of that file alone would not say which profile the
         session ran under."""
         name, label = self.active_profile()
+        armed = self.is_armed()
         return {
             "profile": name or None,
             "label": label or None,
             "nonstem_reward_prob": self._running_nonstem_prob(),
-            "armed": self.is_armed(),
+            "armed": armed,
+            # Each enabled rule's reward as sized at arm: volume, width and
+            # where the volume came from (docs/decisions/0263). Empty when the
+            # rules are not armed.
+            "rewards": ([r.as_dict() for r in self._armed_rewards]
+                        if armed and self._rewards_sized else []),
         }
+
+    def armed_animal(self) -> Optional[str]:
+        """The Animal ID box as it was when the rules were armed - the rat
+        whose roster volume the reward was sized from - or None when the rules
+        are not armed. Session Start refuses another rat
+        (docs/decisions/0263)."""
+        if not self.is_armed() or not self._rewards_sized:
+            return None
+        return self._armed_animal
+
+    def files_changed_since_arm(self) -> list:
+        """Names of the files the reward was sized from at arm (animals.json,
+        reward_calibration.csv) that changed on disk since; empty when the
+        rules are not armed. Session Start refuses meanwhile, as it does for
+        Phase 3 (docs/decisions/0263, 0248)."""
+        if not self.is_armed() or not self._arm_stamps:
+            return []
+        return changed_since(self._arm_stamps)
 
     def _running_nonstem_prob(self) -> Optional[float]:
         """The non-stem reward probability of the first active "choice" rule,
@@ -517,6 +568,11 @@ class RulesControlView(VisionActuator):
         # longer pushed into the shared dispatcher, where it also set Phase 3's
         # backstop (docs/decisions/0054, 0243).
         self._min_interval_ms = int(defaults.global_min_interval_ms)
+        # A rebuilt engine has unsized rewards (a volume rule fires 0 ms) until
+        # the next arm sizes them (docs/decisions/0263).
+        self._rewards_sized = False
+        self._armed_rewards = []
+        self._set_reward_line("Reward: sized when Arm rules is ticked", True)
         self._request_task_reset()
         self._sync_nonstem_widget()
         self._rebuild_editor()
@@ -788,6 +844,13 @@ class RulesControlView(VisionActuator):
         reload_btn = ttk.Button(top, text="Reload rules.json", command=self._reload_rules)
         reload_btn.pack(side=tk.LEFT, padx=4)
         tip(reload_btn, "rules.reload")
+        self._reward_var = tk.StringVar(
+            value="Reward: sized when Arm rules is ticked")
+        self._reward_lbl = ttk.Label(controls, textvariable=self._reward_var,
+                                     anchor="w", justify="left",
+                                     wraplength=300)
+        self._reward_lbl.pack(side=tk.TOP, fill=tk.X, **pad)
+        tip(self._reward_lbl, "rules.reward")
 
         # Reward-shaping phase selector (only when rules.json defines profiles).
         if self._profiles:
@@ -958,6 +1021,127 @@ class RulesControlView(VisionActuator):
                 "Arm rules",
                 f"rules.json failed to load ({self._load_error}); no rules are "
                 "active.")
+            return
+        if not self._size_rewards_at_arm():
+            self._enable_var.set(False)
+
+    # ------------------------------------------- reward size at arm (0263)
+    def _current_animal(self) -> str:
+        """The Animal ID box (Task tab), or "" with no getter wired."""
+        if self._animal_id is None:
+            return ""
+        try:
+            return str(self._animal_id() or "").strip()
+        except Exception:
+            return ""
+
+    def _reward_liquid(self) -> str:
+        """The liquid in the line: the shared dispatcher's active liquid,
+        pushed from the Session panel's "Reward" field (as Phase 3 reads it)."""
+        if self._dispatcher is not None:
+            return self._dispatcher.active_liquid
+        return DEFAULT_REWARD_LIQUID
+
+    def _reload_reward_inputs(self) -> None:
+        """Re-read animals.json (unless a roster was injected) and
+        reward_calibration.csv, and stamp both, so this arm sizes the reward
+        from the files as they are now and Start can tell if they change.
+        A roster that exists but can't be read keeps the one read before,
+        with a note, as Phase 3 does (docs/decisions/0248)."""
+        paths = {}
+        self._reward_note = ""
+        if not self._registry_injected:
+            try:
+                path = self._animals_path or animals.animals_json_path()
+            except Exception as e:
+                path = None
+                self._reward_note = (
+                    f"no roster found ({type(e).__name__}), so the profile's "
+                    "reward is used.")
+            if path is not None:
+                try:
+                    animals.load_records_for_write(path)  # raises if unreadable
+                    self._animal_registry = animals.load_registry(path)
+                except RecordsFileError:
+                    self._reward_note = (
+                        f"{os.path.basename(path)} could not be read; "
+                        + ("still using the roster read at the previous arm."
+                           if self._animal_registry is not None
+                           and self._animal_registry.available else
+                           "the profile's reward is used."))
+                paths["animals.json"] = path
+        cal_path = str(reward_volume.calibration_path())
+        try:
+            reward_volume.reload_calibration()
+        except Exception:
+            self._reward_note = (self._reward_note + " " if self._reward_note
+                                 else "") + (
+                "reward_calibration.csv could not be read; still using the "
+                "curve read before.")
+        paths["reward_calibration.csv"] = cal_path
+        self._arm_stamps = stamp_files(paths)
+
+    def _size_rewards_at_arm(self) -> bool:
+        """Size every enabled rule's reward for the rat in the Animal ID box:
+        its roster reward_ul, else the profile's reward_ul, else the typed
+        pulse_ms, a volume converted through the measured calibration for the
+        liquid in the line (docs/decisions/0263). False, with a message, when
+        it cannot be sized; the caller then unticks Arm.
+
+        While a recording runs the files are not re-read: a re-arm inside a
+        session keeps the roster and curve the session started with. The
+        first arm since launch reads them even then (a session started
+        unarmed has no roster in memory yet)."""
+        if not self._session_id or not self._arm_stamps:
+            self._reload_reward_inputs()
+        animal = self._current_animal()
+        reg = self._animal_registry
+        roster_ul = None
+        label = animal
+        if reg is not None and animal:
+            try:
+                roster_ul = reg.reward_ul(animal)
+                label = reg.normalize(animal) or animal
+            except Exception:
+                roster_ul = None
+        try:
+            rewards = resolve_rule_rewards(
+                self._active_rule_dicts(), liquid=self._reward_liquid(),
+                roster_ul=roster_ul, animal=label)
+            apply_rule_rewards(self._engine, rewards)
+        except RewardSizeError as e:
+            self._rewards_sized = False
+            self._armed_rewards = []
+            self._set_reward_line(f"Reward not sized: {e}", False)
+            messagebox.showerror(
+                "Arm rules", f"{e}\n\nThe rules were not armed.")
+            return False
+        self._armed_rewards = rewards
+        self._armed_animal = animal
+        self._rewards_sized = True
+        text, from_roster = describe_rule_rewards(rewards)
+        if self._reward_note:
+            text += f"\n\u26a0 {self._reward_note}"
+        self._set_reward_line(text, from_roster and not self._reward_note)
+        for r in rewards:
+            self._log_event(LogEvent("reward_sized", r.rule_id, {
+                "port": r.port, "pulse_ms": r.pulse_ms,
+                "reward_ul": r.reward_ul, "source": r.source,
+                "liquid": r.liquid, "animal": r.animal}), session_only=True)
+        return True
+
+    def _set_reward_line(self, text: str, plain: bool) -> None:
+        """Show the reward line under the Arm box: plain when every reward is
+        the rat's roster volume, orange otherwise."""
+        var = getattr(self, "_reward_var", None)
+        if var is None:
+            return
+        try:
+            var.set(text)
+            self._reward_lbl.configure(
+                foreground=("" if plain else REWARD_NOT_ROSTER_COLOUR))
+        except tk.TclError:
+            pass
 
     def _reload_rules(self) -> None:
         was_armed = self._enable_var.get()
@@ -1016,8 +1200,8 @@ class RulesControlView(VisionActuator):
     def _gate_open(self) -> bool:
         """All conditions that must hold before the engine may actuate."""
         if not (self._enable_var.get() and self._engine is not None
-                and self._engine.rules and self._tracking_running()
-                and self._mode_is_freeroam()):
+                and self._engine.rules and self._rewards_sized
+                and self._tracking_running() and self._mode_is_freeroam()):
             return False
         if self._needs_scale() and not self._scale.valid():
             return False
@@ -1030,6 +1214,8 @@ class RulesControlView(VisionActuator):
             return ""
         if self._engine is None or not self._engine.rules:
             return "gated: no rules loaded"
+        if not self._rewards_sized:
+            return "gated: reward not sized - untick and re-tick Arm rules"
         if self._needs_scale() and not self._scale.valid():
             return "gated: no scale calibration"
         if self._needs_task() and not self._task_ready():

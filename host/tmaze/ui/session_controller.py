@@ -871,6 +871,27 @@ class SessionControlView:
         except Exception:
             return False
 
+    def _rules_armed_animal(self) -> Optional[str]:
+        """The rat the rules sized their reward for at arm, or None when they
+        are not armed or there is no Rules tab (docs/decisions/0263)."""
+        if self._rules is None or not hasattr(self._rules, "armed_animal"):
+            return None
+        try:
+            return self._rules.armed_animal()
+        except Exception:
+            return None
+
+    def _rules_files_changed_since_arm(self) -> list:
+        """The files the rules sized their reward from that changed since the
+        arm; empty with no Rules tab (docs/decisions/0263)."""
+        if self._rules is None or not hasattr(
+                self._rules, "files_changed_since_arm"):
+            return []
+        try:
+            return list(self._rules.files_changed_since_arm())
+        except Exception:
+            return []
+
     def _rules_armed(self) -> bool:
         """Whether the Rules tab's "Arm rules" box is ticked. True when there
         is no Rules tab to ask, so Start doesn't ask about a box that isn't
@@ -1878,6 +1899,22 @@ class SessionControlView:
             self._status_var.set(mismatch.status)
             messagebox.showwarning(mismatch.title, mismatch.message)
             return
+        # The rules sized their reward from the roster volume of the rat in
+        # the box at arm, out of animals.json and reward_calibration.csv as
+        # they were then; another rat or a changed file needs a re-arm
+        # (docs/decisions/0263).
+        if rules_mode:
+            refusal = (
+                session_start.rules_files_changed_refusal(
+                    mode, self._rules_files_changed_since_arm())
+                or session_start.rules_animal_mismatch_refusal(
+                    mode, start_animal=self._animal_text(),
+                    armed_animal=self._rules_armed_animal(),
+                    normalize=self._current_registry().normalize))
+            if refusal is not None:
+                self._status_var.set(refusal.status)
+                messagebox.showwarning(refusal.title, refusal.message)
+                return
         # A Rules Shaping session with the rules not armed records a rat that
         # can earn nothing, so ask first - before the weight prompt and before
         # anything exists on disk, so "No" leaves nothing behind.

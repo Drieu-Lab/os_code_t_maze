@@ -80,6 +80,16 @@ appear on screen.
      reward size comes from the rat's roster entry. That is expected.
    - Check the cap readout (`cap N normal trials / M min`).
 4. **Rules Shaping:** pick the **Phase:** profile, then tick **Arm rules**.
+   - The line under **Arm rules** gives the reward, e.g. `Reward 70 uL =
+     365 ms (roster, rat 600; ...)`. The volume is the rat's **reward (uL)** in
+     the Records Manager's Roster tab; change it there, not in the profile.
+   - An **orange** line means the reward is not the rat's roster volume: the
+     rat has none (the dummy rat `000`, a blank box), so the profile's default
+     is used. Fine for a test; for a real rat, set its volume in the Roster tab
+     and re-arm.
+   - If **Arm rules** unticks itself with "no measured curve", the **Reward**
+     liquid (Session panel, step 5) has no calibration. Set it to the liquid in
+     the reservoir (normally `10% sucrose`) and tick **Arm rules** again.
 
 ### 5. Session panel (Rig view, bottom right)
 
@@ -139,7 +149,9 @@ appear on screen.
   Stop session" banner stays up. Either way, the cap note and the
   end-of-session summary count all the water the rat earned in the recording,
   before and after the Restart, so the supplement they give is right.
-- Rules Shaping: Stop unticks **Arm rules**; tick it again.
+- Rules Shaping: Stop unticks **Arm rules**; tick it again **after** changing
+  the Animal ID, so the reward is that rat's. Start refuses a rat the rules
+  were not armed for ("Session - re-arm the rules for this rat").
 - Repeat from step 5.
 
 ### 9. End of day
@@ -176,6 +188,9 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Session - re-arm Phase 3 for this rat** | Phase 3 is still armed for another rat (the message names both). Untick and re-tick **Arm Phase 3** (with **New** seed, as in step 8), press Start. The re-arm only takes effect with tracking on and the rig in Free Roam; turn them on first. If you just re-ticked it, wait a moment and press Start again. |
 | **Session - Phase 3 re-arm not applied yet** | You re-ticked **Arm Phase 3**, but the fresh run has not begun. It begins once the task can run: usually tracking on and the rig in Free Roam; the Phase 3 status line names what is missing. Fix it, wait a moment, press Start again. |
 | **Session - rules not armed** | No = don't start, go tick **Arm rules**. Yes = start anyway; no reward until you tick it. |
+| **Session - re-arm the rules for this rat** | The rules were armed for another rat (the message names both). Untick and re-tick **Arm rules**, check the reward line, press Start. |
+| **Session - re-arm the rules first** | `animals.json` or `reward_calibration.csv` changed since you armed the rules. Untick and re-tick **Arm rules**, check the reward line, press Start. |
+| **Arm rules**: "no measured curve" | The **Reward** liquid has no calibration for that port. Set the Session panel's **Reward** to the liquid in the reservoir and arm again. |
 | **Pre-session weight** | Enter today's weight, or confirm starting without one. |
 | **Arm Phase 3**: "phase3.json could not be used" | A typo or unknown key in `host/phase3.json`. Fix it, press **Reload phase3.json**, arm again. |
 | **Controller** / **Switch training mode**: "Stop the session first." | You tried to change the controller or the firmware mode mid-session. Stop first. |

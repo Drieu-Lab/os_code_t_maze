@@ -272,6 +272,11 @@ TIPS: Dict[str, Entry] = {
                     "or isn't gated to fire.",
     "rules.reload": "Reload rules.json from disk (pick up edits without "
                     "restarting the GUI).",
+    "rules.reward": "The reward this arm gives: the rat's reward_ul from the "
+                    "roster (Records Manager, Roster tab), else the profile's "
+                    "reward_ul, turned into a valve time through the reward "
+                    "calibration for the liquid in the Reward field. Orange = "
+                    "not the rat's roster volume. Re-arm for every rat.",
     "rules.profile": "Reward-shaping phase (from rules.json profiles): Phase 1 "
                      "(well + explore), Phase 2a (stem-gated choice, primed at "
                      "the choice), Phase 2b (stem-gated choice + anti-bias, no "
@@ -301,8 +306,15 @@ TIPS: Dict[str, Entry] = {
                                   "without deleting it from rules.json.",
     "rules.editor.field.port": "Reward port this rule fires (0 = left, 1 = "
                                "right, 2 = center well).",
-    "rules.editor.field.pulse_ms": "Reward valve open time in milliseconds (sets "
-                                   "the dispensed volume per fire).",
+    "rules.editor.field.reward_ul": "This profile's reward volume in uL, used "
+                                    "when the rat has no reward_ul in the "
+                                    "roster (a roster value wins). Turned into "
+                                    "a valve time through the reward "
+                                    "calibration when Arm rules is ticked; "
+                                    "overrides pulse_ms.",
+    "rules.editor.field.pulse_ms": "Reward valve open time in milliseconds, "
+                                   "used only when neither the rat's roster "
+                                   "nor this rule gives a reward_ul.",
     "rules.editor.field.max_topups": "Maximum lick-triggered top-ups per visit, "
                                      "after the initial prime.",
     "rules.editor.field.lick_debounce_ms": "Ignore lick edges closer together "

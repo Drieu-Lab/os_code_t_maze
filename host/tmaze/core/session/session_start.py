@@ -13,6 +13,9 @@ The Session panel records two kinds of task session (docs/decisions/0245):
 
 A Phase 3 session is also refused when the Phase 3 run it would take over was
 armed for another rat than the one in the Animal ID box (docs/decisions/0261).
+A Rules session is refused when the rules were armed - and their reward sized -
+for another rat, or when the roster or the reward calibration changed since
+(docs/decisions/0263).
 
 This module decides those questions - "may this session start?" and "what
 is a Rules session's stage called?" - with no Tk and no file access, so the
@@ -24,7 +27,7 @@ Pure stdlib; headless tests: python -m unittest tests.test_session_start
 
 from __future__ import annotations
 
-from typing import Callable, NamedTuple, Optional
+from typing import Callable, List, NamedTuple, Optional
 
 from tmaze.core.protocol import sanitize_animal_id
 from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
@@ -133,6 +136,51 @@ def animal_mismatch_refusal(
         "Free Roam: turn those on first if they are off. If you just "
         "re-ticked it, wait a moment and press Start again. "
         "See docs/decisions/0261.")
+
+
+def rules_animal_mismatch_refusal(
+        mode: str, *, start_animal: str, armed_animal: Optional[str],
+        normalize: Optional[Callable[[str], Optional[str]]] = None
+) -> Optional[Refusal]:
+    """None when a Rules Shaping session for ``start_animal`` may start, else
+    the :class:`Refusal` (docs/decisions/0263).
+
+    The rules size their reward from the roster ``reward_ul`` of the rat in
+    the Animal ID box when "Arm rules" is ticked. ``armed_animal`` is that rat
+    (the box as it was at arm), or None when the rules are not armed - nothing
+    was sized, so there is nothing to compare. Ids are compared as in
+    :func:`animal_mismatch_refusal`; only Rules Shaping is checked here."""
+    if mode != MODE_RULES or armed_animal is None:
+        return None
+    armed_key = _animal_key(armed_animal, normalize)
+    start_key = _animal_key(start_animal, normalize)
+    if armed_key == start_key:
+        return None
+    return Refusal(
+        f"blocked: rules armed for {armed_key} - re-arm for {start_key}",
+        "Session - re-arm the rules for this rat",
+        f"The rules were armed for {armed_key}; re-arm them for "
+        f"{start_key}.\n\n"
+        "The reward size was taken from the rat in the Animal ID box when "
+        '"Arm rules" was ticked. Untick and re-tick "Arm rules" (Rules tab), '
+        "then press Start again. See docs/decisions/0263.")
+
+
+def rules_files_changed_refusal(mode: str,
+                                changed: List[str]) -> Optional[Refusal]:
+    """None unless a file the rules sized their reward from at arm
+    (animals.json, reward_calibration.csv) changed on disk since; then the
+    :class:`Refusal` (docs/decisions/0263, as ADR-0248 for Phase 3)."""
+    if mode != MODE_RULES or not changed:
+        return None
+    names = ", ".join(changed)
+    return Refusal(
+        f"blocked: {names} changed since the rules were armed - re-arm",
+        "Session - re-arm the rules first",
+        f"{names} changed on disk after the rules were armed.\n\n"
+        'Untick and re-tick "Arm rules" (Rules tab) so the reward is sized '
+        "from the current file, then press Start again. "
+        "See docs/decisions/0263.")
 
 
 def rearm_pending_refusal(mode: str, *, rearm_pending: bool) -> Optional[Refusal]:

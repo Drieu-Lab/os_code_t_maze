@@ -105,7 +105,7 @@ class TaskControlView:
         if rules_cls is not None:
             self.rules = rules_cls(
                 self._body, tracker=tracker, camera=camera, pipeline=pipeline,
-                send=send, dispatcher=dispatcher)
+                send=send, dispatcher=dispatcher, animal_id=self.animal_id)
             self._add_panel(MODE_RULES, self.rules)
 
         # Controller selector (only when there is a real choice to make).

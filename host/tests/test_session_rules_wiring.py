@@ -65,6 +65,18 @@ _RULES_JSON = {
 }
 
 
+# A reward calibration in the real file's layout: the measured central 10%
+# sucrose points either side of 70 uL, and the unmeasured water seed row.
+_CALIBRATION_CSV = (
+    "# schema_version=1\n"
+    "port,liquid,pulse_ms,volume_ul,n_pulses,measured_ul,date,operator,notes\n"
+    "center,sucrose_10pct,300,55.666666666666664,10,556.6666666666666,"
+    "2026-08-11,RJ,\n"
+    "center,sucrose_10pct,400,77.66666666666667,10,776.6666666666666,"
+    "2026-08-11,RJ,\n"
+    "center,water,300,60,0,0,2026-06-30,,seed\n")
+
+
 class _FakeTracker:
     def get_landmarks(self):
         return []
@@ -291,9 +303,22 @@ class SessionRulesWiringTest(unittest.TestCase):
 
         self.dispatcher = RewardDispatcher(send, clock=clock)
         self.camera = _FakeCamera(os.path.join(self.tmp, "camera_out"))
+        # One Animal ID box shared by the Session panel and the Rules tab, as
+        # the Task tab wires it; a test roster and calibration table, never the
+        # records or the rig's own (docs/decisions/0263).
+        self.animal = "600"
+        self.roster_path = os.path.join(self.tmp, "animals.json")
+        self._write_roster({"600": None})
+        cal_path = self.cal_path = os.path.join(self.tmp, "reward_cal.csv")
+        with open(cal_path, "w", encoding="utf-8") as fh:
+            fh.write(_CALIBRATION_CSV)
+        reward_volume.reload_calibration(cal_path)
+        self.addCleanup(reward_volume.reload_calibration,
+                        reward_volume.default_calibration_path())
         self.rules = RulesControlView(
             self.root, tracker=_FakeTracker(), camera=self.camera,
-            pipeline=_FakePipeline(), send=send, dispatcher=self.dispatcher)
+            pipeline=_FakePipeline(), send=send, dispatcher=self.dispatcher,
+            animal_id=lambda: self.animal, animals_path=self.roster_path)
         self.addCleanup(self.rules.close)
         self.phase3 = _LeftoverPhase3()
         self.mode = "rules"                  # the Task tab's selector
@@ -307,7 +332,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.session = SessionControlView(
             self.root, camera=self.camera, phase3=self.phase3,
             send=lambda _cmd: None, recordings_root=self.recordings,
-            animal_id=lambda: "600", ask_weight=lambda _animal: None,
+            animal_id=lambda: self.animal, ask_weight=lambda _animal: None,
             dispatcher=self.dispatcher, rules=self.rules,
             session_mode=lambda: self.mode, confirm=confirm)
         self.addCleanup(self.session.close)
@@ -318,9 +343,19 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.session.apply(protocol.classify(line))
 
     def _ready(self, armed=True):
-        """What the operator does before Start: Free Roam, then arm the rules."""
+        """What the operator does before Start: Free Roam, then arm the rules
+        (ticking the box runs the arm step, which sizes the reward)."""
         self._serial("0,MODE,FREEROAM")
         self.rules._enable_var.set(armed)
+        if armed:
+            self.rules._on_enable()
+
+    def _write_roster(self, reward_ul_by_rat):
+        """The test animals.json: ``{rat id: reward_ul or None}``."""
+        with open(self.roster_path, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 5, "animals": [
+                {"id": rat, "aliases": [], "reward_ul": ul}
+                for rat, ul in reward_ul_by_rat.items()]}, fh)
 
     def _rule_reward(self, ms=300, port=2):
         """One rule-fired reward, through the seam the actuation thread uses,
@@ -415,6 +450,142 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.session._start_session()
         self.assertTrue(self.session.is_active())
 
+    # ------------------------------------- reward sized at arm (ADR-0263)
+    def _set_profile_reward_ul(self, ul):
+        """The loaded profile's rules give ``reward_ul`` (as host/rules.json
+        now does), then the engine is rebuilt as a Reload would."""
+        for rule in self.rules._active_rule_dicts():
+            rule["reward_ul"] = ul
+        self.rules._build_engine_for_active()
+
+    def _armed_widths(self):
+        return [r.pulse_ms for r in self.rules._engine.rules]
+
+    def test_a_roster_rat_gets_its_roster_volume(self):
+        self._write_roster({"600": 70.0})
+        self._set_profile_reward_ul(50.0)              # the roster wins
+        self._ready()
+        self.assertEqual(self._armed_widths(), [365])
+        line = self.rules._reward_var.get()
+        self.assertIn("Reward 70 uL = 365 ms (roster, rat 600", line)
+        self.assertIn("pulse_ms 300 ignored", line)    # the rule's own width
+        self.assertEqual(str(self.rules._reward_lbl.cget("foreground")), "")
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        [reward] = self._manifest()["provenance"]["rules"]["rewards"]
+        self.assertEqual((reward["reward_ul"], reward["pulse_ms"],
+                          reward["source"], reward["animal"]),
+                         (70.0, 365, "roster", "600"))
+
+    def test_the_dummy_rat_gets_the_profile_volume_in_orange(self):
+        self.animal = "000"
+        self._set_profile_reward_ul(70.0)
+        self._ready()
+        self.assertEqual(self._armed_widths(), [365])
+        self.assertIn("profile default: rat 000 has no roster volume",
+                      self.rules._reward_var.get())
+        self.assertEqual(str(self.rules._reward_lbl.cget("foreground")),
+                         rules_view.REWARD_NOT_ROSTER_COLOUR)
+
+    def test_a_liquid_without_a_curve_unticks_arm(self):
+        self._set_profile_reward_ul(70.0)
+        self.dispatcher.set_active_liquid("water")
+        self._ready()
+        self.assertFalse(self.rules._enable_var.get())
+        self.showerror.assert_called_once()
+        self.assertIn("no measured curve", self.showerror.call_args[0][1])
+        self.assertIsNone(self.rules.armed_animal())
+        self.assertIn("Reward not sized", self.rules._reward_var.get())
+        # Ticked again without the arm step (a profile rebuild clears the
+        # sizing the same way), the gate stays shut.
+        self.rules._enable_var.set(True)
+        self.assertIn("gated: reward not sized", self.rules._gate_reason())
+
+    def test_start_for_another_rat_is_refused(self):
+        self._write_roster({"600": 70.0, "601": 60.0})
+        self._ready()
+        self.animal = "601"                            # box changed after arm
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("rules armed for 600 - re-arm for 601",
+                      self.session._status_var.get())
+        self.assertEqual(os.listdir(self.recordings), [])
+        self.rules._on_enable()                        # the operator re-arms
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self._manifest()["provenance"]["rules"]["rewards"][0]
+                         ["reward_ul"], 60.0)
+
+    def test_a_roster_saved_after_arm_blocks_start(self):
+        self._ready()
+        time.sleep(0.02)
+        self._write_roster({"600": 80.0})
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("animals.json changed since the rules were armed",
+                      self.session._status_var.get())
+        self.rules._on_enable()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+
+    def test_a_calibration_saved_after_arm_blocks_start(self):
+        self._ready()
+        time.sleep(0.02)
+        with open(self.cal_path, "a", encoding="utf-8") as fh:
+            fh.write("center,sucrose_10pct,500,99,10,990,2026-12-09,RJ,\n")
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("reward_calibration.csv changed since the rules were "
+                      "armed", self.session._status_var.get())
+
+    def _width_for(self, ul):
+        return reward_volume.round_pulse_ms(reward_volume.pulse_ms_for_volume(
+            ul, port=2, liquid="sucrose_10pct"))
+
+    def test_first_arm_during_a_recording_reads_the_roster(self):
+        self._write_roster({"600": 60.0})
+        self._set_profile_reward_ul(70.0)
+        self._ready(armed=False)
+        self.answers = [True]                          # start anyway
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.rules._enable_var.set(True)
+        self.rules._on_enable()                        # first arm, recording
+        self.assertEqual(self._armed_widths(), [self._width_for(60.0)])
+        self.assertIn("(roster, rat 600", self.rules._reward_var.get())
+        self.assertEqual(str(self.rules._reward_lbl.cget("foreground")), "")
+        sized = [json.loads(r[7]) for r in self._rules_csv()[1:]
+                 if r[3] == "reward_sized"]
+        self.assertEqual([(s["source"], s["reward_ul"]) for s in sized],
+                         [("roster", 60.0)])
+        # A later re-arm in the same recording keeps the roster it read.
+        self._write_roster({"600": 80.0})
+        self.rules._enable_var.set(False)
+        self.rules._enable_var.set(True)
+        self.rules._on_enable()
+        self.assertEqual(self._armed_widths(), [self._width_for(60.0)])
+
+    def test_an_unreadable_roster_uses_the_profile_volume_with_a_note(self):
+        with open(self.roster_path, "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        self._set_profile_reward_ul(70.0)
+        self._ready()
+        self.assertTrue(self.rules._enable_var.get())
+        self.assertEqual(self._armed_widths(), [365])
+        line = self.rules._reward_var.get()
+        self.assertIn("animals.json could not be read", line)
+        self.assertEqual(str(self.rules._reward_lbl.cget("foreground")),
+                         rules_view.REWARD_NOT_ROSTER_COLOUR)
+
+    def test_phase3_start_ignores_the_rules_reward_checks(self):
+        self._ready()
+        self.animal = "601"
+        self._write_roster({"600": 80.0})
+        self._phase3_selected_and_armed()
+        self.phase3.armed_animal = lambda: "601"
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+
     def test_not_armed_and_answer_no_starts_nothing(self):
         self._ready(armed=False)
         self.answers = [False]
@@ -464,7 +635,13 @@ class SessionRulesWiringTest(unittest.TestCase):
             "profile": "phase1",
             "label": "Phase 1 - well + explore (choice credit)",
             "nonstem_reward_prob": 0.4,        # what the engine is running
-            "armed": True})
+            "armed": True,
+            # Rat 600 has no roster volume and this test rule only a typed
+            # width, so the reward is that width (docs/decisions/0263).
+            "rewards": [{"rule_id": "p1_well_choice", "port": 2,
+                         "reward_ul": None, "pulse_ms": 300,
+                         "source": "profile_ms", "liquid": "sucrose_10pct",
+                         "animal": "600", "ignored_pulse_ms": None}]})
         self.assertEqual(
             self._read_json("config", "session_meta.json")["stage"], "Phase 1")
 
@@ -682,8 +859,8 @@ class SessionRulesWiringTest(unittest.TestCase):
         on the Tk thread. Every pulse must land either in the session (count
         AND file row together) or outside it - never in one but not the
         other."""
+        self._ready()                                  # arming restarts the count
         fired, halt = self._start_firing_thread()
-        self._ready()
         self._wait_for(lambda: len(fired) >= 20)       # firing before Start
         self.session._start_session()
         at_start = len(fired)

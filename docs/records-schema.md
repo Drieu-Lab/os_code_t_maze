@@ -266,10 +266,18 @@ Session Start. It differs from a Phase 3 bundle in these places:
 - Notes: an `auto:rules_pre_start` entry when the rules had already given
   reward between being armed and Start. It gives the number of pulses and the
   estimated volume; that water is in no session's `estimated_water`.
-- Manifest `provenance.rules` — `{profile, label, nonstem_reward_prob, armed}`
-  as they were at Start: the profile key and label, the non-stem reward
-  probability the engine was running (`null` for a profile with no "choice"
-  rule), and whether "Arm rules" was ticked. There are no `cue_mapping`,
+- Manifest `provenance.rules` — `{profile, label, nonstem_reward_prob, armed,
+  rewards}` as they were at Start: the profile key and label, the non-stem
+  reward probability the engine was running (`null` for a profile with no
+  "choice" rule), whether "Arm rules" was ticked, and the reward each enabled
+  rule was sized to at arm (ADR-0263; `[]` when not armed). Each `rewards`
+  item is `{rule_id, port, reward_ul, pulse_ms, source, liquid, animal,
+  ignored_pulse_ms}`: `source` is `roster` (the rat's `reward_ul`),
+  `profile_ul` (the rule's `reward_ul`) or `profile_ms` (the rule's typed
+  `pulse_ms`; `reward_ul` is then `null`), and `ignored_pulse_ms` a typed width
+  a volume overrode. Bundles from before WP-4M2 have no `rewards`. The rules
+  log also gets a `reward_sized` row per rule for an arm during a recording.
+  There are no `cue_mapping`,
   `session_cap` or `reward_policy` blocks.
 - Summary (`session_summary_<id>.json`, schema 10) — `session_mode: "rules"`,
   `scope: "Session Start to Stop"`, and `estimated_water` built from the

@@ -150,6 +150,8 @@ criteria).
 | [FW-0100](#fw-0100-move-the-cameras-ip-mac-and-orientation-into-config) | Move the camera's IP, MAC and orientation from `camera_view.py` constants into a tracked config file | `ui/camera_view.py` | Proposed |
 | [FW-0101](#fw-0101-note-a-quick-untick-and-re-tick-of-arm-during-a-recording) | Note a quick untick + re-tick of Arm during a recording (resume note and "settings not applied" warning, as for a slow one) | `ui/phase3_controller.py` | Proposed |
 | [FW-0102](#fw-0102-summary-and-bundle-checker-for-a-recording-that-contains-a-restart) | Summary and bundle checker for a recording that contains a Restart (checker reads only the first trial file; the cued block covers the last run) | `core/session/session_summary.py`, `core/session/bundle_audit.py` | Proposed |
+| [FW-0103](#fw-0103-refuse-a-cued-reward-volume-without-a-measured-curve) | Refuse a cued reward volume (and flag the summary's water estimate) when the calibration has no measured curve for that port and liquid | `ui/phase3_controller.py`, `core/reward/reward_volume.py` | Proposed |
+| [FW-0104](#fw-0104-lock-the-reward-field-once-a-task-is-armed) | Lock the Session panel's Reward field (or refuse Start) once a task has sized its reward for a liquid | `ui/session_controller.py`, `ui/rules_view.py` | Proposed |
 
 ## Entries
 
@@ -4582,6 +4584,66 @@ reports no reward-count errors when the pulses match across both files.
 **Effort / risk.** Medium; offline code only (no rig behaviour).
 
 **ADR needed?** Yes if the summary's trial counts change meaning.
+
+### FW-0103: Refuse a cued reward volume without a measured curve
+
+- **Status:** Proposed
+- **Date added:** 2026-12-09
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/phase3_controller.py`
+  (`_resolve_reward_pulse`), `host/tmaze/core/reward/reward_volume.py`,
+  `host/tmaze/core/session/session_summary.py` (water estimate)
+- **Related ADRs:** [ADR-0091](decisions/0091-reward-volume-curve-per-liquid.md),
+  [ADR-0191](decisions/0191-per-animal-reward-volume-from-daily-water.md),
+  [ADR-0263](decisions/0263-shaping-reward-in-microlitres.md)
+
+**Motivation / context.** Found while doing WP-4M2. When the exact (port,
+liquid) has no measured rows in `reward_calibration.csv`, the volume lookup
+falls back silently to another liquid's curve or to a built-in point. Shaping
+now refuses to arm in that case (ADR-0263), but the cued task still converts
+the rat's `reward_ul` on the fallback, and the summary's water estimate uses
+it too, so a session run with water or a new liquid would get, and report, a
+volume nobody measured. Today only 10% sucrose is used, so nothing is wrong yet.
+
+**Sketch of approach.** In `_resolve_reward_pulse`, check
+`reward_volume.has_measured_curve(port, liquid)` before converting a volume,
+and refuse the arm with the same message as the Rules tab. Mark the summary's
+water estimate as "unmeasured curve" in that case.
+
+**Evaluation / acceptance.** A test arming Phase 3 with the Reward field on
+water and a roster `reward_ul`: the arm is refused; with sucrose it is not.
+
+**Effort / risk.** Small; changes what Phase 3 accepts, so it needs the owner's
+agreement and an ADR.
+
+**ADR needed?** Yes.
+
+### FW-0104: Lock the Reward field once a task is armed
+
+- **Status:** Proposed
+- **Date added:** 2026-12-09
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/session_controller.py` (Reward field),
+  `host/tmaze/ui/rules_view.py`, `host/tmaze/ui/phase3_controller.py`
+- **Related ADRs:** [ADR-0263](decisions/0263-shaping-reward-in-microlitres.md),
+  [ADR-0248](decisions/0248-reload-roster-and-calibration-at-arm.md)
+
+**Motivation / context.** Found while doing WP-4M2. The rules (and Phase 3)
+size the reward for the liquid in the Session panel's Reward field when they
+are armed. The field stays editable afterwards, during a recording too, so the
+liquid recorded for the session can differ from the one the reward was sized
+for. Start does not check it.
+
+**Sketch of approach.** Either refuse Start when the Reward field's liquid
+differs from the one the armed task sized for (as for the rat, ADR-0263), or
+disable the field while a task is armed or a session is recording.
+
+**Evaluation / acceptance.** A test that arms, changes the Reward field and
+presses Start: Start refuses (or the field cannot be changed).
+
+**Effort / risk.** Small; operator-visible, so it needs the owner's choice.
+
+**ADR needed?** Yes.
 
 ## Completed
 
