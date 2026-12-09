@@ -851,6 +851,16 @@ class SessionControlView:
             return None
         return bool(self._phase3.is_armed())
 
+    def _phase3_armed_animal(self) -> Optional[str]:
+        """The animal of the Phase 3 run Start would take over, or None when
+        there is none or no Phase 3 controller (ADR-0261)."""
+        if self._phase3 is None or not hasattr(self._phase3, "armed_animal"):
+            return None
+        try:
+            return self._phase3.armed_animal()
+        except Exception:
+            return None
+
     def _rules_armed(self) -> bool:
         """Whether the Rules tab's "Arm rules" box is ticked. True when there
         is no Rules tab to ask, so Start doesn't ask about a box that isn't
@@ -1838,6 +1848,17 @@ class SessionControlView:
                 'Untick and re-tick "Arm Phase 3" (Phase 3 tab) so the run uses '
                 "the current file, then press Start again. Re-arming restarts "
                 "the planned trials. See docs/decisions/0248.")
+            return
+        # Start takes over Phase 3's existing run, whose cue side, reward and
+        # trial file belong to the rat it was armed for, so another rat needs
+        # a re-arm first (ADR-0261). The box is what Phase 3 arms from.
+        mismatch = session_start.animal_mismatch_refusal(
+            mode, start_animal=self._animal_text(),
+            armed_animal=None if rules_mode else self._phase3_armed_animal(),
+            normalize=self._current_registry().normalize)
+        if mismatch is not None:
+            self._status_var.set(mismatch.status)
+            messagebox.showwarning(mismatch.title, mismatch.message)
             return
         # A Rules Shaping session with the rules not armed records a rat that
         # can earn nothing, so ask first - before the weight prompt and before

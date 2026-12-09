@@ -171,6 +171,9 @@ class _LeftoverPhase3:
     def files_changed_since_arm(self):
         return self._used("files_changed_since_arm", ["phase3.json"])
 
+    def armed_animal(self):
+        return self._used("armed_animal", "601")
+
     def set_session_context(self, *args, **kwargs):
         return self._used("set_session_context")
 
@@ -369,6 +372,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.mode = "phase3"
         self.phase3.is_armed = lambda: True
         self.phase3.files_changed_since_arm = lambda: []
+        self.phase3.armed_animal = lambda: "600"
 
     def _pick_profile(self, label):
         """The operator picks a phase in the Rules tab's Phase dropdown."""

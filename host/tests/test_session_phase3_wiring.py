@@ -422,7 +422,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_rat_added_to_the_roster_before_arm_is_recognised_at_start(self):
         self._roster_file([{"id": "700", "aliases": ["Rat 700"]}])
+        # One shared Animal ID box (ADR-0053): both tabs read it.
         self.session._animal_id = lambda: "Rat 700"
+        self.phase3._animal_id = lambda: "Rat 700"
         self._arm()
         self._start_session()
         self.assertEqual(self.session._manifest.animal, "700")
@@ -484,6 +486,133 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.session._stop_session()
         self.assertEqual(len(stop_called), 1)
         self.assertLessEqual(manifest.t_end["mono"], stop_called[0])
+
+    # ------------------------------ armed-for-another-rat guard (ADR-0261)
+    def _two_rats(self):
+        """One Animal ID box shared by both tabs, as on the rig (ADR-0053),
+        with 600 and 601 on the roster."""
+        self.box = "600"
+        self.phase3._animal_id = lambda: self.box
+        self.session._animal_id = lambda: self.box
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "aliases": ["Rat 600"]}, {"id": "601"}])
+
+    def _header(self, session_dir):
+        sid = os.path.basename(session_dir)
+        path = os.path.join(session_dir, "task", f"phase3_{sid}.csv")
+        with open(path, encoding="utf-8") as fh:
+            return fh.readline()
+
+    def _first_session_then_next_rat(self):
+        self._two_rats()
+        self._arm()
+        first = self._start_session()
+        self.session._stop_session()
+        self._settle()
+        time.sleep(STAMP_TICK_S)
+        self.box = "601"
+        return first
+
+    def test_next_rat_without_a_re_arm_is_refused(self):
+        self._first_session_then_next_rat()
+        before = sorted(os.listdir(self.recordings))
+        self.assertEqual(self.phase3.armed_animal(), "600")
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(sorted(os.listdir(self.recordings)), before)
+        status = self.session._status_var.get()
+        self.assertIn("armed for 600", status)
+        self.assertIn("re-arm for 601", status)
+
+    def _hub(self):
+        self._feed(RatState(zone=HUB, valid=True, confidence=1.0))
+
+    def test_next_rat_after_a_re_arm_starts_under_its_own_name(self):
+        self._first_session_then_next_rat()
+        old_log = self.phase3._log
+        self.phase3._enable_var.set(False)
+        self._hub()
+        self._arm()
+        self.assertEqual(self.phase3.armed_animal(), "601")
+        second = self._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertIsNot(self.phase3._log, old_log)          # a fresh run
+        self.assertEqual(self.session._manifest.animal, "601")
+        self.assertIn("animal=601 ", self._header(second))
+
+    def test_next_rat_is_refused_with_tracking_off(self):
+        """Start would take over the old run even with the gate closed, and
+        the gate reopening would resume it, so the check ignores the gate."""
+        self._first_session_then_next_rat()
+        self.camera.tracking = False
+        self._hub()                                          # gate closes
+        before = sorted(os.listdir(self.recordings))
+        self.assertEqual(self.phase3.armed_animal(), "600")
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(sorted(os.listdir(self.recordings)), before)
+        self.assertIn("re-arm for 601", self.session._status_var.get())
+
+    def test_re_arm_with_tracking_off_takes_effect_once_tracking_is_on(self):
+        self._first_session_then_next_rat()
+        old_log = self.phase3._log
+        self.camera.tracking = False
+        self._hub()
+        self.phase3._enable_var.set(False)
+        self._hub()
+        self.phase3._enable_var.set(True)
+        self._hub()
+        # Not applied yet: Start would still resume 600's run.
+        self.assertEqual(self.phase3.armed_animal(), "600")
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.camera.tracking = True
+        self._hub()                                          # the re-arm lands
+        self.assertIsNot(self.phase3._log, old_log)
+        self.assertEqual(self.phase3.armed_animal(), "601")
+        second = self._start_session()
+        self.assertTrue(self.session.is_active())
+        self._hub()
+        self.assertEqual(self.phase3._reopen_resumes, 0)
+        self.assertIn("animal=601 ", self._header(second))
+
+    def test_first_arm_after_start_is_for_the_rat_in_the_box(self):
+        # No run exists yet (tracking was never on), so there is nothing to
+        # compare; the run arms for the box's rat once the gate opens.
+        self._two_rats()
+        self.box = "601"
+        self.phase3._mode = "FREEROAM"
+        self.phase3._enable_var.set(True)
+        self._hub()
+        self.assertIsNone(self.phase3._log)
+        self.assertIsNone(self.phase3.armed_animal())
+        session_dir = self._start_session()
+        self.assertTrue(self.session.is_active())
+        self.camera.tracking = True
+        self._hub()
+        self.assertEqual(self.phase3._reopen_resumes, 0)
+        self.assertIn("animal=601 ", self._header(session_dir))
+
+    def test_armed_with_a_blank_box_then_typed_is_refused(self):
+        self._two_rats()
+        self.box = ""
+        self._arm()
+        self.assertEqual(self.phase3.armed_animal(), "unknown")
+        self.box = "600"
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("armed for unknown", self.session._status_var.get())
+
+    def test_same_rat_restart_is_not_blocked(self):
+        self._two_rats()
+        self._arm()
+        self._start_session()
+        self.session._stop_session()
+        self._settle()
+        time.sleep(STAMP_TICK_S)
+        self.box = "Rat 600"                   # an alias is the same rat
+        self._start_session()
+        self.assertTrue(self.session.is_active())
 
     # ------------------------------ firmware-clock echoes (ADR-0165)
     def test_apply_routes_firmware_echoes_to_the_actuation_thread(self):

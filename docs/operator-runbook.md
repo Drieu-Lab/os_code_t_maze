@@ -124,7 +124,8 @@ appear on screen.
   session cap. Check the red line, the **Pulse (ms)** box and the cap readout
   as in step 4.
 - Never start a new rat on the previous rat's arm: it would continue that
-  rat's trial sequence and session cap.
+  rat's trial sequence and session cap. Start refuses it ("Session - re-arm
+  Phase 3 for this rat").
 - Restarting the recording for the *same* rat (for example after a camera
   problem) is different: press Stop, then Start, and leave **Arm Phase 3**
   ticked. The trial sequence and the cap carry on.
@@ -162,6 +163,7 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Session - Phase 3 not armed** | Task tab, tick **Arm Phase 3**, press Start again. |
 | **Session - rig not in Free Roam** | Rig view, click **Free Roam**, press Start again. |
 | **Session - re-arm Phase 3 first** | `animals.json` or `reward_calibration.csv` changed since you armed. Untick and re-tick **Arm Phase 3**, check the Pulse and cue side, press Start. |
+| **Session - re-arm Phase 3 for this rat** | Phase 3 is still armed for another rat (the message names both). Untick and re-tick **Arm Phase 3** (with **New** seed, as in step 8), press Start. The re-arm only takes effect with tracking on and the rig in Free Roam; turn them on first. If you just re-ticked it, wait a moment and press Start again. |
 | **Session - rules not armed** | No = don't start, go tick **Arm rules**. Yes = start anyway; no reward until you tick it. |
 | **Pre-session weight** | Enter today's weight, or confirm starting without one. |
 | **Arm Phase 3**: "phase3.json could not be used" | A typo or unknown key in `host/phase3.json`. Fix it, press **Reload phase3.json**, arm again. |

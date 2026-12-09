@@ -3150,6 +3150,20 @@ class Phase3ControlView(VisionActuator):
         to start while this is non-empty (ADR-0248)."""
         return changed_since(self._arm_stamps) if self._arm_stamps else []
 
+    def armed_animal(self) -> Optional[str]:
+        """The animal id of the run Start would take over (its trial file's
+        ``animal=``), or None when Arm is unticked or no run exists yet.
+
+        Gate open or closed does not matter: Start re-points the existing run
+        at the new session either way, and a gate that opens afterwards
+        resumes it (``_is_session_reopen``). Read from the published snapshot,
+        so it is safe on the Tk thread. Session Start refuses a different rat
+        (docs/decisions/0261)."""
+        state = self._state
+        if state is None or not self.is_armed():
+            return None
+        return state.animal
+
     def armed_registry(self):
         """The animal registry this tab resolves the cue mapping and reward
         from, read at the last arm. Session Start uses it to check the typed id,

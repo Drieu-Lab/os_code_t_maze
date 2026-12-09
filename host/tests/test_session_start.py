@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import unittest
 
+from tmaze.core.records.animals import AnimalRegistry
 from tmaze.core.session import session_start
 from tmaze.core.session.session_start import (
-    is_free_roam, rules_stage, session_mode_label, start_refusal)
+    animal_mismatch_refusal, is_free_roam, rules_stage, session_mode_label,
+    start_refusal)
 
 
 class TestPhase3Start(unittest.TestCase):
@@ -96,6 +98,68 @@ class TestRulesStage(unittest.TestCase):
 
     def test_label_that_starts_with_the_separator_is_used_whole(self):
         self.assertEqual(rules_stage(" - odd label", "x"), "- odd label")
+
+
+class TestAnimalMismatch(unittest.TestCase):
+    """Start refuses a rat other than the one the running task was armed for
+    (docs/decisions/0261)."""
+
+    def setUp(self):
+        self.normalize = AnimalRegistry(
+            [{"id": "600", "aliases": ["Rat 600"]}, {"id": "601"}]).normalize
+
+    def _refusal(self, start, armed, mode="phase3"):
+        return animal_mismatch_refusal(mode, start_animal=start,
+                                       armed_animal=armed,
+                                       normalize=self.normalize)
+
+    def test_same_rat_may_start(self):
+        self.assertIsNone(self._refusal("600", "600"))
+
+    def test_alias_matches_its_rat(self):
+        self.assertIsNone(self._refusal("600", "Rat 600"))
+        self.assertIsNone(self._refusal("Rat 600", "600"))
+
+    def test_another_rat_is_refused_and_both_are_named(self):
+        refusal = self._refusal("601", "600")
+        self.assertIn("armed for 600", refusal.status)
+        self.assertIn("re-arm for 601", refusal.status)
+        self.assertIn("Phase 3 was armed for 600; re-arm for 601",
+                      refusal.message)
+        self.assertIn("0261", refusal.message)
+
+    def test_unrostered_ids_compare_by_their_file_name_slug(self):
+        self.assertIsNone(self._refusal("rat-9 ", "rat-9"))
+        self.assertIsNotNone(self._refusal("rat-9", "rat-8"))
+
+    def test_armed_with_a_blank_box_is_another_rat(self):
+        # The trial file then says "unknown"; the cue side and reward were
+        # resolved with no rat (owner, 2026-12-08).
+        for armed in ("unknown", ""):
+            self.assertIsNotNone(self._refusal("600", armed), msg=repr(armed))
+
+    def test_blank_at_arm_and_at_start_is_not_a_mismatch(self):
+        self.assertIsNone(self._refusal("", "unknown"))
+
+    def test_no_running_task_never_refuses(self):
+        # The task then arms at Start for the rat in the box.
+        self.assertIsNone(self._refusal("601", None))
+
+    def test_rules_shaping_never_refuses(self):
+        self.assertIsNone(self._refusal("601", "600", mode="rules"))
+
+    def test_works_without_a_roster(self):
+        self.assertIsNone(animal_mismatch_refusal(
+            "phase3", start_animal="600", armed_animal="600"))
+        self.assertIsNotNone(animal_mismatch_refusal(
+            "phase3", start_animal="601", armed_animal="600"))
+
+    def test_a_failing_roster_lookup_falls_back_to_the_slug(self):
+        def broken(_raw):
+            raise RuntimeError("roster gone")
+        self.assertIsNone(animal_mismatch_refusal(
+            "phase3", start_animal="600", armed_animal="600",
+            normalize=broken))
 
 
 class TestModeLabel(unittest.TestCase):

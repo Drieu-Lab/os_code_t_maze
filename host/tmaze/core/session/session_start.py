@@ -11,7 +11,10 @@ The Session panel records two kinds of task session (docs/decisions/0245):
   is in Free Roam, so Start is refused in any other mode - and when the mode is
   not known yet, because the window only learns it from a ``MODE`` line.
 
-This module decides those two questions - "may this session start?" and "what
+A Phase 3 session is also refused when the Phase 3 run it would take over was
+armed for another rat than the one in the Animal ID box (docs/decisions/0261).
+
+This module decides those questions - "may this session start?" and "what
 is a Rules session's stage called?" - with no Tk and no file access, so the
 answers are testable from plain values. The Tk shell (``session_controller``)
 gathers the inputs, shows the refusal, and does everything else.
@@ -21,8 +24,9 @@ Pure stdlib; headless tests: python -m unittest tests.test_session_start
 
 from __future__ import annotations
 
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
+from tmaze.core.protocol import sanitize_animal_id
 from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
 
 # The firmware MODE tokens that mean Free Roam. The Rules and Phase 3 tabs gate
@@ -79,6 +83,56 @@ def start_refusal(mode: str, *, phase3_armed: Optional[bool],
             "tab).\n\nThe session records the Phase 3 task, so it won't start "
             "until Phase 3 is armed. See docs/decisions/0060.")
     return None
+
+
+def _animal_key(raw: str, normalize: Optional[Callable[[str], Optional[str]]]
+                ) -> str:
+    """One rat, one key: the roster's canonical id when it knows ``raw``
+    (aliases included), else the same slug the trial file names it by."""
+    text = str(raw or "").strip()
+    canonical = None
+    if normalize is not None and text:
+        try:
+            canonical = normalize(text)
+        except Exception:
+            canonical = None
+    return canonical or sanitize_animal_id(text)
+
+
+def animal_mismatch_refusal(
+        mode: str, *, start_animal: str, armed_animal: Optional[str],
+        normalize: Optional[Callable[[str], Optional[str]]] = None
+) -> Optional[Refusal]:
+    """None when a Phase 3 session for ``start_animal`` may start on the
+    running task, else the :class:`Refusal` (docs/decisions/0261).
+
+    ``armed_animal`` is the animal of the Phase 3 run Start would take over (its
+    trial file's ``animal=``), whether or not that run's gate is open now, or
+    None when no run exists yet - the first one then arms for the rat in the
+    box, so there is nothing to compare. ``start_animal`` is the Animal ID box,
+    the only source Phase 3 arms from.
+    Both ids are compared after ``normalize`` (the roster lookup), so an alias
+    matches its rat. A task armed with a blank box ("unknown") counts as a
+    different rat from any typed id: its cue side and reward were resolved
+    with no rat. Rules Shaping never refuses here (it does not use Phase 3);
+    a Bench / Test Run is checked like any other session."""
+    if mode == MODE_RULES or armed_animal is None:
+        return None
+    armed_key = _animal_key(armed_animal, normalize)
+    start_key = _animal_key(start_animal, normalize)
+    if armed_key == start_key:
+        return None
+    return Refusal(
+        f"blocked: Phase 3 armed for {armed_key} - re-arm for {start_key}",
+        "Session - re-arm Phase 3 for this rat",
+        f"Phase 3 was armed for {armed_key}; re-arm for {start_key}.\n\n"
+        "The running task's cue side, reward and trial file belong to the "
+        'rat it was armed for. Untick and re-tick "Arm Phase 3" (Phase 3 '
+        "tab), then press Start again.\n\n"
+        "The re-arm only takes effect while tracking is on and the rig is in "
+        "Free Roam: turn those on first if they are off. If you just "
+        "re-ticked it, wait a moment and press Start again. "
+        "See docs/decisions/0261.")
 
 
 def rules_stage(profile_label: Optional[str],

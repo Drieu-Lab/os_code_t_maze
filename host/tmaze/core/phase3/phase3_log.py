@@ -362,6 +362,10 @@ class Phase3StateSnapshot:
     # the controller's ExcursionLog so the Metrics tab can mark the non-stem trips
     # without reading the file (docs/decisions/0236). Empty when no log exists.
     excursions: Tuple[ExcursionRow, ...] = ()
+    # The animal id this run was armed for (the header's ``animal=``), so
+    # Session Start can refuse a different rat on a run armed for another
+    # (docs/decisions/0261).
+    animal: str = ""
 
 
 @dataclass(frozen=True)
@@ -845,7 +849,7 @@ class Phase3Log:
             probe_upcoming=seq.probe_upcoming(),
             uncued=uncued, superseded_rows=superseded_rows,
             cap_reached=cap_reached, stimulus=self.stimulus,
-            excursions=tuple(excursions))
+            excursions=tuple(excursions), animal=self.animal)
 
     # ------------------------------------------------------------- render
     def _header_comment(self) -> List[str]:
