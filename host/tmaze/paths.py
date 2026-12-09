@@ -370,3 +370,24 @@ def low_disk_warn_gb(default: float = DEFAULT_LOW_DISK_WARN_GB) -> float:
 def set_low_disk_warn_gb(gb: float) -> None:
     """Persist the low-disk warning threshold in GB (docs/decisions/0151)."""
     write_prefs(low_disk_warn_gb=float(gb))
+
+
+# --------------------------------------------------------------------------- #
+# Dev-worktree isolation (docs/decisions/0259)
+
+def _is_within(path, root) -> bool:
+    p = os.path.normcase(os.path.abspath(str(path)))
+    r = os.path.normcase(os.path.abspath(str(root)))
+    try:
+        return os.path.commonpath([p, r]) == r
+    except ValueError:  # different drives
+        return False
+
+
+def paths_outside(locations, allowed_roots) -> list:
+    """The ``(name, path)`` pairs of ``locations`` that lie in none of
+    ``allowed_roots``. Used by ``host/dev_preflight.ps1`` to prove a dev shell
+    reads and writes only the dev worktree and ``_dev_scratch``."""
+    roots = [r for r in allowed_roots if str(r).strip()]
+    return [(name, p) for name, p in locations
+            if not any(_is_within(p, r) for r in roots)]

@@ -91,17 +91,25 @@ live checkout only moves forward at a planned merge ("gate").
 - **Run the preflight in every shell:** `. .\host\dev_preflight.ps1` from the
   repo root (dot-sourced; add `-AllowDirty` for a later shell mid-package). It
   does everything in this and the next bullet and stops if a check fails.
-- **Set three environment variables in every shell** before running anything:
+- **Set six environment variables in every shell** before running anything:
   ```
   $env:PYTHONPATH = "c:\Users\Celine\Documents\git_repos\os_code_t_maze_dev\host"
   $env:OS_CODE_T_MAZE_RESOURCES = "c:\Users\Celine\Documents\git_repos\_dev_scratch\os_code_t_maze_resources"
   $env:TMAZE_RECORDINGS_DIR = "c:\Users\Celine\Documents\git_repos\_dev_scratch\recordings"
+  $env:TMAZE_RECORDINGS_ARCHIVES = ";"
+  $env:TMAZE_DERIVATIVES_DIR = "c:\Users\Celine\Documents\git_repos\_dev_scratch\derivatives"
+  $env:OS_CODE_T_MAZE = "c:\Users\Celine\Documents\git_repos\os_code_t_maze_dev"
   ```
   The first makes every program (including helpers started from another
-  folder) use the dev code; the other two send records edits and test bundles
-  to scratch copies. The dev worktree's git-ignored `host/rig_prefs.json` also
+  folder) use the dev code; the next two send records edits and test bundles
+  to scratch copies. The archive list `";"` means "no archives" (the tracked
+  `host/recordings_roots.json` names the live `Z:` archive; an empty string
+  would delete the variable), derived data goes to scratch instead of the live
+  `Z:` folder, and `OS_CODE_T_MAZE` points the scratch records builders at the
+  dev code (ADR-0259). The dev worktree's git-ignored `host/rig_prefs.json` also
   points `recordings_base` at the scratch recordings folder (that file outranks
-  the variable).
+  the variable). The preflight's last check fails if any location the tools
+  would use lies outside the dev worktree and `_dev_scratch`.
 - **Check before any run:** `python -c "import tmaze; print(tmaze.__file__)"`
   must print a path inside `os_code_t_maze_dev`. Use the `drieu_t_maze`
   interpreter (`C:\Users\Celine\anaconda3\envs\drieu_t_maze\python.exe`, or
