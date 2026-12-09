@@ -861,6 +861,16 @@ class SessionControlView:
         except Exception:
             return None
 
+    def _phase3_rearm_pending(self) -> bool:
+        """Whether Phase 3 was re-armed but its fresh run has not begun
+        (docs/decisions/0262). False with no Phase 3 controller."""
+        if self._phase3 is None or not hasattr(self._phase3, "rearm_pending"):
+            return False
+        try:
+            return bool(self._phase3.rearm_pending())
+        except Exception:
+            return False
+
     def _rules_armed(self) -> bool:
         """Whether the Rules tab's "Arm rules" box is ticked. True when there
         is no Rules tab to ask, so Start doesn't ask about a box that isn't
@@ -1849,6 +1859,14 @@ class SessionControlView:
                 "the current file, then press Start again. Re-arming restarts "
                 "the planned trials. See docs/decisions/0248.")
             return
+        # A re-arm whose fresh run has not begun would hand this recording the
+        # previous run and its session-limit state (docs/decisions/0262).
+        pending = session_start.rearm_pending_refusal(
+            mode, rearm_pending=not rules_mode and self._phase3_rearm_pending())
+        if pending is not None:
+            self._status_var.set(pending.status)
+            messagebox.showwarning(pending.title, pending.message)
+            return
         # Start takes over Phase 3's existing run, whose cue side, reward and
         # trial file belong to the rat it was armed for, so another rat needs
         # a re-arm first (ADR-0261). The box is what Phase 3 arms from.
@@ -2556,7 +2574,8 @@ class SessionControlView:
                     manual_pulses=self._operator_pulses,
                     pre_start_trials=self._pre_start_trial_count(),
                     session_cap=self._session_cap_block(),
-                    water_target=self._water_target_block())
+                    water_target=self._water_target_block(),
+                    restart_water=self._restart_water_block())
             summary_dir = os.path.join(self._session_dir, SUMMARY_SUBDIR)
             json_path = os.path.join(
                 summary_dir, f"session_summary_{self._session_id}.json")
@@ -2687,6 +2706,17 @@ class SessionControlView:
             return None
         try:
             return self._phase3.water_target()
+        except Exception:
+            return None
+
+    def _restart_water_block(self):
+        """Task water of the runs a Restart ended during this recording
+        (docs/decisions/0262), which the summary adds to its water figure;
+        None when there were none or Phase 3 is unavailable."""
+        if self._phase3 is None or not hasattr(self._phase3, "restart_water"):
+            return None
+        try:
+            return self._phase3.restart_water()
         except Exception:
             return None
 

@@ -281,6 +281,13 @@ Session Start. It differs from a Phase 3 bundle in these places:
 From schema 10 every summary carries `session_mode`; a Phase 3 summary is
 otherwise unchanged.
 
+From schema 11, when a Restart ended earlier runs during a Phase 3 recording,
+`estimated_water.ul` / `.pulses` and `water_target` also count those runs'
+water, and `estimated_water.earlier_runs` = `{runs, ul, pulses}` lists them;
+the block's other fields (`rewarded`, `topups`, `pulse_ms`, `by_ms`, ...)
+describe the last run only (ADR-0262). Without a Restart the summary is
+unchanged. Up to schema 10 both figures covered the last run only.
+
 ## `session_registry.csv` (v6)
 
 The cross-session index — one row per bundle, a full [idempotent

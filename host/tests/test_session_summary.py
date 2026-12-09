@@ -228,6 +228,38 @@ class TestEstimatedWater(unittest.TestCase):
         self.assertIsNone(summ2.estimated_water)
         self.assertIn("Water (est): --", summ2.render_text())
 
+    def test_runs_before_a_restart_are_added(self):
+        """docs/decisions/0262: the water of runs a Restart ended during the
+        recording is part of the recording's task water."""
+        cued, _ = _cued_stats()                       # 3 rewarded this run
+        summ = _build(session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
+                      cued=cued, params=_PARAMS,
+                      restart_water={"runs": 1, "ul": 420.0, "pulses": 6})
+        water = summ.estimated_water
+        self.assertAlmostEqual(water["ul"], round(_ul(250) * 3 + 420.0, 1))
+        self.assertEqual(water["pulses"], 9)
+        self.assertEqual(water["rewarded"], 3)        # the last run's own
+        self.assertEqual(water["earlier_runs"],
+                         {"runs": 1, "ul": 420.0, "pulses": 6})
+        data = json.loads(summ.render_json())
+        self.assertEqual(data["estimated_water"]["pulses"], 9)
+        self.assertIn("from 1 run before a Restart", summ.render_text())
+
+    def test_no_restart_leaves_the_block_as_it_was(self):
+        cued, _ = _cued_stats()
+        summ = _build(session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
+                      cued=cued, params=_PARAMS)
+        self.assertNotIn("earlier_runs", summ.estimated_water)
+        self.assertNotIn("before a Restart", summ.render_text())
+
+    def test_earlier_runs_count_even_when_the_last_run_gave_none(self):
+        summ = _build(session_id="s1", animal="RAT600", t0=_T0, t_end=_T_END,
+                      params=_PARAMS,
+                      restart_water={"runs": 2, "ul": 140.0, "pulses": 2})
+        water = summ.estimated_water
+        self.assertEqual((water["ul"], water["pulses"]), (140.0, 2))
+        self.assertIn("from 2 runs before a Restart", summ.render_text())
+
 
 class TestEstimatedWaterPerWidth(unittest.TestCase):
     """docs/decisions/0110: when the cued stats carry the per-width pulse tally,
@@ -347,7 +379,7 @@ class TestRewardLiquidAndPort(unittest.TestCase):
         summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
                       reward_liquid="H2O", reward_port=2)
         data = json.loads(summ.render_json())
-        self.assertEqual(data["schema_version"], 10)
+        self.assertEqual(data["schema_version"], 11)
         self.assertEqual(data["reward_liquid"], "water")
         self.assertEqual(data["reward_port"], "center")
         self.assertIn("Reward:      water at the center port", summ.render_text())

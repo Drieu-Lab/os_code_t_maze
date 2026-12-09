@@ -129,6 +129,16 @@ appear on screen.
 - Restarting the recording for the *same* rat (for example after a camera
   problem) is different: press Stop, then Start, and leave **Arm Phase 3**
   ticked. The trial sequence and the cap carry on.
+- The **Restart** button during a recording starts the trial sequence again in
+  a new file. If the session cap is on, a second pop-up asks what the cap
+  does: **Yes** keeps counting (same clock from Start, same trials so far; the
+  default), **No** gives the rat a fresh cap, trials and minutes, from that
+  moment, **Cancel** does not restart. A fresh cap means the rat can earn up to
+  twice its usual water in that recording. If the rat had already reached its
+  cap, **Yes** leaves it reached: the new run stays silent and the "remove rat,
+  Stop session" banner stays up. Either way, the cap note and the
+  end-of-session summary count all the water the rat earned in the recording,
+  before and after the Restart, so the supplement they give is right.
 - Rules Shaping: Stop unticks **Arm rules**; tick it again.
 - Repeat from step 5.
 
@@ -164,6 +174,7 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Session - rig not in Free Roam** | Rig view, click **Free Roam**, press Start again. |
 | **Session - re-arm Phase 3 first** | `animals.json` or `reward_calibration.csv` changed since you armed. Untick and re-tick **Arm Phase 3**, check the Pulse and cue side, press Start. |
 | **Session - re-arm Phase 3 for this rat** | Phase 3 is still armed for another rat (the message names both). Untick and re-tick **Arm Phase 3** (with **New** seed, as in step 8), press Start. The re-arm only takes effect with tracking on and the rig in Free Roam; turn them on first. If you just re-ticked it, wait a moment and press Start again. |
+| **Session - Phase 3 re-arm not applied yet** | You re-ticked **Arm Phase 3**, but the fresh run has not begun. It begins once the task can run: usually tracking on and the rig in Free Roam; the Phase 3 status line names what is missing. Fix it, wait a moment, press Start again. |
 | **Session - rules not armed** | No = don't start, go tick **Arm rules**. Yes = start anyway; no reward until you tick it. |
 | **Pre-session weight** | Enter today's weight, or confirm starting without one. |
 | **Arm Phase 3**: "phase3.json could not be used" | A typo or unknown key in `host/phase3.json`. Fix it, press **Reload phase3.json**, arm again. |

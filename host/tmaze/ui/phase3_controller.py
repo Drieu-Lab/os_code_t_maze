@@ -242,12 +242,6 @@ class _Phase3Snapshot:
     # run was armed/resumed with is an operator re-arm, not a flicker
     # (docs/decisions/0210).
     disarm_count: int = 0
-    # The cap's anchor (docs/decisions/0198): the manifest t0 captured at the
-    # FIRST Start after an arm and PRESERVED across a stop->restart of the
-    # recording, so an operationally-innocuous restart (e.g. a lossless->H.264
-    # switch) doesn't reset the trial/time budget. Distinct from ``session_t0``
-    # (which is per-recording); None before the first Start / on a manual arm.
-    cap_t0: Optional[dict] = None
 
 
 class Phase3ControlView(VisionActuator):
@@ -373,16 +367,19 @@ class Phase3ControlView(VisionActuator):
         # Session cap state (docs/decisions/0190). ``_cap_reached`` is None while
         # running; once a limit is met it holds ``{reason, iso, trial_index,
         # completed, elapsed_s}`` and the actuation thread behaves as if paused
-        # (no cue, no reward) until a fresh arm / Restart clears it - it
+        # (no cue, no reward) until a fresh arm / Restart lifts it - it
         # deliberately SURVIVES Stop, so a capped rat still in the maze is not cued
         # again by the still-armed task. ``_cap_base_done`` is the scored count when
         # the cap anchor was taken, so the trial limit counts from the FIRST Start
         # (like the clock), not from arm. The anchor (base + ``_cap_t0``) is taken
         # ONCE at that first Start and PRESERVED across a stop->restart of the
         # recording (docs/decisions/0198), so a codec-driven restart doesn't reset
-        # the budget; ``_cap_anchored`` guards it and a fresh arm / Restart clears
-        # it. Written on the actuation thread (set_session_context publishes before
-        # the rebind), read by the Tk status poll.
+        # the budget; ``_cap_anchored`` guards it. A fresh arm clears it for the
+        # next Start to take; a Restart during a recording takes a fresh budget at
+        # once, from the Restart (docs/decisions/0262). Written ONLY on the actuation thread - the Start anchor is taken by
+        # the rebind command, not on the Tk thread - and read by the cap check
+        # directly, never through a snapshot copy that could still hold the
+        # previous run's start (docs/decisions/0262). The Tk status poll reads it.
         self._cap_reached: Optional[dict] = None
         # What the trial limit counts: NORMAL scored trials only (correct or
         # incorrect, ``not dec.probe``). The whole unrewarded probe block (trigger +
@@ -439,6 +436,12 @@ class Phase3ControlView(VisionActuator):
         self._probe_correct = 0
         self._reward_count = 0
         self._reward_ul = 0.0            # session dispensed volume (prime + top-ups)
+        self._reward_pulses = 0          # ...and its pulse count
+        # Water of the runs a Restart ended during the current recording, so the
+        # cap note, the water target and the summary count the whole recording
+        # (owner, 2026-12-09; docs/decisions/0262): ``(session_id, runs, ul,
+        # pulses)``, replaced whole so the Tk thread can read it at Stop.
+        self._earlier_runs: tuple = ("", 0, 0.0, 0)
         self._active_seed = 0
         # Latest immutable table snapshot for cross-tab readers (the stats panel +
         # trial ribbon; docs/decisions/0050). Published by the actuation thread via
@@ -620,21 +623,6 @@ class Phase3ControlView(VisionActuator):
         else:
             self._edit_baseline = None
             self._edit_pending = None
-        if session_id:
-            # The cap anchor (trial base + clock t0) is taken ONCE, at the FIRST
-            # Start after an arm, and PRESERVED across a stop->restart of the
-            # recording so an operationally-innocuous restart (e.g. the lossless->
-            # H.264 switch that motivated this) doesn't reset the 120-trial / 45-min
-            # budget - the rat is counted continuously from the first Start
-            # (docs/decisions/0198, extends 0190). A fresh arm / Restart clears
-            # ``_cap_anchored`` so the next run re-anchors. Trials run between arm
-            # and the first Start don't count (the base is the scored count now).
-            if not self._cap_anchored:
-                self._cap_base_done = self._cap_scored
-                self._cap_t0 = session_t0
-                self._cap_anchored = True
-                self._cap_reached = None
-        else:
             # Stop released the context (docs/decisions/0060): the task stays armed
             # and MUTED (``_cap_reached`` deliberately persists so a rat left in the
             # maze is not re-cued, ADR-0190), but the Rig-view "remove rat, Stop
@@ -691,10 +679,9 @@ class Phase3ControlView(VisionActuator):
         self._session_out_dir = ""
         self._session_t0 = None
         # A direct disarm ends the run: drop the cap anchor so the next arm+Start
-        # re-anchors a fresh budget (docs/decisions/0198).
-        self._cap_anchored = False
-        self._cap_t0 = None
-        self._cap_reached = None
+        # re-anchors a fresh budget (docs/decisions/0198), on the actuation
+        # thread, the cap state's only writer (docs/decisions/0262).
+        self._enqueue_act(("cmd", "cap_clear"))
 
     def current_log_path(self) -> Optional[str]:
         """Path of the in-progress session data file, or None until the gate
@@ -731,9 +718,20 @@ class Phase3ControlView(VisionActuator):
         """Append one balanced block of trials to the live plan (docs/decisions/0059)."""
         self._enqueue_act(("cmd", "extend"))
 
-    def restart_session(self) -> None:
-        """Regenerate the session from the seed at trial 1 into a fresh data file."""
-        self._enqueue_act(("cmd", "restart"))
+    def restart_session(self, fresh_cap: bool = False) -> None:
+        """Regenerate the session from the seed at trial 1 into a fresh data file.
+
+        During a recording ``fresh_cap`` is the operator's choice for the session
+        limit: True starts a fresh budget, trials and minutes, from the Restart;
+        False (the default, which cannot add water) keeps counting the current
+        one (docs/decisions/0262)."""
+        self._enqueue_act(("cmd", "restart" if fresh_cap else "restart_keep_cap"))
+
+    def restart_asks_about_cap(self) -> bool:
+        """Whether a Restart now must ask the operator about the session limit:
+        a recording is running and the limit is on (docs/decisions/0262).
+        Outside a recording the next Start takes a fresh limit anyway."""
+        return bool(self._session_id) and bool(self._current_session_cap().enabled)
 
     def set_paused(self, paused: bool) -> None:
         """Mute/unmute the cues (freezes trial progress without disarming)."""
@@ -846,7 +844,8 @@ class Phase3ControlView(VisionActuator):
         else:
             self._process_frame(item[1], snap)
 
-    def _arm_session(self, snap: _Phase3Snapshot, *, restart_index: int = 0) -> None:
+    def _arm_session(self, snap: _Phase3Snapshot, *, restart_index: int = 0,
+                     keep_cap: bool = False) -> None:
         """Rising-edge setup: fresh sequence + task from the seed; take the DAC.
 
         ``restart_index`` > 0 means this is an operator Restart (docs/decisions/
@@ -879,6 +878,7 @@ class Phase3ControlView(VisionActuator):
         self._armed_disarm_count = snap.disarm_count
         self._armed_settings = self._plan_settings(snap)
         self._unapplied_settings = False
+        self._carry_restart_water(snap, restart=bool(restart_index))
         self._correct = self._incorrect = self._reward_count = 0
         self._uncued = 0
         self._send_fails = 0
@@ -886,6 +886,7 @@ class Phase3ControlView(VisionActuator):
         self._reopen_resumes = 0             # a fresh run: no reopens yet
         self._fw_resets = 0                  # ...nor firmware reboots (ADR-0184)
         self._reward_ul = 0.0
+        self._reward_pulses = 0
         self._active_cue = None
         # A CUE_OFF still owed from the previous run keeps retrying (the tone may
         # still be sounding), but its stop stamp belongs to the old run's table.
@@ -894,14 +895,11 @@ class Phase3ControlView(VisionActuator):
         self._pending_cue_ack_index = None
         self._pending_return_cue_ack_index = None
         self._pending_reward_ack_index = None
-        # A fresh run starts uncapped; the cap anchor (trial base + clock) is taken
-        # once at the first Session Start and preserved across a recording restart
-        # (docs/decisions/0198), so re-anchor it here on a genuine (re)arm.
-        self._cap_reached = None
-        self._cap_scored = 0
-        self._cap_base_done = 0
-        self._cap_anchored = False
-        self._cap_t0 = None
+        # A fresh run starts with a fresh cap budget (docs/decisions/0198, 0262).
+        # Its anchor is normally taken at the first Session Start; a run that
+        # begins inside a recording is anchored here instead.
+        self._anchor_cap_for_new_run(snap, restart=bool(restart_index),
+                                     keep=keep_cap)
         # Start a fresh session data file: the planned matrix is written now, then
         # each trial's outcome is filled in as it resolves (ADR-0047). When armed
         # via the Session controller the shared session_id names the file (so the
@@ -967,11 +965,17 @@ class Phase3ControlView(VisionActuator):
         if name == "extend":
             self._extend_trials(snap)
             return
-        if name == "restart":
-            self._restart_session(snap)
+        if name in ("restart", "restart_keep_cap"):
+            self._restart_session(snap, keep_cap=name == "restart_keep_cap")
             return
         if name == "rebind":
+            # Start or Stop: a new recording has none of the old one's runs.
+            self._earlier_runs = ("", 0, 0.0, 0)
+            self._take_cap_anchor(snap)
             self._rebind_session_output(snap)
+            return
+        if name == "cap_clear":
+            self._clear_cap_anchor()
             return
         if name == "version":
             self._send_cmd("VERSION")
@@ -1266,15 +1270,18 @@ class Phase3ControlView(VisionActuator):
         log.session_t0 = session_t0
         self._write_excursion_log()
 
-    def _restart_session(self, snap: _Phase3Snapshot) -> None:
+    def _restart_session(self, snap: _Phase3Snapshot, *,
+                         keep_cap: bool = False) -> None:
         """Regenerate the session from the seed at trial 1 into a FRESH data file
         (the aborted run's file is preserved via the ``_r<n>`` tag; docs/decisions/
-        0058). No-op unless a session has been armed at least once."""
+        0058). No-op unless a session has been armed at least once. ``keep_cap``:
+        the operator chose to keep counting the session limit (ADR-0262)."""
         if self._log is None:
             return
         self._restart_count += 1
         self._silence_and_rearm()
-        self._arm_session(snap, restart_index=self._restart_count)
+        self._arm_session(snap, restart_index=self._restart_count,
+                          keep_cap=keep_cap)
 
     def _is_session_reopen(self, snap) -> bool:
         """Whether a gate RISING edge is a mid-session reopen (tracking toggled or
@@ -1367,6 +1374,17 @@ class Phase3ControlView(VisionActuator):
             self._send_cmd("CUE,BEAM")       # restore firmware autonomy
             self._gate.reset()
             self._publish_state(armed=False)  # keep the last table, mark disarmed
+        elif snap.gate_open and self._log is not None \
+                and snap.disarm_count != self._armed_disarm_count:
+            # Untick + re-tick inside one Tk poll: the gate never looked closed,
+            # so there was no rising edge. Not recording, it is the operator's
+            # re-arm, applied now; recording, it resumes like any mid-recording
+            # re-arm (ADR-0210). See docs/decisions/0262.
+            if snap.session_id:
+                self._armed_disarm_count = snap.disarm_count
+            else:
+                self._silence_and_rearm()
+                self._arm_session(snap)
         self._gate_was_open = snap.gate_open
 
         # A CUE_OFF that failed on an earlier frame is resent FIRST, whatever the
@@ -1607,9 +1625,15 @@ class Phase3ControlView(VisionActuator):
         # would be an unearned punishment). The trial limit is naturally met on the
         # advance that completes the Nth trial. Only counts once a session has been
         # Started (needs the cap anchor, preserved across a recording restart;
-        # docs/decisions/0198); a manual/unrecorded arm is uncapped.
+        # docs/decisions/0198); a manual/unrecorded arm is uncapped. The anchor
+        # is the run's own, not the snapshot's copy, which on the frame of a
+        # re-arm still holds the previous rat's Start (docs/decisions/0262).
+        # The actuation queue drops items when full, so a recording whose
+        # rebind was lost takes its Start anchor here instead.
+        if snap.session_id and not self._cap_anchored:
+            self._take_cap_anchor(snap)
         if self._cap_reached is None and snap.session_cap.enabled \
-                and snap.cap_t0 and task_frame is not None \
+                and self._cap_t0 and task_frame is not None \
                 and self._active_cue is None \
                 and not self._task.awaiting_return \
                 and not task_frame.trial_trip:
@@ -1656,13 +1680,89 @@ class Phase3ControlView(VisionActuator):
             self._publish_state(armed=True)
         self._publish_status(snap)
 
-    @staticmethod
-    def _session_elapsed_s(snap: _Phase3Snapshot) -> float:
-        """Seconds since the cap anchor - the FIRST Start after an arm - from that
-        anchor's monotonic clock (docs/decisions/0124/0198); 0.0 with no anchor
-        (unrecorded arm). Uses ``cap_t0`` (preserved across a recording restart),
-        NOT the per-recording ``session_t0``, so the clock runs continuously."""
-        t0 = snap.cap_t0 or {}
+    def _carry_restart_water(self, snap: _Phase3Snapshot, *, restart: bool) -> None:
+        """At the arm of a new run: a Restart during a recording adds the ended
+        run's water to the recording's earlier runs; any other arm forgets them
+        (docs/decisions/0262)."""
+        if not (restart and snap.session_id and self._log is not None):
+            self._earlier_runs = ("", 0, 0.0, 0)
+            return
+        sid, runs, ul, pulses = self._earlier_runs
+        if sid != snap.session_id:
+            runs, ul, pulses = 0, 0.0, 0
+        self._earlier_runs = (snap.session_id, runs + 1, ul + self._reward_ul,
+                              pulses + self._reward_pulses)
+
+    def _earlier_runs_for(self, session_id: str) -> Optional[dict]:
+        """The earlier runs' water if they belong to ``session_id``, else None."""
+        sid, runs, ul, pulses = self._earlier_runs
+        if not session_id or sid != session_id or not runs:
+            return None
+        return {"runs": runs, "ul": round(ul, 1), "pulses": pulses}
+
+    def _recording_water_ul(self, session_id: str) -> float:
+        """Task water of the whole recording: this run plus the runs a Restart
+        ended in it (docs/decisions/0262)."""
+        earlier = self._earlier_runs_for(session_id)
+        return self._reward_ul + (earlier["ul"] if earlier else 0.0)
+
+    def restart_water(self) -> Optional[dict]:
+        """``{runs, ul, pulses}`` of the runs a Restart ended during the current
+        recording, or None; the Session controller adds it to the summary at
+        Stop (docs/decisions/0262)."""
+        return self._earlier_runs_for(self._session_id)
+
+    def _clear_cap_anchor(self) -> None:
+        """Forget the cap budget: no anchor, nothing counted, not reached."""
+        self._cap_reached = None
+        self._cap_scored = 0
+        self._cap_base_done = 0
+        self._cap_anchored = False
+        self._cap_t0 = None
+
+    def _take_cap_anchor(self, snap: _Phase3Snapshot) -> None:
+        """Session Start (the rebind command): anchor the cap budget at this
+        Start unless this run is already anchored, so a stop->restart of the
+        recording keeps one budget (docs/decisions/0198). Trials run between arm
+        and the first Start don't count (the base is the scored count now).
+        Actuation thread only (docs/decisions/0262)."""
+        if not snap.session_id or self._cap_anchored:
+            return
+        self._cap_base_done = self._cap_scored
+        self._cap_t0 = snap.session_t0
+        self._cap_anchored = True
+        self._cap_reached = None
+
+    def _anchor_cap_for_new_run(self, snap: _Phase3Snapshot, *,
+                                restart: bool, keep: bool = False) -> None:
+        """A fresh run's cap budget (docs/decisions/0262).
+
+        Not recording: no anchor yet; the next Session Start takes it. Recording
+        and the run began after Start (tracking came on late): the clock runs
+        from this recording's Start and trials count from this run's first.
+        Recording and the operator pressed Restart, they choose in a pop-up
+        (owner, 2026-12-09): ``keep`` carries the current budget on unchanged
+        (same clock, trials so far still count, a limit already hit stays hit);
+        otherwise a fresh budget, trials and minutes, from the Restart."""
+        if restart and keep and snap.session_id and self._cap_anchored:
+            return
+        self._clear_cap_anchor()
+        if not snap.session_id:
+            return
+        if restart:
+            self._cap_t0 = {"mono": time.monotonic(), "iso": _now_iso()}
+        else:
+            self._cap_t0 = snap.session_t0
+        self._cap_anchored = self._cap_t0 is not None
+
+    def _session_elapsed_s(self, snap: _Phase3Snapshot) -> float:
+        """Seconds since the cap anchor - the FIRST Start after an arm, or a
+        Restart during a recording - from that anchor's monotonic clock
+        (docs/decisions/0124/0198/0262); 0.0 with no anchor (unrecorded arm).
+        Reads the run's own ``_cap_t0``, never a snapshot copy, which can still
+        hold the previous run's start on the frame of a re-arm. ``snap`` is
+        unused; kept so tests can substitute a clock."""
+        t0 = self._cap_t0 or {}
         mono = t0.get("mono")
         if mono is None:
             return 0.0
@@ -1688,10 +1788,11 @@ class Phase3ControlView(VisionActuator):
         limit = (f"{cap.max_trials} normal trials"
                  if status.reason == session_cap.REASON_TRIALS
                  else f"{session_cap.mmss(cap.max_minutes * 60.0)} min")
+        earned_ul = self._recording_water_ul(snap.session_id)
         text = (f"session cap reached ({limit}): {completed} normal trials in "
                 f"{session_cap.mmss(elapsed_s)} - earned "
-                f"{format_volume(self._reward_ul)} - remove rat, Stop session")
-        target = session_cap.water_target_summary(snap.daily_water_ml, self._reward_ul)
+                f"{format_volume(earned_ul)} - remove rat, Stop session")
+        target = session_cap.water_target_summary(snap.daily_water_ml, earned_ul)
         if target:
             text += f" - {session_cap.format_water_target(target)}"
         self._emit_intervention(AUTO_CAP_REACHED, text, trial_index, iso,
@@ -1978,7 +2079,7 @@ class Phase3ControlView(VisionActuator):
         # Live cap countdown once a session has been Started (docs/decisions/0190):
         # NORMAL scored trials since the (first) Start / limit (probe trials run on
         # top; ADR-0205), elapsed / limit.
-        if snap.session_cap.enabled and snap.cap_t0:
+        if snap.session_cap.enabled and self._cap_t0:
             extra += "  " + session_cap.format_countdown(
                 snap.session_cap, self._cap_scored - self._cap_base_done,
                 self._session_elapsed_s(snap))
@@ -2081,12 +2182,14 @@ class Phase3ControlView(VisionActuator):
                 return False
             self._reward_ul += reward_volume_ul(
                 fire.ms, port=fire.port, liquid=self._reward_liquid())
+            self._reward_pulses += 1
             return True
         rec = self._dispatcher.fire(
             fire.port, fire.ms, reason=f"phase3_{fire.reason}", rule_id="phase3",
             min_interval_ms=self._act_snapshot.reward_min_interval_ms)
         if rec.fired:
             self._reward_ul += rec.volume_ul
+            self._reward_pulses += 1
         elif rec.suppressed_reason == "send_failed":
             self._note_reward_send_failed(fire)
         return rec.fired
@@ -3058,7 +3161,6 @@ class Phase3ControlView(VisionActuator):
             session_id=self._session_id,
             session_out_dir=self._session_out_dir,
             session_t0=self._session_t0,
-            cap_t0=self._cap_t0,
             paused=self._paused,
             session_cap=self._current_session_cap(),
             disarm_count=self._disarm_count)
@@ -3163,6 +3265,16 @@ class Phase3ControlView(VisionActuator):
         if state is None or not self.is_armed():
             return None
         return state.animal
+
+    def rearm_pending(self) -> bool:
+        """True when the operator unticked Arm since the current run was armed
+        and has ticked it again, but the fresh run has not begun - it begins on
+        the next frame with the gate open (Free Roam + tracking). Session Start
+        refuses meanwhile, so the recording never takes over the previous run
+        and its session-limit state (docs/decisions/0262). Safe on the Tk
+        thread: two ints compared, one written by each thread."""
+        return (self.is_armed() and self._log is not None
+                and self._disarm_count != self._armed_disarm_count)
 
     def armed_registry(self):
         """The animal registry this tab resolves the cue mapping and reward
@@ -3383,13 +3495,15 @@ class Phase3ControlView(VisionActuator):
         self._edit_pending = None
 
     def water_target(self) -> Optional[dict]:
-        """Earned task water (this run's prime + top-up pulses, since arm) vs the
+        """Earned task water (this run's prime + top-up pulses since arm, plus
+        any runs a Restart ended in this recording; docs/decisions/0262) vs the
         current animal's daily target (docs/decisions/0191), or None when it has
         no recorded target. Read on the Tk thread at Stop for the summary; the
         target is resolved fresh (not from the last snapshot) so it follows the
         animal id the way the reward width does."""
         _ms, _source, daily = self._resolve_reward_pulse()
-        return session_cap.water_target_summary(daily, self._reward_ul)
+        return session_cap.water_target_summary(
+            daily, self._recording_water_ul(self._session_id))
 
     # -------------------------------------------------- progress visualization
     def _refresh_progress(self) -> None:

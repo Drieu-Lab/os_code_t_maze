@@ -6,7 +6,8 @@ before the Phase 3 tab sent CUE_OFF, so a tone playing at quit stayed on."""
 
 import unittest
 
-from tmaze.ui.experiment_control import mode_switch_allowed, shutdown_rig
+from tmaze.ui.experiment_control import (
+    ask_restart_fresh_cap, mode_switch_allowed, restart_phase3, shutdown_rig)
 
 
 class _Client:
@@ -92,6 +93,92 @@ class ModeSwitchGuardTest(unittest.TestCase):
         def broken():
             raise RuntimeError("no session panel")
         self.assertTrue(mode_switch_allowed(broken))
+
+
+class RestartLimitQuestionTest(unittest.TestCase):
+    """docs/decisions/0262: at a Restart during a recording the operator
+    chooses what the session limit does."""
+
+    CAP = {"enabled": True, "max_trials": 120, "max_minutes": 60.0}
+
+    def _ask(self, answer):
+        asked = []
+
+        def ask(title, text):
+            asked.append(text)
+            return answer
+        return ask, asked
+
+    def test_yes_keeps_counting(self):
+        ask, asked = self._ask(True)
+        self.assertIs(ask_restart_fresh_cap(self.CAP, ask=ask), False)
+        self.assertIn("120 normal trials or 60 minutes", asked[0])
+
+    def test_no_starts_a_fresh_limit(self):
+        ask, _ = self._ask(False)
+        self.assertIs(ask_restart_fresh_cap(self.CAP, ask=ask), True)
+
+    def test_cancel_does_not_restart(self):
+        ask, _ = self._ask(None)
+        self.assertIsNone(ask_restart_fresh_cap(self.CAP, ask=ask))
+
+
+class _Phase3:
+    """Records what the Restart button asked of the Phase 3 tab."""
+
+    def __init__(self, asks):
+        self.asks = asks
+        self.restarts = []
+
+    def restart_asks_about_cap(self):
+        return self.asks
+
+    def resolved_session_cap(self):
+        return {"enabled": True, "max_trials": 120, "max_minutes": 60.0}
+
+    def restart_session(self, fresh_cap=False):
+        self.restarts.append(fresh_cap)
+
+
+class RestartButtonTest(unittest.TestCase):
+    def _press(self, p3, confirm=True, cap_answer=None):
+        asked = []
+
+        def ask_cap(cap):
+            asked.append(cap)
+            return cap_answer
+        done = restart_phase3(p3, confirm=lambda: confirm, ask_cap=ask_cap)
+        return done, asked
+
+    def test_no_phase3_tab_does_nothing(self):
+        self.assertFalse(restart_phase3(None, confirm=lambda: True))
+
+    def test_declining_the_first_question_does_not_restart(self):
+        p3 = _Phase3(asks=True)
+        done, asked = self._press(p3, confirm=False)
+        self.assertFalse(done)
+        self.assertEqual((p3.restarts, asked), ([], []))
+
+    def test_cancel_at_the_limit_question_does_not_restart(self):
+        p3 = _Phase3(asks=True)
+        done, _ = self._press(p3, cap_answer=None)
+        self.assertFalse(done)
+        self.assertEqual(p3.restarts, [])
+
+    def test_the_limit_answer_is_passed_on(self):
+        for fresh in (True, False):
+            p3 = _Phase3(asks=True)
+            done, asked = self._press(p3, cap_answer=fresh)
+            self.assertTrue(done)
+            self.assertEqual(len(asked), 1)
+            self.assertEqual(p3.restarts, [fresh])
+
+    def test_no_limit_question_when_not_needed_keeps_counting(self):
+        p3 = _Phase3(asks=False)
+        done, asked = self._press(p3, cap_answer=True)
+        self.assertTrue(done)
+        self.assertEqual(asked, [])
+        self.assertEqual(p3.restarts, [False])
 
 
 if __name__ == "__main__":

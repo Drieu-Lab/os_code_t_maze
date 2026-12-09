@@ -110,7 +110,11 @@ if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
 # fills ``estimated_water`` from the rule-fired pulses counted between Session
 # Start and Stop - a definite block even at 0 pulses (docs/decisions/0245). A
 # Phase 3 summary is otherwise unchanged from v9.
-SCHEMA_VERSION = 10
+# v11: after a Restart during the recording, ``estimated_water`` (``ul`` and
+# ``pulses``) and ``water_target`` also count the runs the Restart ended, listed
+# under ``estimated_water.earlier_runs``; before, both covered the last run only
+# (docs/decisions/0262).
+SCHEMA_VERSION = 11
 
 # Both inputs are measured from the Phase 3 arm edge, not Session Start (see the
 # module docstring + docs/future-work.md FW-0028); recorded so a reader knows what
@@ -172,6 +176,9 @@ class SessionSummary:
     # ``session_cap.water_target_summary``); None when the animal has no recorded
     # daily target. ``supplement_ml`` is target - earned, zero on a perfect day.
     water_target: Optional[Dict[str, Any]] = None
+    # ``{runs, ul, pulses}`` of the runs a Restart ended during the recording,
+    # added to ``estimated_water`` (docs/decisions/0262); None when none.
+    restart_water: Optional[Dict[str, Any]] = None
     # Which kind of session this is (session_meta's labels: "phase3" / "rules";
     # docs/decisions/0245). It decides where ``estimated_water`` comes from.
     session_mode: str = MODE_PHASE3
@@ -221,9 +228,32 @@ class SessionSummary:
         ``reward_pulse_ms`` for every pulse, the pre-0110 behaviour.
 
         A Rules Shaping session has no cued stats: its figure is the rule-fired
-        pulses (:meth:`_rules_water`; docs/decisions/0245)."""
+        pulses (:meth:`_rules_water`; docs/decisions/0245).
+
+        When a Restart ended earlier runs during the recording, their water
+        (``restart_water``) is added to ``ul`` and ``pulses`` and listed under
+        ``earlier_runs``; the other fields describe the last run only
+        (docs/decisions/0262)."""
         if self.session_mode == MODE_RULES:
             return self._rules_water()
+        run = self._run_water()
+        earlier = self.restart_water
+        if not earlier:
+            return run
+        ul = float(earlier.get("ul") or 0.0)
+        pulses = int(earlier.get("pulses") or 0)
+        out = dict(run) if run else {"ul": 0.0, "pulses": 0, "rewarded": 0,
+                                     "topups": 0, "pulse_ms": None,
+                                     "per_pulse_ul": None}
+        out["ul"] = round(out["ul"] + ul, 1)
+        out["pulses"] += pulses
+        out["earlier_runs"] = {"runs": int(earlier.get("runs") or 0),
+                               "ul": round(ul, 1), "pulses": pulses}
+        return out
+
+    def _run_water(self) -> Optional[Dict[str, Any]]:
+        """The last run's task water from the cued stats (see
+        :attr:`estimated_water`)."""
         if self.cued is None:
             return None
         rewarded = int(getattr(self.cued, "rewarded", 0) or 0)
@@ -451,6 +481,7 @@ def build_summary(*, session_id: str, animal: str,
                   pre_start_trials: Optional[int] = None,
                   session_cap: Optional[Dict[str, Any]] = None,
                   water_target: Optional[Dict[str, Any]] = None,
+                  restart_water: Optional[Dict[str, Any]] = None,
                   session_mode: str = MODE_PHASE3,
                   rules_pulses: Optional[List[Tuple[Any, float]]] = None,
                   generated_iso: Optional[str] = None) -> SessionSummary:
@@ -488,6 +519,7 @@ def build_summary(*, session_id: str, animal: str,
         pre_start_trials=pre_start_trials,
         session_cap=dict(session_cap) if session_cap else None,
         water_target=dict(water_target) if water_target else None,
+        restart_water=dict(restart_water) if restart_water else None,
         generated_iso=generated_iso or now_iso(timespec="seconds"))
 
 
@@ -569,8 +601,15 @@ def _water_str(water: Optional[Dict[str, Any]]) -> str:
     couldn't be estimated (no cued stats / no pulse width)."""
     if not water:
         return "--"
+    widths = f" @ {water['pulse_ms']} ms" if water.get("pulse_ms") else ""
+    earlier = water.get("earlier_runs")
+    restart = ""
+    if earlier:
+        runs = earlier["runs"]
+        restart = (f"; incl. {reward_volume.format_volume(earlier['ul'])} from "
+                   f"{runs} run{'s' if runs != 1 else ''} before a Restart")
     return (f"{reward_volume.format_volume(water['ul'])}   "
-            f"[{water['pulses']} pulses @ {water['pulse_ms']} ms; excl. manual]")
+            f"[{water['pulses']} pulses{widths}{restart}; excl. manual]")
 
 
 def _rules_water_str(water: Dict[str, Any]) -> str:

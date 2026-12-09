@@ -15,8 +15,8 @@ import unittest
 from tmaze.core.records.animals import AnimalRegistry
 from tmaze.core.session import session_start
 from tmaze.core.session.session_start import (
-    animal_mismatch_refusal, is_free_roam, rules_stage, session_mode_label,
-    start_refusal)
+    animal_mismatch_refusal, is_free_roam, rearm_pending_refusal, rules_stage,
+    session_mode_label, start_refusal)
 
 
 class TestPhase3Start(unittest.TestCase):
@@ -160,6 +160,23 @@ class TestAnimalMismatch(unittest.TestCase):
         self.assertIsNone(animal_mismatch_refusal(
             "phase3", start_animal="600", armed_animal="600",
             normalize=broken))
+
+
+class TestRearmPending(unittest.TestCase):
+    """docs/decisions/0262: a re-arm that has not begun its fresh run."""
+
+    def test_pending_re_arm_refuses_a_phase3_start(self):
+        refusal = rearm_pending_refusal("phase3", rearm_pending=True)
+        self.assertIsNotNone(refusal)
+        self.assertIn("re-arm not applied", refusal.status)
+        self.assertIn("status line", refusal.message)
+        self.assertIn("Free Roam", refusal.message)
+
+    def test_no_pending_re_arm_passes(self):
+        self.assertIsNone(rearm_pending_refusal("phase3", rearm_pending=False))
+
+    def test_rules_shaping_never_refuses(self):
+        self.assertIsNone(rearm_pending_refusal("rules", rearm_pending=True))
 
 
 class TestModeLabel(unittest.TestCase):

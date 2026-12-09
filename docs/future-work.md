@@ -148,6 +148,8 @@ criteria).
 | [FW-0098](#fw-0098-expire-the-pending-reward-echo-so-a-top-up-cant-stamp-the-prime) | Expire the pending reward echo so a lost prime echo doesn't let a top-up stamp `reward_cmd_fw_ms` | `ui/phase3_controller.py` | Proposed |
 | [FW-0099](#fw-0099-collect-start-provenance-before-t0-or-off-the-tk-thread) | Collect Start provenance (two git calls, up to 20 s) before t0 or off the Tk thread | `ui/session_controller.py`, `core/provenance.py` | Proposed |
 | [FW-0100](#fw-0100-move-the-cameras-ip-mac-and-orientation-into-config) | Move the camera's IP, MAC and orientation from `camera_view.py` constants into a tracked config file | `ui/camera_view.py` | Proposed |
+| [FW-0101](#fw-0101-note-a-quick-untick-and-re-tick-of-arm-during-a-recording) | Note a quick untick + re-tick of Arm during a recording (resume note and "settings not applied" warning, as for a slow one) | `ui/phase3_controller.py` | Proposed |
+| [FW-0102](#fw-0102-summary-and-bundle-checker-for-a-recording-that-contains-a-restart) | Summary and bundle checker for a recording that contains a Restart (checker reads only the first trial file; the cued block covers the last run) | `core/session/session_summary.py`, `core/session/bundle_audit.py` | Proposed |
 
 ## Entries
 
@@ -4515,6 +4517,71 @@ as today; a dry run with animal `000` records the orientation in the bundle.
 dry run before the gate.
 
 **ADR needed?** Yes (a new tracked config file and its place in the snapshot).
+
+### FW-0101: Note a quick untick and re-tick of Arm during a recording
+
+- **Status:** Proposed
+- **Date added:** 2026-12-08
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/phase3_controller.py` (`_process_frame`,
+  the within-poll branch; `_resume_after_reopen`)
+- **Related ADRs:** [ADR-0210](decisions/0210-operator-rearm-vs-gate-flicker.md),
+  [ADR-0262](decisions/0262-cap-clock-belongs-to-the-run.md)
+
+**Motivation / context.** Found in WP-4M1 (owner: record it, don't fix now).
+During a recording, an untick and re-tick of **Arm Phase 3** that the actuation
+thread sees (the gate closes, then reopens) resumes the run and writes an
+`auto:resume` note, plus a warning when seed / sequence / reward / cue-type
+edits were not applied (ADR-0210). If both clicks land inside one 100 ms Tk
+poll, the gate never looks closed: since ADR-0262 the run still resumes (the
+untick count is synced), but no note and no warning are written, so an edit the
+operator meant to apply is silently ignored.
+
+**Sketch of approach.** In the within-poll branch, while recording, call the
+same note/warning code as `_resume_after_reopen` (without its reclaim of the
+DAC and per-trip reset, since the gate never closed), or factor the note part
+out of it.
+
+**Evaluation / acceptance.** A wiring test: during a recording, change the seed,
+untick and re-tick with no frame between, feed a frame; one `auto:resume` note
+naming the unapplied settings.
+
+**Effort / risk.** Small; actuation-thread code in the cued task, so a review
+chat.
+
+**ADR needed?** No (extends ADR-0210's existing behaviour to one more path).
+
+### FW-0102: Summary and bundle checker for a recording that contains a Restart
+
+- **Status:** Proposed
+- **Date added:** 2026-12-09
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/core/session/session_summary.py`,
+  `host/tmaze/ui/session_controller.py` (`_phase3_summary_inputs`),
+  `host/tmaze/core/session/bundle_audit.py` + `bundle_audit_inputs.py`
+- **Related ADRs:** [ADR-0058](decisions/0058-rig-view-trial-control-buttons.md),
+  [ADR-0262](decisions/0262-cap-clock-belongs-to-the-run.md),
+  [ADR-0244](decisions/0244-session-metadata-contract.md)
+
+**Motivation / context.** Found in the WP-4M1 review. A Restart during a
+recording starts a new trial file (`phase3_<id>_r1.csv`, ...). Since ADR-0262
+the summary's water figures (`estimated_water.ul` / `.pulses`, `water_target`)
+count the whole recording, but its cued-task block (trials, accuracy, bias,
+`rewarded`, `topups`) still describes only the last run, and the bundle
+checker reads only the first file (`phase3_<id>.csv`). So for such a bundle
+the checker's "summary vs trial CSV" and "serial vs expected" pulse checks
+compare different runs and report errors that are not real.
+
+**Sketch of approach.** Have the checker read every `phase3_<id>*.csv` in
+`task/` and sum their rows; decide with the owner whether the summary should
+also report the earlier runs' trials (per run, or summed).
+
+**Evaluation / acceptance.** A test bundle with one Restart: the checker
+reports no reward-count errors when the pulses match across both files.
+
+**Effort / risk.** Medium; offline code only (no rig behaviour).
+
+**ADR needed?** Yes if the summary's trial counts change meaning.
 
 ## Completed
 

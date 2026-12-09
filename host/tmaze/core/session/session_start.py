@@ -135,6 +135,26 @@ def animal_mismatch_refusal(
         "See docs/decisions/0261.")
 
 
+def rearm_pending_refusal(mode: str, *, rearm_pending: bool) -> Optional[Refusal]:
+    """None unless the operator re-armed Phase 3 and the fresh run has not
+    begun yet, which needs Free Roam and tracking on (docs/decisions/0262).
+
+    Starting then would hand the recording the previous run - its trial order,
+    its trials and its session-limit state - instead of the fresh run the
+    operator asked for. Rules Shaping never refuses here."""
+    if mode == MODE_RULES or not rearm_pending:
+        return None
+    return Refusal(
+        "blocked: Phase 3 re-arm not applied yet - see the Phase 3 status line",
+        "Session - Phase 3 re-arm not applied yet",
+        'You re-ticked "Arm Phase 3", but the fresh run has not begun: it '
+        "begins once the Phase 3 task can run - usually that means tracking on "
+        "and the rig in Free Roam. The Phase 3 tab's status line says what is "
+        "missing.\n\n"
+        "Fix that, wait a moment, then press Start again. "
+        "See docs/decisions/0262.")
+
+
 def rules_stage(profile_label: Optional[str],
                 profile_name: Optional[str] = None) -> str:
     """The training stage of a Rules Shaping session, from the active profile
