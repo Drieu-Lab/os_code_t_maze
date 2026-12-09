@@ -375,6 +375,15 @@ def set_low_disk_warn_gb(gb: float) -> None:
 # --------------------------------------------------------------------------- #
 # Dev-worktree isolation (docs/decisions/0259)
 
+def is_worktree_checkout(root=None) -> bool:
+    """True when ``root`` (default: this code repo) is a git *worktree*, whose
+    ``.git`` is a file, not a folder. The live rig checkout is a normal clone
+    (``.git`` folder) and the dev worktree is not, which is how the records
+    lookup tells them apart without git or a setting (docs/decisions/0260)."""
+    base = Path(root) if root is not None else repo_root()
+    return (base / ".git").is_file()
+
+
 def _is_within(path, root) -> bool:
     p = os.path.normcase(os.path.abspath(str(path)))
     r = os.path.normcase(os.path.abspath(str(root)))

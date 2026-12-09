@@ -33,7 +33,7 @@ import os
 from typing import Dict, List, Optional
 
 from tmaze.core.records import NO_MTIME_CHECK, RecordsFileError, check_unchanged
-from tmaze.paths import repo_root
+from tmaze.paths import is_worktree_checkout, repo_root
 
 # Environment override for the sibling resources repo location; when unset we use
 # the default sibling folder next to this repo (both are checked out together on
@@ -53,8 +53,30 @@ def resources_root() -> str:
     Honours the ``OS_CODE_T_MAZE_RESOURCES`` env override, else the default
     sibling folder. Returns the path whether or not it exists - callers read
     best-effort and degrade gracefully when it's absent (docs/decisions/0075).
+
+    Raises RuntimeError in a git worktree without the override: the default
+    sibling of the dev worktree is the LIVE records repo (docs/decisions/0260).
     """
-    return os.environ.get(RESOURCES_ENV) or _DEFAULT_RESOURCES
+    override = os.environ.get(RESOURCES_ENV)
+    if override:
+        return override
+    problem = dev_isolation_problem()
+    if problem:
+        raise RuntimeError(problem)
+    return _DEFAULT_RESOURCES
+
+
+def dev_isolation_problem() -> Optional[str]:
+    """A message when this code runs from a git worktree (the dev copy) without
+    ``OS_CODE_T_MAZE_RESOURCES`` set, i.e. without ``host/dev_preflight.ps1``;
+    else None. The live checkout is a normal clone and always gets None
+    (docs/decisions/0260)."""
+    if os.environ.get(RESOURCES_ENV) or not is_worktree_checkout():
+        return None
+    return (f"This is the dev copy of the code ({repo_root()}), started without "
+            f"its isolation settings, so it would use the LIVE records in "
+            f"{_DEFAULT_RESOURCES}. Open PowerShell in {repo_root()}, run "
+            f"'. .\\host\\dev_preflight.ps1' and start the program from that window.")
 
 
 def animals_json_path() -> str:

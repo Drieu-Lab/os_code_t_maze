@@ -69,6 +69,17 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM The dev copy of the code (a git worktree) must not start without its isolation
+REM settings, or it would use the live records. Prints nothing on the live
+REM checkout. The windows below close on a crash, so say it here. See
+REM docs/decisions/0260.
+python -c "from tmaze.core.records.animals import dev_isolation_problem as p; m = p(); m and print(m); raise SystemExit(1 if m else 0)"
+if errorlevel 1 (
+    echo.
+    pause
+    exit /b 1
+)
+
 REM ---- Launch broker, then clients after a brief delay so the TCP port is up ----
 REM Everything now launches as a package module (python -m tmaze.<layer>.<name>),
 REM so the tmaze package must be installed once per machine (pip install -e . from

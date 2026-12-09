@@ -187,3 +187,8 @@ session with animal `000` on the empty maze
 `host/dev_preflight.ps1` assumes the conda env is at
 `C:\Users\Celine\anaconda3\envs\drieu_t_maze`. On another account pass it
 explicitly: `. .\host\dev_preflight.ps1 -CondaEnv <path to drieu_t_maze>`.
+It needs `..\_dev_scratch\os_code_t_maze_resources` (a clone of the records
+repo) and `..\_dev_scratch\recordings`, and creates
+`..\_dev_scratch\derivatives` itself (ADR-0259). Start dev programs only from a shell that
+ran it: the dev code refuses to start otherwise, because it would use the live
+records (ADR-0260).

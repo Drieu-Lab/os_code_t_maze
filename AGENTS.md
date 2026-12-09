@@ -109,7 +109,9 @@ live checkout only moves forward at a planned merge ("gate").
   dev code (ADR-0259). The dev worktree's git-ignored `host/rig_prefs.json` also
   points `recordings_base` at the scratch recordings folder (that file outranks
   the variable). The preflight's last check fails if any location the tools
-  would use lies outside the dev worktree and `_dev_scratch`.
+  would use lies outside the dev worktree and `_dev_scratch`. In a shell
+  without the preflight the dev code refuses to start rather than use the live
+  records (it is a git worktree; the live checkout is a normal clone; ADR-0260).
 - **Check before any run:** `python -c "import tmaze; print(tmaze.__file__)"`
   must print a path inside `os_code_t_maze_dev`. Use the `drieu_t_maze`
   interpreter (`C:\Users\Celine\anaconda3\envs\drieu_t_maze\python.exe`, or

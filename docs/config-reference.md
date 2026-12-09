@@ -9,7 +9,8 @@ schema versions see [`records-schema.md`](records-schema.md).
 Paths are relative to the code repo unless they start with `resources:` (the
 sibling records repo `os_code_t_maze_resources`, found through the
 `OS_CODE_T_MAZE_RESOURCES` environment variable, else the folder next to this
-repo). "In the bundle" means a copy is saved in each session's `config/` folder,
+repo; the dev worktree has no "else" and refuses to start without the variable,
+ADR-0260). "In the bundle" means a copy is saved in each session's `config/` folder,
 so the session records the settings it ran with.
 
 ## How safe is an edit?
