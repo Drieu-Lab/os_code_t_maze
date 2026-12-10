@@ -119,6 +119,7 @@ and Tk. Each module's docstring has the details.
 | `session_config.py`, `session_meta.py` | The per-session config snapshot and sticky metadata (ADR-0079; trainer / reward type remembered in `rig_prefs.json`, ADR-0243). |
 | `session_start.py` | What Session Start checks in each session mode (Phase 3 armed, or Free Roam for Rules Shaping), and the stage name of a Rules session (ADR-0245). |
 | `session_limit.py` | The task-neutral session-limit check (a count or minutes, either may be blank), the `m:ss` clock text and the countdown token (ADR-0190, 0264). |
+| `task_interface.py`, `task_summary.py` | The one list of what the Session panel asks a task tab, the "no task" stand-in, and each task's summary inputs (ADR-0265). |
 | `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |
 | `manual_pulse_log.py` | The bundle's `task/manual_pulses_<id>.csv`: Solenoid-test presses during the recording, with their firmware echo time (ADR-0257). |
 | `session_summary.py`, `session_notes.py`, `session_timer.py` | Behavioural summary, operator notes log, and session timer (ADR-0071, 0074). |

@@ -262,6 +262,31 @@ def rearm_pending_refusal(mode: str, *, rearm_pending: bool) -> Optional[Refusal
         "See docs/decisions/0262.")
 
 
+# When the task's own Start checks (files changed since arm, re-arm pending,
+# which rat it was armed for) raise instead of answering: Start refuses rather
+# than read the error as "nothing to object to" (docs/decisions/0265).
+CHECK_FAILED = Refusal(
+    "blocked: the {tab} tab could not check its settings - untick and "
+    "re-tick Arm; if it repeats, report it",
+    "Session - check failed",
+    "The {tab} tab raised an error while Start checked that it is ready "
+    "for this session:\n\n{error}\n\n"
+    "Nothing was recorded. Untick and re-tick Arm ({tab} tab), then press "
+    "Start again. If it happens again, report it. See docs/decisions/0265.")
+
+
+def check_failed_refusal(mode: str, error) -> Refusal:
+    """The :class:`Refusal` for a task whose Start checks raised ``error``,
+    naming the tab of ``mode`` and the error."""
+    tab = "Rules" if mode == MODE_RULES else "Phase 3"
+    try:
+        text = (f"{type(error).__name__}: {error}"
+                if isinstance(error, BaseException) else str(error))
+    except Exception:
+        text = type(error).__name__
+    return Refusal(*(t.format(tab=tab, error=text) for t in CHECK_FAILED))
+
+
 def rules_stage(profile_label: Optional[str],
                 profile_name: Optional[str] = None) -> str:
     """The training stage of a Rules Shaping session, from the active profile

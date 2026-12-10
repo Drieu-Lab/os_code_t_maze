@@ -1,0 +1,190 @@
+"""
+test_task_interface.py - the Session panel's task interface and the
+summary inputs each task gives (WP-4G7, docs/decisions/0265).
+
+Pure: no Tk, no files except a temp bundle config copy.
+
+Run from host/:  python -m unittest tests.test_task_interface
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from tmaze.core import runtime_errors
+from tmaze.core.session import task_interface, task_summary
+from tmaze.core.session.task_interface import (
+    NoTask, SessionTask, StartChecks, SummaryContext, TASK_METHODS)
+
+
+class TaskListTest(unittest.TestCase):
+
+    def test_the_name_list_is_the_protocol(self):
+        declared = [name for name, _ in inspect.getmembers(SessionTask,
+                                                           inspect.isfunction)
+                    if not name.startswith("_")]
+        self.assertEqual(sorted(declared), sorted(TASK_METHODS))
+        self.assertEqual(len(set(TASK_METHODS)), len(TASK_METHODS))
+
+    def test_no_task_answers_every_name(self):
+        for mode in ("phase3", "rules"):
+            stand_in = NoTask(mode)
+            for name in TASK_METHODS:
+                self.assertTrue(callable(getattr(stand_in, name, None)),
+                                msg=f"NoTask has no {name}")
+
+
+class NoTaskTest(unittest.TestCase):
+    """The stand-in keeps what the panel did without a tab: never refuses or
+    asks at Start, ties nothing, records nothing of a task."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="test_task_interface_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_empty_answers(self):
+        task = NoTask("phase3")
+        self.assertIsNone(task.is_armed())
+        self.assertIsNone(task.armed_animal())
+        self.assertIsNone(task.armed_registry())
+        self.assertEqual(task.start_checks(), StartChecks([], False))
+        self.assertIsNone(task.set_session_context("s", out_dir="x"))
+        self.assertIsNone(task.on_stop())
+        self.assertIsNone(task.after_stop())
+        self.assertEqual(task.stream_paths(), {})
+        self.assertEqual(task.manifest_provenance(), {})
+        self.assertIsNone(task.config_copy())
+        self.assertIsNone(task.current_trial_index())
+        self.assertIsNone(task.limit_reached())
+        self.assertEqual(task.pre_start_rewards(), [])
+        self.assertTrue(task_interface.is_no_task(task))
+
+    def test_stage(self):
+        self.assertEqual(NoTask("phase3").stage_label(), "")
+        self.assertEqual(NoTask("rules").stage_label(), "rules")
+
+    def test_phase3_summary_is_a_session_without_task_data(self):
+        calls = []
+        ctx = SummaryContext(t0_iso=None, session_dir=None,
+                             locomotor=lambda: calls.append(1) or "loco")
+        self.assertEqual(NoTask("phase3").summary_inputs(ctx), {
+            "cued": None, "locomotor": "loco", "seed": None, "tones": {},
+            "params": {}, "reward_port": 2, "pre_start_trials": None,
+            "session_cap": None, "water_target": None,
+            "restart_water": None})
+        self.assertEqual(calls, [1])
+
+    def test_rules_summary_has_no_pulses_and_never_asks_for_locomotion(self):
+        ctx = SummaryContext(t0_iso=None, session_dir=self.tmp,
+                             locomotor=lambda: self.fail("asked"))
+        self.assertEqual(NoTask("rules").summary_inputs(ctx), {
+            "reward_port": 2, "session_mode": "rules", "rules_pulses": []})
+
+
+class CollectPartsTest(unittest.TestCase):
+
+    def setUp(self):
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        quiet = mock.patch("sys.stderr")       # the report's console line
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def _boom(self):
+        raise ValueError("boom")
+
+    def test_a_failing_part_is_left_out_and_counted(self):
+        out = task_interface.collect_parts(
+            "phase3", [("a", lambda: 1), ("b", self._boom), ("c", lambda: 3)])
+        self.assertEqual(out, {"a": 1, "c": 3})
+        self.assertEqual(list(out), ["a", "c"])
+        err = runtime_errors.get("phase3_task")
+        self.assertEqual(err.count, 1)
+        self.assertEqual(err.first_text, "b: ValueError: boom")
+
+    def test_keep_failed_keeps_the_key_as_none(self):
+        out = task_interface.collect_parts(
+            "rules", [("a", self._boom), ("b", lambda: 2)], keep_failed=True)
+        self.assertEqual(out, {"a": None, "b": 2})
+        self.assertIsNotNone(runtime_errors.get("rules_task"))
+
+
+class TaskSummaryTest(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="test_task_summary_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _snap(self, stimulus=None):
+        rows = [SimpleNamespace(trial_start_iso="2026-12-10T10:00:00"),
+                SimpleNamespace(trial_start_iso="2026-12-10T10:05:00")]
+        return SimpleNamespace(
+            seed=42, rows=rows, high_tone_is_left=True,
+            high_tone_is_left_source="animals.json", high_tone_hz=12000,
+            low_tone_hz=4000, stimulus=stimulus)
+
+    def test_tones_of_a_tone_run(self):
+        self.assertEqual(task_summary.tones_from_snapshot(self._snap()), {
+            "high_tone_is_left": True,
+            "high_tone_is_left_source": "animals.json",
+            "high_tone_hz": 12000, "low_tone_hz": 4000})
+
+    def test_tones_of_an_am_noise_run(self):
+        st = SimpleNamespace(kind="am_noise", is_am=True, am_fast_hz=20,
+                             am_slow_hz=5)
+        tones = task_summary.tones_from_snapshot(self._snap(st))
+        self.assertEqual((tones["cue_stimulus"], tones["am_fast_hz"],
+                          tones["am_slow_hz"]), ("am_noise", 20, 5))
+
+    def test_trials_before_t0(self):
+        self.assertEqual(task_summary.pre_start_trial_count(
+            self._snap(), "2026-12-10T10:01:00"), 1)
+        self.assertIsNone(task_summary.pre_start_trial_count(None, "x"))
+
+    def test_phase3_kwargs_from_a_snapshot(self):
+        snap = self._snap()
+        with mock.patch.object(task_summary.phase3_stats, "compute",
+                               return_value="stats") as compute:
+            out = task_summary.phase3_summary_kwargs(
+                snapshot=snap, t0_iso="2026-12-10T10:01:00", locomotor="loco",
+                params={"p": 1}, reward_port=0, session_cap={"enabled": True},
+                water_target={"w": 1}, restart_water=None)
+        compute.assert_called_once_with(snap)
+        self.assertEqual(out["cued"], "stats")
+        self.assertEqual(out["seed"], 42)
+        self.assertEqual(out["pre_start_trials"], 1)
+        self.assertEqual(out["reward_port"], 0)
+        self.assertEqual(out["session_cap"], {"enabled": True})
+        self.assertEqual(out["tones"]["high_tone_hz"], 12000)
+
+    def test_rules_kwargs_name_the_first_pulse_port(self):
+        self.assertEqual(task_summary.rules_summary_kwargs([(1, 300), (2, 300)]),
+                         {"reward_port": 1, "session_mode": "rules",
+                          "rules_pulses": [(1, 300), (2, 300)]})
+
+    def test_task_params_from_the_bundle_copy(self):
+        self.assertEqual(task_summary.task_params_from_bundle(None), {})
+        # A missing copy reads as the built-in defaults (load_phase3_config).
+        self.assertIn("block_size", task_summary.task_params_from_bundle(self.tmp))
+        os.makedirs(os.path.join(self.tmp, "config"))
+        path = os.path.join(self.tmp, "config", "phase3.json")
+        with mock.patch.object(task_summary.phase3_config, "load_phase3_config",
+                               side_effect=ValueError("bad")):
+            self.assertEqual(task_summary.task_params_from_bundle(self.tmp), {})
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"sequence": {"block_size": 10},
+                       "reward": {"pulse_ms": 365}}, fh)
+        params = task_summary.task_params_from_bundle(self.tmp)
+        self.assertEqual(params["block_size"], 10)
+        self.assertEqual(params["reward_pulse_ms"], 365)
+
+
+if __name__ == "__main__":
+    unittest.main()

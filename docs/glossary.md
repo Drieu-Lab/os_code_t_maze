@@ -726,6 +726,14 @@ If DLC has no trusted head point, the last one is kept for a moment (0.15 s),
 then the CoM takes over. Every video frame records which source was used
 (`task_src` in the video sidecar). See ADR-0230.
 
+### Task interface
+The one written list of questions the Session panel asks a task tab while it
+records a session: is it armed, for which rat, where its data file is, what
+settings ran, what goes into the summary. Every task tab (Phase 3 Cued, Rules
+Shaping) answers all of them, with an empty answer when it has nothing to say;
+a "no task" stand-in answers for a tab that is not there. In Python it is a
+`Protocol`, `SessionTask` in `core/session/task_interface.py`. See ADR-0265.
+
 ### TCP client / TCP
 TCP is a standard way for programs to talk over a network connection. A "TCP
 client" here is a tool (a GUI) that connects to the [broker](#broker) to send

@@ -327,6 +327,34 @@ class TestSharedRefusals(unittest.TestCase):
         self.assertIsNone(session_start.files_changed_refusal([], self.FILES))
 
 
+class TestCheckFailed(unittest.TestCase):
+    """WP-4G7: a task whose Start checks raise refuses Start, naming the tab
+    and the error (docs/decisions/0265)."""
+
+    def test_phase3_wording(self):
+        self.assertEqual(
+            session_start.check_failed_refusal("phase3", ValueError("boom")),
+            Refusal(
+                "blocked: the Phase 3 tab could not check its settings - "
+                "untick and re-tick Arm; if it repeats, report it",
+                "Session - check failed",
+                "The Phase 3 tab raised an error while Start checked that it "
+                "is ready for this session:\n\nValueError: boom\n\n"
+                "Nothing was recorded. Untick and re-tick Arm (Phase 3 tab), "
+                "then press Start again. If it happens again, report it. "
+                "See docs/decisions/0265."))
+
+    def test_rules_names_the_rules_tab(self):
+        refusal = session_start.check_failed_refusal("rules", KeyError("x"))
+        self.assertIn("the Rules tab", refusal.status)
+        self.assertIn("(Rules tab)", refusal.message)
+
+    def test_a_brace_in_the_error_is_shown_as_raised(self):
+        refusal = session_start.check_failed_refusal(
+            "phase3", RuntimeError("bad {key}"))
+        self.assertIn("RuntimeError: bad {key}", refusal.message)
+
+
 class TestModeLabel(unittest.TestCase):
     def test_labels(self):
         self.assertEqual(session_mode_label("phase3"), "Phase 3 Cued")

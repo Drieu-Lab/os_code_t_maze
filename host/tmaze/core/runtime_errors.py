@@ -68,6 +68,10 @@ SOURCE_HELP: Dict[str, str] = {
     "session_summary": "building the end-of-session summary",
     "manual_pulse": "recording a Solenoid-test press in the session (water "
                     "count or manual_pulses file)",
+    "phase3_task": "the Phase 3 tab answering the Session panel at Start/Stop "
+                   "(that part of the bundle may be missing)",
+    "rules_task": "the Rules tab answering the Session panel at Start/Stop "
+                  "(that part of the bundle may be missing)",
 }
 
 
