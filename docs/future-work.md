@@ -154,6 +154,7 @@ criteria).
 | [FW-0104](#fw-0104-lock-the-reward-field-once-a-task-is-armed) | Lock the Session panel's Reward field (or refuse Start) once a task has sized its reward for a liquid | `ui/session_controller.py`, `ui/rules_view.py` | Proposed |
 | [FW-0105](#fw-0105-rename-free-roam-now-that-it-is-the-only-mode-in-use) | Rename "Free Roam" (screen words on the PC; serial-line words at a reflash, with FW-0068): the name no longer says what the mode is for | `ui/experiment_control.py`, `ui/rules_view.py`, `ui/phase3_controller.py`, `core/session/session_start.py`, firmware, docs | Proposed |
 | [FW-0106](#fw-0106-one-water-target-sentence-for-the-summary-and-the-cap-banner) | One water-target sentence for the session summary and the cap banner (the summary keeps its own copy of `format_water_target`'s words) | `core/session/session_summary.py`, `core/phase3/session_cap.py` | Proposed |
+| [FW-0107](#fw-0107-one-shared-roster-with-a-snapshot-per-task-tab) | One shared roster with a snapshot per task tab, instead of three copies of `animals.json` in the window | `core/reward/arm_inputs.py`, `ui/phase3_controller.py`, `ui/rules_view.py`, `ui/session_controller.py` | Proposed |
 
 ## Entries
 
@@ -4741,6 +4742,46 @@ the sentence pass unchanged; one test that a bad saved value still reads `--`.
 **Effort / risk.** Small; no visible change.
 
 **ADR needed?** No - a follow-up line in ADR-0264 is enough.
+
+### FW-0107: One shared roster with a snapshot per task tab
+
+- **Status:** Proposed
+- **Date added:** 2026-12-10
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/core/reward/arm_inputs.py`,
+  `host/tmaze/ui/phase3_controller.py` (`_cue_registry`, `armed_registry`),
+  `host/tmaze/ui/rules_view.py` (`_animal_registry`),
+  `host/tmaze/ui/session_controller.py` (`_animals`, `_current_registry`)
+- **Related ADRs:** [ADR-0248](decisions/0248-reload-roster-and-calibration-at-arm.md)
+  (each arm reads `animals.json` and keeps that copy),
+  [ADR-0263](decisions/0263-shaping-reward-in-microlitres.md),
+  [ADR-0265](decisions/0265-one-task-interface-for-the-session-panel.md)
+  (Start uses the copy of the tab for the session's mode)
+
+**Motivation / context.** Raised by the owner in WP-4G7 (2026-12-10). Three
+copies of the roster (`animals.json`) live in the window: the Phase 3 tab's
+(read at each Phase 3 arm), the Rules tab's (read at each Rules arm) and the
+Session panel's own (read when the window opens). Since ADR-0265 Start uses
+the copy of the tab for the session's mode, so the id check and the reward
+agree. The copies can still differ from each other when the file is edited
+between two arms, which is confusing to reason about.
+
+**Sketch of approach.** One roster holder in the window that re-reads the
+file on request, and an immutable snapshot handed to a tab at its arm, so a
+tab keeps the copy it armed with (ADR-0248) while new readers see the latest
+file. The panel then reads the snapshot of the session's task, and its own
+copy goes. Not done in WP-4G7: Phase 3 reads its copy again while it runs
+(cue side, reward), so a single shared copy that every arm re-reads would let
+arming Rules change a running Phase 3's roster.
+
+**Evaluation / acceptance.** The ADR-0248 reload-at-arm tests and the
+WP-4G7 roster-copy tests pass unchanged; a new test that arming one tab
+leaves the other tab's snapshot untouched.
+
+**Effort / risk.** Medium; touches both tabs' arm steps. Risk: a snapshot
+handed out by reference and then changed.
+
+**ADR needed?** Yes - it changes who owns the roster.
 
 ## Completed
 
