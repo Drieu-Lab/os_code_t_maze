@@ -1190,6 +1190,31 @@ class SessionRulesWiringTest(unittest.TestCase):
             self.assertEqual(self.rules._gate_reason(),
                              "ARMED: firing enabled", msg=line)
 
+    def test_gate_ignores_the_zone_map_when_no_rule_uses_zones(self):
+        """A profile with only a proximity rule (it measures cm, not zones)
+        does not need the maze zone map: a missing map leaves the gate open,
+        while tracking and Free Roam still shut it (WP-4G3)."""
+        config = json.loads(json.dumps(_RULES_JSON))
+        config["active_profile"] = "near"
+        config["profiles"] = {"near": {
+            "label": "Near - proximity rule only",
+            "rules": [{"id": "near_well", "template": "prime_and_lick_topup",
+                       "enabled": True, "port": 2, "pulse_ms": 300,
+                       "landmark": {"kind": "well", "index": 2},
+                       "radius_cm": 5.0}]}}
+        with open(self.rules_path, "w", encoding="utf-8") as fh:
+            json.dump(config, fh)
+        self.rules._reload_rules()
+        self.assertIsNone(self.rules._load_error)
+        self.rules._scale = Scale(cm_per_px=0.1)
+        self._ready()
+        self.rules.apply(protocol.classify("0,MODE,FREEROAM"))
+        self.rules._pipeline.zones_valid = lambda: False
+        self.assertTrue(self.rules._gate_open(), msg=self.rules._gate_reason())
+        self.assertEqual(self.rules._gate_reason(), "ARMED: firing enabled")
+        self.camera.tracking_enabled = lambda: False
+        self._assert_gated("gated: tracking is not running")
+
     def test_arming_with_a_broken_rules_json_warns_and_stays_ticked(self):
         """TODAY: ticking "Arm rules" when rules.json did not load shows one
         warning and LEAVES THE BOX TICKED, with no rules to fire. Start then

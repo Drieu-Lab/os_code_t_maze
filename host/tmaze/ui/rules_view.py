@@ -101,9 +101,9 @@ from tmaze.paths import host_dir
 from tmaze.core import config_problems
 from tmaze.core.phase3.bundle_format import RULES_LOG_COLUMNS  # the rule-event log's column row (ADR-0252)
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
-# Free Roam is the only firmware mode we actuate in (see module docstring). The
-# tokens that mean it are the Start rules' one list (docs/decisions/0264).
-from tmaze.core.session.session_start import FREEROAM_TOKENS
+# Zone map / tracking / Free Roam: the gate checks both task tabs share; Free
+# Roam is the only firmware mode we actuate in (docs/decisions/0264).
+from tmaze.core import task_gate
 
 try:
     from tmaze.core.task_events import TaskEvents
@@ -1178,9 +1178,6 @@ class RulesControlView(VisionActuator):
         except Exception:
             return False
 
-    def _mode_is_freeroam(self) -> bool:
-        return self._mode in FREEROAM_TOKENS
-
     def _needs_scale(self) -> bool:
         """True if any active rule measures cm distances (needs a valid Scale)."""
         if self._engine is None:
@@ -1197,33 +1194,37 @@ class RulesControlView(VisionActuator):
         return bool(self._pipeline is not None and self._task_events is not None
                     and self._pipeline.zones_valid())
 
+    def _shared_gate_block(self) -> Optional[str]:
+        """The zone map / tracking / Free Roam checks both task tabs make
+        (docs/decisions/0264); the zone map only when a rule uses zones."""
+        return task_gate.shared_block_reason(
+            zone_map_needed=self._needs_task(),
+            zone_map_ok=self._task_ready(),
+            tracking_on=self._tracking_running(),
+            firmware_mode=self._mode)
+
     def _gate_open(self) -> bool:
         """All conditions that must hold before the engine may actuate."""
         if not (self._enable_var.get() and self._engine is not None
-                and self._engine.rules and self._rewards_sized
-                and self._tracking_running() and self._mode_is_freeroam()):
+                and self._engine.rules and self._rewards_sized):
             return False
         if self._needs_scale() and not self._scale.valid():
             return False
-        if self._needs_task() and not self._task_ready():
-            return False
-        return True
+        return self._shared_gate_block() is None
 
     def _gate_reason(self) -> str:
         if not self._enable_var.get():
             return ""
         if self._engine is None or not self._engine.rules:
-            return "gated: no rules loaded"
+            return task_gate.gated_text("no rules loaded")
         if not self._rewards_sized:
-            return "gated: reward not sized - untick and re-tick Arm rules"
+            return task_gate.gated_text(
+                "reward not sized - untick and re-tick Arm rules")
         if self._needs_scale() and not self._scale.valid():
-            return "gated: no scale calibration"
-        if self._needs_task() and not self._task_ready():
-            return "gated: no maze zone map (zones.json)"
-        if not self._tracking_running():
-            return "gated: tracking is not running"
-        if not self._mode_is_freeroam():
-            return f"gated: firmware not in Free Roam (mode={self._mode or '?'})"
+            return task_gate.gated_text("no scale calibration")
+        block = self._shared_gate_block()
+        if block:
+            return task_gate.gated_text(block)
         return "ARMED: firing enabled"
 
     # ------------------------------------------------------------- executor
