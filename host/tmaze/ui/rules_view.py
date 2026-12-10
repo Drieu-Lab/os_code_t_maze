@@ -107,7 +107,7 @@ from tmaze.core import runtime_errors
 from tmaze.core.phase3.bundle_format import RULES_LOG_COLUMNS  # the rule-event log's column row (ADR-0252)
 from tmaze.core.reward import reward_dispatcher
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
-from tmaze.core.session.session_notes import AUTO_SEND_FAILED
+from tmaze.core.session.session_notes import AUTO_SEND_FAILED, AUTO_WRITE_FAILED
 from tmaze.core.timeutil import now_iso
 # Zone map / tracking / Free Roam: the gate checks both task tabs share; Free
 # Roam is the only firmware mode we actuate in (docs/decisions/0264).
@@ -257,6 +257,14 @@ class RulesControlView(VisionActuator):
         # Plain mirror of the log-status text: the actuation thread sets this (it
         # must NOT touch the Tk StringVar); the Tk poll copies it into _log_status.
         self._log_status_text = "log: off"
+        # Rule-event writes that failed, slot -> file name, shown in front of
+        # the log line and on the red badge (docs/decisions/0269): "session"
+        # = the session's own file could not be opened (kept until the session
+        # is released, since later rows go to a loose file outside the bundle),
+        # "loose" = a loose file could not be opened, "row" = a row could not
+        # be written (both cleared by the next success). Under ``_log_lock``.
+        self._write_errors: dict = {}
+        self._log_warn_text = ""
         self._closed = False
 
         # --- actuation thread (ADR-0043 skeleton, shared via VisionActuator) ---
@@ -367,10 +375,12 @@ class RulesControlView(VisionActuator):
 
         If the session's file cannot be opened, the next event falls back to a
         loose file, and ``current_log_path`` then names a file outside the
-        bundle - which the Session panel does not register. ``session_t0`` is
+        bundle - which the Session panel does not register. The log line warns
+        until the session is released (docs/decisions/0269). ``session_t0`` is
         part of the shared interface and is not used here."""
         with self._log_lock:
             self._close_log_locked()
+            self._clear_write_error()
             self._session_id = str(session_id or "")
             if self._session_id:
                 self._session_pulses = []
@@ -1479,25 +1489,68 @@ class RulesControlView(VisionActuator):
         # Tk-side read); the actuation thread must not touch it directly.
         log_dir = self._log_dir_str or self._log_dir()
         self._open_log(os.path.join(
-            log_dir, f"rules_{time.strftime('%Y%m%d_%H%M%S')}.csv"))
+            log_dir, f"rules_{time.strftime('%Y%m%d_%H%M%S')}.csv"),
+            loose=True)
 
-    def _open_log(self, path: str) -> None:
+    def _open_log(self, path: str, loose: bool = False) -> None:
         """Open ``path`` as the rule-event log and write its header row. Called
         under ``_log_lock``. The header is flushed so the file is never empty
-        on disk, even if no event follows."""
+        on disk, even if no event follows. ``loose`` = a ``track_logs/`` file,
+        not the session's own. A failure is recorded for the log line and the
+        red badge (docs/decisions/0269)."""
+        name = os.path.basename(path)
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             self._log_file = open(path, "w", newline="")
             self._log_writer = csv.writer(self._log_file)
             self._log_writer.writerow(list(RULES_LOG_COLUMNS))
             self._log_file.flush()
-            self._log_idx = 0
-            self._log_path = path
-            self._log_status_text = f"log: {os.path.basename(path)}"
         except Exception as e:
-            self._log_file = self._log_writer = None
-            self._log_path = None
-            self._log_status_text = f"log: error ({type(e).__name__})"
+            self._close_log_locked()
+            self._log_status_text = "log: off"
+            self._write_failed("loose" if loose else "session", name, e)
+            return
+        self._clear_write_error("loose")
+        self._log_idx = 0
+        self._log_path = path
+        # Bound to a session but writing a loose file: the session's own file
+        # could not be opened, so these rows are not in the bundle. A note says
+        # where they are, as the screen forgets it at Stop.
+        outside = loose and self._session_id
+        self._log_status_text = (f"log: {name} (loose, not in the bundle)"
+                                 if outside else f"log: {name}")
+        if outside:
+            self._emit_note(
+                AUTO_WRITE_FAILED,
+                f"rule events go to the loose file {RULE_LOG_SUBDIR}/{name}, "
+                "not to the bundle")
+
+    def _write_failed(self, slot: str, name: str, exc: Exception) -> None:
+        """Record a failed rule-event write. Called under ``_log_lock``."""
+        self._write_errors[slot] = name
+        self._refresh_log_warn_locked()
+        runtime_errors.report("rules_log_file", exc, prefix=f"{name}: ",
+                              kind=runtime_errors.KIND_WRITE)
+
+    def _clear_write_error(self, slot: Optional[str] = None) -> None:
+        """Forget one failed write (or all with no ``slot``). Called under
+        ``_log_lock``."""
+        if slot is None:
+            self._write_errors.clear()
+        else:
+            self._write_errors.pop(slot, None)
+        self._refresh_log_warn_locked()
+
+    def _refresh_log_warn_locked(self) -> None:
+        # A ready-made text, so the Tk poll reads it without taking the lock
+        # a writing thread may hold through a slow disk.
+        self._log_warn_text = runtime_errors.disk_write_warning(
+            self._write_errors.values())
+
+    def _log_status_line(self) -> str:
+        """The log line: a loud prefix while a write has failed, then the
+        file in use. Reads two plain strings; no lock."""
+        return self._log_warn_text + self._log_status_text
 
     def _count_pulse_locked(self, port, ms) -> None:
         """Add one reward pulse that reached the wire to the bound session's
@@ -1548,8 +1601,12 @@ class RulesControlView(VisionActuator):
                     json.dumps(detail) if detail else ""])
                 self._log_file.flush()
                 self._log_idx += 1
-            except Exception:
-                pass
+            except Exception as e:
+                self._write_failed(
+                    "row", os.path.basename(self._log_path or "rules"), e)
+            else:
+                if self._write_errors:
+                    self._clear_write_error("row")
 
     def _stop_log(self) -> None:
         with self._log_lock:
@@ -1732,7 +1789,7 @@ class RulesControlView(VisionActuator):
         # thread-set log status into the Tk label. Actuation itself runs on the
         # worker thread now (ADR-0043) - not here.
         self._publish_gate_snapshot()
-        self._log_status.set(self._log_status_text)
+        self._log_status.set(self._log_status_line())
         if not self._use_worker_actuation:
             # Legacy fallback (no pipeline): proximity-only rules tick on the Tk
             # poll off the freshest tracker result; task rules need the pipeline.

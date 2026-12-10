@@ -1179,10 +1179,7 @@ class SessionControlView:
         disk (docs/decisions/0174), else "". Names the files so the operator knows
         what is at risk; shown while the failure persists since it may outlast the
         run - mirrors Phase 3's ``_write_warn``."""
-        if not self._write_errors:
-            return ""
-        files = ", ".join(sorted(set(self._write_errors.values())))
-        return f"!! DISK WRITE FAILED: {files} - data not saved !!  "
+        return runtime_errors.disk_write_warning(self._write_errors.values())
 
     def _set_status(self, text: str) -> None:
         """Set the session status line, remembering ``text`` as the base and

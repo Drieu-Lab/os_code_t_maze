@@ -1636,6 +1636,88 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.rules._poll()
         self.assertIn("send_fail:2", self.rules._status_var.get())
 
+    # ----------------------- a rule-event write that failed (ADR-0269)
+    def test_session_file_that_cannot_be_opened_keeps_warning_all_session(self):
+        """The session's rules_<id>.csv cannot be opened: the log line warns
+        and keeps warning after the next rule event writes to a loose
+        track_logs/ file (named as such); the red badge has a write failure,
+        so the session gets one auto:write_failed note. The Session panel's
+        status line is left alone (ADR-0245). Stop releases it."""
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        with mock.patch("tmaze.ui.rules_view.open", create=True,
+                        side_effect=PermissionError("locked")):
+            self.session._start_session()
+        sid = self.session._session_id
+        warn = f"!! DISK WRITE FAILED: rules_{sid}.csv - data not saved !!  "
+        self.assertIsNone(self.rules.current_log_path())
+        self.assertEqual(self.rules._log_status_line(), warn + "log: off")
+
+        self._rule_reward()                    # goes to a loose file
+        loose = os.path.basename(self.rules.current_log_path())
+        self.assertNotEqual(loose, f"rules_{sid}.csv")
+        self.assertEqual(self.rules._log_status_line(),
+                         warn + f"log: {loose} (loose, not in the bundle)")
+        self._rule_reward()
+        self.rules._poll()
+        self.assertTrue(self.rules._log_status.get().startswith(warn))
+        self.assertEqual(self.rules.session_reward_pulses(),
+                         [(2, 300.0), (2, 300.0)])   # water still counted
+        loose_path = self.rules.current_log_path()
+
+        err = runtime_errors.get("rules_log_file")
+        self.assertEqual(err.kind, runtime_errors.KIND_WRITE)
+        self.assertEqual(err.last_text,
+                         f"rules_{sid}.csv: PermissionError: locked")
+        # One note from the badge, and one from the tab naming the loose
+        # file, since the screen forgets it at Stop.
+        self.session._drain_interventions()
+        self.session._note_new_rig_errors()
+        self.session._note_new_rig_errors()
+        self.assertEqual(
+            sorted(e.text for e in self.session._notelog.entries()
+                   if e.tag == session_notes.AUTO_WRITE_FAILED),
+            [f"rule events go to the loose file track_logs/{loose}, "
+             "not to the bundle",
+             f"rules_log_file: rules_{sid}.csv: PermissionError: locked"])
+        self.assertNotIn("DISK WRITE FAILED", self.session._status_var.get())
+
+        self.session._stop_session()
+        self.assertEqual(self.rules._log_status_line(), "log: off")
+        # After Stop the rows are still in the loose file, and the bundle's
+        # notes say where.
+        with open(loose_path, newline="", encoding="utf-8") as fh:
+            self.assertEqual(len(list(csv.reader(fh))), 3)   # header + 2
+        with open(os.path.join(self.session._session_dir, "summary",
+                               f"notes_{sid}.jsonl"), encoding="utf-8") as fh:
+            self.assertIn(f"track_logs/{loose}", fh.read())
+
+    def test_a_loose_file_that_cannot_be_opened_either(self):
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        with mock.patch("tmaze.ui.rules_view.open", create=True,
+                        side_effect=PermissionError("locked")):
+            self.session._start_session()
+            self._rule_reward()
+        sid = self.session._session_id
+        self.assertIsNone(self.rules.current_log_path())
+        line = self.rules._log_status_line()
+        self.assertTrue(line.startswith("!! DISK WRITE FAILED: "), line)
+        self.assertEqual(sorted(self.rules._write_errors),
+                         ["loose", "session"])
+        self.assertIn(f"rules_{sid}.csv", line)
+        self.assertEqual(self.rules.session_reward_pulses(), [(2, 300.0)])
+        self.assertEqual(runtime_errors.get("rules_log_file").count, 2)
+        # The disk recovers: the loose file opens, the session file stays
+        # in the warning until Stop.
+        self._rule_reward()
+        self.assertEqual(self.rules._write_errors,
+                         {"session": f"rules_{sid}.csv"})
+        self.assertIn("(loose, not in the bundle)",
+                      self.rules._log_status_line())
+
     def test_a_send_failure_between_sessions_is_not_noted_in_the_next(self):
         """A send that fails while no session records (Rules armed before
         Start) shows on the badge and the counter, but the Session panel
@@ -1663,6 +1745,41 @@ class SessionRulesWiringTest(unittest.TestCase):
             [e.tag for e in self.session._notelog.entries()
              if e.tag == session_notes.AUTO_SEND_FAILED],
             [session_notes.AUTO_SEND_FAILED])
+
+    def test_a_row_that_cannot_be_written_warns_until_the_next_good_row(self):
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.session._start_session()
+        sid = self.session._session_id
+        writer = self.rules._log_writer
+
+        def refuse(_row):
+            raise OSError("disk full")
+
+        self.rules._log_writer = SimpleNamespace(writerow=refuse)
+        self._rule_reward()
+        self.assertEqual(
+            self.rules._log_status_line(),
+            f"!! DISK WRITE FAILED: rules_{sid}.csv - data not saved !!  "
+            f"log: rules_{sid}.csv")
+        self.assertEqual(runtime_errors.get("rules_log_file").last_text,
+                         f"rules_{sid}.csv: OSError: disk full")
+        self.rules._log_writer = writer
+        self._rule_reward()
+        self.assertEqual(self.rules._log_status_line(), f"log: rules_{sid}.csv")
+        self.session._stop_session()
+        self.assertEqual(len(self._rules_csv()), 2)   # header + the good row
+
+    def test_a_clean_session_shows_no_write_warning(self):
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.session._start_session()
+        self._rule_reward()
+        self.rules._poll()
+        self.assertNotIn("DISK WRITE FAILED", self.rules._log_status.get())
+        self.assertIsNone(runtime_errors.get("rules_log_file"))
 
     # ------------------------------- the task interface (ADR-0265)
     def test_the_rules_tab_answers_every_task_question(self):

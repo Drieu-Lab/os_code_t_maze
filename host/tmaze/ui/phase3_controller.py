@@ -176,6 +176,10 @@ _SIDE_OF_ARM = {"left": LEFT, "right": RIGHT}
 # short-labels / highlight colour, imported above).
 SEQ_LIST_ROWS = 8               # visible rows of the scrollable planned-trial list
 
+# The error-badge entry for each data file this tab writes (docs/decisions/0269).
+_WRITE_ERROR_SOURCE = {"task": "phase3_trial_file",
+                       "excursions": "phase3_excursion_file"}
+
 
 def _now_iso() -> str:
     """Host wall-clock stamp for a logged event (offset-aware, ms resolution;
@@ -1904,7 +1908,13 @@ class Phase3ControlView(VisionActuator):
         if exc is None:
             self._write_errors.pop(slot, None)
         else:
-            self._write_errors[slot] = os.path.basename(path) if path else slot
+            name = os.path.basename(path) if path else slot
+            self._write_errors[slot] = name
+            # The red badge too, so the Session panel notes it as
+            # auto:write_failed (docs/decisions/0269, 0255).
+            runtime_errors.report(_WRITE_ERROR_SOURCE.get(slot, slot), exc,
+                                  prefix=f"{name}: ",
+                                  kind=runtime_errors.KIND_WRITE)
 
     def _resolve_cue_calibration(self) -> dict:
         """The tones AS PLAYED this run: commanded Hz + gain % for the HIGH and LOW
@@ -2042,10 +2052,7 @@ class Phase3ControlView(VisionActuator):
         """A loud status-line prefix when a data file could not be written to disk
         (docs/decisions/0121), else "". Named files so the operator knows what is
         at risk; shown in every state since a failure may outlast the run."""
-        if not self._write_errors:
-            return ""
-        files = ", ".join(sorted(set(self._write_errors.values())))
-        return f"!! DISK WRITE FAILED: {files} - data not saved !!  "
+        return runtime_errors.disk_write_warning(self._write_errors.values())
 
     def _publish_status(self, snap: _Phase3Snapshot) -> None:
         warn = self._write_warn()

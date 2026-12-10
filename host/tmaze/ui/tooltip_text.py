@@ -290,7 +290,10 @@ TIPS: Dict[str, Entry] = {
     "rules.log": "Rule events (prime/top-up/re-arm/suppressed) are written to a "
                  "rule_events CSV: the session's task folder while a Rules "
                  "Shaping session is recording, otherwise the recordings' "
-                 "track_logs folder.",
+                 "track_logs folder. '!! DISK WRITE FAILED' in front means "
+                 "a file could not be written (the red badge has the error); "
+                 "'loose, not in the bundle' means the session's own file "
+                 "could not be opened, so its rule events are in track_logs.",
     "rules.fast_min_dwell": "Camera frames a zone must be held before the "
                             "ACTUATION (fast) view commits it and rules may fire. "
                             "Lower = snappier reward, more jitter-sensitive; "

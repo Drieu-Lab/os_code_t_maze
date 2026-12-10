@@ -162,5 +162,17 @@ class TxDropWatchTests(unittest.TestCase):
         self.assertEqual(w.dropped_since_reset, 4)
 
 
+class DiskWriteWarningTests(unittest.TestCase):
+    """One wording for a data file not on disk (docs/decisions/0269)."""
+
+    def test_nothing_failed_is_blank(self):
+        self.assertEqual(RE.disk_write_warning([]), "")
+
+    def test_names_sorted_once_each(self):
+        self.assertEqual(
+            RE.disk_write_warning(["b.csv", "a.csv", "b.csv"]),
+            "!! DISK WRITE FAILED: a.csv, b.csv - data not saved !!  ")
+
+
 if __name__ == "__main__":
     unittest.main()

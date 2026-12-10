@@ -1357,6 +1357,39 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._publish_status(self.phase3._act_snapshot)
         self.assertNotIn("DISK WRITE FAILED", self.phase3._status_text)
 
+    def test_disk_write_failure_goes_to_the_badge_and_one_note(self):
+        """docs/decisions/0269: a failed write of the trial CSV or the excursion
+        log also raises the red badge as a write failure, so the Session panel
+        adds one auto:write_failed note per file while recording. The status
+        line is unchanged."""
+        import unittest.mock as mock
+
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._open_gate()
+        self._run_a_trial()
+        self._start_session()
+        name = os.path.basename(self.phase3._log_path)
+        with mock.patch("builtins.open", side_effect=OSError("disk full")):
+            self.phase3._write_log()
+            self.phase3._write_log()
+            self.phase3._write_excursion_log()
+        err = runtime_errors.get("phase3_trial_file")
+        self.assertEqual(err.kind, runtime_errors.KIND_WRITE)
+        self.assertEqual(err.count, 2)
+        self.assertEqual(err.last_text, f"{name}: OSError: disk full")
+        self.assertEqual(runtime_errors.get("phase3_excursion_file").kind,
+                         runtime_errors.KIND_WRITE)
+        self.phase3._publish_status(self.phase3._act_snapshot)
+        self.assertTrue(self.phase3._status_text.startswith(
+            "!! DISK WRITE FAILED: "))
+        self.session._note_new_rig_errors()
+        self.session._note_new_rig_errors()
+        notes = [e for e in self.session._notelog.entries()
+                 if e.tag == AUTO_WRITE_FAILED]
+        self.assertEqual([n.text.split(":")[0] for n in notes],
+                         ["phase3_trial_file", "phase3_excursion_file"])
+
     def test_trial_csv_is_fsynced_before_rename(self):
         """docs/decisions/0174 (L4): the trial CSV is flushed AND fsync'd to the
         physical disk BEFORE os.replace, so "crash-safe" means the bytes are

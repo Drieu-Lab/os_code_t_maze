@@ -36,7 +36,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, replace
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 # At most one console line per source per this many seconds (plus the first
 # one). Long enough that a per-frame fault (25-60 a second) cannot flood the
@@ -62,6 +62,9 @@ SOURCE_HELP: Dict[str, str] = {
     "camera_open": "the camera is not open / not grabbing",
     "video_sidecar": "saving the video's per-frame CSV to disk",
     "video_file": "finishing the video file (its last frames may be missing)",
+    "phase3_trial_file": "saving the Phase 3 trial file to disk",
+    "phase3_excursion_file": "saving the Phase 3 excursion file to disk",
+    "rules_log_file": "saving the Rules tab's rule-event file to disk",
     "phase3_reward_send": "a Phase 3 reward command did not reach the Due",
     "phase3_cue_send": "a Phase 3 cue command did not reach the Due",
     "rules_reward_send": "a Rules reward command did not reach the Due",
@@ -246,6 +249,17 @@ def details_text(items: Optional[List[RigError]] = None) -> str:
               "Problems during a recorded session are also in that session's "
               "notes. See docs/decisions/0255."]
     return "\n".join(lines)
+
+
+def disk_write_warning(names: Iterable[str]) -> str:
+    """The loud status-line prefix naming data files that could not be
+    written to disk, or "" when there are none: one wording for Phase 3
+    (docs/decisions/0121), the Session panel (0174) and the Rules tab
+    (0269)."""
+    files = ", ".join(sorted(set(names)))
+    if not files:
+        return ""
+    return f"!! DISK WRITE FAILED: {files} - data not saved !!  "
 
 
 class TxDropWatch:
