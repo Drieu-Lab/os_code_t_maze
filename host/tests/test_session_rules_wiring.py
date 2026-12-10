@@ -32,9 +32,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tmaze.core import protocol
+from tmaze.core import runtime_errors
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
-from tmaze.core.rules_engine import FireReward
+from tmaze.core.rules_engine import FireReward, Scale
 from tmaze.core.session import bundle_audit, session_registry, session_start
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.ui import experiment_control, rules_view
@@ -1111,6 +1112,150 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.session._stop_session()
         self.assertEqual(self._summary()["estimated_water"]["pulses"], 0)
         self.assertEqual(len(self._rules_csv()), 1)
+
+    # ------------------------------------------------------------------
+    # WP-4G0: what the Rules tab does TODAY, written down before the shared
+    # guard package moves this code (WP-4G1 to WP-4G7 must leave these tests
+    # passing unchanged) and before its visible fixes change two of them on
+    # purpose (WP-4G9: the broken rules.json; WP-4G10: the failed send).
+    # ------------------------------------------------------------------
+    def _load_profile_with_both_kinds_of_rule(self):
+        """Reload the tab on a rules.json whose one profile holds both kinds
+        of rule - the well rule (needs the maze zone map) and a proximity
+        rule (needs the cm scale) - with a scale measured, so every gate
+        condition applies at once."""
+        config = json.loads(json.dumps(_RULES_JSON))
+        config["active_profile"] = "both"
+        config["profiles"] = {"both": {
+            "label": "Both - zone rule + proximity rule",
+            "rules": [
+                dict(_RULE, id="p2a_well_stem",
+                     credential="choice_via_stem", prime_on="credential"),
+                {"id": "near_well", "template": "prime_and_lick_topup",
+                 "enabled": True, "port": 2, "pulse_ms": 300,
+                 "landmark": {"kind": "well", "index": 2},
+                 "radius_cm": 5.0}]}}
+        with open(self.rules_path, "w", encoding="utf-8") as fh:
+            json.dump(config, fh)
+        self.rules._reload_rules()
+        self.assertIsNone(self.rules._load_error)
+        self.rules._scale = Scale(cm_per_px=0.1)
+
+    def _assert_gated(self, reason):
+        """The gate (everything that must hold before a rule may give
+        reward) is shut, and the tab's gate line reads exactly ``reason``."""
+        self.assertFalse(self.rules._gate_open(), msg=reason)
+        self.assertEqual(self.rules._gate_reason(), reason)
+
+    def test_gate_reasons_and_their_order(self):
+        """Each reason's exact text, and which one wins when several things
+        are wrong at once: conditions are broken one at a time, starting with
+        the one checked LAST, and each new fault must take over the line."""
+        self._load_profile_with_both_kinds_of_rule()
+        self._ready()
+        self.rules.apply(protocol.classify("0,MODE,FREEROAM"))
+        self.assertTrue(self.rules._gate_open(), msg=self.rules._gate_reason())
+        self.assertEqual(self.rules._gate_reason(), "ARMED: firing enabled")
+
+        self.rules.apply(protocol.classify("0,MODE,FULLTASK"))
+        self._assert_gated("gated: firmware not in Free Roam (mode=FULLTASK)")
+        self.rules._mode = ""                          # no MODE line seen yet
+        self._assert_gated("gated: firmware not in Free Roam (mode=?)")
+        self.camera.tracking_enabled = lambda: False
+        self._assert_gated("gated: tracking is not running")
+        self.rules._pipeline.zones_valid = lambda: False
+        self._assert_gated("gated: no maze zone map (zones.json)")
+        self.rules._scale = Scale()                    # no scale measured
+        self._assert_gated("gated: no scale calibration")
+        # Ticked but not sized: the arm step normally prevents this (it
+        # unticks the box when it cannot size); a rebuilt engine is unsized.
+        self.rules._build_engine_for_active()
+        self._assert_gated(
+            "gated: reward not sized - untick and re-tick Arm rules")
+        # No rules at all: a rules.json that does not load, then Arm ticked.
+        with open(self.rules_path, "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        self.rules._reload_rules()
+        self.rules._enable_var.set(True)
+        self.rules._on_enable()
+        self._assert_gated("gated: no rules loaded")
+        self.rules._enable_var.set(False)              # unticked: line empty
+        self._assert_gated("")
+
+    def test_gate_opens_for_both_free_roam_tokens(self):
+        """The firmware reports Free Roam as FREEROAM or FREE; the gate opens
+        for either and for nothing else."""
+        self._ready()
+        for line in ("0,MODE,FREEROAM", "0,MODE,FREE"):
+            self.rules._mode = "FULLTASK"
+            self.assertFalse(self.rules._gate_open(), msg=line)
+            self.rules.apply(protocol.classify(line))
+            self.assertTrue(self.rules._gate_open(), msg=line)
+            self.assertEqual(self.rules._gate_reason(),
+                             "ARMED: firing enabled", msg=line)
+
+    def test_arming_with_a_broken_rules_json_warns_and_stays_ticked(self):
+        """TODAY: ticking "Arm rules" when rules.json did not load shows one
+        warning and LEAVES THE BOX TICKED, with no rules to fire. Start then
+        takes the box at its word: it does not ask "rules not armed - start
+        anyway?", and the bundle says the rules were armed.
+        WP-4G9 is expected to change this test (the box is unticked)."""
+        with open(self.rules_path, "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        self.rules._reload_rules()
+        error = self.rules._load_error
+        self.assertTrue(error.startswith("JSONDecodeError: "), msg=error)
+        self.showwarning.reset_mock()
+
+        self._ready()                                  # Free Roam, tick Arm
+        self.showwarning.assert_called_once_with(
+            "Arm rules",
+            f"rules.json failed to load ({error}); no rules are active.")
+        self.showerror.assert_called_once()            # the Reload's, not Arm's
+        self.assertTrue(self.rules._enable_var.get())
+        self.assertTrue(self.rules.is_armed())
+        self.assertFalse(self.rules._rewards_sized)    # nothing was sized
+        self.assertIsNone(self.rules.armed_animal())
+        self.rules.apply(protocol.classify("0,MODE,FREEROAM"))
+        self._assert_gated("gated: no rules loaded")
+
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self.asked, [])               # no "not armed" question
+        self.assertNotIn("rules not armed", self.session._status_var.get())
+        self.assertEqual(self._manifest()["provenance"]["rules"], {
+            "profile": None, "label": None, "nonstem_reward_prob": None,
+            "armed": True, "rewards": []})
+
+    def test_a_failed_reward_send_leaves_one_suppressed_row_and_nothing_else(self):
+        """TODAY: a rule reward whose command does not reach the wire leaves
+        one ``suppressed`` row in the session's rule-event file and is not
+        counted as water - and that is all. No red error badge and no
+        ``auto:send_failed`` session note, unlike Phase 3 (ADR-0238, 0255).
+        WP-4G10 is expected to change this test (badge and note added)."""
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.session._start_session()
+        self.dispatcher._send = lambda _cmd: False     # the broker link is down
+        self.rules._dispatch_reward(
+            FireReward(2, 300, "p2a_well_stem", "prime"))
+
+        [row] = self._rules_csv()[1:]
+        self.assertEqual(row[2:7], ["", "suppressed", "p2a_well_stem", "2", ""])
+        self.assertEqual(json.loads(row[7]),
+                         {"reason": "send_failed", "intended": "prime"})
+        self.assertEqual(self.rules.session_reward_pulses(), [])
+        # What the Session panel's polls would pick up while recording.
+        self.session._drain_interventions()
+        self.session._note_new_rig_errors()
+        self.assertEqual(runtime_errors.entries(), [])           # no badge
+        self.assertEqual(
+            [e.tag for e in self.session._notelog.entries()], [])  # no note
+        self.session._stop_session()
+        self.assertEqual(self._summary()["estimated_water"]["pulses"], 0)
+        self.assertEqual(runtime_errors.entries(), [])
+        self.assertEqual(len(self._rules_csv()), 2)    # header + that one row
 
 
 class _Child:

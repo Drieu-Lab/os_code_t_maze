@@ -2974,6 +2974,109 @@ class SessionPhase3WiringTest(unittest.TestCase):
                   encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["source"], "manual")
 
+    # ------------------------------------------------------------------
+    # WP-4G0: what the Phase 3 tab does TODAY, written down before the
+    # shared guard package (WP-4G1 to WP-4G7) moves this code into shared
+    # functions. Those packages must leave these tests passing unchanged.
+    # ------------------------------------------------------------------
+    def _assert_gated(self, reason):
+        """The gate (everything that must hold before the task may cue or
+        reward) is shut for exactly this reason, and the tab's status line
+        says so."""
+        self.assertFalse(self.phase3._gate_open(), msg=reason)
+        self.assertEqual(self.phase3._gate_reason(), reason)
+        self.phase3._publish_snapshot()              # what the Tk poll does
+        self.phase3._publish_status(self.phase3._act_snapshot)
+        self.assertEqual(self.phase3._status_text, f"gated ({reason})")
+
+    def test_gate_reasons_and_their_order(self):
+        """Each reason's exact text, and which one wins when several things
+        are wrong at once: conditions are broken one at a time, starting with
+        the one checked LAST, and each new fault must take over the line."""
+        p3 = self.phase3
+        self._open_gate()
+        self.assertTrue(p3._gate_open())
+        self.assertEqual(p3._gate_reason(), "ready")
+
+        p3.apply(protocol.classify("0,MODE,FULLTASK"))
+        self._assert_gated("firmware not in Free Roam (mode=FULLTASK)")
+        p3._mode = ""                                # no MODE line seen yet
+        self._assert_gated("firmware not in Free Roam (mode=?)")
+        self.camera.tracking = False
+        self._assert_gated("tracking is not running")
+        p3._pipeline.zones_valid = lambda: False
+        self._assert_gated("no maze zone map (zones.json)")
+        p3._stimulus_var.set("am_noise")             # board protocol unknown
+        self._assert_gated(
+            "AM noise needs firmware protocol 11+ (board reports unknown): "
+            "reflash the Due or choose Tone")
+        # An operator cannot reach the next one: ticking Arm with a bad
+        # phase3.json is undone at once, and a bad Reload while armed keeps
+        # the last good settings (ADR-0243). Set directly, to record the text
+        # and its place in the order.
+        p3._config_error = "ValueError: recorded by WP-4G0"
+        p3._config_kept = False
+        self._assert_gated(
+            "phase3.json could not be used - fix it and press Reload")
+        p3._enable_var.set(False)
+        self._assert_gated("not armed")
+
+    def test_gate_opens_for_both_free_roam_tokens(self):
+        """The firmware reports Free Roam as FREEROAM or FREE; the gate opens
+        for either and for nothing else."""
+        self._open_gate()
+        for line in ("0,MODE,FREEROAM", "0,MODE,FREE"):
+            self.phase3._mode = "FULLTASK"
+            self.assertFalse(self.phase3._gate_open(), msg=line)
+            self.phase3.apply(protocol.classify(line))
+            self.assertTrue(self.phase3._gate_open(), msg=line)
+            self.assertEqual(self.phase3._gate_reason(), "ready", msg=line)
+
+    def _assert_files_changed_refusal(self, names):
+        """Start is refused with exactly today's status line and pop-up for
+        the changed file(s) ``names``, and no session is made."""
+        import tkinter.messagebox as mb
+        mb.showwarning.reset_mock()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIsNone(self.session._manifest)
+        self.assertEqual(self.session._status_var.get(),
+                         f"blocked: {names} changed since arm - re-arm")
+        mb.showwarning.assert_called_once_with(
+            "Session - re-arm Phase 3 first",
+            f"{names} changed on disk after Phase 3 was armed.\n\n"
+            'Untick and re-tick "Arm Phase 3" (Phase 3 tab) so the run uses '
+            "the current file, then press Start again. Re-arming restarts "
+            "the planned trials. See docs/decisions/0248.")
+
+    def test_files_changed_since_arm_refusal_wording(self):
+        """The whole "files changed since arm" refusal (ADR-0248): status
+        line, pop-up title and body, for one changed file and for two."""
+        import unittest.mock as mock
+        from tmaze.core.reward import reward_volume
+        csv_path = os.path.join(self.recordings, "reward_calibration_test.csv")
+        shutil.copyfile(reward_volume.calibration_path(), csv_path)
+        _p = mock.patch.object(reward_volume, "calibration_path",
+                               return_value=csv_path)
+        _p.start()
+        self.addCleanup(reward_volume.reload_calibration)
+        self.addCleanup(_p.stop)
+        self._roster_file([{"id": "600"}])
+        self._open_gate()
+
+        self._roster_file([{"id": "600", "reward_ul": 70.0}])
+        self._assert_files_changed_refusal("animals.json")
+
+        with open(csv_path, "a", encoding="utf-8") as fh:
+            fh.write("center,water,350,70,10,700,2026-12-05,XX,new point\n")
+        bumped = os.stat(csv_path).st_mtime_ns + 1_000_000_000
+        os.utime(csv_path, ns=(bumped, bumped))
+        self._assert_files_changed_refusal(
+            "animals.json, reward_calibration.csv")
+        # Nothing was created beside the two test input files.
+        self.assertEqual(sorted(os.listdir(self.recordings)),
+                         ["animals_test.json", "reward_calibration_test.csv"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,8 @@ import unittest
 from tmaze.core.records.animals import AnimalRegistry
 from tmaze.core.session import session_start
 from tmaze.core.session.session_start import (
-    animal_mismatch_refusal, is_free_roam, rearm_pending_refusal, rules_stage,
+    Refusal, animal_mismatch_refusal, is_free_roam, rearm_pending_refusal,
+    rules_animal_mismatch_refusal, rules_files_changed_refusal, rules_stage,
     session_mode_label, start_refusal)
 
 
@@ -177,6 +178,73 @@ class TestRearmPending(unittest.TestCase):
 
     def test_rules_shaping_never_refuses(self):
         self.assertIsNone(rearm_pending_refusal("rules", rearm_pending=True))
+
+
+class TestRefusalWording(unittest.TestCase):
+    """WP-4G0: the whole text of three Start refusals as the operator reads
+    them today - status line, pop-up title, pop-up body. WP-4G2 merges the two
+    "armed for another rat" functions into one that takes the wording; these
+    must pass unchanged afterwards."""
+
+    def setUp(self):
+        self.normalize = AnimalRegistry(
+            [{"id": "600", "aliases": ["Rat 600"]}, {"id": "601"}]).normalize
+
+    def test_phase3_armed_for_another_rat(self):
+        refusal = animal_mismatch_refusal(
+            "phase3", start_animal="601", armed_animal="Rat 600",
+            normalize=self.normalize)
+        self.assertEqual(refusal, Refusal(
+            "blocked: Phase 3 armed for 600 - re-arm for 601",
+            "Session - re-arm Phase 3 for this rat",
+            "Phase 3 was armed for 600; re-arm for 601.\n\n"
+            "The running task's cue side, reward and trial file belong to "
+            "the rat it was armed for. Untick and re-tick \"Arm Phase 3\" "
+            "(Phase 3 tab), then press Start again.\n\n"
+            "The re-arm only takes effect while tracking is on and the rig "
+            "is in Free Roam: turn those on first if they are off. If you "
+            "just re-ticked it, wait a moment and press Start again. "
+            "See docs/decisions/0261."))
+
+    def test_rules_armed_for_another_rat(self):
+        refusal = rules_animal_mismatch_refusal(
+            "rules", start_animal="601", armed_animal="Rat 600",
+            normalize=self.normalize)
+        self.assertEqual(refusal, Refusal(
+            "blocked: rules armed for 600 - re-arm for 601",
+            "Session - re-arm the rules for this rat",
+            "The rules were armed for 600; re-arm them for 601.\n\n"
+            "The reward size was taken from the rat in the Animal ID box "
+            "when \"Arm rules\" was ticked. Untick and re-tick \"Arm rules\" "
+            "(Rules tab), then press Start again. See docs/decisions/0263."))
+
+    def test_rules_files_changed_since_arm(self):
+        refusal = rules_files_changed_refusal(
+            "rules", ["animals.json", "reward_calibration.csv"])
+        self.assertEqual(refusal, Refusal(
+            "blocked: animals.json, reward_calibration.csv changed since "
+            "the rules were armed - re-arm",
+            "Session - re-arm the rules first",
+            "animals.json, reward_calibration.csv changed on disk after the "
+            "rules were armed.\n\n"
+            "Untick and re-tick \"Arm rules\" (Rules tab) so the reward is "
+            "sized from the current file, then press Start again. "
+            "See docs/decisions/0263."))
+
+    def test_the_rules_refusals_pass_when_there_is_nothing_to_refuse(self):
+        """The two Rules functions had no test of their own: the same rat
+        (an alias included), rules not armed, an unchanged file, and a
+        Phase 3 session all pass."""
+        def mismatch(mode, start, armed):
+            return rules_animal_mismatch_refusal(
+                mode, start_animal=start, armed_animal=armed,
+                normalize=self.normalize)
+        self.assertIsNone(mismatch("rules", "600", "Rat 600"))
+        self.assertIsNone(mismatch("rules", "601", None))       # not armed
+        self.assertIsNone(mismatch("phase3", "601", "600"))
+        self.assertIsNone(rules_files_changed_refusal("rules", []))
+        self.assertIsNone(
+            rules_files_changed_refusal("phase3", ["animals.json"]))
 
 
 class TestModeLabel(unittest.TestCase):
