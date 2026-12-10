@@ -147,6 +147,13 @@ REWARD_SOLS = (0, 1, 2)
 # as rules.json (docs/decisions/0031).
 PHASE3_PATH = os.path.join(str(host_dir()), "phase3.json")
 
+# How this tab is named in the shared "settings file blocks arming" wording
+# (core/config_problems.py, docs/decisions/0267). The button reads "Reload
+# phase3.json"; the message keeps its earlier "Reload" so Phase 3's text is
+# unchanged.
+PHASE3_TASK_NAME = "Phase 3"
+PHASE3_RELOAD_LABEL = "Reload"
+
 # A mid-session edit of a Phase 3 tab field is noted once it has stayed the
 # same this long, so typing "150" leaves one note, not three
 # (docs/decisions/0243).
@@ -2424,8 +2431,8 @@ class Phase3ControlView(VisionActuator):
             self._config_error = f"{type(e).__name__}: {e}"
             config_problems.report(
                 name, self._config_path,
-                f"{self._config_error} - Phase 3 will not arm until it is fixed "
-                "and reloaded")
+                config_problems.will_not_arm_note(self._config_error,
+                                                  PHASE3_TASK_NAME))
 
     def _apply_config_to_vars(self) -> None:
         """Push the loaded config into the tab's Tk vars (reward + cue + seed).
@@ -2718,13 +2725,13 @@ class Phase3ControlView(VisionActuator):
             return
         lines = []
         if self._config_error:
+            # Rules never keeps settings after a failed Reload (it always
+            # unticks), so this variant is Phase 3's own (docs/decisions/0267).
             now = ("Running on the settings from before the Reload; Phase 3 "
-                   "will not arm again" if self._config_kept
-                   else "Phase 3 will not arm")
-            lines.append(
-                f"\u26a0 {os.path.basename(self._config_path)} could not be used "
-                f"({self._config_error}). {now}: fix the file, then press "
-                "Reload.")
+                   "will not arm again" if self._config_kept else None)
+            lines.append(config_problems.arm_blocked_line(
+                os.path.basename(self._config_path), self._config_error,
+                PHASE3_TASK_NAME, PHASE3_RELOAD_LABEL, now=now))
         lines += [e for e in (self._roster_error, self._calib_error) if e]
         cue_cal_error = cue_calibration.load_error()
         if cue_cal_error:
@@ -3182,9 +3189,9 @@ class Phase3ControlView(VisionActuator):
                 self._refusing_arm = False
             messagebox.showerror(
                 "Arm Phase 3",
-                f"{os.path.basename(self._config_path)} could not be used, so "
-                f"Phase 3 will not arm:\n{self._config_error}\n\n"
-                "Fix the file, then press Reload.")
+                config_problems.arm_refusal_text(
+                    os.path.basename(self._config_path), self._config_error,
+                    PHASE3_TASK_NAME, PHASE3_RELOAD_LABEL))
             return
         if not armed:
             self._disarm_count += 1

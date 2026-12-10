@@ -949,6 +949,46 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertIn("1 rule reward (", self._auto_notes(
             "auto:rules_pre_start")[0].text)
 
+    def test_a_refused_arm_keeps_the_before_start_count(self):
+        """Rewards given while armed before Start survive a tick that is
+        refused - broken rules.json, no scale, no zone map, or a reward that
+        cannot be sized - so Start still reports them (ADR-0267)."""
+        self._load_profile_with_both_kinds_of_rule()
+        self._ready()
+        self.assertTrue(self.rules.is_armed())
+        self._rule_reward()                            # before Start
+        good_scale = self.rules._scale
+
+        def no_scale():
+            self.rules._scale = Scale()
+
+        def no_zones():
+            self.rules._scale = good_scale
+            self.rules._pipeline.zones_valid = lambda: False
+
+        def cannot_size():
+            self.rules._pipeline.zones_valid = lambda: True
+            for rule in self.rules._active_rule_dicts():
+                rule["reward_ul"] = 70.0
+            self.dispatcher.set_active_liquid("water")   # seed row only
+
+        for label, refuse in (("no scale", no_scale), ("no zones", no_zones),
+                              ("cannot size", cannot_size)):
+            refuse()
+            self.rules._enable_var.set(True)
+            self.rules._on_enable()
+            self.assertFalse(self.rules.is_armed(), msg=label)
+            self.assertEqual(len(self.rules._unbound_pulses), 1, msg=label)
+        self._break_rules_json()
+        self.rules._enable_var.set(True)
+        self.rules._on_enable()
+        self.assertFalse(self.rules.is_armed())
+        self.assertEqual(len(self.rules._unbound_pulses), 1)
+
+        self.answers = [True]                          # "start anyway?" yes
+        self.session._start_session()
+        self.assertEqual(len(self.rules.pre_session_reward_pulses()), 1)
+
     def test_rewards_after_a_session_are_not_blamed_on_the_next_one(self):
         self._ready()
         self.session._start_session()
@@ -1328,12 +1368,13 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.rules._build_engine_for_active()
         self._assert_gated(
             "gated: reward not sized - untick and re-tick Arm rules")
-        # No rules at all: a rules.json that does not load, then Arm ticked.
+        # No rules at all: a rules.json that does not load. The arm step now
+        # refuses this (WP-4G9), so the box is set directly to reach the
+        # gate's own fallback text.
         with open(self.rules_path, "w", encoding="utf-8") as fh:
             fh.write("{ not json")
         self.rules._reload_rules()
         self.rules._enable_var.set(True)
-        self.rules._on_enable()
         self._assert_gated("gated: no rules loaded")
         self.rules._enable_var.set(False)              # unticked: line empty
         self._assert_gated("")
@@ -1375,38 +1416,124 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.camera.tracking_enabled = lambda: False
         self._assert_gated("gated: tracking is not running")
 
-    def test_arming_with_a_broken_rules_json_warns_and_stays_ticked(self):
-        """TODAY: ticking "Arm rules" when rules.json did not load shows one
-        warning and LEAVES THE BOX TICKED, with no rules to fire. Start then
-        takes the box at its word: it does not ask "rules not armed - start
-        anyway?", and the bundle says the rules were armed.
-        WP-4G9 is expected to change this test (the box is unticked)."""
+    def _break_rules_json(self, text="{ not json"):
         with open(self.rules_path, "w", encoding="utf-8") as fh:
-            fh.write("{ not json")
+            fh.write(text)
         self.rules._reload_rules()
-        error = self.rules._load_error
+        return self.rules._load_error
+
+    _BLOCKED_ADVICE = "The rules will not arm: fix the file, then press " \
+                      "Reload rules.json."
+
+    def test_arming_with_a_broken_rules_json_is_refused(self):
+        """Ticking "Arm rules" when rules.json did not load unticks the box
+        with one error, in the wording Phase 3 uses for phase3.json. Start
+        then asks its usual "rules not armed" question, and the bundle says
+        the rules were not armed (WP-4G9, ADR-0267; this test recorded the
+        old "stays ticked" behaviour in WP-4G0)."""
+        error = self._break_rules_json()
         self.assertTrue(error.startswith("JSONDecodeError: "), msg=error)
-        self.showwarning.reset_mock()
+        self.showerror.reset_mock()                    # the Reload's error
 
         self._ready()                                  # Free Roam, tick Arm
-        self.showwarning.assert_called_once_with(
+        self.showerror.assert_called_once_with(
             "Arm rules",
-            f"rules.json failed to load ({error}); no rules are active.")
-        self.showerror.assert_called_once()            # the Reload's, not Arm's
-        self.assertTrue(self.rules._enable_var.get())
-        self.assertTrue(self.rules.is_armed())
-        self.assertFalse(self.rules._rewards_sized)    # nothing was sized
+            f"rules.json could not be used, so the rules will not arm:\n"
+            f"{error}\n\nFix the file, then press Reload rules.json.")
+        self.showwarning.assert_not_called()
+        self.assertFalse(self.rules._enable_var.get())
+        self.assertFalse(self.rules.is_armed())
         self.assertIsNone(self.rules.armed_animal())
-        self.rules.apply(protocol.classify("0,MODE,FREEROAM"))
-        self._assert_gated("gated: no rules loaded")
+        self._assert_gated("")                         # unticked: line empty
 
+        self.answers = [True]                          # "start anyway?" yes
         self.session._start_session()
         self.assertTrue(self.session.is_active())
-        self.assertEqual(self.asked, [])               # no "not armed" question
-        self.assertNotIn("rules not armed", self.session._status_var.get())
-        self.assertEqual(self._manifest()["provenance"]["rules"], {
-            "profile": None, "label": None, "nonstem_reward_prob": None,
-            "armed": True, "rewards": []})
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn("Rules are not armed - start anyway?", self.asked[0])
+        self.assertIs(self._manifest()["provenance"]["rules"]["armed"], False)
+
+    def test_a_broken_rules_json_keeps_a_warning_until_a_clean_reload(self):
+        """The reward line keeps the warning (orange) while rules.json cannot
+        be used, also after a refused arm; a clean reload clears it."""
+        error = self._break_rules_json()
+        expected = (f"\u26a0 rules.json could not be used ({error}). "
+                    + self._BLOCKED_ADVICE)
+        self.assertEqual(self.rules._reward_var.get(), expected)
+        self.assertNotEqual(
+            str(self.rules._reward_lbl.cget("foreground")), "")
+        self._ready()
+        self.assertEqual(self.rules._reward_var.get(), expected)
+
+        with open(self.rules_path, "w", encoding="utf-8") as fh:
+            json.dump(_RULES_JSON, fh)
+        self.rules._reload_rules()
+        self.assertIsNone(self.rules._load_error)
+        self.assertEqual(self.rules._reward_var.get(),
+                         "Reward: sized when Arm rules is ticked")
+        self.assertEqual(str(self.rules._reward_lbl.cget("foreground")), "")
+        self._ready()
+        self.assertTrue(self.rules.is_armed())
+
+    def test_a_refused_arm_writes_nothing_to_the_session_log(self):
+        """A tick refused for a broken rules.json sizes nothing and logs
+        nothing: no reward_sized row, no session-change row."""
+        self._ready(armed=False)
+        self.answers = [True]                          # "start anyway?" yes
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self._break_rules_json()                       # logs its own reload
+        before = self._rules_csv()
+        self.rules._enable_var.set(True)
+        self.rules._on_enable()
+        self.assertFalse(self.rules.is_armed())
+        rows = self._rules_csv()
+        self.assertEqual(rows, before)
+        self.assertNotIn("reward_sized", [r[3] for r in rows[1:]])
+
+    def test_a_broken_rules_json_at_launch_shows_the_warning(self):
+        """A tab built on a broken rules.json shows the warning from the
+        start, before anyone ticks Arm."""
+        self._break_rules_json()
+        view = RulesControlView(
+            self.root, tracker=_FakeTracker(), camera=self.camera,
+            pipeline=_FakePipeline(), send=lambda _cmd: True,
+            dispatcher=self.dispatcher, animal_id=lambda: self.animal,
+            animals_path=self.roster_path)
+        self.addCleanup(view.close)
+        self.assertTrue(view._reward_var.get().startswith(
+            "\u26a0 rules.json could not be used (JSONDecodeError: "))
+        self.assertTrue(view._reward_var.get().endswith(self._BLOCKED_ADVICE))
+
+    def test_a_missing_rules_json_is_refused_too(self):
+        """A missing rules.json gives no rules either, so arming is refused
+        the same way. It is not put on the start-up list (WP-4G13)."""
+        os.remove(self.rules_path)
+        self.rules._reload_rules()
+        self.assertTrue(self.rules._load_error.startswith(
+            "FileNotFoundError: "), msg=self.rules._load_error)
+        self._ready()
+        self.assertFalse(self.rules.is_armed())
+        self.assertIn("rules.json could not be used, so the rules will not "
+                      "arm:", self.showerror.call_args[0][1])
+        from tmaze.core import config_problems
+        self.assertIsNone(config_problems.get("rules.json"))
+
+    def test_the_start_up_list_names_rules_json_until_a_clean_reload(self):
+        """A broken rules.json is on the start-up list of settings files that
+        could not be read, saying the rules will not arm; a clean reload takes
+        it off (WP-4G9, ADR-0267)."""
+        from tmaze.core import config_problems
+        error = self._break_rules_json()
+        problem = config_problems.get("rules.json")
+        self.assertEqual(problem.path, self.rules_path)
+        self.assertEqual(
+            problem.error,
+            f"{error} - the rules will not arm until it is fixed and reloaded")
+        with open(self.rules_path, "w", encoding="utf-8") as fh:
+            json.dump(_RULES_JSON, fh)
+        self.rules._reload_rules()
+        self.assertIsNone(config_problems.get("rules.json"))
 
     def test_a_failed_reward_send_leaves_one_suppressed_row_and_nothing_else(self):
         """TODAY: a rule reward whose command does not reach the wire leaves

@@ -44,5 +44,58 @@ class ConfigProblemsTests(unittest.TestCase):
         self.assertIn("0243", text)
 
 
+class ArmBlockedWordingTests(unittest.TestCase):
+    """The one wording both task tabs use when their settings file blocks
+    arming (docs/decisions/0267). Phase 3's sentences are pinned to the exact
+    text it showed before they were shared."""
+
+    def setUp(self):
+        from tmaze.ui import phase3_controller, rules_view
+        self.p3 = (phase3_controller.PHASE3_TASK_NAME,
+                   phase3_controller.PHASE3_RELOAD_LABEL)
+        self.rules = (rules_view.RULES_TASK_NAME,
+                      rules_view.RULES_RELOAD_LABEL)
+
+    def test_phase3_wording_is_unchanged(self):
+        task, reload = self.p3
+        err = "ValueError: bad"
+        self.assertEqual(
+            config_problems.will_not_arm_note(err, task),
+            "ValueError: bad - Phase 3 will not arm until it is fixed and "
+            "reloaded")
+        self.assertEqual(
+            config_problems.arm_refusal_text("phase3.json", err, task, reload),
+            "phase3.json could not be used, so Phase 3 will not arm:\n"
+            "ValueError: bad\n\nFix the file, then press Reload.")
+        self.assertEqual(
+            config_problems.arm_blocked_line("phase3.json", err, task, reload),
+            "\u26a0 phase3.json could not be used (ValueError: bad). Phase 3 "
+            "will not arm: fix the file, then press Reload.")
+        self.assertEqual(
+            config_problems.arm_blocked_line(
+                "phase3.json", err, task, reload,
+                now="Running on the settings from before the Reload; Phase 3 "
+                    "will not arm again"),
+            "\u26a0 phase3.json could not be used (ValueError: bad). Running "
+            "on the settings from before the Reload; Phase 3 will not arm "
+            "again: fix the file, then press Reload.")
+
+    def test_rules_wording(self):
+        task, reload = self.rules
+        err = "JSONDecodeError: x"
+        self.assertEqual(
+            config_problems.will_not_arm_note(err, task),
+            "JSONDecodeError: x - the rules will not arm until it is fixed "
+            "and reloaded")
+        self.assertEqual(
+            config_problems.arm_refusal_text("rules.json", err, task, reload),
+            "rules.json could not be used, so the rules will not arm:\n"
+            "JSONDecodeError: x\n\nFix the file, then press Reload rules.json.")
+        self.assertEqual(
+            config_problems.arm_blocked_line("rules.json", err, task, reload),
+            "\u26a0 rules.json could not be used (JSONDecodeError: x). The "
+            "rules will not arm: fix the file, then press Reload rules.json.")
+
+
 if __name__ == "__main__":
     unittest.main()

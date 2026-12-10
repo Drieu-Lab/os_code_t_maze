@@ -277,7 +277,8 @@ TIPS: Dict[str, Entry] = {
                     "reward_ul, turned into a valve time through the reward "
                     "calibration for the liquid in the Reward field. Orange = "
                     "not the rat's roster volume, or a warning about a file "
-                    "(the roster or the calibration). Re-arm for every rat.",
+                    "(rules.json, the roster or the calibration). Re-arm for "
+                    "every rat.",
     "rules.profile": "Reward-shaping phase (from rules.json profiles): Phase 1 "
                      "(well + explore), Phase 2a (stem-gated choice, primed at "
                      "the choice), Phase 2b (stem-gated choice + anti-bias, no "

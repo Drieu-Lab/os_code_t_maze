@@ -139,6 +139,12 @@ PREVIEW_MAX_W = 640
 # read); the same orange as the gate line.
 REWARD_NOT_ROSTER_COLOUR = "#a05000"
 
+# How this tab is named in the shared "settings file blocks arming" wording
+# (core/config_problems.py, docs/decisions/0267).
+RULES_TASK_NAME = "the rules"
+RULES_RELOAD_LABEL = "Reload rules.json"
+REWARD_LINE_IDLE = "Reward: sized when Arm rules is ticked"
+
 
 @dataclass(frozen=True)
 class _GateSnapshot:
@@ -603,17 +609,23 @@ class RulesControlView(VisionActuator):
                 self._active_profile = want
             else:
                 self._active_profile = ""
-            self._build_engine_for_active()
             self._load_error = None
+            self._build_engine_for_active()
+            config_problems.resolve("rules.json")
         except Exception as e:
-            # Fall back to an empty engine so the tab still loads.
+            # Fall back to an empty engine so the tab still loads; arming is
+            # refused until a clean reload (docs/decisions/0267).
             self._engine = RulesEngine([], EngineDefaults())
             self._profiles = {}
             self._active_profile = ""
             self._built_config = None
             self._load_error = f"{type(e).__name__}: {e}"
             if os.path.exists(RULES_PATH):
-                config_problems.report("rules.json", RULES_PATH, self._load_error)
+                config_problems.report(
+                    "rules.json", RULES_PATH,
+                    config_problems.will_not_arm_note(self._load_error,
+                                                      RULES_TASK_NAME))
+            self._set_reward_line(*self._idle_reward_line())
         # The engine is always OFF until the user arms it (and the gate opens).
         self._engine.enabled = False
 
@@ -647,7 +659,7 @@ class RulesControlView(VisionActuator):
         # the next arm sizes them (docs/decisions/0263).
         self._rewards_sized = False
         self._armed_rewards = []
-        self._set_reward_line("Reward: sized when Arm rules is ticked", True)
+        self._set_reward_line(*self._idle_reward_line())
         self._request_task_reset()
         self._sync_nonstem_widget()
         self._rebuild_editor()
@@ -919,13 +931,13 @@ class RulesControlView(VisionActuator):
         reload_btn = ttk.Button(top, text="Reload rules.json", command=self._reload_rules)
         reload_btn.pack(side=tk.LEFT, padx=4)
         tip(reload_btn, "rules.reload")
-        self._reward_var = tk.StringVar(
-            value="Reward: sized when Arm rules is ticked")
+        self._reward_var = tk.StringVar(value=REWARD_LINE_IDLE)
         self._reward_lbl = ttk.Label(controls, textvariable=self._reward_var,
                                      anchor="w", justify="left",
                                      wraplength=300)
         self._reward_lbl.pack(side=tk.TOP, fill=tk.X, **pad)
         tip(self._reward_lbl, "rules.reward")
+        self._set_reward_line(*self._idle_reward_line())
 
         # Reward-shaping phase selector (only when rules.json defines profiles).
         if self._profiles:
@@ -1073,10 +1085,18 @@ class RulesControlView(VisionActuator):
     def _on_enable(self) -> None:
         if not self._enable_var.get():
             return
-        # Arming starts a fresh count of the rewards given outside a session
-        # (see pre_session_reward_pulses).
-        with self._log_lock:
-            self._unbound_pulses = []
+        if self._load_error:
+            # No rules to arm: refuse, as Phase 3 does for phase3.json, so
+            # Start and the bundle never take the box as "armed"
+            # (docs/decisions/0267).
+            self._enable_var.set(False)
+            self._set_reward_line(*self._idle_reward_line())
+            messagebox.showerror(
+                "Arm rules",
+                config_problems.arm_refusal_text(
+                    "rules.json", self._load_error, RULES_TASK_NAME,
+                    RULES_RELOAD_LABEL))
+            return
         if self._needs_scale() and not self._scale.valid():
             messagebox.showinfo(
                 "Arm rules",
@@ -1091,14 +1111,15 @@ class RulesControlView(VisionActuator):
                 "estimator. Define the zones in the Tracking tab first.")
             self._enable_var.set(False)
             return
-        if self._load_error:
-            messagebox.showwarning(
-                "Arm rules",
-                f"rules.json failed to load ({self._load_error}); no rules are "
-                "active.")
-            return
         if not self._size_rewards_at_arm():
             self._enable_var.set(False)
+            return
+        # Only an arm that succeeds starts a fresh count of the rewards given
+        # outside a session (see pre_session_reward_pulses): a refused tick
+        # must not drop rewards Start has not reported yet
+        # (docs/decisions/0267).
+        with self._log_lock:
+            self._unbound_pulses = []
 
     # ------------------------------------------- reward size at arm (0263)
     def _current_animal(self) -> str:
@@ -1186,6 +1207,16 @@ class RulesControlView(VisionActuator):
                 "reward_ul": r.reward_ul, "source": r.source,
                 "liquid": r.liquid, "animal": r.animal}), session_only=True)
         return True
+
+    def _idle_reward_line(self):
+        """``(text, plain)`` for the reward line before an arm: the lasting
+        warning while rules.json could not be used (docs/decisions/0267),
+        else the usual hint."""
+        if self._load_error:
+            return (config_problems.arm_blocked_line(
+                "rules.json", self._load_error, RULES_TASK_NAME,
+                RULES_RELOAD_LABEL), False)
+        return (REWARD_LINE_IDLE, True)
 
     def _set_reward_line(self, text: str, plain: bool) -> None:
         """Show the reward line under the Arm box: plain when every reward is
