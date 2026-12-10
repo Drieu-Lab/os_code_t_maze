@@ -3334,6 +3334,28 @@ class SessionPhase3WiringTest(unittest.TestCase):
             (err.source, err.last_text),
             ("phase3_task", "armed_registry: RuntimeError: roster broke"))
 
+    def test_the_gate_answer_and_its_text_come_from_one_list(self):
+        """The yes/no checked the stimulus last and the text checked it
+        before the shared checks; the one list keeps the text's order."""
+        p3 = self.phase3
+        self._open_gate()
+        steps = (
+            ("open", lambda: None),
+            ("not Free Roam", lambda: p3.apply(
+                protocol.classify("0,MODE,FULLTASK"))),
+            ("AM on an unknown board", lambda: p3._stimulus_var.set("am_noise")),
+            ("unticked", lambda: p3._enable_var.set(False)))
+        for label, change in steps:
+            change()
+            block = p3._gate_block()
+            if label == "open":
+                self.assertIsNone(block)
+            self.assertEqual(p3._gate_open(), block is None, msg=label)
+            self.assertEqual(p3._gate_reason(), block or "ready", msg=label)
+            if label == "AM on an unknown board":
+                self.assertIn("AM noise needs firmware protocol", block)
+        self.assertEqual(block, "not armed")
+
     def _stop_with_raising(self, name):
         """Start, then Stop with the tab's ``name`` answer raising; returns the
         written manifest."""

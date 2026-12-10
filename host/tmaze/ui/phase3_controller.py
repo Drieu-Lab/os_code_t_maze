@@ -2236,10 +2236,18 @@ class Phase3ControlView(VisionActuator):
         place (docs/decisions/0243)."""
         return bool(self._config_error) and not self._config_kept
 
+    def _gate_block(self) -> Optional[str]:
+        """Why the task may not run now, or None when it may: the one list
+        behind both the yes/no and the status text, in the order the status
+        line names them (docs/decisions/0265)."""
+        if not self._enable_var.get():
+            return "not armed"
+        if self._config_unusable():
+            return "phase3.json could not be used - fix it and press Reload"
+        return self._stimulus_block() or self._shared_gate_block()
+
     def _gate_open(self) -> bool:
-        return bool(self._enable_var.get() and not self._config_unusable()
-                    and self._shared_gate_block() is None
-                    and self._stimulus_block() is None)
+        return self._gate_block() is None
 
     def _stimulus_block(self) -> Optional[str]:
         """Why the chosen cue stimulus can't play on this board, else None
@@ -2247,17 +2255,7 @@ class Phase3ControlView(VisionActuator):
         return cue_command.arm_block_reason(self._current_stimulus(), self._fw_proto)
 
     def _gate_reason(self) -> str:
-        if not self._enable_var.get():
-            return "not armed"
-        if self._config_unusable():
-            return "phase3.json could not be used - fix it and press Reload"
-        block = self._stimulus_block()
-        if block:
-            return block
-        block = self._shared_gate_block()
-        if block:
-            return block
-        return "ready"
+        return self._gate_block() or "ready"
 
     def _current_params(self) -> CueParams:
         try:
