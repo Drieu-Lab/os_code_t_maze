@@ -871,6 +871,17 @@ class SessionControlView:
         except Exception:
             return False
 
+    def _phase3_files_changed_since_arm(self) -> list:
+        """The files Phase 3 read its cue side and reward from that changed
+        since the arm; empty with no Phase 3 controller (ADR-0248)."""
+        if self._phase3 is None or not hasattr(
+                self._phase3, "files_changed_since_arm"):
+            return []
+        try:
+            return list(self._phase3.files_changed_since_arm())
+        except Exception:
+            return []
+
     def _rules_armed_animal(self) -> Optional[str]:
         """The rat the rules sized their reward for at arm, or None when they
         are not armed or there is no Rules tab (docs/decisions/0263)."""
@@ -1862,23 +1873,13 @@ class SessionControlView:
             return
         # The cue mapping and reward width were read from these files at arm; a
         # change since then would make the trial header disagree with the run
-        # (ADR-0248). Checked before anything is created on disk. Phase 3 only.
-        changed = []
-        if not rules_mode and self._phase3 is not None and hasattr(
-                self._phase3, "files_changed_since_arm"):
-            try:
-                changed = list(self._phase3.files_changed_since_arm())
-            except Exception:
-                changed = []
-        if changed:
-            names = ", ".join(changed)
-            self._status_var.set(f"blocked: {names} changed since arm - re-arm")
-            messagebox.showwarning(
-                "Session - re-arm Phase 3 first",
-                f"{names} changed on disk after Phase 3 was armed.\n\n"
-                'Untick and re-tick "Arm Phase 3" (Phase 3 tab) so the run uses '
-                "the current file, then press Start again. Re-arming restarts "
-                "the planned trials. See docs/decisions/0248.")
+        # (ADR-0248). Checked before anything is created on disk. Phase 3 only:
+        # a Rules session never asks the Phase 3 tab.
+        changed = session_start.phase3_files_changed_refusal(
+            mode, [] if rules_mode else self._phase3_files_changed_since_arm())
+        if changed is not None:
+            self._status_var.set(changed.status)
+            messagebox.showwarning(changed.title, changed.message)
             return
         # A re-arm whose fresh run has not begun would hand this recording the
         # previous run and its session-limit state (docs/decisions/0262).
