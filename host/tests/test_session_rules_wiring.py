@@ -36,7 +36,8 @@ from tmaze.core import runtime_errors
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.rules_engine import FireReward, Scale
-from tmaze.core.session import bundle_audit, session_registry
+from tmaze.core.session import (
+    bundle_audit, session_meta, session_registry, task_interface)
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.ui import experiment_control, rules_view
 from tmaze.ui.rules_view import RulesControlView
@@ -1326,6 +1327,52 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(self._summary()["estimated_water"]["pulses"], 0)
         self.assertEqual(runtime_errors.entries(), [])
         self.assertEqual(len(self._rules_csv()), 2)    # header + that one row
+
+    # ------------------------------- the task interface (ADR-0265)
+    def test_the_rules_tab_answers_every_task_question(self):
+        self.assertEqual(self.rules.mode, session_meta.MODE_RULES)
+        for name in task_interface.TASK_METHODS:
+            self.assertTrue(callable(getattr(self.rules, name, None)), msg=name)
+
+    def test_armed_registry_is_the_roster_copy_read_at_arm(self):
+        self.assertIsNone(self.rules.armed_registry())
+        self._ready()
+        reg = self.rules.armed_registry()
+        self.assertEqual(reg.normalize("600"), "600")
+        self._write_roster({"600": None, "601": None})   # saved after the arm
+        self.assertIs(self.rules.armed_registry(), reg)
+        self.assertIsNone(reg.normalize("601"))
+        self.assertEqual(self.rules.start_checks(),
+                         task_interface.StartChecks(files_changed=["animals.json"]))
+
+    def test_on_stop_disarms_and_closes_the_file(self):
+        self._ready()
+        self.rules.set_session_context("600_x", out_dir=self.tmp)
+        self.assertIsNotNone(self.rules.current_log_path())
+        self.assertEqual(self.rules.on_stop(), "rules disarmed")
+        self.assertFalse(self.rules.is_armed())
+        self.assertIsNone(self.rules.current_log_path())
+        self.assertIsNone(self.rules.on_stop())        # nothing armed now
+
+    def test_the_rules_answers_for_the_bundle(self):
+        self._ready()
+        self.rules.set_session_context("600_x", out_dir=self.tmp)
+        self._rule_reward(ms=300, port=2)
+        self.assertEqual(self.rules.stream_paths(), {
+            bundle_audit.RULES_TASK_STREAM:
+                os.path.join(self.tmp, "rules_600_x.csv")})
+        self.assertEqual(self.rules.manifest_provenance(),
+                         {"rules": self.rules.resolved_settings()})
+        name, archived = self.rules.config_copy()
+        self.assertEqual((name, archived["active_profile"]),
+                         ("rules.json", "phase2a"))
+        self.assertEqual(self.rules.stage_label(), "Phase 2a")
+        self.assertEqual(self.rules.summary_inputs(None), {
+            "reward_port": 2, "session_mode": session_meta.MODE_RULES,
+            "rules_pulses": [(2, 300)]})
+        self.assertIsNone(self.rules.current_trial_index())
+        self.assertIsNone(self.rules.limit_reached())
+        self.rules.on_stop()
 
 
 class _Child:

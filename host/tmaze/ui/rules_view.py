@@ -87,6 +87,10 @@ from tmaze.core.rules_engine import (
 )
 from tmaze.core.records import changed_since
 from tmaze.core.reward import arm_inputs
+from tmaze.core.session import session_start, task_summary
+from tmaze.core.session.bundle_audit import RULES_TASK_STREAM
+from tmaze.core.session.session_meta import MODE_RULES
+from tmaze.core.session.task_interface import StartChecks
 from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID
 
 # The reward-shaping phases (1/2a/2b) all use this one template; the editor's
@@ -327,8 +331,12 @@ class RulesControlView(VisionActuator):
 
     # ------------------------------------------------- recording-session seam
     # What the Session panel needs to record a Rules Shaping session
-    # (docs/decisions/0245). All of it is called on the Tk thread.
-    def set_session_context(self, session_id: str = "", out_dir: str = "") -> None:
+    # (docs/decisions/0245): the task interface, task_interface.SessionTask
+    # (docs/decisions/0265). All of it is called on the Tk thread.
+    mode = MODE_RULES
+
+    def set_session_context(self, session_id: str = "", out_dir: str = "",
+                            session_t0: Optional[dict] = None) -> None:
         """Bind the rule-event log to a recording session, or release it.
 
         With a ``session_id``: close any loose log, open
@@ -342,7 +350,8 @@ class RulesControlView(VisionActuator):
 
         If the session's file cannot be opened, the next event falls back to a
         loose file, and ``current_log_path`` then names a file outside the
-        bundle - which the Session panel does not register."""
+        bundle - which the Session panel does not register. ``session_t0`` is
+        part of the shared interface and is not used here."""
         with self._log_lock:
             self._close_log_locked()
             self._session_id = str(session_id or "")
@@ -444,6 +453,67 @@ class RulesControlView(VisionActuator):
         if not self.is_armed() or not self._arm_stamps:
             return []
         return changed_since(self._arm_stamps)
+
+    def armed_registry(self):
+        """The roster copy read at the last arm (before the first arm: the
+        injected one, or None); Start checks the typed id against it
+        (docs/decisions/0265)."""
+        return self._animal_registry
+
+    def start_checks(self) -> StartChecks:
+        return StartChecks(files_changed=list(self.files_changed_since_arm()))
+
+    def on_stop(self) -> Optional[str]:
+        """Untick "Arm rules", then close the session's rule-event file and
+        stop counting, at the moment Stop is pressed: the rat must not earn
+        water after Stop that no session counts (docs/decisions/0245). The
+        count stays readable for the summary."""
+        was_armed = self.is_armed()
+        try:
+            self.disarm()
+        finally:
+            self.set_session_context()
+        return "rules disarmed" if was_armed else None
+
+    def after_stop(self) -> None:
+        return None
+
+    def stream_paths(self) -> dict:
+        return {RULES_TASK_STREAM: self.current_log_path()}
+
+    def manifest_provenance(self) -> dict:
+        # A profile picked here is not in rules.json until Save, so the
+        # bundle's copy of the file alone would not say (docs/decisions/0245).
+        return {"rules": self.resolved_settings()}
+
+    def config_copy(self):
+        archived = self.archived_config()
+        return None if archived is None else ("rules.json", archived)
+
+    def stage_label(self) -> str:
+        """"Phase 1" / "Phase 2a" / "Phase 2b" from the active profile's
+        label (``session_start.rules_stage``; docs/decisions/0079, 0245)."""
+        name, label = "", ""
+        try:
+            name, label = self.active_profile()
+        except Exception:
+            pass
+        return session_start.rules_stage(label, name)
+
+    def current_trial_index(self) -> Optional[int]:
+        return None
+
+    def limit_reached(self) -> Optional[dict]:
+        return None
+
+    def pre_start_rewards(self) -> list:
+        return self.pre_session_reward_pulses()
+
+    def summary_inputs(self, ctx) -> dict:
+        return task_summary.rules_summary_kwargs(self.session_reward_pulses())
+
+    def set_intervention_sink(self, cb) -> None:
+        return None
 
     def _running_nonstem_prob(self) -> Optional[float]:
         """The non-stem reward probability of the first active "choice" rule,
