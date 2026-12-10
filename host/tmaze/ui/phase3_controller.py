@@ -87,6 +87,9 @@ from tmaze.core.phase3.trial_sequence import (
 from tmaze.core.phase3.excursion_log import (
     ExcursionLog, OUTCOME_SCORED, classify as classify_excursion)
 from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
+from tmaze.core.session import task_summary
+from tmaze.core.session.session_meta import MODE_PHASE3
+from tmaze.core.session.task_interface import StartChecks, collect_parts
 from tmaze.core.session.session_notes import (
     AUTO_ALT_END, AUTO_ALT_START, AUTO_BACK, AUTO_CAP_REACHED, AUTO_CONFIG_EDIT,
     AUTO_DEBIAS_END,
@@ -3256,6 +3259,80 @@ class Phase3ControlView(VisionActuator):
         from, read at the last arm. Session Start uses it to check the typed id,
         so both agree on the roster (ADR-0248)."""
         return self._cue_registry()
+
+    # ---------------------------------------------------- task interface
+    # The rest of what the Session panel asks a task tab
+    # (task_interface.SessionTask, docs/decisions/0265). Tk thread.
+    mode = MODE_PHASE3
+
+    def start_checks(self) -> StartChecks:
+        return StartChecks(files_changed=list(self.files_changed_since_arm()),
+                           rearm_pending=bool(self.rearm_pending()))
+
+    def on_stop(self) -> Optional[str]:
+        # Phase 3 stays armed and running across a Stop (docs/decisions/0060).
+        return None
+
+    def after_stop(self) -> None:
+        """Release the session context once the bundle is written, so a
+        re-arm between animals cannot mint its data file inside the closed
+        session's task/ folder (docs/decisions/0066)."""
+        self.set_session_context()
+
+    def stream_paths(self) -> dict:
+        return collect_parts(MODE_PHASE3, [
+            ("phase3_task", self.current_log_path),
+            ("phase3_excursions", self.current_excursion_path)],
+            keep_failed=True)
+
+    def manifest_provenance(self) -> dict:
+        """The cue mapping (ADR-0186), the session cap (ADR-0190) and the
+        reward sizing (ADR-0191) the run is armed under."""
+        return collect_parts(MODE_PHASE3, [
+            ("cue_mapping", self.resolved_cue_mapping),
+            ("session_cap", self.resolved_session_cap),
+            ("reward_policy", self.resolved_reward_policy)])
+
+    def config_copy(self):
+        archived = self.archived_config()
+        return None if archived is None else ("phase3.json", archived)
+
+    def stage_label(self) -> str:
+        return "Phase 3"
+
+    def current_trial_index(self) -> Optional[int]:
+        snap = self.published_state()
+        return snap.current_index if snap is not None else None
+
+    def limit_reached(self) -> Optional[dict]:
+        return self.cap_reached()
+
+    def pre_start_rewards(self) -> list:
+        return []
+
+    def _session_cap_block(self) -> dict:
+        """The summary's ``session_cap`` block: the armed cap plus the limit
+        that fired, or None when the operator stopped first (ADR-0190)."""
+        block = dict(self.resolved_session_cap())
+        block["reached"] = self.cap_reached()
+        return block
+
+    def summary_inputs(self, ctx) -> dict:
+        parts = collect_parts(MODE_PHASE3, [
+            ("snapshot", self.published_state),
+            ("session_cap", self._session_cap_block),
+            ("water_target", self.water_target),
+            ("restart_water", self.restart_water),
+            ("reward_port", self.reward_port)], keep_failed=True)
+        port = parts["reward_port"]
+        return task_summary.phase3_summary_kwargs(
+            snapshot=parts["snapshot"], t0_iso=ctx.t0_iso,
+            locomotor=ctx.locomotor(),
+            params=task_summary.task_params_from_bundle(ctx.session_dir),
+            reward_port=task_summary.CENTER_PORT if port is None else port,
+            session_cap=parts["session_cap"],
+            water_target=parts["water_target"],
+            restart_water=parts["restart_water"])
 
     def _current_reward_min_interval_ms(self) -> int:
         """Phase 3's reward backstop from the loaded phase3.json

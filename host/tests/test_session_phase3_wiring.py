@@ -28,6 +28,7 @@ import unittest
 
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
+from tmaze.core.session import session_meta, task_interface
 from tmaze.core.session.session_notes import (
     AUTO_CAP_REACHED, AUTO_FIRMWARE_RESET, AUTO_RIG_ERROR, AUTO_SEND_FAILED,
     AUTO_WRITE_FAILED)
@@ -3184,6 +3185,68 @@ class SessionPhase3WiringTest(unittest.TestCase):
         # Nothing was created beside the two test input files.
         self.assertEqual(sorted(os.listdir(self.recordings)),
                          ["animals_test.json", "reward_calibration_test.csv"])
+
+    # ------------------------------- the task interface (ADR-0265)
+    def test_the_phase3_tab_answers_every_task_question(self):
+        self.assertEqual(self.phase3.mode, session_meta.MODE_PHASE3)
+        for name in task_interface.TASK_METHODS:
+            self.assertTrue(callable(getattr(self.phase3, name, None)), msg=name)
+        self.assertEqual(self.phase3.start_checks(), task_interface.StartChecks())
+        self.assertEqual(self.phase3.pre_start_rewards(), [])
+
+    def test_start_checks_name_a_roster_saved_after_arm(self):
+        self._roster_file([{"id": "600"}])
+        self._arm()
+        self._roster_file([{"id": "600", "reward_ul": 70.0}])
+        self.assertEqual(self.phase3.start_checks(), task_interface.StartChecks(
+            files_changed=["animals.json"]))
+
+    def test_stop_leaves_phase3_armed_and_after_stop_releases(self):
+        self._arm()
+        self._start_session()
+        self.assertIsNone(self.phase3.on_stop())
+        self.assertTrue(self.phase3.is_armed())
+        self.assertTrue(self.phase3._session_id)
+        self.phase3.after_stop()
+        self.assertEqual(self.phase3._session_id, "")
+        self.assertTrue(self.phase3.is_armed())
+
+    def test_the_phase3_answers_for_the_bundle(self):
+        self._arm()
+        self._start_session()
+        self._run_a_trial()
+        self._settle()
+        self.assertEqual(self.phase3.stream_paths(), {
+            "phase3_task": self.phase3.current_log_path(),
+            "phase3_excursions": self.phase3.current_excursion_path()})
+        self.assertEqual(self.phase3.manifest_provenance(), {
+            "cue_mapping": self.phase3.resolved_cue_mapping(),
+            "session_cap": self.phase3.resolved_session_cap(),
+            "reward_policy": self.phase3.resolved_reward_policy()})
+        name, archived = self.phase3.config_copy()
+        self.assertEqual(name, "phase3.json")
+        self.assertIn("sequence", archived)
+        self.assertEqual(self.phase3.stage_label(), "Phase 3")
+        self.assertEqual(self.phase3.current_trial_index(),
+                         self.phase3.published_state().current_index)
+        self.assertIsNone(self.phase3.limit_reached())
+
+    def test_a_broken_part_is_reported_and_the_others_kept(self):
+        import unittest.mock as mock
+        self._arm()
+        self._start_session()
+        with mock.patch.object(self.phase3, "resolved_session_cap",
+                               side_effect=RuntimeError("cap broke")), \
+                mock.patch("sys.stderr"):
+            prov = self.phase3.manifest_provenance()
+            inputs = self.phase3.summary_inputs(task_interface.SummaryContext(
+                t0_iso=None, session_dir=None, locomotor=lambda: None))
+        self.assertEqual(sorted(prov), ["cue_mapping", "reward_policy"])
+        self.assertIsNone(inputs["session_cap"])
+        self.assertEqual(inputs["reward_port"], self.phase3.reward_port())
+        [err] = runtime_errors.entries()
+        self.assertEqual((err.source, err.count), ("phase3_task", 2))
+        self.assertIn("session_cap: RuntimeError: cap broke", err.last_text)
 
 
 if __name__ == "__main__":
