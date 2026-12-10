@@ -310,6 +310,39 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3._resolve_reward_pulse()[1],
                          "animals.json:reward_ul")
 
+    def test_re_arming_during_a_recording_reads_neither_file(self):
+        """The arm-time rule both tabs share (ADR-0264): inside a recording,
+        once Phase 3 has read at an arm, a re-arm reads and stamps nothing."""
+        import unittest.mock as mock
+        from tmaze.core.reward import reward_volume
+        self._roster_file([{"id": "600", "reward_ul": 70.0}])
+        self._arm()
+        self._start_session()
+        stamps = self.phase3._arm_stamps
+        with mock.patch.object(reward_volume, "reload_calibration") as reload:
+            self._rearm()
+        reload.assert_not_called()
+        self.assertIs(self.phase3._arm_stamps, stamps)
+
+    def test_a_roster_that_cannot_be_found_is_a_note_and_phase3_arms(self):
+        """Only in the dev copy started without the preflight (ADR-0260): the
+        lookup used to escape the Arm click before the tab noted it was armed
+        (ADR-0264, WP-4G4)."""
+        import unittest.mock as mock
+        from tmaze.core.records import animals
+        self.phase3._registry_injected = False
+        self.phase3._animals_path = None
+        with mock.patch.object(animals, "animals_json_path",
+                               side_effect=RuntimeError("no preflight")):
+            self._open_gate()
+        self.assertTrue(self.phase3._was_armed)
+        self.assertIn(
+            "\u26a0 no roster found (RuntimeError); no roster loaded, so "
+            "rewards and cue sides come from phase3.json.",
+            self.phase3._arm_warn_var.get().split("\n"))
+        self.assertEqual(list(self.phase3._arm_stamps),
+                         ["reward_calibration.csv"])
+
     def test_start_is_blocked_when_the_roster_changed_since_arm(self):
         self._roster_file([{"id": "600"}])
         self._open_gate()

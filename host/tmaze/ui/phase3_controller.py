@@ -66,8 +66,7 @@ from tmaze.core import protocol
 from tmaze.core import cue_calibration
 from tmaze.core import cue_command
 from tmaze.core.cue_command import CueStimulus
-from tmaze.core.records import (
-    RecordsFileError, animals, changed_since, stamp_files)
+from tmaze.core.records import animals, changed_since
 from tmaze.core.timeutil import now_iso
 from tmaze.core.cue_gate import CHOICE, RETURN, CueGate, CueParams
 from tmaze.core.phase3.alternation import AlternationBlockConfig
@@ -98,7 +97,7 @@ from tmaze.core import task_gate
 from tmaze.core.phase3.phase3_task import (
     ABANDONED, CORRECT, INCORRECT, UNCUED, Phase3Config, Phase3Task)
 from tmaze.core.reward.reward_dispenser import WellDispenser
-from tmaze.core.reward import reward_calibration, reward_volume
+from tmaze.core.reward import arm_inputs
 from tmaze.core.reward.reward_volume import (
     DEFAULT_REWARD_LIQUID, format_volume, pulse_ms_for_volume, reward_volume_ul,
     round_pulse_ms)
@@ -3200,49 +3199,27 @@ class Phase3ControlView(VisionActuator):
         Runs on the Tk thread, before the next poll publishes the snapshot the
         trial header is written from (ADR-0248).
 
-        Skipped while a recording is running: a mid-recording re-arm resumes the
-        same run (ADR-0210), which must keep the files it started with. A roster
-        file that exists but can't be read keeps the roster read before and
-        shows a red warning, rather than falling back to phase3.json unseen."""
-        if self._session_id:
+        Skipped while a recording is running once this tab has read at an arm:
+        a mid-recording re-arm resumes the same run (ADR-0210), which must keep
+        the files it started with. A roster file that exists but can't be read
+        keeps the roster read before and shows a red warning, rather than
+        falling back to phase3.json unseen. The read, the rule and the wording
+        are shared with the Rules tab (docs/decisions/0264)."""
+        if not arm_inputs.should_read_at_arm(
+                recording=bool(self._session_id),
+                read_at_arm_before=bool(self._arm_stamps)):
             return
-        paths = {}
-        self._roster_error = ""
-        if not self._registry_injected:
-            path = self._animals_path or animals.animals_json_path()
-            try:
-                animals.load_records_for_write(path)     # raises if unreadable
-                self._animal_registry = animals.load_registry(path)
-            except RecordsFileError:
-                self._roster_error = (
-                    f"\u26a0 {os.path.basename(path)} could not be read; "
-                    + ("still using the roster read at the previous arm. "
-                       if self._animal_registry is not None and
-                       self._animal_registry.available else
-                       "no roster loaded, so rewards and cue sides come from "
-                       "phase3.json. ")
-                    + "Fix the file, then untick and re-tick Arm.")
-            paths["animals.json"] = path
-        cal_path = str(reward_volume.calibration_path())
-        self._calib_error = ""
-        try:
-            reward_volume.reload_calibration()
-            skipped = reward_calibration.count_skipped_rows(cal_path)
-        except Exception:
-            self._calib_error = (
-                "\u26a0 reward_calibration.csv could not be read; still using "
-                "the curve read before. Fix the file, then untick and re-tick "
-                "Arm.")
-        else:
-            if skipped:
-                self._calib_error = (
-                    f"\u26a0 {skipped} row{'s' if skipped != 1 else ''} of "
-                    "reward_calibration.csv could not be read and "
-                    f"{'were' if skipped != 1 else 'was'} skipped, so reward "
-                    "widths may be off. Fix the file, then untick and re-tick "
-                    "Arm.")
-        paths["reward_calibration.csv"] = cal_path
-        self._arm_stamps = stamp_files(paths)
+        inputs = arm_inputs.read_arm_inputs(
+            read_roster=not self._registry_injected,
+            roster_path=self._animals_path or None,
+            previous_registry=self._animal_registry)
+        self._animal_registry = inputs.registry
+        self._arm_stamps = inputs.stamps
+        notes = arm_inputs.arm_input_notes(
+            inputs,
+            no_roster_fallback="rewards and cue sides come from phase3.json")
+        self._roster_error = notes.roster
+        self._calib_error = notes.calibration or notes.skipped_rows
         self._refresh_arm_warnings()
 
     def files_changed_since_arm(self) -> list:
