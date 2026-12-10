@@ -87,6 +87,7 @@ and Tk. Each module's docstring has the details.
 | `task_events.py` | Maze state -> task vocabulary (`well_arrived`, `choice_entered`, ...) (ADR-0026). |
 | `task_position.py` | Which point (body or DLC head) the task uses as the rat's position (ADR-0230). |
 | `cue_gate.py` | When the vision-triggered cue turns on and off (ADR-0045). |
+| `task_gate.py` | The gate checks the Rules and Phase 3 tabs share (zone map, tracking, Free Roam) and the one `gated: <reason>` wording (ADR-0264). |
 | `cue_command.py`, `cue_calibration.py` | Which cue stimulus plays, its firmware command, and per-cue volume/frequency calibration. |
 | `rules_engine.py` | Position-based reward rules for the shaping phases (ADR-0023, 0026). |
 | `behavior_stats.py` | Live Phase 2a training readout. |

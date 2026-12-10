@@ -123,3 +123,28 @@ function it shares. Earlier text is not rewritten.
   - Kept as is: a "files changed" check that raises in a tab counts as
     nothing changed, so Start goes ahead. Noted for WP-4G7, which replaces
     those lookups.
+- **2026-12-10 - WP-4G3: the three shared gate checks.** The checks both
+  tabs make before they may cue or reward - a maze zone map when the task
+  needs one, tracking running, firmware in Free Roam - are one function,
+  `shared_block_reason` in `host/tmaze/core/task_gate.py`, checked in the
+  order both tabs already used.
+  - Each tab keeps its own checks ahead of these and works out the inputs
+    itself: Rules needs the zone map only when a rule uses zones (and counts
+    it as present only when its task-events helper exists); Phase 3 always
+    needs it.
+  - The function takes the firmware mode text, not a yes/no, because the
+    reason shows the mode that was seen (`mode=FULLTASK`, `mode=?`). It asks
+    Free Roam through `session_start.is_free_roam`, so the tabs and Session
+    Start now ask the question the same way (it also trims and upper-cases;
+    the tabs' mode text was already trimmed and upper-cased, so no answer
+    changes).
+  - **One gate wording (owner, 2026-12-10, a change from the package plan's
+    "each tab keeps its own way of printing").** Every gate reason in both
+    tabs, the tab-only ones included, reads `gated: <reason>` (`gated_text`).
+    The Rules gate line already read that way and does not change. Phase 3's
+    status line changes from `gated (<reason>)` to `gated: <reason>` (for
+    example `gated: not armed`); the disk-write warning in front of it stays.
+    When the gate opens or shuts, and everything a session saves, do not
+    change.
+  - Noted for WP-4G7: in each tab the yes/no gate check and the gate text are
+    still two lists of the tab's own conditions.
