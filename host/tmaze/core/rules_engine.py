@@ -560,7 +560,7 @@ def build_rule(params: dict, defaults: EngineDefaults):
 # ``reward_ul`` (the cell the cued task uses), else the profile rule's own
 # ``reward_ul``, else the rule's ``pulse_ms`` as typed. A volume becomes a
 # width through the measured calibration for the liquid in the line, with the
-# same two steps the cued task uses (pulse_ms_for_volume, round_pulse_ms).
+# step the cued task uses too (reward_volume.width_for_volume, ADR-0264).
 REWARD_SOURCE_ROSTER = "roster"
 REWARD_SOURCE_PROFILE_UL = "profile_ul"
 REWARD_SOURCE_PROFILE_MS = "profile_ms"
@@ -628,7 +628,9 @@ def resolve_rule_rewards(rules: List[dict], *, liquid: str,
     ``liquid`` is the liquid in the line. Raises :class:`RewardSizeError` when
     a volume has to be converted and the calibration table holds no measured
     curve for that port and liquid: the reward is refused rather than sized
-    on the water curve or the in-code point the volume lookup falls back to."""
+    on the water curve or the in-code point the volume lookup falls back to.
+    A volume the curve turns into no time above 0 ms is refused the same way
+    (ADR-0264)."""
     liquid = normalize_liquid(liquid)
     out: List[ResolvedReward] = []
     for params in rules:
@@ -658,18 +660,23 @@ def resolve_rule_rewards(rules: List[dict], *, liquid: str,
                 f"animals.json: the reward_ul of rat {animal} must be above "
                 f"0 uL (got {ul:g}). Fix it in the Records Manager's Roster "
                 "tab.")
-        if not reward_volume.has_measured_curve(port, liquid):
+        width = reward_volume.width_for_volume(ul, port=port, liquid=liquid)
+        if not width.measured:
             raise RewardSizeError(
-                f"reward_calibration.csv has no measured curve for "
-                f"{liquid_label(liquid)} at the {normalize_port(port)} port, "
+                f"{reward_volume.unmeasured_curve_text(port, liquid)}, "
                 f"so the {ul:g} uL reward of rule {rule_id!r} cannot be "
                 "sized. Check the Reward field (Session panel) names the "
                 "liquid in the line, or measure that liquid with "
                 "reward_calibrate.")
-        ms = reward_volume.round_pulse_ms(reward_volume.pulse_ms_for_volume(
-            ul, port=port, liquid=liquid))
-        out.append(ResolvedReward(rule_id, port, ms, source, ul, liquid,
-                                  animal, ignored_pulse_ms=typed_ms))
+        if width.pulse_ms is None:
+            raise RewardSizeError(
+                f"{reward_volume.no_positive_width_text(ul, port, liquid)}, "
+                f"so the reward of rule {rule_id!r} cannot be sized. Check "
+                "that liquid's rows in "
+                "reward_calibration.csv, or measure it again with "
+                "reward_calibrate.")
+        out.append(ResolvedReward(rule_id, port, width.pulse_ms, source, ul,
+                                  liquid, animal, ignored_pulse_ms=typed_ms))
     return out
 
 

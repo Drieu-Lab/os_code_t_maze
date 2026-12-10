@@ -139,6 +139,38 @@ class ResolveRuleRewardsTest(_CalibrationCase):
                         [_well(reward_ul=70, port=port)], liquid=liquid)
                 self.assertIn("no measured curve", str(cm.exception))
 
+    def test_a_volume_the_curve_turns_into_no_time_is_refused(self):
+        """ADR-0264 (WP-4G5): treated like a missing curve, where it used to
+        fire 5 ms (round_pulse_ms never goes lower)."""
+        path = os.path.join(self.tmp, "flat_start.csv")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(
+                "# schema_version=1\n"
+                "port,liquid,pulse_ms,volume_ul,n_pulses,measured_ul,date,"
+                "operator,notes\n"
+                "center,sucrose_10pct,50,20,10,200,2026-08-11,RJ,\n"
+                "center,sucrose_10pct,100,25,10,250,2026-08-11,RJ,\n")
+        reward_volume.reload_calibration(path)
+        with self.assertRaises(re_.RewardSizeError) as cm:
+            re_.resolve_rule_rewards([_well(reward_ul=10)], liquid=SUCROSE)
+        self.assertIn(
+            "reward_calibration.csv gives no valve time above 0 ms for 10 uL "
+            "of 10% sucrose at the center port, so the reward of rule 'well' "
+            "cannot be sized", str(cm.exception))
+        [reward] = re_.resolve_rule_rewards([_well(reward_ul=22)],
+                                            liquid=SUCROSE)
+        self.assertEqual(reward.pulse_ms, 70)
+
+    def test_unmeasured_refusal_wording_is_unchanged(self):
+        with self.assertRaises(re_.RewardSizeError) as cm:
+            re_.resolve_rule_rewards([_well(reward_ul=70)], liquid="water")
+        self.assertEqual(
+            str(cm.exception),
+            "reward_calibration.csv has no measured curve for water at the "
+            "center port, so the 70 uL reward of rule 'well' cannot be sized. "
+            "Check the Reward field (Session panel) names the liquid in the "
+            "line, or measure that liquid with reward_calibrate.")
+
     def test_a_bad_roster_volume_is_refused(self):
         with self.assertRaises(re_.RewardSizeError) as cm:
             re_.resolve_rule_rewards([_well(reward_ul=70)], liquid=SUCROSE,

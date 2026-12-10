@@ -193,3 +193,35 @@ function it shares. Earlier text is not rewritten.
   - Nothing a session saves changes, and Phase 3's warnings read as before.
     Tests: `host/tests/test_arm_inputs.py`, and the tab tests that pin each
     warning.
+- **2026-12-10 - WP-4G5: a reward volume as a valve time.** Both tabs turn a
+  volume (the rat's roster `reward_ul`, a shaping profile's `reward_ul`, or
+  Phase 3's volume from `daily_water_ml`) into a valve time with one function,
+  `width_for_volume` in `host/tmaze/core/reward/reward_volume.py`. It returns
+  `VolumeWidth(pulse_ms, measured)`: the time rounded to 5 ms as before, and
+  whether the calibration has measured rows for exactly that port and liquid
+  (`has_measured_curve`, ADR-0263). Shaping used to ask the two questions in
+  two steps; Phase 3 asked only the first.
+  - **One rule for a volume that cannot be sized (owner, 2026-12-10).** When
+    the curve turns a volume into no time above 0 ms, `pulse_ms` is None, and
+    each tab treats that exactly as it treats "no measured curve". Shaping
+    refuses to arm, with a message. Before, it fired 5 ms without saying so:
+    the rounding step never returns less than 5 ms, which ADR-0263 never
+    chose. Phase 3 uses its Pulse field, as it already did in that case
+    (ADR-0191). This cannot happen with today's calibration file; it needs a
+    curve whose first segment reaches 0 uL below 0 ms and a small volume.
+  - **The difference that stays:** Phase 3 still sizes a volume on the water
+    curve or the in-code point when the liquid has no measured curve, and
+    ignores `measured`, until WP-4G12 (FW-0103) makes it refuse as shaping
+    does.
+  - **One wording, moved now (owner, 2026-12-10):**
+    `unmeasured_curve_text` ("reward_calibration.csv has no measured curve
+    for <liquid> at the <port> port") and `no_positive_width_text`
+    ("reward_calibration.csv gives no valve time above 0 ms for <n> uL of
+    <liquid> at the <port> port") live beside the function. Shaping builds
+    its refusals from them; its existing refusal reads word for word as
+    before. WP-4G12 reuses them for Phase 3.
+  - A Cohort 1 session (rat 600, 70 uL, 10% sucrose) still arms and saves
+    365 ms. Tests: `TestWidthForVolume` in `host/tests/test_reward_volume.py`,
+    the new refusal tests in `host/tests/test_rules_reward_ul.py`, and the
+    Phase 3 tests that record its fallback in
+    `host/tests/test_session_phase3_wiring.py`.

@@ -21,11 +21,13 @@ on the wire (REWARD,CENTER,<dur_ms> / REWARD,<port>,MANUAL,<dur_ms>).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Dict, Optional, Set, Tuple
 
 from tmaze.core.reward.reward_calibration import (
     DEFAULT_REWARD_LIQUID,
     default_calibration_path,
+    liquid_label,
     normalize_liquid,
     normalize_port,
     read_points,
@@ -37,7 +39,8 @@ __all__ = [
     "DEFAULT_REWARD_LIQUID", "DEFAULT_REWARD_PULSE_MS", "PULSE_MS_STEP",
     "reward_volume_ul", "pulse_ms_for_volume", "round_pulse_ms",
     "reload_calibration", "calibration_path", "format_volume",
-    "has_measured_curve",
+    "has_measured_curve", "VolumeWidth", "width_for_volume",
+    "unmeasured_curve_text", "no_positive_width_text",
 ]
 
 # Pulse widths derived from a target volume are rounded to this step (ms) so a
@@ -233,6 +236,48 @@ def round_pulse_ms(ms: float, step: int = PULSE_MS_STEP) -> int:
     if step <= 0:
         return max(1, int(round(ms)))
     return max(step, int(round(float(ms) / step)) * step)
+
+
+@dataclass(frozen=True)
+class VolumeWidth:
+    """A reward volume as a valve time, for a task about to arm it.
+
+    ``pulse_ms`` is rounded to :data:`PULSE_MS_STEP`, or None when the curve
+    gives no time above 0 ms for that volume. ``measured`` is
+    :func:`has_measured_curve` for the same port and liquid: False means the
+    time came from the water curve or the in-code point."""
+    pulse_ms: Optional[int]
+    measured: bool
+
+
+def width_for_volume(target_ul: float, *, port: str | int,
+                     liquid: str) -> VolumeWidth:
+    """The valve time both task tabs arm for ``target_ul`` (docs/decisions/0264).
+
+    A volume that cannot be sized - no measured curve, or ``pulse_ms`` None -
+    is treated the same way by each tab: shaping refuses to arm, the cued task
+    keeps its Pulse field (until WP-4G12)."""
+    measured = has_measured_curve(port, liquid)
+    ms = pulse_ms_for_volume(target_ul, port=port, liquid=liquid)
+    return VolumeWidth(round_pulse_ms(ms) if ms > 0.0 else None, measured)
+
+
+def unmeasured_curve_text(port: str | int, liquid: str) -> str:
+    """The shared words for a volume whose port and liquid have no measured
+    curve (:attr:`VolumeWidth.measured` False)."""
+    return (f"reward_calibration.csv has no measured curve for "
+            f"{liquid_label(normalize_liquid(liquid))} at the "
+            f"{normalize_port(port)} port")
+
+
+def no_positive_width_text(target_ul: float, port: str | int,
+                           liquid: str) -> str:
+    """The shared words for a volume the curve turns into no time above 0 ms
+    (:attr:`VolumeWidth.pulse_ms` None)."""
+    return (f"reward_calibration.csv gives no valve time above 0 ms for "
+            f"{float(target_ul):g} uL of "
+            f"{liquid_label(normalize_liquid(liquid))} at the "
+            f"{normalize_port(port)} port")
 
 
 def format_volume(ul: float) -> str:

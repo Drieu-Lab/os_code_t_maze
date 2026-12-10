@@ -202,6 +202,78 @@ class TestPortAndLiquidRequired(_CalFile):
                         rv.pulse_ms_for_volume(70.0, port=2, liquid="sucrose_10pct"))
 
 
+class TestWidthForVolume(_CalFile):
+    """The one volume -> valve time step both task tabs arm with
+    (docs/decisions/0264, WP-4G5): the rounded width plus whether the curve
+    was measured; None when the curve gives no time above 0 ms."""
+
+    def test_measured_curve(self):
+        self.load([CalibrationPoint("center", "water", 300, 60.0, n_pulses=10)])
+        self.assertEqual(rv.width_for_volume(70.0, port=2, liquid="water"),
+                         rv.VolumeWidth(350, True))
+
+    def test_fallback_curves_are_not_measured(self):
+        # A placeholder row (no pulses measured) still sizes, as the water
+        # curve for another liquid and as the in-code point for another port.
+        self.load([CalibrationPoint("center", "water", 300, 60.0)])
+        for port, liquid in ((2, "water"), (2, "10% sucrose"),
+                             ("left", "water")):
+            with self.subTest(port=port, liquid=liquid):
+                self.assertEqual(
+                    rv.width_for_volume(70.0, port=port, liquid=liquid),
+                    rv.VolumeWidth(350, False))
+
+    def test_same_width_as_the_two_steps_it_replaces(self):
+        self.load([
+            CalibrationPoint("center", "water", 100, 20.0, n_pulses=10),
+            CalibrationPoint("center", "water", 300, 60.0, n_pulses=10),
+            CalibrationPoint("center", "water", 500, 90.0, n_pulses=10),
+        ])
+        for target in (5.0, 25.0, 47.5, 66.7, 88.0, 120.0):
+            with self.subTest(target=target):
+                self.assertEqual(
+                    rv.width_for_volume(target, port=2, liquid="water").pulse_ms,
+                    rv.round_pulse_ms(rv.pulse_ms_for_volume(
+                        target, port=2, liquid="water")))
+
+    def test_no_time_above_zero_is_none(self):
+        # A curve whose first segment reaches 0 uL below 0 ms: a small volume
+        # inverts to no time at all. Before WP-4G5 shaping fired 5 ms here.
+        self.load([CalibrationPoint("center", "water", 50, 20.0, n_pulses=10),
+                   CalibrationPoint("center", "water", 100, 25.0, n_pulses=10)])
+        self.assertEqual(rv.width_for_volume(10.0, port=2, liquid="water"),
+                         rv.VolumeWidth(None, True))
+        self.assertEqual(rv.width_for_volume(22.0, port=2, liquid="water"),
+                         rv.VolumeWidth(70, True))
+
+    def test_nonpositive_target_is_none(self):
+        self.load([CalibrationPoint("center", "water", 300, 60.0, n_pulses=10)])
+        for target in (0.0, -5.0):
+            with self.subTest(target=target):
+                self.assertIsNone(
+                    rv.width_for_volume(target, port=2, liquid="water").pulse_ms)
+
+    def test_real_file_seventy_ul_of_sucrose(self):
+        rv._CALIBRATION_PATH = None
+        rv.reload_calibration()
+        self.assertEqual(
+            rv.width_for_volume(70.0, port=2, liquid="10% sucrose"),
+            rv.VolumeWidth(365, True))
+        self.assertEqual(
+            rv.width_for_volume(70.0, port=2, liquid="water"),
+            rv.VolumeWidth(350, False))
+
+    def test_the_shared_words(self):
+        self.assertEqual(
+            rv.unmeasured_curve_text(2, "sucrose_10pct"),
+            "reward_calibration.csv has no measured curve for 10% sucrose at "
+            "the center port")
+        self.assertEqual(
+            rv.no_positive_width_text(10, "left", "water"),
+            "reward_calibration.csv gives no valve time above 0 ms for 10 uL "
+            "of water at the left port")
+
+
 class TestCohort1Parity(unittest.TestCase):
     """ADR-0238 acceptance: Cohort 1 runs "10% sucrose" at the center port, which
     is exactly what the old default arguments assumed - so threading the real
