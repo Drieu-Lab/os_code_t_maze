@@ -276,6 +276,15 @@ board's pose (position/orientation) each session. The session manifest's
 `fiducial.method` names which alignment a session used (`host-t0` today; `led-fit`
 once the sync fit is registered). See ADR-0048, ADR-0124, ADR-0153.
 
+### File stamp
+A note of what a settings file looked like when a program read it: its
+last-changed time and a fingerprint of its contents (a short code that changes
+whenever the content does). Each task tab stamps `animals.json` and
+`reward_calibration.csv` when Arm is ticked; Session Start compares the stamps
+with the files and refuses if one changed since, so a session never runs on
+files nobody armed with. A file saved again with the same content does not count
+as changed. See ADR-0248, ADR-0263, ADR-0264.
+
 ### Firmware
 The program running *on the microcontroller* (the Arduino/Due in the rig), as
 opposed to the "host" software running on the PC. It reads sensors and drives

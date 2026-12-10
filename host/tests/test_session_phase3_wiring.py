@@ -375,6 +375,17 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIn("1 row of reward_calibration.csv",
                       self.phase3._arm_warn_var.get())
 
+    def test_unreadable_reward_calibration_at_arm_keeps_the_curve_and_warns(self):
+        import unittest.mock as mock
+        from tmaze.core.reward import reward_volume
+        with mock.patch.object(reward_volume, "reload_calibration",
+                               side_effect=OSError("locked")):
+            self._open_gate()
+        self.assertIn(
+            "\u26a0 reward_calibration.csv could not be read; still using the "
+            "curve read before. Fix the file, then untick and re-tick Arm.",
+            self.phase3._arm_warn_var.get().split("\n"))
+
     def test_tone_warning_follows_the_calibration_without_an_arm(self):
         from tmaze.core import cue_calibration as cc
         cal = os.path.join(self.recordings, "cue_calibration_test.json")

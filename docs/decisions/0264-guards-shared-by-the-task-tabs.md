@@ -148,3 +148,48 @@ function it shares. Earlier text is not rewritten.
     change.
   - Noted for WP-4G7: in each tab the yes/no gate check and the gate text are
     still two lists of the tab's own conditions.
+- **2026-12-10 - WP-4G4: what the tabs read when Arm is ticked.** Both tabs
+  re-read the roster (`animals.json`) and the reward calibration
+  (`reward_calibration.csv`) at arm and take a
+  [file stamp](../glossary.md#file-stamp) of each (ADR-0248, ADR-0263). That is
+  now one module, `host/tmaze/core/reward/arm_inputs.py`.
+  - **Shared by default (owner, 2026-12-10).** This refines the Decision's
+    "each tab keeps its own wording and its own moment of asking", which is
+    not rewritten: from this package to WP-4G7, any mechanism or wording both
+    tabs share goes through one implementation, to prevent drift. A
+    difference stays only with a stated reason (for example, Stop disarms
+    Rules but leaves Phase 3 armed, ADR-0245 / ADR-0060).
+  - **When to read** is one rule, `should_read_at_arm`: read unless a
+    recording is running and the tab already read at an arm. That was the
+    Rules rule (ADR-0263). Phase 3's rule was "never during a recording"
+    (ADR-0248). The two give the same answer in every case Phase 3 can reach:
+    Session Start refuses a Phase 3 session until Phase 3 is armed, Phase 3
+    gets a session only in Phase 3 mode, and every arm leaves a stamp, so
+    Phase 3 has always read at an arm before a recording starts.
+  - **The read and the stamps** are `read_arm_inputs`. As before, a roster
+    file that cannot be read keeps the roster read before, a calibration that
+    cannot be read keeps the curve read before, and only those two failures
+    are caught. Stamps keep their order (roster, then calibration), which is
+    the order Start's refusal names them in.
+  - **One wording, in the Phase 3 form (owner, 2026-12-10):**
+    `arm_input_notes` writes every warning, each with the warning sign and,
+    where a file can be fixed, "Fix the file, then untick and re-tick Arm."
+    Phase 3's text is unchanged. Rules' reward line changes: one note per
+    line, each with that form. Each tab chooses only where its notes show
+    and names what it falls back to without a roster ("the profile's reward
+    is used" / "rewards and cue sides come from phase3.json").
+  - **The roster's location is looked up in the shared function too.** When
+    it cannot be found (only in the dev copy started without the preflight,
+    ADR-0260) the note is "no roster found (<error>)", without the "Fix the
+    file" advice since there is no file to fix. Rules already showed a note;
+    Phase 3 used to let the error escape the Arm click, before it recorded
+    that it was armed. It now shows the note and arms. The note also says
+    when a roster read earlier is still in use, where Rules used to say the
+    profile's reward was used.
+  - Rules now counts unusable calibration rows at arm as Phase 3 does (one
+    more read of the file), but does not show the count until WP-4G8. If
+    that count fails, Rules reports the calibration as unreadable, as
+    Phase 3 already did.
+  - Nothing a session saves changes, and Phase 3's warnings read as before.
+    Tests: `host/tests/test_arm_inputs.py`, and the tab tests that pin each
+    warning.

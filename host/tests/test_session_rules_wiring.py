@@ -574,6 +574,30 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(str(self.rules._reward_lbl.cget("foreground")),
                          rules_view.REWARD_NOT_ROSTER_COLOUR)
 
+    def test_an_unreadable_calibration_keeps_the_curve_with_a_note(self):
+        self._set_profile_reward_ul(70.0)
+        with mock.patch.object(reward_volume, "reload_calibration",
+                               side_effect=OSError("locked")):
+            self._ready()
+        self.assertTrue(self.rules._enable_var.get())
+        self.assertEqual(self._armed_widths(), [365])
+        self.assertTrue(self.rules._reward_var.get().endswith(
+            "\n\u26a0 reward_calibration.csv could not be read; still using "
+            "the curve read before."), self.rules._reward_var.get())
+
+    def test_a_roster_that_cannot_be_found_uses_the_profile_volume(self):
+        from tmaze.core.records import animals
+        self._set_profile_reward_ul(70.0)
+        self.rules._animals_path = None
+        with mock.patch.object(animals, "animals_json_path",
+                               side_effect=RuntimeError("no preflight")):
+            self._ready()
+        self.assertTrue(self.rules._enable_var.get())
+        self.assertEqual(self._armed_widths(), [365])
+        self.assertTrue(self.rules._reward_var.get().endswith(
+            "\n\u26a0 no roster found (RuntimeError), so the profile's reward "
+            "is used."), self.rules._reward_var.get())
+
     def test_phase3_start_ignores_the_rules_reward_checks(self):
         self._ready()
         self.animal = "601"

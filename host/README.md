@@ -139,6 +139,7 @@ and Tk. Each module's docstring has the details.
 |--------|----------------|
 | `reward_calibration.py`, `reward_volume.py` | Measured pulse -> volume curves per liquid (ADR-0091). |
 | `reward_dispatcher.py`, `reward_dispenser.py` | The one seam that sends reward, and the well-reward rule (ADR-0068). |
+| `arm_inputs.py` | What both task tabs read when Arm is ticked: when to read, the roster and calibration with their file stamps, and the one wording of the warnings (ADR-0264). |
 
 | `core/sync/` | What it is for |
 |--------|----------------|
