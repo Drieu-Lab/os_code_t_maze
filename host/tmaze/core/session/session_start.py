@@ -262,9 +262,10 @@ def rearm_pending_refusal(mode: str, *, rearm_pending: bool) -> Optional[Refusal
         "See docs/decisions/0262.")
 
 
-# When the task's own Start checks (files changed since arm, re-arm pending,
-# which rat it was armed for) raise instead of answering: Start refuses rather
-# than read the error as "nothing to object to" (docs/decisions/0265).
+# When the task's own Start checks (whether it is armed, files changed since
+# arm, re-arm pending, which rat it was armed for) raise instead of answering:
+# Start refuses rather than read the error as "nothing to object to"
+# (docs/decisions/0265).
 CHECK_FAILED = Refusal(
     "blocked: the {tab} tab could not check its settings - untick and "
     "re-tick Arm; if it repeats, report it",
@@ -275,10 +276,16 @@ CHECK_FAILED = Refusal(
     "Start again. If it happens again, report it. See docs/decisions/0265.")
 
 
+def tab_name(mode: str) -> str:
+    """The task tab that records sessions of ``mode``, as the operator's
+    messages name it ("Phase 3 unavailable", "the Rules tab ...")."""
+    return "Rules" if mode == MODE_RULES else "Phase 3"
+
+
 def check_failed_refusal(mode: str, error) -> Refusal:
     """The :class:`Refusal` for a task whose Start checks raised ``error``,
     naming the tab of ``mode`` and the error."""
-    tab = "Rules" if mode == MODE_RULES else "Phase 3"
+    tab = tab_name(mode)
     try:
         text = (f"{type(error).__name__}: {error}"
                 if isinstance(error, BaseException) else str(error))

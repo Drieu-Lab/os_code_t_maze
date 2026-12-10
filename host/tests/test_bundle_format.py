@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import textwrap
 import unittest
 
 from tmaze.core.phase3 import bundle_format as bf
@@ -87,6 +88,31 @@ def _stream_keys_set_in(module) -> set:
     return keys
 
 
+def _task_stream_keys() -> set:
+    """The keys each task tab's ``stream_paths`` answer names (ADR-0265): the
+    keys of a dict and the first item of each ``(key, getter)`` pair in the
+    method's source, a bare name looked up on the tab's module."""
+    from tmaze.ui import phase3_controller, rules_view
+    keys = set()
+    for module, cls in ((phase3_controller, phase3_controller.Phase3ControlView),
+                        (rules_view, rules_view.RulesControlView)):
+        tree = ast.parse(textwrap.dedent(inspect.getsource(cls.stream_paths)))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                names = node.keys
+            elif isinstance(node, ast.Tuple):
+                names = node.elts[:1]
+            else:
+                continue
+            for arg in names:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    keys.add(arg.value)
+                elif isinstance(arg, ast.Name) and isinstance(
+                        getattr(module, arg.id, None), str):
+                    keys.add(getattr(module, arg.id))
+    return keys
+
+
 class TestFormatV8Contract(unittest.TestCase):
     """docs/decisions/0252: format.json lists every bundle file and its columns,
     and the hand-kept column lists equal the writers'."""
@@ -98,8 +124,11 @@ class TestFormatV8Contract(unittest.TestCase):
     def test_every_manifest_stream_key_is_documented(self):
         from tmaze.tools import sync_fit
         from tmaze.ui import session_controller as SC
+        task_keys = _task_stream_keys()
+        self.assertEqual(task_keys,
+                         {"phase3_task", "phase3_excursions", "rules_task"})
         keys = (_stream_keys_set_in(SC) | _stream_keys_set_in(sync_fit)
-                | {k for k, _ in SC._CAMERA_COMPANIONS})
+                | {k for k, _ in SC._CAMERA_COMPANIONS} | task_keys)
         self.assertGreater(len(keys), 15)
         self.assertEqual(sorted(keys - set(self.man["files"])), [])
         self.assertEqual(sorted(set(self.man["files"]) - keys), [])

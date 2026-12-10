@@ -124,13 +124,13 @@ from tmaze.core import protocol
 from tmaze.core import runtime_errors
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_calibration import KNOWN_LIQUIDS, liquid_label
-from tmaze.core.session.bundle_audit import RULES_TASK_STREAM
 from tmaze.core.session import manual_pulse_log
 from tmaze.core.session import session_config
 from tmaze.core.session import session_meta
 from tmaze.core.session import session_notes
 from tmaze.core.session import session_start
 from tmaze.core.session import session_summary
+from tmaze.core.session import task_interface
 from tmaze.core import provenance
 from tmaze.core.timeutil import now_iso
 from tmaze.ui.rig_note_dialog import open_rig_note_dialog
@@ -182,10 +182,6 @@ ANIMAL_STATE_FILENAME = "animal_state.json"
 # git-ignored host/rig_prefs.json (docs/decisions/0243).
 SESSION_META_STREAM_KEY = "session_meta"
 SESSION_META_FILENAME = "session_meta.json"
-# A Rules Shaping session's task file: the Rules tab's rule-event CSV, written
-# into task/ (docs/decisions/0245). The name is the one the bundle checker
-# requires for a session labelled "rules" (docs/decisions/0244).
-RULES_TASK_STREAM_KEY = RULES_TASK_STREAM
 # Every Solenoid-test press sent during the recording, in task/ (docs/decisions/0257).
 MANUAL_PULSES_STREAM_KEY = manual_pulse_log.STREAM_KEY
 SESSION_META_DEFAULTS_PATH = os.path.join(str(host_dir()), "session_meta.json")
@@ -844,64 +840,61 @@ class SessionControlView:
         except tk.TclError:
             return False
 
-    def _phase3_armed(self) -> Optional[bool]:
-        """Whether Phase 3 is armed, or None when there is no Phase 3
-        controller to ask (headless / standalone use)."""
-        if self._phase3 is None or not hasattr(self._phase3, "is_armed"):
-            return None
-        return bool(self._phase3.is_armed())
+    # ------------------------------------------------------- task tab
+    # What the panel asks the task tab is one written list,
+    # task_interface.SessionTask (docs/decisions/0265).
+    def _task(self, mode: str):
+        """The task tab that records sessions of ``mode`` - the Phase 3 or
+        the Rules tab - or the stand-in that answers for a tab not there."""
+        tab = self._rules if mode == session_meta.MODE_RULES else self._phase3
+        return task_interface.NoTask(mode) if tab is None else tab
 
-    def _phase3_armed_animal(self) -> Optional[str]:
-        """The animal of the Phase 3 run Start would take over, or None when
-        there is none or no Phase 3 controller (ADR-0261)."""
-        if self._phase3 is None or not hasattr(self._phase3, "armed_animal"):
-            return None
+    def _session_task(self):
+        """The task tab of the session being recorded (or just stopped)."""
+        return self._task(self._mode)
+
+    def _report_task_error(self, task, exc: BaseException, what: str) -> None:
+        """An error inside a task tab's answer: on the red badge under the
+        tab's source, then into a session note by the usual error poll."""
+        runtime_errors.report(
+            task_interface.TASK_ERROR_SOURCE.get(task.mode, task.mode), exc,
+            prefix=f"{what}: ")
+
+    def _ask(self, task, call, default, *args, **kwargs):
+        """``call(*args, **kwargs)`` - one of ``task``'s answers - or
+        ``default`` when it raises, after reporting the error, so Start and
+        Stop finish (docs/decisions/0265)."""
         try:
-            return self._phase3.armed_animal()
-        except Exception:
-            return None
+            return call(*args, **kwargs)
+        except Exception as exc:
+            self._report_task_error(task, exc, getattr(call, "__name__", "?"))
+            return default
 
-    def _phase3_rearm_pending(self) -> bool:
-        """Whether Phase 3 was re-armed but its fresh run has not begun
-        (docs/decisions/0262). False with no Phase 3 controller."""
-        if self._phase3 is None or not hasattr(self._phase3, "rearm_pending"):
+    @staticmethod
+    def _task_error_counts() -> dict:
+        """``{source: count}`` of the task tabs' badge entries now."""
+        sources = set(task_interface.TASK_ERROR_SOURCE.values())
+        return {e.source: e.count for e in runtime_errors.entries()
+                if e.source in sources}
+
+    def _bind_task(self, task, task_dir: str,
+                   session_t0: Optional[dict] = None) -> bool:
+        """Tie the task's data file to this session; False when there is no
+        tab or the tab raised (reported), so Start notes "<tab> unavailable"
+        and finishes (docs/decisions/0265)."""
+        if task_interface.is_no_task(task):
             return False
         try:
-            return bool(self._phase3.rearm_pending())
-        except Exception:
+            task.set_session_context(self._session_id, out_dir=task_dir,
+                                     session_t0=session_t0)
+        except Exception as exc:
+            self._report_task_error(task, exc, "set_session_context")
             return False
+        return True
 
-    def _phase3_files_changed_since_arm(self) -> list:
-        """The files Phase 3 read its cue side and reward from that changed
-        since the arm; empty with no Phase 3 controller (ADR-0248)."""
-        if self._phase3 is None or not hasattr(
-                self._phase3, "files_changed_since_arm"):
-            return []
-        try:
-            return list(self._phase3.files_changed_since_arm())
-        except Exception:
-            return []
-
-    def _rules_armed_animal(self) -> Optional[str]:
-        """The rat the rules sized their reward for at arm, or None when they
-        are not armed or there is no Rules tab (docs/decisions/0263)."""
-        if self._rules is None or not hasattr(self._rules, "armed_animal"):
-            return None
-        try:
-            return self._rules.armed_animal()
-        except Exception:
-            return None
-
-    def _rules_files_changed_since_arm(self) -> list:
-        """The files the rules sized their reward from that changed since the
-        arm; empty with no Rules tab (docs/decisions/0263)."""
-        if self._rules is None or not hasattr(
-                self._rules, "files_changed_since_arm"):
-            return []
-        try:
-            return list(self._rules.files_changed_since_arm())
-        except Exception:
-            return []
+    def _show_refusal(self, refusal) -> None:
+        self._status_var.set(refusal.status)
+        messagebox.showwarning(refusal.title, refusal.message)
 
     def _rules_armed(self) -> bool:
         """Whether the Rules tab's "Arm rules" box is ticked. True when there
@@ -1663,8 +1656,9 @@ class SessionControlView:
         registry is unavailable (resources repo absent) it can't validate, so it
         just sanitizes without warning. See docs/decisions/0075.
 
-        The registry is Phase 3's, read at its last arm, so a rat added to the
-        roster since this window opened is recognised (ADR-0248). A retired rat
+        The registry is the task tab's, read at its last arm, so a rat added
+        to the roster since this window opened is recognised (ADR-0248,
+        0265). A retired rat
         (``active: false``) starts, with a warning (ADR-0242).
         """
         registry = self._current_registry()
@@ -1681,17 +1675,14 @@ class SessionControlView:
             return slug, f"animal id {raw!r} not in registry (using {slug!r})"
         return slug, None
 
-    def _current_registry(self):
-        """Phase 3's armed registry when there is one, else the copy this panel
-        loaded at start-up (headless / no Phase 3 tab)."""
-        if self._phase3 is not None and hasattr(self._phase3, "armed_registry"):
-            try:
-                reg = self._phase3.armed_registry()
-            except Exception:
-                reg = None
-            if reg is not None:
-                return reg
-        return self._animals
+    def _current_registry(self, mode: Optional[str] = None):
+        """The roster copy the task tab of ``mode`` (default: the mode in
+        force now) read at its last arm - Phase 3's in Phase 3 mode, the
+        rules' in Rules mode - else the copy this panel loaded at start-up
+        (docs/decisions/0248, 0265)."""
+        task = self._task(mode or self._display_mode())
+        reg = self._ask(task, task.armed_registry, None)
+        return self._animals if reg is None else reg
 
     def _collect_pre_session_state(self, animal: str, date: str,
                                    ask: bool = True):
@@ -1809,15 +1800,8 @@ class SessionControlView:
         override. Rules Shaping: the short front part of the active Rules
         profile's label - "Phase 1" / "Phase 2a" / "Phase 2b"
         (``session_start.rules_stage``; docs/decisions/0245)."""
-        if (mode or self._display_mode()) == session_meta.MODE_RULES:
-            name, label = "", ""
-            if self._rules is not None and hasattr(self._rules, "active_profile"):
-                try:
-                    name, label = self._rules.active_profile()
-                except Exception:
-                    pass
-            return session_start.rules_stage(label, name)
-        return "Phase 3" if self._phase3 is not None else ""
+        task = self._task(mode or self._display_mode())
+        return self._ask(task, task.stage_label, "")
 
     def _write_session_meta(self, config_dir: str) -> Optional[str]:
         """Write the sticky per-session metadata into config/session_meta.json and
@@ -1858,68 +1842,62 @@ class SessionControlView:
         # (docs/decisions/0245). It is fixed from here until Stop.
         mode = self._selected_mode()
         rules_mode = mode == session_meta.MODE_RULES
-        # Phase 3 Cued: the Session button no longer arms Phase 3; it REQUIRES
-        # the operator to have armed it first, so a recording is never started
-        # without the task running (docs/decisions/0060). Only enforced when a
-        # Phase 3 controller exists (headless/standalone use still works).
-        # Rules Shaping: Phase 3 is not needed, but the firmware must be in Free
-        # Roam, the only mode the rules give reward in (docs/decisions/0245).
-        refusal = session_start.start_refusal(
-            mode, phase3_armed=self._phase3_armed(),
-            firmware_mode=self._firmware_mode)
-        if refusal is not None:
-            self._status_var.set(refusal.status)
-            messagebox.showwarning(refusal.title, refusal.message)
+        # The task tab that records this mode; only it is asked from here to
+        # Stop, the other tab is left alone (docs/decisions/0245, 0265).
+        task = self._task(mode)
+        task_errors_before = self._task_error_counts()
+        # Whether the task is armed, which files it read at arm changed since,
+        # and which rat it was armed for. A check that raises refuses Start
+        # rather than count as "nothing to object to" (docs/decisions/0265).
+        try:
+            armed = task.is_armed()
+            checks = task.start_checks()
+            armed_animal = task.armed_animal()
+        except Exception as exc:
+            self._report_task_error(task, exc, "start checks")
+            self._show_refusal(session_start.check_failed_refusal(mode, exc))
             return
-        # The cue mapping and reward width were read from these files at arm; a
-        # change since then would make the trial header disagree with the run
-        # (ADR-0248). Checked before anything is created on disk. Phase 3 only:
-        # a Rules session never asks the Phase 3 tab.
-        changed = session_start.phase3_files_changed_refusal(
-            mode, [] if rules_mode else self._phase3_files_changed_since_arm())
-        if changed is not None:
-            self._status_var.set(changed.status)
-            messagebox.showwarning(changed.title, changed.message)
-            return
-        # A re-arm whose fresh run has not begun would hand this recording the
-        # previous run and its session-limit state (docs/decisions/0262).
-        pending = session_start.rearm_pending_refusal(
-            mode, rearm_pending=not rules_mode and self._phase3_rearm_pending())
-        if pending is not None:
-            self._status_var.set(pending.status)
-            messagebox.showwarning(pending.title, pending.message)
-            return
-        # Start takes over Phase 3's existing run, whose cue side, reward and
-        # trial file belong to the rat it was armed for, so another rat needs
-        # a re-arm first (ADR-0261). The box is what Phase 3 arms from.
-        mismatch = session_start.animal_mismatch_refusal(
-            mode, start_animal=self._animal_text(),
-            armed_animal=None if rules_mode else self._phase3_armed_animal(),
-            normalize=self._current_registry().normalize)
-        if mismatch is not None:
-            self._status_var.set(mismatch.status)
-            messagebox.showwarning(mismatch.title, mismatch.message)
-            return
-        # The rules sized their reward from the roster volume of the rat in
-        # the box at arm, out of animals.json and reward_calibration.csv as
-        # they were then; another rat or a changed file needs a re-arm
-        # (docs/decisions/0263).
-        if rules_mode:
+        # Checked before anything is created on disk, in this order:
+        # - Phase 3 Cued: Start REQUIRES Phase 3 to be armed first, so a
+        #   recording never starts without the task running (ADR-0060); no
+        #   tab to ask (headless / standalone) never refuses. Rules Shaping:
+        #   the firmware must be in Free Roam, the only mode the rules give
+        #   reward in (ADR-0245).
+        # - Phase 3: the cue mapping and reward width were read from files at
+        #   arm, and a change since would make the trial header disagree with
+        #   the run (ADR-0248); a re-arm whose fresh run has not begun would
+        #   hand this recording the previous run (ADR-0262); Start takes over
+        #   the run, whose cue side, reward and trial file belong to the rat it
+        #   was armed for (ADR-0261).
+        # - Rules: the reward was sized from the roster volume of the rat in
+        #   the box at arm, out of the files as they were then (ADR-0263).
+        refusal = (
+            session_start.start_refusal(
+                mode, phase3_armed=None if rules_mode else armed,
+                firmware_mode=self._firmware_mode)
+            or session_start.phase3_files_changed_refusal(
+                mode, checks.files_changed)
+            or session_start.rearm_pending_refusal(
+                mode, rearm_pending=checks.rearm_pending))
+        if refusal is None:
+            normalize = self._current_registry(mode).normalize
             refusal = (
-                session_start.rules_files_changed_refusal(
-                    mode, self._rules_files_changed_since_arm())
+                session_start.animal_mismatch_refusal(
+                    mode, start_animal=self._animal_text(),
+                    armed_animal=armed_animal, normalize=normalize)
+                or session_start.rules_files_changed_refusal(
+                    mode, checks.files_changed)
                 or session_start.rules_animal_mismatch_refusal(
                     mode, start_animal=self._animal_text(),
-                    armed_animal=self._rules_armed_animal(),
-                    normalize=self._current_registry().normalize))
-            if refusal is not None:
-                self._status_var.set(refusal.status)
-                messagebox.showwarning(refusal.title, refusal.message)
-                return
+                    armed_animal=armed_animal, normalize=normalize))
+        if refusal is not None:
+            self._show_refusal(refusal)
+            return
         # A Rules Shaping session with the rules not armed records a rat that
         # can earn nothing, so ask first - before the weight prompt and before
-        # anything exists on disk, so "No" leaves nothing behind.
-        rules_unarmed = rules_mode and not self._rules_armed()
+        # anything exists on disk, so "No" leaves nothing behind. No Rules
+        # tab to ask (None) does not ask; Start notes "Rules unavailable".
+        rules_unarmed = rules_mode and armed is False
         if rules_unarmed and not self._confirm_start_unarmed():
             self._set_status("Start cancelled (rules not armed)")
             return
@@ -1955,8 +1933,17 @@ class SessionControlView:
         self._session_timer.start(time.time())
         # A fresh error badge for this session; parts still broken stay red and
         # get a note in this session (docs/decisions/0255).
+        # A task-tab error raised earlier in this Start (e.g. by its roster
+        # copy) is reported again after the clear, so it is on this session's
+        # badge and notes (docs/decisions/0265).
+        held = [e for e in runtime_errors.entries()
+                if e.source in task_interface.TASK_ERROR_SOURCE.values()
+                and e.count > task_errors_before.get(e.source, 0)]
         self._err_mark = runtime_errors.mark()
         runtime_errors.clear(keep_ongoing=True)
+        for e in held:
+            if runtime_errors.get(e.source) is None:
+                runtime_errors.report(e.source, e.last_text)
         self._err_noted = set()
         self._txdrop.reset()
 
@@ -1990,13 +1977,8 @@ class SessionControlView:
         # Rules Shaping: have the Rules tab open its event log in task/ and start
         # counting reward pulses NOW, as close to t0 as possible, so the count
         # covers the same span as the serial capture (docs/decisions/0245).
-        if rules_mode and self._rules is not None and hasattr(
-                self._rules, "set_session_context"):
-            try:
-                self._rules.set_session_context(self._session_id,
-                                                out_dir=task_dir)
-            except Exception:
-                pass
+        # Phase 3 is tied to the session after the camera starts, below.
+        bound = rules_mode and self._bind_task(task, task_dir)
         # Record what produced this session - code sha, python/package versions,
         # host, firmware proto (declared in rig_config.h + last seen on the wire).
         # P1/P6, docs/decisions/0180. Guarded inside collect(), so it never blocks
@@ -2004,41 +1986,10 @@ class SessionControlView:
         prov = provenance.collect(firmware_proto_seen=self._firmware_proto,
                                   firmware_git_sha=self._firmware_git_sha,
                                   firmware_build=self._firmware_build)
-        # The three Phase 3 blocks below describe the Phase 3 task, so a Rules
-        # Shaping bundle carries none of them (docs/decisions/0245).
-        p3 = None if rules_mode else self._phase3
-        # Fold in the resolved per-animal cue->side mapping + its source (ADR-0186),
-        # so the manifest is the single top-level provenance home for it too.
-        if p3 is not None and hasattr(p3, "resolved_cue_mapping"):
-            try:
-                prov["cue_mapping"] = p3.resolved_cue_mapping()
-            except Exception:
-                pass
-        # ...and the session cap the run is armed under (docs/decisions/0190), so
-        # a bundle says how many opportunities the rat had without opening the
-        # archived config.
-        if p3 is not None and hasattr(p3, "resolved_session_cap"):
-            try:
-                prov["session_cap"] = p3.resolved_session_cap()
-            except Exception:
-                pass
-        # ...and how the reward volume was sized for this animal
-        # (docs/decisions/0191): the armed pulse width + its source.
-        if p3 is not None and hasattr(p3, "resolved_reward_policy"):
-            try:
-                prov["reward_policy"] = p3.resolved_reward_policy()
-            except Exception:
-                pass
-        # Rules Shaping: the profile and non-stem reward probability in force
-        # at Start, and whether the rules were armed. A profile picked in the
-        # Rules tab is not written to rules.json until Save is pressed, so the
-        # bundle's copy of that file alone would not say (docs/decisions/0245).
-        if rules_mode and self._rules is not None and hasattr(
-                self._rules, "resolved_settings"):
-            try:
-                prov["rules"] = self._rules.resolved_settings()
-            except Exception:
-                pass
+        # The task's own settings in force at Start: Phase 3's cue mapping,
+        # session cap and reward sizing (ADR-0186, 0190, 0191), or the Rules
+        # profile and reward (ADR-0245). Only the recorded task's blocks.
+        prov.update(self._ask(task, task.manifest_provenance, {}))
         self._manifest.set_provenance(prov)
 
         # Bind the note log to this session's on-disk file and flush whatever the
@@ -2065,13 +2016,12 @@ class SessionControlView:
             # (gate dry runs do this on purpose; docs/decisions/0254).
             notes.append("000: tick Bench / Test Run next time, or add this "
                          "id to host/session_ignore.json")
-        # Rules Shaping: reward the rules gave between arming and this Start is
-        # in no session's water, so say so in the notes and the status line
+        # Reward the task gave between arming and this Start (Rules Shaping)
+        # is in no session's water, so say so in the notes and the status line
         # (docs/decisions/0245).
-        if rules_mode:
-            early = self._note_rules_rewards_before_start()
-            if early:
-                notes.append(early)
+        early = self._note_rewards_before_start(task)
+        if early:
+            notes.append(early)
         # Freeze the pre-session animal state into the bundle as its own manifest
         # stream: prefill from the daily husbandry table, else the weight asked
         # above, else a minimal record so the stream always exists (ADR-0077).
@@ -2104,22 +2054,16 @@ class SessionControlView:
         cam_started = self._camera_start(self._video_dir)
         if not cam_started:
             notes.append("camera not recording")
-        if rules_mode:
-            # The Rules tab was bound above, right after t0; Phase 3 is not part
-            # of this session and is left alone (docs/decisions/0245).
-            if self._rules is None or not hasattr(self._rules,
-                                                  "set_session_context"):
-                notes.append("Rules unavailable")
-            elif rules_unarmed:
-                notes.append("rules not armed")
         # Phase 3 is already armed (guarded above); just hand it the session id +
         # task/ folder so its data file correlates with the video + manifest - do
-        # NOT arm it here (docs/decisions/0060).
-        elif self._phase3 is not None and hasattr(self._phase3, "set_session_context"):
-            self._phase3.set_session_context(
-                self._session_id, out_dir=task_dir, session_t0=self._manifest.t0)
-        else:
-            notes.append("Phase 3 unavailable")
+        # NOT arm it here (docs/decisions/0060). The Rules tab was bound above.
+        if not rules_mode:
+            bound = self._bind_task(task, task_dir,
+                                    session_t0=self._manifest.t0)
+        if not bound:
+            notes.append(f"{session_start.tab_name(mode)} unavailable")
+        elif rules_unarmed:
+            notes.append("rules not armed")
 
         # Snapshot the definitions/config that shaped this run into config/ so it
         # stays reproducible after the live host/*.json are re-drawn (ADR-0072).
@@ -2328,37 +2272,18 @@ class SessionControlView:
                 if os.path.exists(base + suffix):
                     changed |= self._set_stream_path(key, base + suffix)
 
-        if self._is_rules():
-            # Rules Shaping: the task file is the Rules tab's event log, and
-            # nothing of Phase 3 is registered (docs/decisions/0245). Same rule
-            # as below: only a file inside THIS session's tree is recorded.
-            rules_log = self._rules_path()
-            if rules_log is not None and not path_within_session(
-                    rules_log, self._session_dir or ""):
-                rules_log = None
-            if rules_log and self._set_stream_path(RULES_TASK_STREAM_KEY, rules_log):
+        # The recorded task's data files: Phase 3's trial file and excursion
+        # log (ADR-0109), or the Rules tab's event log (ADR-0245). Only ever
+        # record a file from THIS session's tree: Phase 3 binds its path on the
+        # gate's rising edge, which (per ADR-0060) happens before Start, so
+        # until its rebind lands the path can still name the previous session
+        # or the host/data fallback - recording that made the manifest point
+        # at another session's data (docs/decisions/0066).
+        task = self._session_task()
+        for key, path in self._ask(task, task.stream_paths, {}).items():
+            if (path and path_within_session(path, self._session_dir or "")
+                    and self._set_stream_path(key, path)):
                 changed = True
-            p3 = p3ex = None
-        else:
-            p3 = self._phase3_path()
-            p3ex = self._phase3_excursion_path()
-        # Only ever record a task file from THIS session's tree. Phase 3 binds its
-        # path on the gate's rising edge, which (per ADR-0060) happens before Start,
-        # so until its rebind lands the path can still name the previous session or
-        # the host/data fallback - recording that made the manifest point at another
-        # session's data (docs/decisions/0066).
-        if p3 is not None and not path_within_session(p3, self._session_dir or ""):
-            p3 = None
-        if p3 and self._set_stream_path("phase3_task", p3):
-            changed = True
-
-        # The per-excursion event log lives beside the trial CSV in task/ (ADR-0109);
-        # register it the same way, guarded by the same within-session check so a
-        # pre-rebind path (previous session / host-data fallback) is never recorded.
-        if p3ex is not None and not path_within_session(p3ex, self._session_dir or ""):
-            p3ex = None
-        if p3ex and self._set_stream_path("phase3_excursions", p3ex):
-            changed = True
 
         if changed:
             self._write_manifest()
@@ -2411,35 +2336,6 @@ class SessionControlView:
             return None
         try:
             return self._camera.current_recording_path()
-        except Exception:
-            return None
-
-    def _phase3_path(self) -> Optional[str]:
-        if self._phase3 is None or not hasattr(self._phase3, "current_log_path"):
-            return None
-        try:
-            return self._phase3.current_log_path()
-        except Exception:
-            return None
-
-    def _rules_path(self) -> Optional[str]:
-        """The Rules tab's open rule-event file (docs/decisions/0245), or None
-        if the tab is unavailable / no file is open."""
-        if self._rules is None or not hasattr(self._rules, "current_log_path"):
-            return None
-        try:
-            return self._rules.current_log_path()
-        except Exception:
-            return None
-
-    def _phase3_excursion_path(self) -> Optional[str]:
-        """The Phase 3 excursion-event file path (ADR-0109), or None if the tab is
-        unavailable / no session has started."""
-        if self._phase3 is None or not hasattr(self._phase3,
-                                               "current_excursion_path"):
-            return None
-        try:
-            return self._phase3.current_excursion_path()
         except Exception:
             return None
 
@@ -2540,16 +2436,10 @@ class SessionControlView:
         # running (and the profile in use) - the file on disk may have been
         # edited since, or name a different profile (ADR-0245). Each mode
         # leaves the other mode's file as the plain copy.
-        json_overrides = None
-        source, name = ((self._rules, "rules.json") if self._is_rules()
-                        else (self._phase3, "phase3.json"))
-        if source is not None and hasattr(source, "archived_config"):
-            try:
-                archived = source.archived_config()
-                if archived is not None:
-                    json_overrides = {name: archived}
-            except Exception:
-                pass
+        task = self._session_task()
+        archived = self._ask(task, task.config_copy, None)
+        json_overrides = (None if archived is None
+                          else {archived[0]: archived[1]})
         try:
             from tmaze.core.phase3 import bundle_format
             result = session_config.write_config_snapshot(
@@ -2657,21 +2547,16 @@ class SessionControlView:
         except Exception:
             return []
 
-    def _note_rules_rewards_before_start(self) -> Optional[str]:
-        """If the rules gave reward between being armed and this Start, put a
-        note on the session timeline with the pulse count and the estimated
-        volume, and return a short text for the status line; else None.
+    def _note_rewards_before_start(self, task) -> Optional[str]:
+        """If the task gave reward between being armed and this Start (only
+        the rules do), put a note on the session timeline with the pulse count
+        and the estimated volume, and return a short text for the status line;
+        else None.
 
         That water is not in this session's ``estimated_water`` (which counts
         Start to Stop, the span the serial capture can confirm), so the
         operator adds it to the day's water by hand (docs/decisions/0245)."""
-        if self._rules is None or not hasattr(self._rules,
-                                              "pre_session_reward_pulses"):
-            return None
-        try:
-            pulses = list(self._rules.pre_session_reward_pulses())
-        except Exception:
-            return None
+        pulses = list(self._ask(task, task.pre_start_rewards, []))
         if not pulses:
             return None
         liquid = self._reward_type_var.get()

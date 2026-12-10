@@ -3248,6 +3248,100 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual((err.source, err.count), ("phase3_task", 2))
         self.assertIn("session_cap: RuntimeError: cap broke", err.last_text)
 
+    # ------------------------------- the panel asks the interface (ADR-0265)
+    def test_a_crashing_start_check_refuses_start(self):
+        """Today a crash in these checks counted as "nothing changed" (files,
+        re-arm) or "no run" (rat), and an is_armed crash escaped the click."""
+        import tkinter.messagebox as mb
+        import unittest.mock as mock
+        self._arm()
+        for name in ("is_armed", "start_checks", "armed_animal"):
+            mb.showwarning.reset_mock()
+            runtime_errors.clear()
+            with mock.patch.object(self.phase3, name,
+                                   side_effect=RuntimeError("boom")), \
+                    mock.patch("sys.stderr"):
+                self.session._start_session()
+            self.assertFalse(self.session.is_active(), msg=name)
+            self.assertIsNone(self.session._manifest, msg=name)
+            self.assertEqual(os.listdir(self.recordings), [], msg=name)
+            self.assertEqual(
+                self.session._status_var.get(),
+                "blocked: the Phase 3 tab could not check its settings - "
+                "untick and re-tick Arm; if it repeats, report it")
+            mb.showwarning.assert_called_once_with(
+                "Session - check failed",
+                "The Phase 3 tab raised an error while Start checked that it "
+                "is ready for this session:\n\nRuntimeError: boom\n\n"
+                "Nothing was recorded. Untick and re-tick Arm (Phase 3 tab), "
+                "then press Start again. If it happens again, report it. "
+                "See docs/decisions/0265.")
+            [err] = runtime_errors.entries()
+            self.assertEqual((err.source, err.last_text),
+                             ("phase3_task", "start checks: RuntimeError: boom"))
+
+    def test_a_raising_bind_still_finishes_the_bundle(self):
+        """Today this error escaped Start after the folders, manifest and
+        serial file were made, leaving a half bundle and no session."""
+        import unittest.mock as mock
+        real = self.phase3.set_session_context
+
+        def bind(session_id="", out_dir="", session_t0=None):
+            if session_id:
+                raise RuntimeError("bind broke")
+            return real()
+
+        self._arm()
+        with mock.patch.object(self.phase3, "set_session_context", bind), \
+                mock.patch("sys.stderr"):
+            session_dir = self._start_session()
+            self.assertTrue(self.session.is_active())
+            self.assertIn("Phase 3 unavailable", self.session._status_var.get())
+            [err] = runtime_errors.entries()
+            self.assertEqual(
+                (err.source, err.last_text),
+                ("phase3_task", "set_session_context: RuntimeError: bind broke"))
+            self.session._note_new_rig_errors()        # the session poll
+            self.assertEqual(
+                [e.text for e in self._notes_tagged(AUTO_RIG_ERROR)],
+                ["phase3_task: set_session_context: RuntimeError: bind broke"])
+            sid = self.session._session_id
+            self.session._stop_session()
+        self.assertFalse(self.session.is_active())
+        with open(os.path.join(session_dir, f"session_{sid}.json"),
+                  encoding="utf-8") as fh:
+            streams = json.load(fh)["streams"]
+        self.assertIn("summary_json", streams)
+        self.assertNotIn("phase3_task", streams)
+
+    def test_a_raising_roster_copy_is_on_the_new_sessions_badge(self):
+        """Start falls back to the panel's own roster copy, and the error,
+        raised before Start clears the badge, is reported again after it."""
+        import unittest.mock as mock
+        def armed_registry():
+            raise RuntimeError("roster broke")
+
+        self.session._animals = AnimalRegistry([{"id": "600"}])
+        self._arm()
+        with mock.patch.object(self.phase3, "armed_registry", armed_registry), \
+                mock.patch("sys.stderr"):
+            self._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self.session._manifest.animal, "600")
+        [err] = runtime_errors.new_since(self.session._err_mark)
+        self.assertEqual(
+            (err.source, err.last_text),
+            ("phase3_task", "armed_registry: RuntimeError: roster broke"))
+
+    def test_phase3_start_checks_the_id_against_phase3s_roster_copy(self):
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "aliases": ["Rat 600"]}])
+        self.session._animals = AnimalRegistry([{"id": "700"}])
+        self.session._animal_id = lambda: "Rat 600"
+        self._arm()
+        self._start_session()
+        self.assertEqual(self.session._manifest.animal, "600")
+
 
 if __name__ == "__main__":
     unittest.main()

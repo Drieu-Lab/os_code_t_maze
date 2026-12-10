@@ -33,11 +33,12 @@ from types import SimpleNamespace
 
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
+from tmaze.core.records.animals import AnimalRegistry
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.rules_engine import FireReward, Scale
 from tmaze.core.session import (
-    bundle_audit, session_meta, session_registry, task_interface)
+    bundle_audit, session_meta, session_registry, task_interface, task_summary)
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.ui import experiment_control, rules_view
 from tmaze.ui.rules_view import RulesControlView
@@ -220,6 +221,60 @@ class _LeftoverPhase3:
 
     def current_excursion_path(self):
         return self._used("current_excursion_path")
+
+    # The task interface (ADR-0265), answered from the recorded calls above
+    # as the real tab does.
+    mode = session_meta.MODE_PHASE3
+
+    def armed_registry(self):
+        return None
+
+    def start_checks(self):
+        return task_interface.StartChecks(
+            files_changed=list(self.files_changed_since_arm()))
+
+    def on_stop(self):
+        return None
+
+    def after_stop(self):
+        self.set_session_context()
+
+    def stream_paths(self):
+        return {"phase3_task": self.current_log_path(),
+                "phase3_excursions": self.current_excursion_path()}
+
+    def manifest_provenance(self):
+        return {"cue_mapping": self.resolved_cue_mapping(),
+                "session_cap": self.resolved_session_cap(),
+                "reward_policy": self.resolved_reward_policy()}
+
+    def config_copy(self):
+        return ("phase3.json", self.archived_config())
+
+    def stage_label(self):
+        return "Phase 3"
+
+    def current_trial_index(self):
+        self.published_state()
+        return None
+
+    def limit_reached(self):
+        return self.cap_reached()
+
+    def pre_start_rewards(self):
+        return []
+
+    def summary_inputs(self, ctx):
+        return task_summary.phase3_summary_kwargs(
+            snapshot=self.published_state(), t0_iso=ctx.t0_iso,
+            locomotor=ctx.locomotor(),
+            params=task_summary.task_params_from_bundle(ctx.session_dir),
+            reward_port=self.reward_port(),
+            session_cap=self.resolved_session_cap(),
+            water_target=self.water_target())
+
+    def set_intervention_sink(self, cb):
+        return None
 
 
 class _PausingLock:
@@ -1373,6 +1428,38 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertIsNone(self.rules.current_trial_index())
         self.assertIsNone(self.rules.limit_reached())
         self.rules.on_stop()
+
+    def test_rules_start_checks_the_id_against_the_rules_roster_copy(self):
+        """Before ADR-0265 Start used Phase 3's copy, or the panel's own
+        start-up copy, even in Rules mode."""
+        with open(self.roster_path, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 5, "animals": [
+                {"id": "600", "aliases": ["Rat 600"], "reward_ul": None}]}, fh)
+        self.session._animals = AnimalRegistry([{"id": "700"}])
+        self.animal = "Rat 600"
+        self._ready()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self.session._manifest.animal, "600")
+        self.assertNotIn("not in registry", self.session._status_var.get())
+
+    def test_a_crashing_rules_check_refuses_start(self):
+        self._ready()
+        with mock.patch.object(self.rules, "armed_animal",
+                               side_effect=KeyError("rat")), \
+                mock.patch("sys.stderr"):
+            self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(os.listdir(self.recordings), [])
+        self.assertEqual(
+            self.session._status_var.get(),
+            "blocked: the Rules tab could not check its settings - untick "
+            "and re-tick Arm; if it repeats, report it")
+        title, message = self.showwarning.call_args[0]
+        self.assertEqual(title, "Session - check failed")
+        self.assertIn("KeyError: 'rat'", message)
+        self.assertIn("Untick and re-tick Arm (Rules tab)", message)
+        self.assertEqual(self.phase3.calls, [])
 
 
 class _Child:
