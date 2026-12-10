@@ -28,7 +28,7 @@ import unittest
 
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
-from tmaze.core.session import session_meta, task_interface
+from tmaze.core.session import session_meta, task_interface, task_summary
 from tmaze.core.session.session_notes import (
     AUTO_CAP_REACHED, AUTO_FIRMWARE_RESET, AUTO_RIG_ERROR, AUTO_SEND_FAILED,
     AUTO_WRITE_FAILED)
@@ -1041,7 +1041,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self.session._manifest.provenance["reward_policy"]["pulse_ms"], 365)
         self.assertIn("reward_pulse_ms=365", self.phase3._log.render_csv())
         self.assertFalse(os.path.exists(self.phase3._config_path))
-        self.assertEqual(self.session._task_params()["reward_pulse_ms"], 365)
+        self.assertEqual(task_summary.task_params_from_bundle(session_dir)
+                         ["reward_pulse_ms"], 365)
 
     @staticmethod
     def _expected_task_files(csv_name):
@@ -3332,6 +3333,46 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(
             (err.source, err.last_text),
             ("phase3_task", "armed_registry: RuntimeError: roster broke"))
+
+    def _stop_with_raising(self, name):
+        """Start, then Stop with the tab's ``name`` answer raising; returns the
+        written manifest."""
+        import unittest.mock as mock
+
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("tab broke")
+        broken.__name__ = name
+
+        self._arm()
+        session_dir = self._start_session()
+        sid = self.session._session_id
+        with mock.patch.object(self.phase3, name, broken), \
+                mock.patch("sys.stderr"):
+            self.session._stop_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIn(f"session ended: {sid}", self.session._status_var.get())
+        [err] = runtime_errors.entries()
+        self.assertEqual((err.source, err.last_text),
+                         ("phase3_task", f"{name}: RuntimeError: tab broke"))
+        with open(os.path.join(session_dir, f"session_{sid}.json"),
+                  encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_a_raising_release_at_stop_still_finishes(self):
+        """Today this error escaped Stop after the bundle was written, leaving
+        the panel stuck in "active"."""
+        manifest = self._stop_with_raising("after_stop")
+        self.assertIn("summary_json", manifest["streams"])
+        self.assertIsNotNone(manifest["t_end"])
+
+    def test_a_raising_summary_answer_gives_the_plain_summary(self):
+        manifest = self._stop_with_raising("summary_inputs")
+        with open(os.path.join(self.session._session_dir,
+                               manifest["streams"]["summary_json"]),
+                  encoding="utf-8") as fh:
+            summary = json.load(fh)
+        self.assertIsNone(summary["cued_task"])
+        self.assertEqual(summary["session_mode"], "phase3")
 
     def test_phase3_start_checks_the_id_against_phase3s_roster_copy(self):
         self.phase3._animal_registry = AnimalRegistry(

@@ -1443,6 +1443,26 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(self.session._manifest.animal, "600")
         self.assertNotIn("not in registry", self.session._status_var.get())
 
+    def test_a_raising_stop_answer_still_finishes_with_a_note(self):
+        def on_stop():
+            raise RuntimeError("disarm broke")
+
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.session._start_session()
+        with mock.patch.object(self.rules, "on_stop", on_stop), \
+                mock.patch("sys.stderr"):
+            self.session._stop_session()
+        self.assertFalse(self.session.is_active())
+        self.assertNotIn("rules disarmed", self.session._status_var.get())
+        [err] = runtime_errors.entries()
+        self.assertEqual((err.source, err.last_text),
+                         ("rules_task", "on_stop: RuntimeError: disarm broke"))
+        self.assertIn("rules_task: on_stop: RuntimeError: disarm broke",
+                      json.dumps(self._summary()["notes"]))
+        self.rules.on_stop()                           # tidy the real tab
+
     def test_a_crashing_rules_check_refuses_start(self):
         self._ready()
         with mock.patch.object(self.rules, "armed_animal",
@@ -1462,10 +1482,12 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(self.phase3.calls, [])
 
 
-class _Child:
-    """A stand-in task controller for the Task tab."""
+class _Child(task_interface.NoTask):
+    """A stand-in task controller for the Task tab. It answers the Session
+    panel's task questions (ADR-0265) as a missing tab would."""
 
     def __init__(self, parent, **_kwargs):
+        super().__init__(session_meta.MODE_RULES)
         self._frame = tk.Frame(parent)
         self.disarmed = 0
 

@@ -118,8 +118,6 @@ from tmaze.core.records import animal_state
 from tmaze.core.records import animals
 from tmaze.core.records import daily_log
 from tmaze.core.records import note_tags
-from tmaze.core.phase3 import phase3_config
-from tmaze.core.phase3 import phase3_stats
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
 from tmaze.core.reward import reward_volume
@@ -398,12 +396,10 @@ class SessionControlView:
         # log as an ``auto:`` NoteEntry. Manual rewards are handled at their own Tk
         # seam (note_operator_reward), so they don't go through this queue.
         self._intervention_q: "queue.Queue[dict]" = queue.Queue()
-        if self._phase3 is not None and hasattr(self._phase3,
-                                                 "set_intervention_sink"):
-            try:
-                self._phase3.set_intervention_sink(self._on_intervention_event)
-            except Exception:
-                pass
+        for tab in (self._phase3, self._rules):
+            if tab is not None:
+                self._ask(tab, tab.set_intervention_sink, None,
+                          self._on_intervention_event)
 
         # Sticky per-session metadata: trainer + reward type are set-and-forget,
         # remembered in rig_prefs.json over the committed host/session_meta.json
@@ -713,13 +709,11 @@ class SessionControlView:
         Phase 3 cap has fired (docs/decisions/0190); restore it otherwise. Only
         reconfigures on a state change (idempotent per tick). The Rig-view banner
         does the same off the published snapshot; this points at the button to
-        click. Reads the controller's cap_reached() directly - the panel already
-        holds the controller ref - and is null-safe when Phase 3 is absent. A
-        Rules Shaping session has no Phase 3 cap (docs/decisions/0245)."""
-        capped = bool(
-            self._active and not self._is_rules() and self._phase3 is not None
-            and hasattr(self._phase3, "cap_reached")
-            and self._phase3.cap_reached())
+        click. Asks the recorded task's ``limit_reached`` (docs/decisions/0265):
+        a Rules Shaping session has no limit yet (docs/decisions/0245)."""
+        task = self._session_task()
+        capped = bool(self._active
+                      and self._ask(task, task.limit_reached, None))
         if capped == self._cap_btn_alert:
             return
         self._cap_btn_alert = capped
@@ -755,11 +749,6 @@ class SessionControlView:
         """The mode to show and act on right now: the recording session's own
         mode while one is active, else what the next Start would record."""
         return self._mode if self._active else self._selected_mode()
-
-    def _is_rules(self) -> bool:
-        """Whether the session being recorded (or just started / stopped) is a
-        Rules Shaping one."""
-        return self._mode == session_meta.MODE_RULES
 
     def _refresh_mode_readout(self) -> None:
         """Keep the read-only Mode readout and the auto-derived Stage in step
@@ -895,17 +884,6 @@ class SessionControlView:
     def _show_refusal(self, refusal) -> None:
         self._status_var.set(refusal.status)
         messagebox.showwarning(refusal.title, refusal.message)
-
-    def _rules_armed(self) -> bool:
-        """Whether the Rules tab's "Arm rules" box is ticked. True when there
-        is no Rules tab to ask, so Start doesn't ask about a box that isn't
-        there (the missing tab is reported in the status line instead)."""
-        if self._rules is None or not hasattr(self._rules, "is_armed"):
-            return True
-        try:
-            return bool(self._rules.is_armed())
-        except Exception:
-            return True
 
     def _confirm_start_unarmed(self) -> bool:
         """Ask whether to start a Rules Shaping session with the rules not
@@ -1209,15 +1187,8 @@ class SessionControlView:
         3 controller/snapshot is available - stamped onto a new note so it lands
         on the shared behavior/video/neural timeline (docs/decisions/0048/0074).
         None in Rules Shaping mode, which has no trials (docs/decisions/0245)."""
-        if self._display_mode() == session_meta.MODE_RULES:
-            return None
-        if self._phase3 is None or not hasattr(self._phase3, "published_state"):
-            return None
-        try:
-            snap = self._phase3.published_state()
-        except Exception:
-            snap = None
-        return snap.current_index if snap is not None else None
+        task = self._task(self._display_mode())
+        return self._ask(task, task.current_trial_index, None)
 
     def _add_note(self, text: str, *, tag: Optional[str] = None,
                   count: int = 1):
@@ -2095,21 +2066,14 @@ class SessionControlView:
         # Stamped before the camera's close wait (up to 5 s, ADR-0240) so the
         # end anchor is the moment Stop was pressed.
         end = clock_snapshot()
-        # Rules Shaping: untick "Arm rules", then stop counting reward pulses
-        # and close the rule-event file, at the moment Stop was pressed -
-        # before the camera's close wait (docs/decisions/0245). Disarming means
-        # the rat cannot earn water after Stop that no session would count;
-        # the operator re-arms for the next rat. The count stays readable for
-        # the summary below.
-        rules_were_armed = False
-        if self._is_rules() and self._rules is not None:
-            rules_were_armed = bool(hasattr(self._rules, "is_armed")
-                                    and self._rules_armed())
-            for call in ("disarm", "set_session_context"):
-                try:
-                    getattr(self._rules, call)()
-                except Exception:
-                    pass
+        # The task's moment at Stop, before the camera's close wait: Rules
+        # Shaping unticks "Arm rules", stops counting reward pulses and closes
+        # the rule-event file, so the rat cannot earn water after Stop that no
+        # session would count; the operator re-arms for the next rat. The count
+        # stays readable for the summary below (docs/decisions/0245). Phase 3
+        # stays armed (ADR-0060). An error is reported, Stop goes on (ADR-0265).
+        task = self._session_task()
+        stop_note = self._ask(task, task.on_stop, None)
         if self._camera is not None and hasattr(self._camera, "stop_recording"):
             try:
                 self._camera.stop_recording()
@@ -2140,11 +2104,9 @@ class SessionControlView:
         # Release Phase 3's session context (it stays armed and running - ADR-0060).
         # Otherwise a re-arm between animals - the gate closing and reopening when
         # tracking is toggled - would mint its data file inside this now-closed
-        # session's task/ folder (docs/decisions/0066). A Rules Shaping session
-        # never gave Phase 3 a context, so there is none to release.
-        if (not self._is_rules() and self._phase3 is not None
-                and hasattr(self._phase3, "set_session_context")):
-            self._phase3.set_session_context()
+        # session's task/ folder (docs/decisions/0066). The Rules tab released
+        # its file above.
+        self._ask(task, task.after_stop, None)
 
         # Reset the note log for the next session: the just-ended session's notes
         # are already folded into its summary + persisted to its own file, so start
@@ -2164,7 +2126,7 @@ class SessionControlView:
         # Repeat any write-failure warning at Stop (docs/decisions/0174) so a disk
         # fault that struck during the run is not lost when the status changes; the
         # session still closes cleanly. _set_status prepends _write_warn().
-        extra = "  [rules disarmed]" if rules_were_armed else ""
+        extra = f"  [{stop_note}]" if stop_note else ""
         self._set_status(f"session ended: {self._session_id}{extra}")
 
     def _mark_session_start(self, _t0) -> None:
@@ -2462,11 +2424,12 @@ class SessionControlView:
         into the session's summary/ folder, recording both paths in the manifest
         (docs/decisions/0071).
 
-        The measures come from the same pure cores the live behavior panel uses -
-        the Phase 3 cued stats over the published table (phase3_stats.compute) plus
-        the panel's Phase 3 locomotor snapshot (via the injected provider) - so
-        nothing is recomputed here. Best-effort: any failure must not break a clean
-        Stop, so the whole build/write is guarded.
+        The task's part comes from its tab (``summary_inputs``; the arguments
+        are built in core/session/task_summary): for Phase 3 the cued stats over
+        the published table (phase3_stats.compute, as the live behavior panel)
+        plus the panel's locomotor snapshot (via the injected provider), so
+        nothing is recomputed here. Best-effort: any failure must not break a
+        clean Stop, so the whole build/write is guarded.
 
         A Rules Shaping session's summary (docs/decisions/0245) carries the
         notes, the operator's hand-given water and the rule-fired reward water
@@ -2477,33 +2440,22 @@ class SessionControlView:
             return
         try:
             notes = self._load_notes_entries()
-            if self._is_rules():
-                rules_pulses = self._rules_pulses()
-                summary = session_summary.build_summary(
-                    session_id=self._session_id, animal=self._manifest.animal,
-                    t0=self._manifest.t0, t_end=self._manifest.t_end,
-                    notes=notes,
-                    reward_liquid=self._reward_type_var.get(),
-                    reward_port=self._rules_reward_port(rules_pulses),
-                    manual_pulses=self._operator_pulses,
-                    session_mode=session_meta.MODE_RULES,
-                    rules_pulses=rules_pulses)
-            else:
-                cued, seed, tones = self._phase3_summary_inputs()
-                locomotor = self._locomotor_snapshot()
-                params = self._task_params()
-                summary = session_summary.build_summary(
-                    session_id=self._session_id, animal=self._manifest.animal,
-                    t0=self._manifest.t0, t_end=self._manifest.t_end,
-                    cued=cued, locomotor=locomotor, seed=seed, tones=tones,
-                    params=params, notes=notes,
-                    reward_liquid=self._reward_type_var.get(),
-                    reward_port=self._reward_port(),
-                    manual_pulses=self._operator_pulses,
-                    pre_start_trials=self._pre_start_trial_count(),
-                    session_cap=self._session_cap_block(),
-                    water_target=self._water_target_block(),
-                    restart_water=self._restart_water_block())
+            # The task's part of the summary; a tab whose answer raises is
+            # reported and gives what a session with no task data gives
+            # (docs/decisions/0265).
+            task = self._session_task()
+            ctx = task_interface.SummaryContext(
+                t0_iso=(self._manifest.t0 or {}).get("iso"),
+                session_dir=self._session_dir,
+                locomotor=self._locomotor_snapshot)
+            inputs = self._ask(task, task.summary_inputs, None, ctx)
+            if inputs is None:
+                inputs = task_interface.NoTask(self._mode).summary_inputs(ctx)
+            summary = session_summary.build_summary(
+                session_id=self._session_id, animal=self._manifest.animal,
+                t0=self._manifest.t0, t_end=self._manifest.t_end,
+                notes=notes, reward_liquid=self._reward_type_var.get(),
+                manual_pulses=self._operator_pulses, **inputs)
             summary_dir = os.path.join(self._session_dir, SUMMARY_SUBDIR)
             json_path = os.path.join(
                 summary_dir, f"session_summary_{self._session_id}.json")
@@ -2535,18 +2487,6 @@ class SessionControlView:
             self._write_errors["summary"] = (
                 f"session_summary_{self._session_id}.json")
 
-    def _rules_pulses(self) -> list:
-        """``(port, pulse_ms)`` of the rule-fired reward pulses the Rules tab
-        counted for this session (docs/decisions/0245); [] if the tab is
-        unavailable."""
-        if self._rules is None or not hasattr(self._rules,
-                                              "session_reward_pulses"):
-            return []
-        try:
-            return list(self._rules.session_reward_pulses())
-        except Exception:
-            return []
-
     def _note_rewards_before_start(self, task) -> Optional[str]:
         """If the task gave reward between being armed and this Start (only
         the rules do), put a note on the session timeline with the pulse count
@@ -2570,146 +2510,6 @@ class SessionControlView:
             f"{'were' if n != 1 else 'was'} given before Start, since the "
             "rules were armed; not counted in this session's water")
         return f"{n} rule reward{'s' if n != 1 else ''} before Start not counted"
-
-    def _rules_reward_port(self, pulses: list):
-        """The reward port a Rules Shaping summary names: the port the rules
-        fired on (the first pulse's; each pulse is still converted on its own
-        port's curve), or the center port (index 2, the reward well;
-        docs/decisions/0007) when no rule fired."""
-        return pulses[0][0] if pulses else 2
-
-    def _phase3_summary_inputs(self):
-        """``(Phase3Stats, seed, tones)`` for the summary from the published Phase
-        3 table, or ``(None, None, {})`` when no Phase 3 controller / snapshot is
-        available. ``tones`` is the cue->side mapping recorded in the snapshot."""
-        if self._phase3 is None or not hasattr(self._phase3, "published_state"):
-            return None, None, {}
-        try:
-            snap = self._phase3.published_state()
-        except Exception:
-            snap = None
-        if snap is None:
-            return None, None, {}
-        tones = {
-            "high_tone_is_left": snap.high_tone_is_left,
-            "high_tone_is_left_source": getattr(
-                snap, "high_tone_is_left_source", "config"),
-            "high_tone_hz": snap.high_tone_hz,
-            "low_tone_hz": snap.low_tone_hz,
-        }
-        # Tone or AM noise (docs/decisions/0222); in an AM run HIGH = the fast rate.
-        st = getattr(snap, "stimulus", None)
-        if st is not None:
-            tones["cue_stimulus"] = st.kind
-            if st.is_am:
-                tones["am_fast_hz"] = st.am_fast_hz
-                tones["am_slow_hz"] = st.am_slow_hz
-        return phase3_stats.compute(snap), snap.seed, tones
-
-    def _session_cap_block(self):
-        """The summary's ``session_cap`` block (docs/decisions/0190): the cap the
-        run was armed under (from the Phase 3 controller) plus ``reached`` - the
-        limit that fired, or None when the operator stopped first. None when no
-        Phase 3 controller exposes it (pre-cap / headless)."""
-        if self._phase3 is None or not hasattr(self._phase3, "resolved_session_cap"):
-            return None
-        try:
-            block = dict(self._phase3.resolved_session_cap())
-            block["reached"] = (self._phase3.cap_reached()
-                                if hasattr(self._phase3, "cap_reached") else None)
-        except Exception:
-            return None
-        return block
-
-    def _water_target_block(self):
-        """The summary's ``water_target`` block (docs/decisions/0191): earned task
-        water vs the animal's daily target, from the Phase 3 controller; None when
-        unavailable or the animal has no recorded target."""
-        if self._phase3 is None or not hasattr(self._phase3, "water_target"):
-            return None
-        try:
-            return self._phase3.water_target()
-        except Exception:
-            return None
-
-    def _restart_water_block(self):
-        """Task water of the runs a Restart ended during this recording
-        (docs/decisions/0262), which the summary adds to its water figure;
-        None when there were none or Phase 3 is unavailable."""
-        if self._phase3 is None or not hasattr(self._phase3, "restart_water"):
-            return None
-        try:
-            return self._phase3.restart_water()
-        except Exception:
-            return None
-
-    def _reward_port(self):
-        """The task reward port for the summary's water figures
-        (docs/decisions/0238): Phase 3's configured ``reward.port``; the center
-        port (index 2, the reward well; docs/decisions/0007) when Phase 3 is
-        unavailable."""
-        if self._phase3 is not None and hasattr(self._phase3, "reward_port"):
-            try:
-                return self._phase3.reward_port()
-            except Exception:
-                pass
-        return 2
-
-    def _pre_start_trial_count(self):
-        """How many Phase 3 trials started BEFORE session_t0 (review finding L7):
-        Phase 3 can be armed and run trials before Session Start stamps the anchor
-        (docs/decisions/0066), so early rows' ``trial_start_iso`` legitimately
-        precede ``t0``. Counted for the summary so an offline reader isn't
-        surprised by negative offsets. None when no Phase 3 / snapshot / anchor."""
-        if (self._phase3 is None or self._manifest is None
-                or not hasattr(self._phase3, "published_state")):
-            return None
-        try:
-            snap = self._phase3.published_state()
-        except Exception:
-            snap = None
-        if snap is None:
-            return None
-        t0_iso = (self._manifest.t0 or {}).get("iso")
-        starts = [getattr(r, "trial_start_iso", None) for r in snap.rows]
-        return session_summary.count_trials_started_before(starts, t0_iso)
-
-    def _task_params(self) -> dict:
-        """The Phase 3 shaping params to fold into the summary, read as a COPY from
-        this session's ``config/phase3.json`` snapshot (docs/decisions/0072/0073).
-
-        Reading the per-session copy - not the live tab state - keeps the summary
-        self-contained and consistent with the archived config. The copy is built
-        from the tab's live values at Start (ADR-0243); a field changed AFTER
-        Start is not in it, but leaves an ``auto:config_edit`` note on the
-        session's timeline. ``{}`` if the snapshot is missing/unreadable, so the summary
-        just omits the section."""
-        if self._session_dir is None:
-            return {}
-        path = os.path.join(self._session_dir, CONFIG_SUBDIR, "phase3.json")
-        try:
-            cfg = phase3_config.load_phase3_config(path)
-        except Exception:
-            return {}
-        seq = cfg.get("sequence", {})
-        reward = cfg.get("reward", {})
-        cue = cfg.get("cue", {})
-        return {
-            "max_same_run": seq.get("max_same_run"),
-            "block_size": seq.get("block_size"),
-            # Closed-loop debias generator + its knobs (ADR-0086), so the summary's
-            # params block matches the data-file header + config snapshot.
-            "generator": seq.get("generator"),
-            "debias_blocks": seq.get("debias_blocks"),
-            "reward_incorrect": reward.get("reward_incorrect"),
-            "reward_pulse_ms": reward.get("pulse_ms"),
-            "max_topups": reward.get("max_topups"),
-            "require_up_stem": cue.get("require_up_stem"),
-            "min_confidence": cue.get("min_confidence"),
-            # The session cap (docs/decisions/0190) as archived; the top-level
-            # ``session_cap`` block adds whether it fired.
-            "session_cap": cfg.get("session_cap"),
-        }
 
     def _load_notes_entries(self) -> list:
         """The session's note entries for the summary, folded from the on-disk
