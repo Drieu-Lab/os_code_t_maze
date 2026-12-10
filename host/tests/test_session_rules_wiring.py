@@ -667,6 +667,60 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertIn("animals.json could not be read", lines[-2])
         self.assertIn("reward_calibration.csv could not be read", lines[-1])
 
+    # --------------------------- skipped calibration rows (WP-4G8, ADR-0266)
+    def _add_unusable_calibration_rows(self, n):
+        with open(self.cal_path, "a", encoding="utf-8") as fh:
+            for _ in range(n):
+                fh.write("center,sucrose_10pct,3OO,55,10,550,2026-12-10,XX,typo\n")
+
+    def test_skipped_calibration_rows_are_named_on_the_reward_line(self):
+        """Rows of reward_calibration.csv that could not be used are named on
+        the reward line in Phase 3's wording; the arm goes ahead and the
+        width is sized from the rows that could be read, as before."""
+        self._set_profile_reward_ul(70.0)
+        self._add_unusable_calibration_rows(2)
+        self._ready()
+        self.assertTrue(self.rules._enable_var.get())
+        self.assertEqual(self._armed_widths(), [365])
+        self.assertTrue(self.rules._reward_var.get().endswith(
+            "\n\u26a0 2 rows of reward_calibration.csv could not be read and "
+            "were skipped, so reward widths may be off. Fix the file, then "
+            "untick and re-tick Arm."), self.rules._reward_var.get())
+        self.assertNotEqual(
+            str(self.rules._reward_lbl.cget("foreground")), "")
+
+    def test_skipped_rows_are_named_even_for_a_roster_volume(self):
+        """A roster volume is normally shown plain; a skipped-row note turns
+        the line orange, because the width may be off."""
+        self._write_roster({"600": 70.0})
+        self._add_unusable_calibration_rows(1)
+        self._ready()
+        line = self.rules._reward_var.get()
+        self.assertIn("Reward 70 uL = 365 ms (roster, rat 600", line)
+        self.assertTrue(line.endswith(
+            "\n\u26a0 1 row of reward_calibration.csv could not be read and "
+            "was skipped, so reward widths may be off. Fix the file, then "
+            "untick and re-tick Arm."), line)
+        self.assertNotEqual(
+            str(self.rules._reward_lbl.cget("foreground")), "")
+
+    def test_roster_and_skipped_row_notes_show_one_per_line(self):
+        with open(self.roster_path, "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        self._set_profile_reward_ul(70.0)
+        self._add_unusable_calibration_rows(1)
+        self._ready()
+        lines = self.rules._reward_var.get().split("\n")
+        self.assertIn("animals.json could not be read", lines[-2])
+        self.assertIn("1 row of reward_calibration.csv could not be read",
+                      lines[-1])
+
+    def test_no_skipped_rows_no_note(self):
+        self._write_roster({"600": 70.0})
+        self._ready()
+        self.assertNotIn("skipped", self.rules._reward_var.get())
+        self.assertEqual(str(self.rules._reward_lbl.cget("foreground")), "")
+
     def test_a_roster_that_cannot_be_found_uses_the_profile_volume(self):
         from tmaze.core.records import animals
         self._set_profile_reward_ul(70.0)
@@ -1399,6 +1453,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         self._ready()
         reg = self.rules.armed_registry()
         self.assertEqual(reg.normalize("600"), "600")
+        time.sleep(0.02)                     # a file time after the arm's stamp
         self._write_roster({"600": None, "601": None})   # saved after the arm
         self.assertIs(self.rules.armed_registry(), reg)
         self.assertIsNone(reg.normalize("601"))

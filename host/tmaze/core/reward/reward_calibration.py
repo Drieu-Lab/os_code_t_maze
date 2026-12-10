@@ -181,6 +181,13 @@ def count_skipped_rows(path) -> int:
     return _parse_points(path)[1]
 
 
+def read_points_counted(path) -> Tuple[List[CalibrationPoint], int]:
+    """:func:`read_points` and :func:`count_skipped_rows` from ONE read of
+    ``path``, so the count describes the rows the curve was built from
+    (docs/decisions/0266)."""
+    return _parse_points(path)
+
+
 def _parse_points(path) -> Tuple[List[CalibrationPoint], int]:
     p = Path(path)
     if not p.exists():

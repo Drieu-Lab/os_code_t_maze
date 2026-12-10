@@ -1123,7 +1123,7 @@ class RulesControlView(VisionActuator):
         from the files as they are now and Start can tell if they change.
         A roster that exists but can't be read keeps the one read before,
         with a note in the wording both tabs share (docs/decisions/0248,
-        0264). The skipped-row count is not shown yet (WP-4G8)."""
+        0264), as do calibration rows that could not be used (0266)."""
         inputs = arm_inputs.read_arm_inputs(
             read_roster=not self._registry_injected,
             roster_path=self._animals_path or None,
@@ -1133,7 +1133,8 @@ class RulesControlView(VisionActuator):
         notes = arm_inputs.arm_input_notes(
             inputs, no_roster_fallback="the profile's reward is used")
         self._reward_note = "\n".join(
-            n for n in (notes.roster, notes.calibration) if n)
+            n for n in (notes.roster, notes.calibration, notes.skipped_rows)
+            if n)
 
     def _size_rewards_at_arm(self) -> bool:
         """Size every enabled rule's reward for the rat in the Animal ID box:

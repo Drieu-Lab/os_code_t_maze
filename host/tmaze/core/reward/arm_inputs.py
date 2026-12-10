@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Optional
 
 from tmaze.core.records import FileStamp, RecordsFileError, animals, stamp_files
-from tmaze.core.reward import reward_calibration, reward_volume
+from tmaze.core.reward import reward_volume
 
 # The names the stamps are kept under; Start's "changed since arm" refusal
 # shows them, in this order.
@@ -112,8 +112,9 @@ def read_arm_inputs(*, read_roster: bool, roster_path: Optional[str],
     cal_unreadable = False
     skipped = 0
     try:
-        reward_volume.reload_calibration()
-        skipped = reward_calibration.count_skipped_rows(cal_path)
+        # One read gives both the curve and its skipped-row count, so the
+        # warning describes the curve in use (docs/decisions/0266).
+        skipped = reward_volume.reload_calibration()
     except Exception:
         cal_unreadable = True
         skipped = 0

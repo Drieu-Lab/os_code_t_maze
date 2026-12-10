@@ -30,7 +30,7 @@ from tmaze.core.reward.reward_calibration import (
     liquid_label,
     normalize_liquid,
     normalize_port,
-    read_points,
+    read_points_counted,
     to_lookup,
 )
 
@@ -73,18 +73,21 @@ _CALIBRATION_PATH = None  # None -> the default host/reward_calibration.csv
 _MEASURED: Set[Tuple[str, str]] = set()
 
 
-def reload_calibration(path=None) -> None:
+def reload_calibration(path=None) -> int:
     """(Re)load the calibration table from ``path`` (default: the host CSV).
 
     Call after the measurement tool rewrites the file, or from a test to point at
     a temporary file. Passing a path makes it the source for subsequent lookups.
+    Returns how many data rows of that same read could not be used, which the
+    arm-time warning shows (docs/decisions/0266).
     """
     global _CALIBRATION, _CALIBRATION_PATH, _MEASURED
     if path is not None:
         _CALIBRATION_PATH = path
-    points = read_points(calibration_path())
+    points, skipped = read_points_counted(calibration_path())
     _CALIBRATION = to_lookup(points)
     _MEASURED = {(pt.port, pt.liquid) for pt in points if pt.n_pulses > 0}
+    return skipped
 
 
 def calibration_path():

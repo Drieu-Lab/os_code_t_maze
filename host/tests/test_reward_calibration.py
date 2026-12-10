@@ -26,6 +26,7 @@ from tmaze.core.reward.reward_calibration import (
     normalize_liquid,
     normalize_port,
     read_points,
+    read_points_counted,
     to_lookup,
     ul_per_pulse,
     upsert_points,
@@ -172,6 +173,30 @@ class TestCsvRoundTrip(unittest.TestCase):
         self.assertEqual(len(read_points(self.path)), 1)
         self.assertEqual(count_skipped_rows(self.path), 2)
         self.assertEqual(count_skipped_rows(os.path.join(self.dir, "no.csv")), 0)
+        # The same two numbers from one read (ADR-0266).
+        pts, skipped = read_points_counted(self.path)
+        self.assertEqual((len(pts), skipped), (1, 2))
+        self.assertEqual(
+            read_points_counted(os.path.join(self.dir, "no.csv")), ([], 0))
+
+    def test_reload_returns_the_skipped_rows_of_that_read(self):
+        """reward_volume.reload_calibration loads the curve and returns how
+        many rows of that same read were unusable (ADR-0266)."""
+        from tmaze.core.reward import reward_volume
+        with open(self.path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(f"# schema_version={SCHEMA_VERSION}\n")
+            fh.write("port,liquid,pulse_ms,volume_ul,n_pulses,measured_ul,"
+                     "date,operator,notes\n")
+            fh.write("center,water,300,60,50,3000,,,\n")
+            fh.write("center,water,3OO,60,50,3000,,,\n")
+        before = reward_volume._CALIBRATION_PATH
+        try:
+            self.assertEqual(reward_volume.reload_calibration(self.path), 1)
+            self.assertEqual(reward_volume.reward_volume_ul(
+                300, port="center", liquid="water"), 60.0)
+        finally:
+            reward_volume._CALIBRATION_PATH = before
+            reward_volume.reload_calibration()
 
 
 if __name__ == "__main__":

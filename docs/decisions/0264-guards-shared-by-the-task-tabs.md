@@ -257,3 +257,8 @@ function it shares. Earlier text is not rewritten.
     `session_cap.evaluate` gives the same answer as the old formula over a
     grid of counts and times), and `test_session_cap.py` and the cap test in
     `test_session_phase3_wiring.py`, unchanged.
+- **2026-12-10 - WP-4G8: one read of the calibration at arm.**
+  `read_arm_inputs` now takes the skipped-row count from the same read that
+  loads the curve (`reward_volume.reload_calibration` returns it), instead of
+  opening the file a second time; the Rules tab shows the count. See
+  [ADR-0266](0266-rules-warns-about-skipped-calibration-rows.md).

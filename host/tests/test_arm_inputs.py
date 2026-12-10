@@ -144,12 +144,18 @@ class ReadArmInputsTest(unittest.TestCase):
         self.assertEqual(got.skipped_rows, 0)
         self.assertIn(CALIBRATION_STAMP, got.stamps)
 
-    def test_a_failed_row_count_counts_as_unreadable(self):
+    def test_the_curve_and_its_skipped_rows_come_from_one_read(self):
+        """The count describes the rows the curve was built from: the file
+        is read once, never a second time just to count (ADR-0266)."""
         from tmaze.core.reward import reward_calibration
-        with mock.patch.object(reward_calibration, "count_skipped_rows",
-                               side_effect=OSError("gone")):
+        with open(self.cal, "a", encoding="utf-8") as fh:
+            fh.write("center,water,3OO,60,10,600,2026-12-05,XX,typo\n")
+        with mock.patch.object(reward_calibration, "_parse_points",
+                               wraps=reward_calibration._parse_points) as parse:
             got = self._read()
-        self.assertTrue(got.calibration_unreadable)
+        self.assertEqual(parse.call_count, 1)
+        self.assertEqual(got.skipped_rows, 1)
+        self.assertFalse(got.calibration_unreadable)
 
     def test_skipped_calibration_rows_are_counted(self):
         with open(self.cal, "a", encoding="utf-8") as fh:
