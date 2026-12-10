@@ -89,6 +89,7 @@ from tmaze.core.phase3.excursion_log import (
     ExcursionLog, OUTCOME_SCORED, classify as classify_excursion)
 from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
 from tmaze.core.session import task_summary
+from tmaze.core.session import session_start
 from tmaze.core.session.session_meta import MODE_PHASE3
 from tmaze.core.session.task_interface import StartChecks, collect_parts
 from tmaze.core.session.session_notes import (
@@ -102,8 +103,10 @@ from tmaze.core.phase3.phase3_task import (
     ABANDONED, CORRECT, INCORRECT, UNCUED, Phase3Config, Phase3Task)
 from tmaze.core.reward.reward_dispenser import WellDispenser
 from tmaze.core.reward import arm_inputs
+from tmaze.core.reward.reward_calibration import liquid_label, normalize_liquid
 from tmaze.core.reward.reward_volume import (
-    DEFAULT_REWARD_LIQUID, format_volume, reward_volume_ul, width_for_volume)
+    DEFAULT_REWARD_LIQUID, cannot_size_text, format_volume, reward_volume_ul,
+    width_for_volume)
 from tmaze.core.rig_config import load_rig_config
 from tmaze.paths import host_dir
 from tmaze.ui.trial_ribbon_view import (
@@ -185,6 +188,22 @@ def _now_iso() -> str:
     """Host wall-clock stamp for a logged event (offset-aware, ms resolution;
     docs/decisions/0182)."""
     return now_iso()
+
+
+@dataclass(frozen=True)
+class _RewardSizing:
+    """The reward for one rat, as sized now or kept from the last arm
+    (docs/decisions/0191, 0270). ``source`` "config" = the Pulse field, read
+    live. ``animal`` is the Animal ID box it was sized for. ``refusal`` is the
+    operator text when a roster volume cannot be sized; ``pulse_ms`` is then
+    the field's value, never armed."""
+    pulse_ms: int
+    source: str
+    daily_water_ml: Optional[float]
+    reward_ul: Optional[float]
+    liquid: str
+    animal: str
+    refusal: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -292,6 +311,9 @@ class Phase3ControlView(VisionActuator):
         self._animals_path = animals_path
         self._arm_stamps: dict = {}
         self._was_armed = False
+        # The reward sized when Arm was last ticked, kept until it is unticked
+        # (docs/decisions/0270); None while unarmed.
+        self._armed_reward: Optional[_RewardSizing] = None
         # Set at arm when animals.json / reward_calibration.csv is unreadable.
         self._roster_error = ""
         self._calib_error = ""
@@ -3078,30 +3100,56 @@ class Phase3ControlView(VisionActuator):
     def _refresh_reward_readout(self) -> None:
         """Update the calibrated per-trial reward-volume estimate from the pulse +
         top-up fields (ADR-0019/0069). Runs on the Tk thread (spinbox command +
-        poll), so it never touches the actuation thread's tallies."""
-        pulse_ms, source, daily = self._resolve_reward_pulse()
-        per = reward_volume_ul(pulse_ms, port=self.reward_port(),
-                               liquid=self._reward_liquid())
-        pulses = 1 + self._current_max_topups()
-        text = (f"\u2248 {format_volume(per)}/pulse  \u00b7  up to {pulses} pulses/trial "
-                f"= {format_volume(per * pulses)}")
+        poll), so it never touches the actuation thread's tallies.
+
+        A roster volume that cannot be sized shows the refusal instead
+        (docs/decisions/0270); while armed, a Reward field that no longer
+        names the liquid the reward was sized for is warned about."""
+        sizing = self._reward_sizing()
+        pulse_ms, source, daily = (sizing.pulse_ms, sizing.source,
+                                   sizing.daily_water_ml)
         # A per-animal volume (docs/decisions/0191) overrides the field: say so,
         # with the width the rig will actually arm with, and lock the box so a
         # typed width can't look like it applies (docs/decisions/0248).
         overridden = source != session_cap.SOURCE_CONFIG
-        if overridden:
-            what = (f"daily {daily:g} mL" if source == session_cap.SOURCE_DAILY_WATER
-                    else f"reward_ul {per:.0f} uL")
-            text += (f"   [per-animal: {what} in animals.json -> {pulse_ms} ms; "
-                     f"the Pulse field is ignored]")
+        if sizing.refusal:
+            text = f"\u26a0 {sizing.refusal}"
+            badge = "set by animals.json (cannot be sized)"
+        else:
+            per = reward_volume_ul(pulse_ms, port=self.reward_port(),
+                                   liquid=sizing.liquid)
+            pulses = 1 + self._current_max_topups()
+            text = (f"\u2248 {format_volume(per)}/pulse  \u00b7  up to {pulses} "
+                    f"pulses/trial = {format_volume(per * pulses)}")
+            badge = f"set by animals.json ({pulse_ms} ms)"
+            if overridden:
+                what = (f"daily {daily:g} mL"
+                        if source == session_cap.SOURCE_DAILY_WATER
+                        else f"reward_ul {per:.0f} uL")
+                text += (f"   [per-animal: {what} in animals.json -> "
+                         f"{pulse_ms} ms; the Pulse field is ignored]")
+                now = normalize_liquid(self._reward_liquid())
+                if self._armed_reward is sizing and now != sizing.liquid:
+                    text += (f"\n\u26a0 The Reward field now says "
+                             f"{liquid_label(now)}, but this reward was sized "
+                             f"at arm for {liquid_label(sizing.liquid)}. "
+                             "Untick and re-tick Arm to size it again.")
+        if self._armed_reward is not None and self.is_armed():
+            other_rat = session_start.phase3_reward_animal_refusal(
+                MODE_PHASE3, start_animal=self._current_animal(),
+                sized_for=self._armed_reward.animal,
+                normalize=self._cue_registry().normalize)
+            if other_rat is not None:
+                first_line = other_rat.message.split("\n", 1)[0]
+                text += (f"\n\u26a0 {first_line} Untick and re-tick Arm "
+                         "before Start.")
         self._reward_vol_var.set(text)
         spin = getattr(self, "_pulse_spin", None)
         if spin is not None:
             state = "disabled" if overridden else "normal"
             if str(spin.cget("state")) != state:
                 spin.configure(state=state)
-            self._pulse_badge_var.set(
-                f"set by animals.json ({pulse_ms} ms)" if overridden else "")
+            self._pulse_badge_var.set(badge if overridden else "")
 
     def _build_progress_ui(self, root: ttk.Frame, *, row: int) -> None:
         """Build the trial ribbon + scrollable planned-trial list (ADR-0051).
@@ -3182,9 +3230,12 @@ class Phase3ControlView(VisionActuator):
 
     def _on_enable_write(self, *_args) -> None:
         """Arm-checkbox trace: count each untick (docs/decisions/0210); on a
-        tick, re-read the roster and reward calibration (ADR-0248). A tick while
-        phase3.json could not be used is undone with an explanation, so the rig
-        never runs a rat on the built-in defaults (docs/decisions/0243)."""
+        tick, re-read the roster and reward calibration (ADR-0248) and size the
+        rat's reward, kept until the box is unticked (docs/decisions/0270).
+        A tick is undone with an explanation while phase3.json could not be
+        used, so the rig never runs a rat on the built-in defaults
+        (docs/decisions/0243), or while the rat's roster volume cannot be sized
+        from a measured calibration curve (docs/decisions/0270)."""
         try:
             armed = bool(self._enable_var.get())
         except tk.TclError:
@@ -3192,22 +3243,31 @@ class Phase3ControlView(VisionActuator):
         if self._refusing_arm:
             return                          # our own untick below; never armed
         if armed and self._config_error:
-            self._refusing_arm = True
-            try:
-                self._enable_var.set(False)
-            finally:
-                self._refusing_arm = False
-            messagebox.showerror(
-                "Arm Phase 3",
-                config_problems.arm_refusal_text(
-                    os.path.basename(self._config_path), self._config_error,
-                    PHASE3_TASK_NAME, PHASE3_RELOAD_LABEL))
+            self._refuse_arm(config_problems.arm_refusal_text(
+                os.path.basename(self._config_path), self._config_error,
+                PHASE3_TASK_NAME, PHASE3_RELOAD_LABEL))
             return
         if not armed:
             self._disarm_count += 1
-        elif not self._was_armed:
-            self._reload_at_arm()
+            self._armed_reward = None
+        else:
+            if not self._was_armed:
+                self._reload_at_arm()
+            sizing = self._size_reward()
+            if sizing.refusal:
+                self._refuse_arm(f"{sizing.refusal}\n\nPhase 3 was not armed.")
+                return
+            self._armed_reward = sizing
         self._was_armed = armed
+
+    def _refuse_arm(self, text: str) -> None:
+        """Undo a tick of Arm that must not stand, and say why."""
+        self._refusing_arm = True
+        try:
+            self._enable_var.set(False)
+        finally:
+            self._refusing_arm = False
+        messagebox.showerror("Arm Phase 3", text)
 
     def _reload_at_arm(self) -> None:
         """Re-read ``animals.json`` (unless a registry was injected) and
@@ -3281,8 +3341,11 @@ class Phase3ControlView(VisionActuator):
     mode = MODE_PHASE3
 
     def start_checks(self) -> StartChecks:
+        armed = self._armed_reward if self.is_armed() else None
         return StartChecks(files_changed=list(self.files_changed_since_arm()),
-                           rearm_pending=bool(self.rearm_pending()))
+                           rearm_pending=bool(self.rearm_pending()),
+                           reward_sized_for=(armed.animal if armed is not None
+                                             else None))
 
     def on_stop(self) -> Optional[str]:
         # Phase 3 stays armed and running across a Stop (docs/decisions/0060).
@@ -3422,39 +3485,67 @@ class Phase3ControlView(VisionActuator):
         return {"enabled": bool(cap.enabled), "max_trials": int(cap.max_trials),
                 "max_minutes": float(cap.max_minutes)}
 
-    def _resolve_reward_pulse(self):
-        """Resolve the correct-choice prime pulse width for the CURRENT animal
-        (docs/decisions/0191) -> ``(pulse_ms, source, daily_water_ml)``.
+    def _size_reward(self) -> _RewardSizing:
+        """Size the correct-choice prime pulse for the CURRENT animal and the
+        liquid in the line, now (docs/decisions/0191).
 
-        Priority: the animal's explicit ``reward_ul`` in animals.json (v4),
-        inverted through the calibration curve and rounded to ``PULSE_MS_STEP``;
+        Priority: the animal's explicit ``reward_ul`` in animals.json (v4);
         else its ``daily_water_ml`` -> a per-reward volume via
-        ``session_cap.reward_ul_for_target`` under the session cap, likewise
-        inverted; else the tab's Pulse field (phase3.json's value). The daily
-        target is returned whichever branch sized the reward, for the water-target
-        readout. The volume -> width step is the one shaping uses
-        (``width_for_volume``, docs/decisions/0264). A volume the curve turns
-        into no time above 0 ms falls back to the field too, so the rig always
-        has a positive width. ``width.measured`` is not checked yet: a liquid
-        with no measured curve is sized on the water curve or the in-code point
-        until WP-4G12 (FW-0103). Runs on the Tk poll like the cue mapping."""
+        ``session_cap.reward_ul_for_target`` under the session cap; else the
+        tab's Pulse field (phase3.json's value). A volume becomes a width
+        through ``width_for_volume``, the step shaping uses (docs/decisions/
+        0264). A volume with no measured curve for this port and liquid, or
+        one the curve turns into no time above 0 ms, is not sized: the result
+        carries the shared refusal and the tick of Arm is undone
+        (docs/decisions/0270). The daily target is kept whichever branch sized
+        the reward, for the water-target readout."""
         field_ms = self._current_pulse_ms()
+        liquid = normalize_liquid(self._reward_liquid())
         reg = self._cue_registry()
         animal = self._current_animal()
         daily = reg.daily_water_ml(animal) if reg is not None else None
         explicit = reg.reward_ul(animal) if reg is not None else None
+        config = _RewardSizing(field_ms, session_cap.SOURCE_CONFIG, daily,
+                               explicit, liquid, animal)
         try:
             ul, source = session_cap.resolve_reward_ul(
                 daily, explicit, self._current_session_cap())
         except ValueError:
-            return field_ms, session_cap.SOURCE_CONFIG, daily
+            return config
         if ul is None:
-            return field_ms, session_cap.SOURCE_CONFIG, daily
-        width = width_for_volume(ul, port=self.reward_port(),
-                                 liquid=self._reward_liquid())
-        if width.pulse_ms is None:
-            return field_ms, session_cap.SOURCE_CONFIG, daily
-        return width.pulse_ms, source, daily
+            return config
+        port = self.reward_port()
+        width = width_for_volume(ul, port=port, liquid=liquid)
+        rat = animal or "(blank Animal ID)"
+        refusal = cannot_size_text(width, ul, port, liquid,
+                                   f"reward for rat {rat}")
+        if refusal:
+            return _RewardSizing(field_ms, source, daily, explicit, liquid,
+                                 animal, refusal)
+        return _RewardSizing(width.pulse_ms, source, daily, explicit, liquid,
+                             animal)
+
+    def _reward_sizing(self) -> _RewardSizing:
+        """The reward the run uses: while armed, the one sized at the tick
+        (docs/decisions/0270), except that a Pulse-field width still follows
+        the field; unarmed, the reward as it would be sized now."""
+        armed = self._armed_reward if self.is_armed() else None
+        if armed is None:
+            return self._size_reward()
+        if armed.source == session_cap.SOURCE_CONFIG:
+            return replace(armed, pulse_ms=self._current_pulse_ms())
+        return armed
+
+    def _resolve_reward_pulse(self):
+        """``(pulse_ms, source, daily_water_ml)`` of :meth:`_reward_sizing`,
+        published on the Tk poll like the cue mapping. A reward that cannot be
+        sized publishes the field's width as "config"; Arm cannot be ticked
+        then, so no run uses it."""
+        sizing = self._reward_sizing()
+        if sizing.refusal:
+            return (sizing.pulse_ms, session_cap.SOURCE_CONFIG,
+                    sizing.daily_water_ml)
+        return sizing.pulse_ms, sizing.source, sizing.daily_water_ml
 
     def reward_port(self) -> int:
         """The task reward port (firmware index) from the armed config - the
@@ -3474,10 +3565,9 @@ class Phase3ControlView(VisionActuator):
         for the manifest provenance: ``{pulse_ms, source, daily_water_ml,
         reward_ul}`` (the last two None when unset). Read on the Tk thread."""
         pulse_ms, source, daily = self._resolve_reward_pulse()
-        reg = self._cue_registry()
-        explicit = reg.reward_ul(self._current_animal()) if reg is not None else None
         return {"pulse_ms": int(pulse_ms), "source": source,
-                "daily_water_ml": daily, "reward_ul": explicit}
+                "daily_water_ml": daily,
+                "reward_ul": self._reward_sizing().reward_ul}
 
     def archived_config(self) -> Optional[dict]:
         """The phase3.json content for this session's ``config/`` copy: the tab's
@@ -3569,9 +3659,11 @@ class Phase3ControlView(VisionActuator):
         """Earned task water (this run's prime + top-up pulses since arm, plus
         any runs a Restart ended in this recording; docs/decisions/0262) vs the
         current animal's daily target (docs/decisions/0191), or None when it has
-        no recorded target. Read on the Tk thread at Stop for the summary; the
-        target is resolved fresh (not from the last snapshot) so it follows the
-        animal id the way the reward width does."""
+        no recorded target. Read on the Tk thread at Stop for the summary, not
+        from the last snapshot. While armed the target is the one kept with
+        the reward at the tick of Arm, so it belongs to the rat the reward was
+        sized for; Start refuses a box that names another rat
+        (docs/decisions/0270)."""
         _ms, _source, daily = self._resolve_reward_pulse()
         return session_cap.water_target_summary(
             daily, self._recording_water_ul(self._session_id))

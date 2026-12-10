@@ -42,11 +42,14 @@ TASK_ERROR_SOURCE = {MODE_PHASE3: "phase3_task", MODE_RULES: "rules_task"}
 @dataclass(frozen=True)
 class StartChecks:
     """What Start checks with the task before recording: the files read at
-    arm that changed on disk since (docs/decisions/0248, 0263), and whether a
-    re-arm has not yet begun its fresh run (Phase 3 only, docs/decisions/0262).
+    arm that changed on disk since (docs/decisions/0248, 0263), whether a
+    re-arm has not yet begun its fresh run (Phase 3 only, docs/decisions/0262),
+    and the Animal ID box as it was when the reward was sized at the tick of
+    Arm (Phase 3 only, docs/decisions/0270; None when not armed).
     """
     files_changed: List[str] = field(default_factory=list)
     rearm_pending: bool = False
+    reward_sized_for: Optional[str] = None
 
 
 @dataclass(frozen=True)

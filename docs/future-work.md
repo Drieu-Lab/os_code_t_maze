@@ -150,7 +150,7 @@ criteria).
 | [FW-0100](#fw-0100-move-the-cameras-ip-mac-and-orientation-into-config) | Move the camera's IP, MAC and orientation from `camera_view.py` constants into a tracked config file | `ui/camera_view.py` | Proposed |
 | [FW-0101](#fw-0101-note-a-quick-untick-and-re-tick-of-arm-during-a-recording) | Note a quick untick + re-tick of Arm during a recording (resume note and "settings not applied" warning, as for a slow one) | `ui/phase3_controller.py` | Proposed |
 | [FW-0102](#fw-0102-summary-and-bundle-checker-for-a-recording-that-contains-a-restart) | Summary and bundle checker for a recording that contains a Restart (checker reads only the first trial file; the cued block covers the last run) | `core/session/session_summary.py`, `core/session/bundle_audit.py` | Proposed |
-| [FW-0103](#fw-0103-refuse-a-cued-reward-volume-without-a-measured-curve) | Refuse a cued reward volume (and flag the summary's water estimate) when the calibration has no measured curve for that port and liquid | `ui/phase3_controller.py`, `core/reward/reward_volume.py` | Proposed |
+| [FW-0103](#fw-0103-refuse-a-cued-reward-volume-without-a-measured-curve) | Refuse a cued reward volume (and flag the summary's water estimate) when the calibration has no measured curve for that port and liquid | `ui/phase3_controller.py`, `core/reward/reward_volume.py` | Done (ADR-0270; summary flag dropped) |
 | [FW-0104](#fw-0104-lock-the-reward-field-once-a-task-is-armed) | Lock the Session panel's Reward field (or refuse Start) once a task has sized its reward for a liquid | `ui/session_controller.py`, `ui/rules_view.py` | Proposed |
 | [FW-0105](#fw-0105-rename-free-roam-now-that-it-is-the-only-mode-in-use) | Rename "Free Roam" (screen words on the PC; serial-line words at a reflash, with FW-0068): the name no longer says what the mode is for | `ui/experiment_control.py`, `ui/rules_view.py`, `ui/phase3_controller.py`, `core/session/session_start.py`, firmware, docs | Proposed |
 | [FW-0106](#fw-0106-one-water-target-sentence-for-the-summary-and-the-cap-banner) | One water-target sentence for the session summary and the cap banner (the summary keeps its own copy of `format_water_target`'s words) | `core/session/session_summary.py`, `core/phase3/session_cap.py` | Proposed |
@@ -4591,7 +4591,12 @@ reports no reward-count errors when the pulses match across both files.
 
 ### FW-0103: Refuse a cued reward volume without a measured curve
 
-- **Status:** Proposed
+- **Status:** Done - implemented in
+  [ADR-0270](decisions/0270-phase3-refuses-a-volume-without-a-measured-curve.md)
+  (WP-4G12, 2026-12-10): Phase 3 refuses the tick of Arm for a roster volume
+  (`reward_ul` or `daily_water_ml`) with no measured curve, or one the curve
+  turns into no time above 0 ms. The summary's water estimate is NOT flagged:
+  the owner chose to leave the summary unchanged.
 - **Date added:** 2026-12-09
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/ui/phase3_controller.py`
@@ -4641,6 +4646,14 @@ for. Start does not check it.
 **Sketch of approach.** Either refuse Start when the Reward field's liquid
 differs from the one the armed task sized for (as for the rat, ADR-0263), or
 disable the field while a task is armed or a session is recording.
+
+*Added 2026-12-10 (WP-4G12, ADR-0270):* Phase 3 now keeps the reward it
+sized at arm and warns on its reward line when the Reward field changes
+afterwards. A related gap of the same kind: the Animal ID box is not locked
+during a recording either, so if it is edited and the operator then presses
+Restart or re-ticks Arm, the new run takes the cue side (and, at a re-tick,
+the roster reward) of the rat now in the box. Locking the box while a session
+records would close it; WP-2C's Start check covers only Start.
 
 **Evaluation / acceptance.** A test that arms, changes the Reward field and
 presses Start: Start refuses (or the field cannot be changed).

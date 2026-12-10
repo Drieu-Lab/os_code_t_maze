@@ -660,6 +660,46 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._start_session()
         self.assertTrue(self.session.is_active())
 
+    def test_rat_changed_between_the_tick_and_the_run_is_refused(self):
+        """docs/decisions/0270 (review of WP-4G12): Arm ticked for 600 with
+        tracking off, then the box changed to 601 before the run began. The
+        run is 601's (so ADR-0261's check passes), but the reward and daily
+        water target were sized for 600: the reward line warns and Start
+        refuses until a re-tick sizes them for 601."""
+        self._two_rats()
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "daily_water_ml": 8.0, "reward_ul": 70.0},
+             {"id": "601", "daily_water_ml": 9.0, "reward_ul": 70.0}])
+        self.phase3._mode = "FREEROAM"
+        self.phase3._enable_var.set(True)                # gate shut: no run
+        self._hub()
+        self.assertIsNone(self.phase3._log)
+        self.box = "601"
+        self.camera.tracking = True
+        self._hub()                                      # the run begins
+        self.assertEqual(self.phase3.armed_animal(), "601")
+        self.phase3._refresh_reward_readout()
+        self.assertIn("were sized for 600 when \"Arm Phase 3\" was ticked, "
+                      "but the Animal ID box now says 601. Untick and "
+                      "re-tick Arm before Start.",
+                      self.phase3._reward_vol_var.get())
+        before = sorted(os.listdir(self.recordings))
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(sorted(os.listdir(self.recordings)), before)
+        self.assertIn("reward sized for 600 - re-arm for 601",
+                      self.session._status_var.get())
+
+        self.phase3._enable_var.set(False)
+        self._hub()
+        self.phase3._enable_var.set(True)
+        self._hub()
+        self._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self.phase3.water_target()["daily_water_ml"], 9.0)
+        self.phase3._refresh_reward_readout()
+        self.assertNotIn("now says", self.phase3._reward_vol_var.get())
+
     # ------------------------------ firmware-clock echoes (ADR-0165)
     def test_apply_routes_firmware_echoes_to_the_actuation_thread(self):
         """The serial-thread apply() must route a CHOICE cue-on echo and a
@@ -2351,23 +2391,128 @@ class SessionPhase3WiringTest(unittest.TestCase):
         disp.set_active_liquid(liquid)
         self.phase3._dispatcher = disp
 
-    def test_a_liquid_with_no_measured_curve_is_still_sized_on_the_fallback(self):
-        """Today's behaviour, recorded before WP-4G12 changes it on purpose
-        (FW-0103): with no measured curve for the liquid in the line, a roster
-        volume is sized on the water placeholder row (300 ms = 60 uL), so
-        70 uL arms 350 ms. Shaping refuses this case (ADR-0263)."""
+    def _last_error(self):
+        import tkinter.messagebox as mb
+        return mb.showerror.call_args.args[1] if mb.showerror.called else ""
+
+    def test_cohort1_rat_without_preset_arms_365_ms_and_saves_the_same(self):
+        """docs/decisions/0270 acceptance: a Cohort 1 rat (no preset, on
+        host/phase3.json) with reward_ul 70 on 10% sucrose arms 365 ms, and
+        the trial header, the manifest and the bundle config say what they
+        said before WP-4G12."""
+        self.phase3._pulse_var.set("470")
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "daily_water_ml": 8.0, "reward_ul": 70.0}])
+        self._liquid_in_the_line("10% sucrose")
+        self._arm()
+        self.assertTrue(self.phase3.is_armed())
+        self.assertEqual(self.phase3._resolve_reward_pulse(),
+                         (365, "animals.json:reward_ul", 8.0))
+        session_dir = self._start_session()
+        csv_text = self.phase3._log.render_csv()
+        self.assertIn("reward_pulse_ms=365", csv_text)
+        self.assertIn("reward_pulse_source=animals.json:reward_ul "
+                      "daily_water_ml=8", csv_text)
+        self.assertEqual(self.session._manifest.provenance["reward_policy"],
+                         {"pulse_ms": 365, "source": "animals.json:reward_ul",
+                          "daily_water_ml": 8.0, "reward_ul": 70.0})
+        with open(os.path.join(session_dir, "config", "phase3.json"),
+                  encoding="utf-8") as fh:
+            reward = json.load(fh)["reward"]
+        self.assertEqual((reward["pulse_ms"], reward["pulse_ms_source"],
+                          reward["pulse_ms_field"]),
+                         (365, "animals.json:reward_ul", 470))
+
+    def test_a_roster_volume_with_no_measured_curve_refuses_the_arm(self):
+        """docs/decisions/0270 (FW-0103): with no measured curve for the
+        liquid in the line, a roster volume is not sized on the water
+        placeholder row or the in-code point: the tick of Arm is undone, with
+        the words shaping uses (ADR-0263)."""
         self.phase3._pulse_var.set("470")
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "reward_ul": 70.0}])
         for liquid in ("water", "juice"):
             with self.subTest(liquid=liquid):
                 self._liquid_in_the_line(liquid)
-                self.assertEqual(self.phase3._resolve_reward_pulse(),
-                                 (350, "animals.json:reward_ul", None))
+                self._open_gate()
+                self.assertFalse(self.phase3.is_armed())
+                self.assertIsNone(self.phase3._armed_reward)
+                err = self._last_error()
+                self.assertIn(f"no measured curve for {liquid} at the center "
+                              "port, so the 70 uL reward for rat 600 cannot "
+                              "be sized", err)
+                self.assertIn("Phase 3 was not armed", err)
+                self.phase3._refresh_reward_readout()
+                self.assertIn("\u26a0 reward_calibration.csv has no measured",
+                              self.phase3._reward_vol_var.get())
 
-    def test_a_volume_the_curve_turns_into_no_time_uses_the_field(self):
-        """ADR-0264 (WP-4G5): the shared step reports no time above 0 ms, and
-        Phase 3 keeps the Pulse field, as it did before (ADR-0191)."""
+    def test_a_daily_water_volume_with_no_measured_curve_is_refused_too(self):
+        """docs/decisions/0270 (owner): a volume derived from daily_water_ml
+        needs a measured curve as much as an explicit reward_ul."""
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "daily_water_ml": 8.0}])
+        self._liquid_in_the_line("water")
+        self._open_gate()
+        self.assertFalse(self.phase3.is_armed())
+        self.assertIn("no measured curve for water", self._last_error())
+
+    def test_no_roster_volume_on_water_arms_on_the_pulse_field(self):
+        """A typed valve time is not a volume: with no roster volume, Phase 3
+        arms on the Pulse field whatever the liquid, and the field is still
+        read live while armed, as before (docs/decisions/0270)."""
+        self.phase3._pulse_var.set("470")
+        self.phase3._animal_registry = AnimalRegistry([{"id": "600"}])
+        self._liquid_in_the_line("water")
+        self._open_gate()
+        self.assertTrue(self.phase3.is_armed())
+        self.assertEqual(self.phase3._resolve_reward_pulse(),
+                         (470, "config", None))
+        self.phase3._pulse_var.set("480")
+        self.assertEqual(self.phase3._resolve_reward_pulse(),
+                         (480, "config", None))
+
+    def test_the_reward_sized_at_arm_is_kept_until_the_next_arm(self):
+        """docs/decisions/0270: a roster-sized width is worked out at the tick
+        and kept, so Start saves the width the run uses; a Reward field changed
+        afterwards is warned about, and the next tick sizes again."""
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "reward_ul": 70.0}])
+        self._liquid_in_the_line("10% sucrose")
+        self._arm()
+        self._liquid_in_the_line("water")
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "reward_ul": 60.0}])
+        self.assertEqual(self.phase3._resolve_reward_pulse(),
+                         (365, "animals.json:reward_ul", None))
+        self.phase3._refresh_reward_readout()
+        readout = self.phase3._reward_vol_var.get()
+        self.assertIn("reward_ul 70 uL", readout)
+        self.assertIn("The Reward field now says water, but this reward was "
+                      "sized at arm for 10% sucrose", readout)
+        self._start_session()
+        self.assertEqual(self.session._manifest.provenance["reward_policy"],
+                         {"pulse_ms": 365, "source": "animals.json:reward_ul",
+                          "daily_water_ml": None, "reward_ul": 70.0})
+        self.assertEqual(self.phase3.archived_config()["reward"]["pulse_ms"],
+                         365)
+        # The next tick sizes again: water is refused, sucrose takes 60 uL.
+        self.phase3._enable_var.set(False)
+        self.phase3._enable_var.set(True)
+        self.assertFalse(self.phase3.is_armed())
+        self._liquid_in_the_line("10% sucrose")
+        self.phase3._enable_var.set(True)
+        self.assertTrue(self.phase3.is_armed())
+        from tmaze.core.reward import reward_volume as rv
+        self.assertEqual(self.phase3._resolve_reward_pulse()[0],
+                         rv.width_for_volume(60.0, port=2,
+                                             liquid="sucrose_10pct").pulse_ms)
+        self.phase3._refresh_reward_readout()
+        self.assertNotIn("sized at arm", self.phase3._reward_vol_var.get())
+
+    def test_a_volume_the_curve_turns_into_no_time_is_refused(self):
+        """docs/decisions/0270: the shared step reports no time above 0 ms and
+        Phase 3 refuses the arm, as shaping does (WP-4G5 kept the Pulse
+        field until this package)."""
         from tmaze.core.reward import reward_volume as rv
         path = os.path.join(self.recordings, "flat_start_calibration.csv")
         with open(path, "w", encoding="utf-8") as fh:
@@ -2386,12 +2531,36 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._pulse_var.set("470")
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "reward_ul": 10.0}])
-        self.assertEqual(self.phase3._resolve_reward_pulse(),
-                         (470, "config", None))
+        self._open_gate()
+        self.assertFalse(self.phase3.is_armed())
+        self.assertIn("gives no valve time above 0 ms for 10 uL of 10% "
+                      "sucrose at the center port, so the reward for rat 600 "
+                      "cannot be sized", self._last_error())
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "reward_ul": 22.0}])
+        self.phase3._enable_var.set(True)
+        self.assertTrue(self.phase3.is_armed())
         self.assertEqual(self.phase3._resolve_reward_pulse(),
                          (70, "animals.json:reward_ul", None))
+
+    def test_a_re_tick_during_a_recording_sizes_the_reward_again(self):
+        """docs/decisions/0270: inside a recording the files are not re-read
+        (ADR-0248), but each tick still sizes the reward for the liquid in
+        the line, and refuses one with no measured curve."""
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "reward_ul": 70.0}])
+        self._arm()
+        self._start_session()
+        self.phase3._enable_var.set(False)
+        self._liquid_in_the_line("water")
+        self.phase3._enable_var.set(True)
+        self.assertFalse(self.phase3.is_armed())
+        self.assertIn("no measured curve for water", self._last_error())
+        self._liquid_in_the_line("10% sucrose")
+        self.phase3._enable_var.set(True)
+        self.assertTrue(self.phase3.is_armed())
+        self.assertEqual(self.phase3._resolve_reward_pulse(),
+                         (365, "animals.json:reward_ul", None))
 
     def test_cap_note_carries_the_water_target(self):
         self._cap(enabled=True, max_trials=1, max_minutes=45.0)
@@ -3251,7 +3420,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._arm()
         self._roster_file([{"id": "600", "reward_ul": 70.0}])
         self.assertEqual(self.phase3.start_checks(), task_interface.StartChecks(
-            files_changed=["animals.json"]))
+            files_changed=["animals.json"], reward_sized_for="600"))
 
     def test_stop_leaves_phase3_armed_and_after_stop_releases(self):
         self._arm()

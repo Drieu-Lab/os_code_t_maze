@@ -1857,7 +1857,8 @@ class SessionControlView:
         #   the run (ADR-0248); a re-arm whose fresh run has not begun would
         #   hand this recording the previous run (ADR-0262); Start takes over
         #   the run, whose cue side, reward and trial file belong to the rat it
-        #   was armed for (ADR-0261).
+        #   was armed for (ADR-0261); the reward and water target were sized
+        #   for the rat in the box at the tick of Arm (ADR-0270).
         # - Rules: the reward was sized from the roster volume of the rat in
         #   the box at arm, out of the files as they were then (ADR-0263).
         refusal = (
@@ -1874,6 +1875,9 @@ class SessionControlView:
                 session_start.animal_mismatch_refusal(
                     mode, start_animal=self._animal_text(),
                     armed_animal=armed_animal, normalize=normalize)
+                or session_start.phase3_reward_animal_refusal(
+                    mode, start_animal=self._animal_text(),
+                    sized_for=checks.reward_sized_for, normalize=normalize)
                 or session_start.rules_files_changed_refusal(
                     mode, checks.files_changed)
                 or session_start.rules_animal_mismatch_refusal(

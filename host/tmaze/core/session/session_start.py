@@ -129,6 +129,13 @@ RULES_ARMED_FOR_ANOTHER_RAT = Refusal(
     "The reward size was taken from the rat in the Animal ID box when "
     '"Arm rules" was ticked. Untick and re-tick "Arm rules" (Rules tab), '
     "then press Start again. See docs/decisions/0263.")
+PHASE3_REWARD_SIZED_FOR_ANOTHER_RAT = Refusal(
+    "blocked: Phase 3 reward sized for {armed} - re-arm for {start}",
+    "Session - re-arm Phase 3 for this rat",
+    "Phase 3's reward and daily water target were sized for {armed} when "
+    '"Arm Phase 3" was ticked, but the Animal ID box now says {start}.\n\n'
+    'Untick and re-tick "Arm Phase 3" (Phase 3 tab), then press Start '
+    "again. See docs/decisions/0270.")
 PHASE3_FILES_CHANGED = Refusal(
     "blocked: {names} changed since arm - re-arm",
     "Session - re-arm Phase 3 first",
@@ -201,6 +208,25 @@ def animal_mismatch_refusal(
         return None
     return armed_for_another_rat_refusal(
         start_animal, armed_animal, PHASE3_ARMED_FOR_ANOTHER_RAT, normalize)
+
+
+def phase3_reward_animal_refusal(
+        mode: str, *, start_animal: str, sized_for: Optional[str],
+        normalize: Optional[Callable[[str], Optional[str]]] = None
+) -> Optional[Refusal]:
+    """None when Phase 3's reward may be used for ``start_animal``, else the
+    :class:`Refusal` (docs/decisions/0270).
+
+    Phase 3 sizes the reward and keeps the daily water target of the rat in
+    the Animal ID box when Arm is ticked; ``sized_for`` is that box, or None
+    when not armed. The run itself takes its rat later, when it begins, so
+    :func:`animal_mismatch_refusal` alone misses a box changed in between.
+    Ids are compared as there; Rules Shaping never refuses here."""
+    if mode == MODE_RULES:
+        return None
+    return armed_for_another_rat_refusal(
+        start_animal, sized_for, PHASE3_REWARD_SIZED_FOR_ANOTHER_RAT,
+        normalize)
 
 
 def rules_animal_mismatch_refusal(

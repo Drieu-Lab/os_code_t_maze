@@ -185,14 +185,15 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Session - Phase 3 not armed** | Task tab, tick **Arm Phase 3**, press Start again. |
 | **Session - rig not in Free Roam** | Rig view, click **Free Roam**, press Start again. |
 | **Session - re-arm Phase 3 first** | `animals.json` or `reward_calibration.csv` changed since you armed. Untick and re-tick **Arm Phase 3**, check the Pulse and cue side, press Start. |
-| **Session - re-arm Phase 3 for this rat** | Phase 3 is still armed for another rat (the message names both). Untick and re-tick **Arm Phase 3** (with **New** seed, as in step 8), press Start. The re-arm only takes effect with tracking on and the rig in Free Roam; turn them on first. If you just re-ticked it, wait a moment and press Start again. |
+| **Session - re-arm Phase 3 for this rat** | Phase 3 is still armed for another rat, or its reward was sized for another rat because the Animal ID changed after you ticked Arm (the message names both). Untick and re-tick **Arm Phase 3** (with **New** seed, as in step 8), press Start. The re-arm only takes effect with tracking on and the rig in Free Roam; turn them on first. If you just re-ticked it, wait a moment and press Start again. |
 | **Session - Phase 3 re-arm not applied yet** | You re-ticked **Arm Phase 3**, but the fresh run has not begun. It begins once the task can run: usually tracking on and the rig in Free Roam; the Phase 3 status line names what is missing. Fix it, wait a moment, press Start again. |
 | **Session - rules not armed** | No = don't start, go tick **Arm rules**. Yes = start anyway; no reward until you tick it. |
 | **Session - re-arm the rules for this rat** | The rules were armed for another rat (the message names both). Untick and re-tick **Arm rules**, check the reward line, press Start. |
 | **Session - re-arm the rules first** | `animals.json` or `reward_calibration.csv` changed since you armed the rules. Untick and re-tick **Arm rules**, check the reward line, press Start. |
 | **Session - check failed** | The task tab hit an error while checking its settings (the message names the tab and the error). Untick and re-tick **Arm Phase 3** or **Arm rules**, press Start. If it shows again, stop and report it with the message text. |
 | Session summary note: "the ... tab's task data could not be read" | The summary has no trials, task water or water target. Count the rewards by hand (the file in the session's `task` folder lists them) before setting the supplement, and report it. |
-| **Arm rules**: "no measured curve" | The **Reward** liquid has no calibration for that port. Set the Session panel's **Reward** to the liquid in the reservoir and arm again. |
+| **Arm rules** or **Arm Phase 3**: "no measured curve" | The **Reward** liquid has no calibration for that port. Set the Session panel's **Reward** to the liquid in the reservoir and arm again. |
+| Phase 3 reward line: "The Reward field now says ..." | You changed the **Reward** liquid after arming; the reward still uses the liquid it was armed with. Untick and re-tick **Arm Phase 3** to size it again. |
 | **Pre-session weight** | Enter today's weight, or confirm starting without one. |
 | **Arm Phase 3**: "phase3.json could not be used" | A typo or unknown key in `host/phase3.json`. Fix it, press **Reload phase3.json**, arm again. |
 | **Controller** / **Switch training mode**: "Stop the session first." | You tried to change the controller or the firmware mode mid-session. Stop first. |

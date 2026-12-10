@@ -180,6 +180,40 @@ class TestRearmPending(unittest.TestCase):
         self.assertIsNone(rearm_pending_refusal("rules", rearm_pending=True))
 
 
+class TestPhase3RewardAnimal(unittest.TestCase):
+    """docs/decisions/0270: Phase 3's reward and water target were sized for
+    the rat in the box at the tick of Arm; Start refuses another rat."""
+
+    def setUp(self):
+        self.normalize = AnimalRegistry(
+            [{"id": "600", "aliases": ["Rat 600"]}, {"id": "601"}]).normalize
+
+    def _refusal(self, start, sized_for, mode="phase3"):
+        return session_start.phase3_reward_animal_refusal(
+            mode, start_animal=start, sized_for=sized_for,
+            normalize=self.normalize)
+
+    def test_the_whole_wording(self):
+        self.assertEqual(self._refusal("601", "Rat 600"), Refusal(
+            "blocked: Phase 3 reward sized for 600 - re-arm for 601",
+            "Session - re-arm Phase 3 for this rat",
+            "Phase 3's reward and daily water target were sized for 600 when "
+            "\"Arm Phase 3\" was ticked, but the Animal ID box now says 601."
+            "\n\nUntick and re-tick \"Arm Phase 3\" (Phase 3 tab), then press "
+            "Start again. See docs/decisions/0270."))
+
+    def test_same_rat_alias_and_not_armed_pass(self):
+        self.assertIsNone(self._refusal("600", "600"))
+        self.assertIsNone(self._refusal("Rat 600", "600"))
+        self.assertIsNone(self._refusal("601", None))
+
+    def test_blank_box_at_the_tick_is_another_rat(self):
+        self.assertIsNotNone(self._refusal("600", ""))
+
+    def test_rules_shaping_never_refuses(self):
+        self.assertIsNone(self._refusal("601", "600", mode="rules"))
+
+
 class TestRefusalWording(unittest.TestCase):
     """WP-4G0: the whole text of three Start refusals as the operator reads
     them today - status line, pop-up title, pop-up body. WP-4G2 merges the two
