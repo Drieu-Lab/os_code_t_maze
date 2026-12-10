@@ -94,7 +94,7 @@ from tmaze.core.session.session_notes import (
     AUTO_DEBIAS_START, AUTO_FIRMWARE_RESET, AUTO_PROBE_DISABLED,
     AUTO_PROBE_ENABLED, AUTO_PROBE_END, AUTO_PROBE_START, AUTO_REPEAT,
     AUTO_RESUME, AUTO_SEND_FAILED, AUTO_SKIP, AUTO_UNCUED)
-from tmaze.core.session.session_start import FREEROAM_TOKENS
+from tmaze.core import task_gate
 from tmaze.core.phase3.phase3_task import (
     ABANDONED, CORRECT, INCORRECT, UNCUED, Phase3Config, Phase3Task)
 from tmaze.core.reward.reward_dispenser import WellDispenser
@@ -2041,7 +2041,7 @@ class Phase3ControlView(VisionActuator):
     def _publish_status(self, snap: _Phase3Snapshot) -> None:
         warn = self._write_warn()
         if not snap.gate_open:
-            self._status_text = warn + f"gated ({self._gate_reason()})"
+            self._status_text = warn + task_gate.gated_text(self._gate_reason())
             return
         # Armed but no session owns a folder yet: the task runs and the plan is
         # held in memory, but nothing is on disk until Start binds task/ (Increment
@@ -2218,12 +2218,17 @@ class Phase3ControlView(VisionActuator):
         except Exception:
             return "com"
 
-    def _mode_is_freeroam(self) -> bool:
-        """Free Roam is the firmware posture for host-owned Phase 3: the trial
-        FSM is off, so the host is the sole task authority
-        (docs/decisions/0046). The tokens are the Start rules' one list, the
-        same ones the Rules tab actuates in (docs/decisions/0264)."""
-        return self._mode in FREEROAM_TOKENS
+    def _shared_gate_block(self) -> Optional[str]:
+        """The zone map / tracking / Free Roam checks both task tabs make
+        (docs/decisions/0264). Phase 3 always needs the zone map. Free Roam is
+        the firmware posture for host-owned Phase 3: the trial FSM is off, so
+        the host is the sole task authority (docs/decisions/0046)."""
+        return task_gate.shared_block_reason(
+            zone_map_needed=True,
+            zone_map_ok=(self._pipeline is not None
+                         and self._pipeline.zones_valid()),
+            tracking_on=self._tracking_running(),
+            firmware_mode=self._mode)
 
     def _config_unusable(self) -> bool:
         """phase3.json could not be used and no good config is kept in its
@@ -2232,10 +2237,7 @@ class Phase3ControlView(VisionActuator):
 
     def _gate_open(self) -> bool:
         return bool(self._enable_var.get() and not self._config_unusable()
-                    and self._tracking_running()
-                    and self._mode_is_freeroam()
-                    and self._pipeline is not None
-                    and self._pipeline.zones_valid()
+                    and self._shared_gate_block() is None
                     and self._stimulus_block() is None)
 
     def _stimulus_block(self) -> Optional[str]:
@@ -2251,12 +2253,9 @@ class Phase3ControlView(VisionActuator):
         block = self._stimulus_block()
         if block:
             return block
-        if self._pipeline is None or not self._pipeline.zones_valid():
-            return "no maze zone map (zones.json)"
-        if not self._tracking_running():
-            return "tracking is not running"
-        if not self._mode_is_freeroam():
-            return f"firmware not in Free Roam (mode={self._mode or '?'})"
+        block = self._shared_gate_block()
+        if block:
+            return block
         return "ready"
 
     def _current_params(self) -> CueParams:

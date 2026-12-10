@@ -4689,7 +4689,7 @@ report is seen, because the firmware still contains the Full task.
    ones stay, so older firmware and every saved serial log still read
    correctly. A protocol version step and `PROTOCOL.md` go with it.
 
-Names inside the code (`FREEROAM_TOKENS`, `is_free_roam`, `_mode_is_freeroam`)
+Names inside the code (`FREEROAM_TOKENS`, `is_free_roam`, `task_gate.not_free_roam`)
 follow whichever part lands. Existing ADRs keep the old word; they are not
 rewritten.
 

@@ -2982,12 +2982,13 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def _assert_gated(self, reason):
         """The gate (everything that must hold before the task may cue or
         reward) is shut for exactly this reason, and the tab's status line
-        says so."""
+        says so in the one gate wording both tabs use, ``gated: <reason>``
+        (WP-4G3, owner 2026-12-10; it read ``gated (<reason>)`` before)."""
         self.assertFalse(self.phase3._gate_open(), msg=reason)
         self.assertEqual(self.phase3._gate_reason(), reason)
         self.phase3._publish_snapshot()              # what the Tk poll does
         self.phase3._publish_status(self.phase3._act_snapshot)
-        self.assertEqual(self.phase3._status_text, f"gated ({reason})")
+        self.assertEqual(self.phase3._status_text, f"gated: {reason}")
 
     def test_gate_reasons_and_their_order(self):
         """Each reason's exact text, and which one wins when several things
@@ -3031,6 +3032,21 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self.phase3.apply(protocol.classify(line))
             self.assertTrue(self.phase3._gate_open(), msg=line)
             self.assertEqual(self.phase3._gate_reason(), "ready", msg=line)
+
+    def test_gated_line_keeps_the_disk_write_warning_in_front(self):
+        """A data file that could not be written is still announced first on
+        a gated status line, ahead of the one gate wording (WP-4G3)."""
+        p3 = self.phase3
+        self._open_gate()
+        p3._record_write_result("task", os.path.join("x", "phase3_t.csv"),
+                                OSError("disk full"))
+        self.camera.tracking = False
+        p3._publish_snapshot()
+        p3._publish_status(p3._act_snapshot)
+        self.assertEqual(
+            p3._status_text,
+            "!! DISK WRITE FAILED: phase3_t.csv - data not saved !!  "
+            "gated: tracking is not running")
 
     def _assert_files_changed_refusal(self, names):
         """Start is refused with exactly today's status line and pop-up for
