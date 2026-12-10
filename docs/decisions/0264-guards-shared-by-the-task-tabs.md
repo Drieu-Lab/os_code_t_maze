@@ -1,0 +1,100 @@
+# ADR 0264: Guards the Rules and Phase 3 tabs both need are written once, in the pure core
+
+- **Status:** Accepted
+- **Date:** 2026-12-10
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Affects:** `host/tmaze/core/session/session_start.py` (`FREEROAM_TOKENS`),
+  `host/tmaze/ui/rules_view.py`, `host/tmaze/ui/phase3_controller.py`,
+  `host/tests/test_session_rules_wiring.py`
+- **Supersedes / Superseded by:** —
+
+## Context
+
+The rig has two task tabs: Rules Shaping and Phase 3 Cued. Around each task sit
+the same guards: arming, the gate that decides whether reward may fire, the
+refusals at Session Start, and the sizing of the reward. A read-only survey on
+2026-12-09 found these guards written twice, once per tab, and drifting apart.
+The owner decided that both tabs adopt shared functions, one small package at
+a time, with no change to what a session does or records until the visible
+fixes that follow (WP-4G8 onward).
+
+This record starts with the smallest case. The firmware tells the PC which mode
+it is in with a word on a `MODE` line. The PC treats two words as
+[Free Roam](../glossary.md#free-roam): `FREEROAM` and `FREE`. That list was
+written three times:
+
+- `session_start.py`, for the Start refusal in Rules Shaping mode (ADR-0245);
+- `rules_view.py`, for the Rules tab's reward gate;
+- `phase3_controller.py`, for the Phase 3 tab's reward gate (ADR-0046).
+
+The three copies were identical. One test compared the Start copy with the
+Rules copy; nothing compared the Phase 3 copy. A change to one copy alone could
+have let a tab give reward in a mode where Start refuses, or the reverse.
+
+## Decision
+
+- **One list.** `FREEROAM_TOKENS` stays in
+  `host/tmaze/core/session/session_start.py`, a
+  [pure core](../glossary.md#core-pure-core--shell-thin-shell) with no screen
+  code. Both tabs import
+  it; neither holds a copy.
+- **The test that only compared copies is removed**
+  (`test_free_roam_tokens_match_the_rules_gate`): with one list there is
+  nothing to compare.
+- **Nothing else changes.** The list still holds `FREEROAM` and `FREE`. Each
+  tab still asks `self._mode in FREEROAM_TOKENS`, and Start still asks
+  `is_free_roam()`.
+- **Where a shared guard lives, in general:** in the pure core, as a plain
+  value or function, and each tab keeps its own wording and its own moment of
+  asking. Each later package of the shared guard package records its own
+  function under "Follow-ups".
+
+## Alternatives considered
+
+- **Keep three copies and add a second "copies match" test for Phase 3** —
+  rejected: the test only reports a drift after someone has made it, and a
+  fourth user of the list would need a fourth copy and a third test.
+- **Put the list in `tmaze.core.protocol`,** next to the `MODE` line parser —
+  not chosen: the list already lived in the Start rules file with the function
+  that uses it (`is_free_roam`), and the shared guard package plan names that
+  file. Moving it later is a one-line change for each importer.
+- **Have both tabs call `is_free_roam()` now** — left for WP-4G3, which hands
+  the shared gate check a yes/no for Free Roam. The function also trims spaces
+  and upper-cases; the tabs upper-case the token themselves and the line parser
+  trims it, so the answers agree today.
+- **Remove `FREE` from the list** — not done: it would change what the gate
+  accepts, and this package changes no behaviour. The firmware in this
+  repository reports `FREEROAM` only; `MODE,FREE` is the command the PC sends.
+
+## Consequences
+
+- A new word for Free Roam on the serial line is one added entry in one file,
+  and the old word can stay beside it for old firmware and saved logs.
+- No change for the operator, the rats or the saved data. A Cohort 1 session
+  (no preset, on `host/phase3.json`) arms, gates, starts and records as before.
+- No new test guards against a copy being added back to a tab (owner,
+  2026-12-10). The tests that record the gate's behaviour are the check.
+- The name "Free Roam" no longer says what the mode is for: it now only tells
+  the PC that the Due has (re)started its session and is not running the old
+  Full task. Renaming it is deferred to
+  [FW-0105](../future-work.md#fw-0105-rename-free-roam-now-that-it-is-the-only-mode-in-use).
+
+## Evidence / links
+
+- Tests that pass unchanged: `test_gate_opens_for_both_free_roam_tokens` and
+  `test_gate_reasons_and_their_order` in `host/tests/test_session_phase3_wiring.py`
+  and `host/tests/test_session_rules_wiring.py` (written in WP-4G0 to record the
+  behaviour before this package); `test_is_free_roam` and
+  `test_free_roam_may_start_without_phase3` in `host/tests/test_session_start.py`.
+- Firmware: `firmware/cue-guided-task/cue-guided-task.ino` (`logModeLine`
+  reports `FREEROAM` or `FULLTASK`; the command parser accepts `MODE,FREE` and
+  `MODE,FULL`).
+- Plan: shared guard package, WP-4G1 (`wp-4g1-free-roam-list`), the first of
+  its packages WP-4G1 to WP-4G6 that share a guard; owner decisions
+  of 2026-12-09 (both tabs adopt the shared functions) and 2026-12-10 (start
+  this record with WP-4G1; no guard test; the rename goes to the backlog).
+
+## Follow-ups
+
+Each later package of the shared guard package adds a dated entry here for the
+function it shares. Earlier text is not rewritten.

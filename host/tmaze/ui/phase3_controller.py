@@ -94,6 +94,7 @@ from tmaze.core.session.session_notes import (
     AUTO_DEBIAS_START, AUTO_FIRMWARE_RESET, AUTO_PROBE_DISABLED,
     AUTO_PROBE_ENABLED, AUTO_PROBE_END, AUTO_PROBE_START, AUTO_REPEAT,
     AUTO_RESUME, AUTO_SEND_FAILED, AUTO_SKIP, AUTO_UNCUED)
+from tmaze.core.session.session_start import FREEROAM_TOKENS
 from tmaze.core.phase3.phase3_task import (
     ABANDONED, CORRECT, INCORRECT, UNCUED, Phase3Config, Phase3Task)
 from tmaze.core.reward.reward_dispenser import WellDispenser
@@ -119,11 +120,6 @@ try:
 except Exception:  # pragma: no cover
     def tip(*_a, **_k):  # type: ignore
         return None
-
-# Free Roam is the firmware posture for host-owned Phase 3: the trial FSM is off,
-# so the host is the sole task authority (see docs/decisions/0046). Same tokens
-# the Rules tab actuates in.
-FREEROAM_TOKENS = ("FREEROAM", "FREE")
 
 POLL_INTERVAL_MS = 100          # snapshot publish + status refresh (Tk)
 VERSION_QUERY_INTERVAL_S = 5.0  # re-ask VERSION while an AM run waits on the board
@@ -2223,6 +2219,10 @@ class Phase3ControlView(VisionActuator):
             return "com"
 
     def _mode_is_freeroam(self) -> bool:
+        """Free Roam is the firmware posture for host-owned Phase 3: the trial
+        FSM is off, so the host is the sole task authority
+        (docs/decisions/0046). The tokens are the Start rules' one list, the
+        same ones the Rules tab actuates in (docs/decisions/0264)."""
         return self._mode in FREEROAM_TOKENS
 
     def _config_unusable(self) -> bool:

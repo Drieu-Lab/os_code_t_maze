@@ -32,8 +32,10 @@ from typing import Callable, List, NamedTuple, Optional
 from tmaze.core.protocol import sanitize_animal_id
 from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
 
-# The firmware MODE tokens that mean Free Roam. The Rules and Phase 3 tabs gate
-# their reward on the same two (rules_view / phase3_controller FREEROAM_TOKENS).
+# The firmware MODE tokens that mean Free Roam. This is the one list: Session
+# Start reads it here, and the Rules and Phase 3 tabs import it for their
+# reward gates (docs/decisions/0264). The firmware in this repository reports
+# FREEROAM; FREE is accepted as well and is not reported by it.
 FREEROAM_TOKENS = ("FREEROAM", "FREE")
 
 # The stage of a Rules session whose rules.json has no profiles to name it.

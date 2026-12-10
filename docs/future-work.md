@@ -152,6 +152,7 @@ criteria).
 | [FW-0102](#fw-0102-summary-and-bundle-checker-for-a-recording-that-contains-a-restart) | Summary and bundle checker for a recording that contains a Restart (checker reads only the first trial file; the cued block covers the last run) | `core/session/session_summary.py`, `core/session/bundle_audit.py` | Proposed |
 | [FW-0103](#fw-0103-refuse-a-cued-reward-volume-without-a-measured-curve) | Refuse a cued reward volume (and flag the summary's water estimate) when the calibration has no measured curve for that port and liquid | `ui/phase3_controller.py`, `core/reward/reward_volume.py` | Proposed |
 | [FW-0104](#fw-0104-lock-the-reward-field-once-a-task-is-armed) | Lock the Session panel's Reward field (or refuse Start) once a task has sized its reward for a liquid | `ui/session_controller.py`, `ui/rules_view.py` | Proposed |
+| [FW-0105](#fw-0105-rename-free-roam-now-that-it-is-the-only-mode-in-use) | Rename "Free Roam" (screen words on the PC; serial-line words at a reflash, with FW-0068): the name no longer says what the mode is for | `ui/experiment_control.py`, `ui/rules_view.py`, `ui/phase3_controller.py`, `core/session/session_start.py`, firmware, docs | Proposed |
 
 ## Entries
 
@@ -4644,6 +4645,69 @@ presses Start: Start refuses (or the field cannot be changed).
 **Effort / risk.** Small; operator-visible, so it needs the owner's choice.
 
 **ADR needed?** Yes.
+
+### FW-0105: Rename Free Roam now that it is the only mode in use
+
+- **Status:** Proposed
+- **Date added:** 2026-12-10
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** screen words: `host/tmaze/ui/experiment_control.py`
+  (Training mode bar, `MODE_LABELS`), `host/tmaze/ui/rules_view.py` and
+  `host/tmaze/ui/phase3_controller.py` (gate lines),
+  `host/tmaze/core/session/session_start.py` (Start refusals),
+  `host/tmaze/ui/tooltip_text.py`, `docs/operator-runbook.md`,
+  `docs/glossary.md`, `docs/how-tracking-and-rules-work.md`, `CONTRIBUTING.md`
+  (guideline 8 lists "Free Roam" as shared vocabulary). Serial-line words:
+  `firmware/cue-guided-task/` (`MODE,FREE` command, `MODE,FREEROAM` report),
+  `firmware/PROTOCOL.md`, `FREEROAM_TOKENS` in `session_start.py`
+- **Related ADRs:** [ADR-0009](decisions/0009-runtime-training-modes-and-logging.md)
+  (the two modes), [ADR-0046](decisions/0046-host-owned-phase3.md) (the PC
+  runs the task), [ADR-0239](decisions/0239-excursion-labels-weight-before-t0-safe-shutdown.md)
+  (Full task button removed), [ADR-0264](decisions/0264-guards-shared-by-the-task-tabs.md)
+  (one list of the words). Related backlog item:
+  [FW-0068](#fw-0068-remove-the-deprecated-firmware-full-task)
+
+**Motivation / context.** Raised by the owner on 2026-12-10, during WP-4G1.
+"Free Roam" was named when the rig had two kinds of session: the rat roaming
+freely, and the firmware running the task ("Full task"). The PC now runs every
+task and Full task is no longer offered, so the name describes a use that is
+gone. What the button does today is restart the Due's session and clock, and
+what the `MODE` report does is tell the PC the Due has done so and is not
+running its own task. Both task tabs still refuse to give reward until that
+report is seen, because the firmware still contains the Full task.
+
+**Sketch of approach.** Two parts, which can land separately:
+
+1. *Screen words (PC only, no reflash).* A new word for the button, the
+   `Mode:` label, the two tabs' gate lines, the Start refusal and its runbook
+   row, the tooltips, the glossary entry and CONTRIBUTING's vocabulary list.
+   The operator sees the change, and the tests that record the exact wording
+   (written in WP-4G0) change with it.
+2. *Serial-line words (at a reflash).* Decided together with FW-0068's open
+   question, "keep `MODE` as a concept or make the firmware single-mode?". If
+   the word changes, the new one is added to `FREEROAM_TOKENS` and the old
+   ones stay, so older firmware and every saved serial log still read
+   correctly. A protocol version step and `PROTOCOL.md` go with it.
+
+Names inside the code (`FREEROAM_TOKENS`, `is_free_roam`, `_mode_is_freeroam`)
+follow whichever part lands. Existing ADRs keep the old word; they are not
+rewritten.
+
+**Evaluation / acceptance.** Part 1: the wording tests pass with the new
+words, and no screen text or operator document still says "Free Roam" except
+where it explains the old name. Part 2: a session recorded on the new firmware
+and a Cohort 1 serial log both pass the line parser and the gates.
+
+**Effort / risk.** Part 1 small but wide (about 35 code, test and document
+files mention the word, ADRs aside). Part 2 needs a reflash. Main risk:
+renaming before FW-0068 decides whether "mode" stays, and then renaming again.
+
+**Open questions.** The new word (owner). Whether part 1 goes before the
+handover, so the new experimenter learns one name. Whether part 2 is worth
+doing at all if the firmware becomes single-mode.
+
+**ADR needed?** Yes - operator-visible wording, and a protocol change for
+part 2.
 
 ## Completed
 

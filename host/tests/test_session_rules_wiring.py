@@ -36,7 +36,7 @@ from tmaze.core import runtime_errors
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.rules_engine import FireReward, Scale
-from tmaze.core.session import bundle_audit, session_registry, session_start
+from tmaze.core.session import bundle_audit, session_registry
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.ui import experiment_control, rules_view
 from tmaze.ui.rules_view import RulesControlView
@@ -418,10 +418,6 @@ class SessionRulesWiringTest(unittest.TestCase):
     _PHASE1_LABEL = "Phase 1 - well + explore (choice credit)"
 
     # ---------------------------------------------------------- Start rules
-    def test_free_roam_tokens_match_the_rules_gate(self):
-        self.assertEqual(session_start.FREEROAM_TOKENS,
-                         rules_view.FREEROAM_TOKENS)
-
     def test_rules_session_starts_without_phase3_armed(self):
         self._ready()
         self.session._start_session()

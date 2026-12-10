@@ -101,6 +101,9 @@ from tmaze.paths import host_dir
 from tmaze.core import config_problems
 from tmaze.core.phase3.bundle_format import RULES_LOG_COLUMNS  # the rule-event log's column row (ADR-0252)
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
+# Free Roam is the only firmware mode we actuate in (see module docstring). The
+# tokens that mean it are the Start rules' one list (docs/decisions/0264).
+from tmaze.core.session.session_start import FREEROAM_TOKENS
 
 try:
     from tmaze.core.task_events import TaskEvents
@@ -126,9 +129,6 @@ RULE_LOG_SUBDIR = "track_logs"                        # shared with track logs
 POLL_INTERVAL_MS = 100        # gate-snapshot publish + status refresh (Tk)
 PREVIEW_INTERVAL_MS = 66      # ~15 fps live preview (only while the tab is visible)
 PREVIEW_MAX_W = 640
-
-# Free Roam is the only firmware mode we actuate in (see module docstring).
-FREEROAM_TOKENS = ("FREEROAM", "FREE")
 
 # The reward line turns this colour when a reward is not the rat's roster
 # volume (the profile's default, a typed width, or a roster that could not be
