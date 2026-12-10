@@ -4562,7 +4562,8 @@ chat.
 - **Date added:** 2026-12-09
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/core/session/session_summary.py`,
-  `host/tmaze/ui/session_controller.py` (`_phase3_summary_inputs`),
+  `host/tmaze/core/session/task_summary.py` (`phase3_summary_kwargs`; the
+  Phase 3 tab's `summary_inputs` since ADR-0265),
   `host/tmaze/core/session/bundle_audit.py` + `bundle_audit_inputs.py`
 - **Related ADRs:** [ADR-0058](decisions/0058-rig-view-trial-control-buttons.md),
   [ADR-0262](decisions/0262-cap-clock-belongs-to-the-run.md),

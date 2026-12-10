@@ -38,7 +38,8 @@ from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.rules_engine import FireReward, Scale
 from tmaze.core.session import (
-    bundle_audit, session_meta, session_registry, task_interface, task_summary)
+    bundle_audit, session_meta, session_registry, session_start,
+    task_interface, task_summary)
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.ui import experiment_control, rules_view
 from tmaze.ui.rules_view import RulesControlView
@@ -1390,7 +1391,11 @@ class SessionRulesWiringTest(unittest.TestCase):
             self.assertTrue(callable(getattr(self.rules, name, None)), msg=name)
 
     def test_armed_registry_is_the_roster_copy_read_at_arm(self):
-        self.assertIsNone(self.rules.armed_registry())
+        # Before the first arm: animals.json as it is at each ask.
+        self.assertIsNone(self.rules.armed_registry().normalize("601"))
+        self._write_roster({"600": None, "601": None})
+        self.assertEqual(self.rules.armed_registry().normalize("601"), "601")
+        self._write_roster({"600": None})
         self._ready()
         reg = self.rules.armed_registry()
         self.assertEqual(reg.normalize("600"), "600")
@@ -1504,6 +1509,104 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertIn("KeyError: 'rat'", message)
         self.assertIn("Untick and re-tick Arm (Rules tab)", message)
         self.assertEqual(self.phase3.calls, [])
+
+    def _start_with_raising(self, name):
+        """Start with the Rules tab's ``name`` answer raising; returns the
+        badge entry. The session starts all the same."""
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("tab broke")
+        broken.__name__ = name
+
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        with mock.patch.object(self.rules, name, broken), \
+                mock.patch("sys.stderr"):
+            self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        [err] = runtime_errors.entries()
+        self.assertEqual(err.source, "rules_task")
+        return err
+
+    def test_a_raising_tie_in_starts_with_rules_unavailable(self):
+        err = self._start_with_raising("set_session_context")
+        self.assertEqual(err.last_text,
+                         "set_session_context: RuntimeError: tab broke")
+        self.assertIn("Rules unavailable", self.session._status_var.get())
+        self.session._stop_session()
+        self.assertIn("rules_task: set_session_context: RuntimeError: tab broke",
+                      json.dumps(self._summary()["notes"]))
+
+    def test_a_raising_provenance_answer_starts_without_the_rules_block(self):
+        err = self._start_with_raising("manifest_provenance")
+        self.assertEqual(err.last_text,
+                         "manifest_provenance: RuntimeError: tab broke")
+        self.session._stop_session()
+        self.assertNotIn("rules", self._manifest()["provenance"])
+        self.assertIn("rules_task: manifest_provenance: RuntimeError: tab broke",
+                      json.dumps(self._summary()["notes"]))
+
+    def test_a_raising_summary_answer_says_so_in_the_summary(self):
+        def broken(_ctx):
+            raise RuntimeError("tab broke")
+        broken.__name__ = "summary_inputs"
+
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.session._start_session()
+        self._rule_reward()
+        with mock.patch.object(self.rules, "summary_inputs", broken), \
+                mock.patch("sys.stderr"):
+            self.session._stop_session()
+        summary = self._summary()
+        self.assertEqual(summary["session_mode"], "rules")
+        notes = json.dumps(summary["notes"])
+        self.assertIn(session_start.task_data_missing_text("rules"), notes)
+        self.assertIn("rules_task: summary_inputs: RuntimeError: tab broke",
+                      notes)
+
+    def _two_roster_copies(self):
+        """The Rules tab's roster knows rat 600 by the alias "Rat 600"; the
+        panel's start-up copy knows neither."""
+        with open(self.roster_path, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 5, "animals": [
+                {"id": "600", "aliases": ["Rat 600"], "reward_ul": None}]}, fh)
+        self.session._animals = AnimalRegistry([{"id": "700"}])
+
+    def test_armed_for_another_rat_reads_the_rules_roster_copy(self):
+        """Armed as "Rat 600", started as "600": the same rat by the Rules
+        copy (no refusal), two different ids by the panel's copy."""
+        self._two_roster_copies()
+        self.animal = "Rat 600"
+        self._ready()
+        self.animal = "600"
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.showwarning.assert_not_called()
+
+    def test_the_bench_question_reads_the_rules_roster_copy(self):
+        self._two_roster_copies()
+        self.animal = "Rat 600"
+        self._ready()
+        self.session._bench_var.set(True)
+        self.answers.append(False)
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        [message] = self.asked
+        self.assertIn("the Animal ID is rat 600", message)
+
+    def test_before_the_first_arm_start_reads_the_roster_now(self):
+        """Not armed yet in this window: the id is checked against
+        animals.json as it is now, not the panel's start-up copy."""
+        self._two_roster_copies()
+        self.animal = "Rat 600"
+        self._ready(armed=False)
+        self.answers.append(True)                     # start unarmed: yes
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self.session._manifest.animal, "600")
+        self.assertNotIn("not in registry", self.session._status_var.get())
 
 
 class _Child(task_interface.NoTask):

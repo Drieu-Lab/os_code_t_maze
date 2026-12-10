@@ -282,6 +282,15 @@ def tab_name(mode: str) -> str:
     return "Rules" if mode == MODE_RULES else "Phase 3"
 
 
+def task_data_missing_text(mode: str) -> str:
+    """The session note for a summary built without the task's data because
+    the tab of ``mode`` raised (docs/decisions/0265). The operator sets the
+    supplement from the summary, so the note says to count by hand."""
+    return (f"summary: the {tab_name(mode)} tab's task data could not be "
+            "read - this summary has no trials, task water or water target; "
+            "count the rewards by hand before setting the supplement")
+
+
 def check_failed_refusal(mode: str, error) -> Refusal:
     """The :class:`Refusal` for a task whose Start checks raised ``error``,
     naming the tab of ``mode`` and the error."""

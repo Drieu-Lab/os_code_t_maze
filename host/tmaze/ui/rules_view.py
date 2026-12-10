@@ -85,7 +85,7 @@ from tmaze.core.rules_engine import (
     resolve_rule_rewards, save_rules_config, set_rule_debias,
     validate_profile_rules,
 )
-from tmaze.core.records import changed_since
+from tmaze.core.records import animals, changed_since
 from tmaze.core.reward import arm_inputs
 from tmaze.core.session import session_start, task_summary
 from tmaze.core.session.bundle_audit import RULES_TASK_STREAM
@@ -455,10 +455,15 @@ class RulesControlView(VisionActuator):
         return changed_since(self._arm_stamps)
 
     def armed_registry(self):
-        """The roster copy read at the last arm (before the first arm: the
-        injected one, or None); Start checks the typed id against it
-        (docs/decisions/0265)."""
-        return self._animal_registry
+        """The roster copy read at the last arm; Start checks the typed id
+        against it (docs/decisions/0265). Before the first arm, the injected
+        one, else ``animals.json`` read now (None if that fails)."""
+        if self._animal_registry is not None or self._registry_injected:
+            return self._animal_registry
+        try:
+            return animals.load_registry(self._animals_path or None)
+        except Exception:
+            return None
 
     def start_checks(self) -> StartChecks:
         return StartChecks(files_changed=list(self.files_changed_since_arm()))

@@ -129,6 +129,7 @@ from tmaze.core.session import session_notes
 from tmaze.core.session import session_start
 from tmaze.core.session import session_summary
 from tmaze.core.session import task_interface
+from tmaze.core.session import task_summary
 from tmaze.core import provenance
 from tmaze.core.timeutil import now_iso
 from tmaze.ui.rig_note_dialog import open_rig_note_dialog
@@ -159,7 +160,7 @@ SERIAL_SUBDIR = "serial"
 SUMMARY_SUBDIR = "summary"
 # Per-session config snapshot (geometry/task/calibration + runtime params) folder
 # so the run is reproducible after the live host/*.json change (docs/decisions/0072).
-CONFIG_SUBDIR = "config"
+CONFIG_SUBDIR = task_summary.CONFIG_SUBDIR
 
 # Operator note streams (docs/decisions/0074). The per-session note log lives in
 # the summary/ folder as JSON Lines and is registered under this manifest key;
@@ -703,6 +704,17 @@ class SessionControlView:
                 self._add_auto_note(tag, f"{err.source}: {err.first_text}")
             except Exception:
                 pass
+
+    def _note_task_data_missing(self, mode: str) -> None:
+        """Note on the session that the summary has no task data because the
+        task tab's summary answer raised (docs/decisions/0265); the error
+        itself is noted first."""
+        self._note_new_rig_errors()
+        try:
+            self._add_auto_note(session_notes.AUTO_RIG_ERROR,
+                                session_start.task_data_missing_text(mode))
+        except Exception:
+            pass
 
     def _update_cap_alert(self) -> None:
         """Turn the Start/Stop button red + loud while a session is active AND the
@@ -2439,10 +2451,10 @@ class SessionControlView:
         if self._manifest is None or self._session_dir is None:
             return
         try:
-            notes = self._load_notes_entries()
             # The task's part of the summary; a tab whose answer raises is
-            # reported and gives what a session with no task data gives
-            # (docs/decisions/0265).
+            # reported and gives what a session with no task data gives, with
+            # a note saying so - the operator sets the supplement from this
+            # summary (docs/decisions/0265).
             task = self._session_task()
             ctx = task_interface.SummaryContext(
                 t0_iso=(self._manifest.t0 or {}).get("iso"),
@@ -2451,6 +2463,9 @@ class SessionControlView:
             inputs = self._ask(task, task.summary_inputs, None, ctx)
             if inputs is None:
                 inputs = task_interface.NoTask(self._mode).summary_inputs(ctx)
+                if not task_interface.is_no_task(task):
+                    self._note_task_data_missing(self._mode)
+            notes = self._load_notes_entries()
             summary = session_summary.build_summary(
                 session_id=self._session_id, animal=self._manifest.animal,
                 t0=self._manifest.t0, t_end=self._manifest.t_end,

@@ -28,9 +28,10 @@ from tmaze.core.session.session_meta import MODE_RULES
 # The reward well's firmware port index, whose curve the water figures use
 # when the task names no port (docs/decisions/0007, 0238).
 CENTER_PORT = 2
-# The bundle's config folder and its Phase 3 settings copy (ADR-0072).
-_CONFIG_SUBDIR = "config"
-_PHASE3_COPY = "phase3.json"
+# The bundle's config folder and its Phase 3 settings copy (ADR-0072); the
+# Session panel writes the folder and the Phase 3 tab names the copy.
+CONFIG_SUBDIR = "config"
+PHASE3_COPY = "phase3.json"
 
 
 def tones_from_snapshot(snap) -> Dict[str, Any]:
@@ -70,7 +71,7 @@ def task_params_from_bundle(session_dir: Optional[str]) -> dict:
     gives the built-in defaults, as ``load_phase3_config`` does."""
     if session_dir is None:
         return {}
-    path = os.path.join(session_dir, _CONFIG_SUBDIR, _PHASE3_COPY)
+    path = os.path.join(session_dir, CONFIG_SUBDIR, PHASE3_COPY)
     try:
         cfg = phase3_config.load_phase3_config(path)
     except Exception:

@@ -82,7 +82,11 @@ and a third mode is planned, so the owner chose to write the interface now
     clears the badge for the new session (e.g. by the roster copy, which then
     falls back to the panel's own) is reported again after the clear; a
     summary answer that raises gives the summary of a session with no task
-    data; Phase 3's provenance, data-file and summary parts are each reported
+    data plus a session note, inside that summary, saying the task data
+    could not be read and to count the rewards by hand before setting the
+    supplement (owner's choice at review: before, the same crash gave no
+    summary at all, and a summary without the note would read like a rat
+    that earned nothing); Phase 3's provenance, data-file and summary parts are each reported
     on their own, so one broken part keeps the others, as before; an error in
     Phase 3's release at the very end of Stop (`after_stop`) reaches the
     badge only, since the bundle is already written.
@@ -106,9 +110,17 @@ and a third mode is planned, so the owner chose to write the interface now
 
 ## Consequences
 
-- A method missing from a tab now raises at the call instead of being
-  skipped; the error rule makes it visible (badge + note) rather than a
-  silent gap in the bundle.
+- A method missing from a tab is no longer skipped. The panel looks the
+  method up before the error guard runs, so a missing one would escape the
+  click; the tests catch it first instead (both tabs and the stand-in answer
+  every name, and the panel asks no name off the list). An error raised
+  inside an answer is what the error rule catches.
+- Before the rules are armed once in a window, the Rules tab answers the
+  roster question with `animals.json` read at that moment, as Phase 3 reads
+  its copy on first use, rather than the panel's start-up copy.
+- An unarmed Phase 3 whose check also crashes now shows "check failed"
+  rather than "Phase 3 not armed", since all the checks run before the first
+  refusal. Either way Start is refused and re-arming fixes it.
 - A new kind of session (WP-4M4's limit for shaping, WP-1G-3's Passive mode)
   answers the same list; the panel needs no new branches.
 - `test_session_task_methods.py` no longer reads the panel's source text: it
@@ -121,7 +133,9 @@ and a third mode is planned, so the owner chose to write the interface now
   order, so what the operator reads is unchanged.
 - A session's files are unchanged: a Phase 3 and a Rules bundle made before
   and after the change with the wiring-test harness (simulated camera) are
-  identical apart from times, ids and the code version.
+  identical apart from times, ids and the code version. This is not a saved
+  test; a dry run of the program window with dummy animal 000 on the rig is
+  still to be done.
 
 ## Evidence / links
 

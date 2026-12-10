@@ -191,6 +191,7 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Session - re-arm the rules for this rat** | The rules were armed for another rat (the message names both). Untick and re-tick **Arm rules**, check the reward line, press Start. |
 | **Session - re-arm the rules first** | `animals.json` or `reward_calibration.csv` changed since you armed the rules. Untick and re-tick **Arm rules**, check the reward line, press Start. |
 | **Session - check failed** | The task tab hit an error while checking its settings (the message names the tab and the error). Untick and re-tick **Arm Phase 3** or **Arm rules**, press Start. If it shows again, stop and report it with the message text. |
+| Session summary note: "the ... tab's task data could not be read" | The summary has no trials, task water or water target. Count the rewards by hand (the file in the session's `task` folder lists them) before setting the supplement, and report it. |
 | **Arm rules**: "no measured curve" | The **Reward** liquid has no calibration for that port. Set the Session panel's **Reward** to the liquid in the reservoir and arm again. |
 | **Pre-session weight** | Enter today's weight, or confirm starting without one. |
 | **Arm Phase 3**: "phase3.json could not be used" | A typo or unknown key in `host/phase3.json`. Fix it, press **Reload phase3.json**, arm again. |

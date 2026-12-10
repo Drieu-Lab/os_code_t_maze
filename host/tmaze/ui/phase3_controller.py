@@ -3293,7 +3293,8 @@ class Phase3ControlView(VisionActuator):
 
     def config_copy(self):
         archived = self.archived_config()
-        return None if archived is None else ("phase3.json", archived)
+        return (None if archived is None
+                else (task_summary.PHASE3_COPY, archived))
 
     def stage_label(self) -> str:
         return "Phase 3"

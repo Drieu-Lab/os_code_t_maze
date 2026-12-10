@@ -331,6 +331,15 @@ class TestCheckFailed(unittest.TestCase):
     """WP-4G7: a task whose Start checks raise refuses Start, naming the tab
     and the error (docs/decisions/0265)."""
 
+    def test_task_data_missing_note_names_the_tab_and_the_hand_count(self):
+        self.assertEqual(
+            session_start.task_data_missing_text("rules"),
+            "summary: the Rules tab's task data could not be read - this "
+            "summary has no trials, task water or water target; count the "
+            "rewards by hand before setting the supplement")
+        self.assertIn("the Phase 3 tab's",
+                      session_start.task_data_missing_text("phase3"))
+
     def test_phase3_wording(self):
         self.assertEqual(
             session_start.check_failed_refusal("phase3", ValueError("boom")),

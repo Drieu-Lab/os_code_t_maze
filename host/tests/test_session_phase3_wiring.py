@@ -28,7 +28,8 @@ import unittest
 
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
-from tmaze.core.session import session_meta, task_interface, task_summary
+from tmaze.core.session import (session_meta, session_start, task_interface,
+                                task_summary)
 from tmaze.core.session.session_notes import (
     AUTO_CAP_REACHED, AUTO_FIRMWARE_RESET, AUTO_RIG_ERROR, AUTO_SEND_FAILED,
     AUTO_WRITE_FAILED)
@@ -3395,6 +3396,15 @@ class SessionPhase3WiringTest(unittest.TestCase):
             summary = json.load(fh)
         self.assertIsNone(summary["cued_task"])
         self.assertEqual(summary["session_mode"], "phase3")
+        # The summary itself says its task data is missing, in both files.
+        missing = session_start.task_data_missing_text("phase3")
+        self.assertIn(missing, json.dumps(summary))
+        with open(os.path.join(self.session._session_dir,
+                               manifest["streams"]["summary_text"]),
+                  encoding="utf-8") as fh:
+            self.assertIn("count the rewards by hand", fh.read())
+        self.assertIn("phase3_task: summary_inputs: RuntimeError: tab broke",
+                      json.dumps(summary))
 
     def test_phase3_start_checks_the_id_against_phase3s_roster_copy(self):
         self.phase3._animal_registry = AnimalRegistry(
