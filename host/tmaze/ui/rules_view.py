@@ -85,8 +85,8 @@ from tmaze.core.rules_engine import (
     resolve_rule_rewards, save_rules_config, set_rule_debias,
     validate_profile_rules,
 )
-from tmaze.core.records import RecordsFileError, animals, changed_since, stamp_files
-from tmaze.core.reward import reward_volume
+from tmaze.core.records import changed_since
+from tmaze.core.reward import arm_inputs
 from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID
 
 # The reward-shaping phases (1/2a/2b) all use this one template; the editor's
@@ -1047,39 +1047,18 @@ class RulesControlView(VisionActuator):
         reward_calibration.csv, and stamp both, so this arm sizes the reward
         from the files as they are now and Start can tell if they change.
         A roster that exists but can't be read keeps the one read before,
-        with a note, as Phase 3 does (docs/decisions/0248)."""
-        paths = {}
-        self._reward_note = ""
-        if not self._registry_injected:
-            try:
-                path = self._animals_path or animals.animals_json_path()
-            except Exception as e:
-                path = None
-                self._reward_note = (
-                    f"no roster found ({type(e).__name__}), so the profile's "
-                    "reward is used.")
-            if path is not None:
-                try:
-                    animals.load_records_for_write(path)  # raises if unreadable
-                    self._animal_registry = animals.load_registry(path)
-                except RecordsFileError:
-                    self._reward_note = (
-                        f"{os.path.basename(path)} could not be read; "
-                        + ("still using the roster read at the previous arm."
-                           if self._animal_registry is not None
-                           and self._animal_registry.available else
-                           "the profile's reward is used."))
-                paths["animals.json"] = path
-        cal_path = str(reward_volume.calibration_path())
-        try:
-            reward_volume.reload_calibration()
-        except Exception:
-            self._reward_note = (self._reward_note + " " if self._reward_note
-                                 else "") + (
-                "reward_calibration.csv could not be read; still using the "
-                "curve read before.")
-        paths["reward_calibration.csv"] = cal_path
-        self._arm_stamps = stamp_files(paths)
+        with a note in the wording both tabs share (docs/decisions/0248,
+        0264). The skipped-row count is not shown yet (WP-4G8)."""
+        inputs = arm_inputs.read_arm_inputs(
+            read_roster=not self._registry_injected,
+            roster_path=self._animals_path or None,
+            previous_registry=self._animal_registry)
+        self._animal_registry = inputs.registry
+        self._arm_stamps = inputs.stamps
+        notes = arm_inputs.arm_input_notes(
+            inputs, no_roster_fallback="the profile's reward is used")
+        self._reward_note = "\n".join(
+            n for n in (notes.roster, notes.calibration) if n)
 
     def _size_rewards_at_arm(self) -> bool:
         """Size every enabled rule's reward for the rat in the Animal ID box:
@@ -1092,7 +1071,9 @@ class RulesControlView(VisionActuator):
         session keeps the roster and curve the session started with. The
         first arm since launch reads them even then (a session started
         unarmed has no roster in memory yet)."""
-        if not self._session_id or not self._arm_stamps:
+        if arm_inputs.should_read_at_arm(
+                recording=bool(self._session_id),
+                read_at_arm_before=bool(self._arm_stamps)):
             self._reload_reward_inputs()
         animal = self._current_animal()
         reg = self._animal_registry
@@ -1121,7 +1102,7 @@ class RulesControlView(VisionActuator):
         self._rewards_sized = True
         text, from_roster = describe_rule_rewards(rewards)
         if self._reward_note:
-            text += f"\n\u26a0 {self._reward_note}"
+            text += f"\n{self._reward_note}"
         self._set_reward_line(text, from_roster and not self._reward_note)
         for r in rewards:
             self._log_event(LogEvent("reward_sized", r.rule_id, {

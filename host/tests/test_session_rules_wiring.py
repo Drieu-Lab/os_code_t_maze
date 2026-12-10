@@ -574,6 +574,18 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(str(self.rules._reward_lbl.cget("foreground")),
                          rules_view.REWARD_NOT_ROSTER_COLOUR)
 
+    def test_an_unreadable_roster_note_reads_as_in_phase3(self):
+        """One wording in both tabs (ADR-0264, WP-4G4): the note names the
+        tab's own fallback and ends with the fix advice."""
+        with open(self.roster_path, "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        self._set_profile_reward_ul(70.0)
+        self._ready()
+        self.assertTrue(self.rules._reward_var.get().endswith(
+            "\n\u26a0 animals.json could not be read; no roster loaded, so the "
+            "profile's reward is used. Fix the file, then untick and re-tick "
+            "Arm."), self.rules._reward_var.get())
+
     def test_an_unreadable_calibration_keeps_the_curve_with_a_note(self):
         self._set_profile_reward_ul(70.0)
         with mock.patch.object(reward_volume, "reload_calibration",
@@ -583,7 +595,20 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(self._armed_widths(), [365])
         self.assertTrue(self.rules._reward_var.get().endswith(
             "\n\u26a0 reward_calibration.csv could not be read; still using "
-            "the curve read before."), self.rules._reward_var.get())
+            "the curve read before. Fix the file, then untick and re-tick "
+            "Arm."), self.rules._reward_var.get())
+
+    def test_both_notes_show_one_per_line(self):
+        with open(self.roster_path, "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        self._set_profile_reward_ul(70.0)
+        with mock.patch.object(reward_volume, "reload_calibration",
+                               side_effect=OSError("locked")):
+            self._ready()
+        lines = self.rules._reward_var.get().split("\n")
+        self.assertEqual([ln[:2] for ln in lines[-2:]], ["\u26a0 ", "\u26a0 "])
+        self.assertIn("animals.json could not be read", lines[-2])
+        self.assertIn("reward_calibration.csv could not be read", lines[-1])
 
     def test_a_roster_that_cannot_be_found_uses_the_profile_volume(self):
         from tmaze.core.records import animals
@@ -595,8 +620,8 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertTrue(self.rules._enable_var.get())
         self.assertEqual(self._armed_widths(), [365])
         self.assertTrue(self.rules._reward_var.get().endswith(
-            "\n\u26a0 no roster found (RuntimeError), so the profile's reward "
-            "is used."), self.rules._reward_var.get())
+            "\n\u26a0 no roster found (RuntimeError); no roster loaded, so the "
+            "profile's reward is used."), self.rules._reward_var.get())
 
     def test_phase3_start_ignores_the_rules_reward_checks(self):
         self._ready()
