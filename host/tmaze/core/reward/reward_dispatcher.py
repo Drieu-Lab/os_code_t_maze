@@ -49,6 +49,23 @@ from tmaze.core.reward.reward_volume import DEFAULT_REWARD_LIQUID, reward_volume
 DEFAULT_GLOBAL_MIN_INTERVAL_MS = 500
 
 
+# A reward command that did not reach the wire, worded once for both task tabs
+# (docs/decisions/0238, 0255, 0268): the session note, the error-badge text and
+# the status-line counter.
+def send_failed_note_text(reason: str, port: int, ms: int) -> str:
+    return (f"Reward {reason} send failed (not on the wire) - "
+            f"R{port}1,{ms} not delivered, no water counted")
+
+
+def send_failed_badge_text(reason: str, port: int, ms: int) -> str:
+    return f"R{port}1,{ms} ({reason}) not sent - no water counted"
+
+
+def send_fail_count_text(count: int) -> str:
+    """``send_fail:N`` for a status line, or "" when nothing failed."""
+    return f"send_fail:{count}" if count else ""
+
+
 @dataclass(frozen=True)
 class RewardRecord:
     """Immutable outcome of one ``RewardDispatcher.fire`` call.

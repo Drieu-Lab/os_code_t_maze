@@ -103,8 +103,12 @@ WELL_TEMPLATE = "well_reward_with_excursion"
 # estimator on the tracking worker (maze_pipeline; ADR-0041). See ADR-0026.
 from tmaze.paths import host_dir
 from tmaze.core import config_problems
+from tmaze.core import runtime_errors
 from tmaze.core.phase3.bundle_format import RULES_LOG_COLUMNS  # the rule-event log's column row (ADR-0252)
+from tmaze.core.reward import reward_dispatcher
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
+from tmaze.core.session.session_notes import AUTO_SEND_FAILED
+from tmaze.core.timeutil import now_iso
 # Zone map / tracking / Free Roam: the gate checks both task tabs share; Free
 # Roam is the only firmware mode we actuate in (docs/decisions/0264).
 from tmaze.core import task_gate
@@ -238,6 +242,13 @@ class RulesControlView(VisionActuator):
         # so Start can tell the operator. Same lock.
         self._unbound_pulses: list = []
         self._pre_session_pulses: list = []
+        # Reward commands that did not reach the wire, for the status line;
+        # restarts with the count above: at a successful arm and at each bind
+        # (docs/decisions/0268). The Session panel's note sink receives an
+        # auto:send_failed event for each; it is enqueue-only, so the
+        # actuation thread may call it.
+        self._send_fails = 0
+        self._on_intervention = None
         # A copy of the rules.json contents the running engine was built from,
         # with the live profile selected (None after a failed load). Session
         # Start archives this, not the file on disk, which may have been edited
@@ -365,6 +376,7 @@ class RulesControlView(VisionActuator):
                 self._session_pulses = []
                 self._pre_session_pulses = self._unbound_pulses
                 self._unbound_pulses = []
+                self._send_fails = 0
                 self._open_log(os.path.join(
                     out_dir, f"rules_{self._session_id}.csv"))
             else:
@@ -524,7 +536,9 @@ class RulesControlView(VisionActuator):
         return task_summary.rules_summary_kwargs(self.session_reward_pulses())
 
     def set_intervention_sink(self, cb) -> None:
-        return None
+        """Attach (or clear) the Session panel's enqueue-only note sink; a
+        failed reward send is handed to it (docs/decisions/0268)."""
+        self._on_intervention = cb
 
     def _running_nonstem_prob(self) -> Optional[float]:
         """The non-stem reward probability of the first active "choice" rule,
@@ -1120,6 +1134,7 @@ class RulesControlView(VisionActuator):
         # (docs/decisions/0267).
         with self._log_lock:
             self._unbound_pulses = []
+            self._send_fails = 0
 
     # ------------------------------------------- reward size at arm (0263)
     def _current_animal(self) -> str:
@@ -1334,11 +1349,18 @@ class RulesControlView(VisionActuator):
         counts it. See PROTOCOL.md / ADR-0007/0019."""
         if self._dispatcher is None:
             # Legacy fallback (no shared dispatcher wired): send directly, no
-            # backstop/volume record. A send that returns False did not reach
-            # the wire (RigClient.send), so it is not counted for the session.
+            # backstop/volume record. A send that returns False or raises did
+            # not reach the wire (RigClient.send), so it is not counted for the
+            # session and is reported like a dispatcher send failure.
             if self._send is not None:
-                if self._send(f"R{fire.port}1,{fire.ms}") is not False:
+                try:
+                    sent = self._send(f"R{fire.port}1,{fire.ms}") is not False
+                except Exception:
+                    sent = False
+                if sent:
                     self._count_session_pulse(fire.port, fire.ms)
+                else:
+                    self._note_reward_send_failed(fire)
             return
         rec = self._dispatcher.fire(fire.port, fire.ms, reason=fire.reason,
                                     rule_id=fire.rule_id,
@@ -1355,6 +1377,37 @@ class RulesControlView(VisionActuator):
             self._log_event(LogEvent("suppressed", rec.rule_id,
                                      {"reason": rec.suppressed_reason,
                                       "intended": rec.reason, "port": rec.port}))
+            if rec.suppressed_reason == "send_failed":
+                self._note_reward_send_failed(fire)
+
+    def _note_reward_send_failed(self, fire: FireReward) -> None:
+        """A reward command did not reach the wire: nothing was counted, so
+        raise the error badge, add one to the status-line counter and hand the
+        Session panel an ``auto:send_failed`` note, as Phase 3 does
+        (docs/decisions/0268, 0238, 0255). Never raises: it runs on the
+        actuation thread."""
+        with self._log_lock:
+            self._send_fails += 1
+        runtime_errors.report(
+            "rules_reward_send",
+            reward_dispatcher.send_failed_badge_text(
+                fire.reason, fire.port, fire.ms))
+        self._emit_note(AUTO_SEND_FAILED,
+                        reward_dispatcher.send_failed_note_text(
+                            fire.reason, fire.port, fire.ms))
+
+    def _emit_note(self, tag: str, text: str) -> None:
+        """Hand one ``auto:`` note to the Session panel's enqueue-only sink;
+        nothing without a sink, and a raising sink is ignored, so a note never
+        disturbs the actuation thread (docs/decisions/0268)."""
+        cb = self._on_intervention
+        if cb is None:
+            return
+        try:
+            cb({"tag": tag, "text": text, "iso": now_iso(),
+                "mono": time.monotonic(), "trial_index": None})
+        except Exception:
+            pass
 
     # ------------------------------------------------- actuation thread (2b)
     def _process_act_item(self, item, snap) -> None:
@@ -1704,7 +1757,11 @@ class RulesControlView(VisionActuator):
             parts.append(f"{st['id']}{cred}: {st['state']}{armed} "
                          f"(top-ups {st['topups']}/{st['max_topups']}, "
                          f"fires {st['fires']})")
-        self._status_var.set("  |  ".join(parts) if parts else "rules: none loaded")
+        status = "  |  ".join(parts) if parts else "rules: none loaded"
+        # Sends that never reached the wire (docs/decisions/0268); the
+        # auto:send_failed notes carry the detail.
+        fails = reward_dispatcher.send_fail_count_text(self._send_fails)
+        self._status_var.set(f"{status}  {fails}" if fails else status)
         self._gate_var.set(self._gate_reason())
 
     def _draw_preview(self, disp, scale: float) -> None:

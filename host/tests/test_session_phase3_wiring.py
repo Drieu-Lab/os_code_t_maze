@@ -2667,6 +2667,23 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIsNone(self.phase3._log._rows[0].reward_cmd_iso)
         self._assert_one_reward_send_failed_note(events)
 
+    def test_failed_reward_send_words_are_unchanged(self):
+        """The note, badge and status-line texts Phase 3 shows for a failed
+        reward send, word for word, now that they come from the shared
+        functions both tabs call (docs/decisions/0268, 0238, 0255)."""
+        events = []
+        self.phase3._on_intervention = events.append
+        self._flaky_sends(lambda cmd: cmd.startswith("R"))
+        self._open_gate()
+        self._run_correct_trial()
+        [note] = [e["text"] for e in events if e["tag"] == AUTO_SEND_FAILED]
+        self.assertEqual(note, "Reward prime send failed (not on the wire) - "
+                               "R21,500 not delivered, no water counted")
+        self.assertEqual(runtime_errors.get("phase3_reward_send").last_text,
+                         "R21,500 (prime) not sent - no water counted")
+        self.phase3._publish_status(self.phase3._act_snapshot)
+        self.assertIn("  send_fail:1", self.phase3._status_text)
+
     def test_delivered_reward_is_counted_on_the_active_liquid(self):
         """Control for the two tests above, and the liquid threading: a delivered
         prime is counted at the dispatcher's active liquid (water here)."""

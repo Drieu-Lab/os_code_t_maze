@@ -26,6 +26,7 @@ from tmaze.core.reward.reward_calibration import (
 )
 from tmaze.core.reward.reward_dispatcher import (
     DEFAULT_GLOBAL_MIN_INTERVAL_MS, RewardDispatcher, RewardRecord,
+    send_fail_count_text, send_failed_badge_text, send_failed_note_text,
 )
 from tmaze.core.reward.reward_volume import reward_volume_ul
 
@@ -244,6 +245,25 @@ class TestActiveLiquid(unittest.TestCase):
             rv._CALIBRATION_PATH = None
             rv.reload_calibration()
             shutil.rmtree(d, ignore_errors=True)
+
+
+class TestSendFailedWording(unittest.TestCase):
+    """One wording for a reward that did not reach the wire, used by both
+    task tabs (docs/decisions/0268). Phase 3's words from ADR-0238/0255."""
+
+    def test_note_text(self):
+        self.assertEqual(
+            send_failed_note_text("prime", 2, 365),
+            "Reward prime send failed (not on the wire) - "
+            "R21,365 not delivered, no water counted")
+
+    def test_badge_text(self):
+        self.assertEqual(send_failed_badge_text("topup", 2, 120),
+                         "R21,120 (topup) not sent - no water counted")
+
+    def test_count_text(self):
+        self.assertEqual(send_fail_count_text(0), "")
+        self.assertEqual(send_fail_count_text(3), "send_fail:3")
 
 
 if __name__ == "__main__":

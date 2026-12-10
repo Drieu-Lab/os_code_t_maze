@@ -38,8 +38,8 @@ from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.rules_engine import FireReward, Scale
 from tmaze.core.session import (
-    bundle_audit, session_meta, session_registry, session_start,
-    task_interface, task_summary)
+    bundle_audit, session_meta, session_notes, session_registry,
+    session_start, task_interface, task_summary)
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.ui import experiment_control, rules_view
 from tmaze.ui.rules_view import RulesControlView
@@ -1535,12 +1535,13 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.rules._reload_rules()
         self.assertIsNone(config_problems.get("rules.json"))
 
-    def test_a_failed_reward_send_leaves_one_suppressed_row_and_nothing_else(self):
-        """TODAY: a rule reward whose command does not reach the wire leaves
-        one ``suppressed`` row in the session's rule-event file and is not
-        counted as water - and that is all. No red error badge and no
-        ``auto:send_failed`` session note, unlike Phase 3 (ADR-0238, 0255).
-        WP-4G10 is expected to change this test (badge and note added)."""
+    def test_a_failed_reward_send_leaves_one_suppressed_row_and_shows_it(self):
+        """A rule reward whose command does not reach the wire leaves one
+        ``suppressed`` row in the session's rule-event file and is not counted
+        as water. It also raises the red error badge, adds an
+        ``auto:send_failed`` session note (plus the badge's one
+        ``auto:rig_error`` per session) and a ``send_fail:1`` counter on the
+        status line, as Phase 3 does (docs/decisions/0268, 0238, 0255)."""
         runtime_errors.clear()
         self.addCleanup(runtime_errors.clear)
         self._ready()
@@ -1554,16 +1555,114 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(json.loads(row[7]),
                          {"reason": "send_failed", "intended": "prime"})
         self.assertEqual(self.rules.session_reward_pulses(), [])
-        # What the Session panel's polls would pick up while recording.
+        # What the Session panel's polls pick up while recording.
         self.session._drain_interventions()
         self.session._note_new_rig_errors()
-        self.assertEqual(runtime_errors.entries(), [])           # no badge
-        self.assertEqual(
-            [e.tag for e in self.session._notelog.entries()], [])  # no note
+        [err] = runtime_errors.entries()
+        self.assertEqual(err.source, "rules_reward_send")
+        self.assertEqual(err.count, 1)
+        self.assertEqual(err.last_text,
+                         "R21,300 (prime) not sent - no water counted")
+        notes = self.session._notelog.entries()
+        self.assertEqual([e.tag for e in notes],
+                         [session_notes.AUTO_SEND_FAILED,
+                          session_notes.AUTO_RIG_ERROR])
+        self.assertEqual(notes[0].text,
+                         "Reward prime send failed (not on the wire) - "
+                         "R21,300 not delivered, no water counted")
+        self.rules._poll()
+        self.assertIn("send_fail:1", self.rules._status_var.get())
         self.session._stop_session()
         self.assertEqual(self._summary()["estimated_water"]["pulses"], 0)
-        self.assertEqual(runtime_errors.entries(), [])
         self.assertEqual(len(self._rules_csv()), 2)    # header + that one row
+
+    def test_a_suppressed_reward_by_the_rate_limit_is_not_a_send_failure(self):
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.session._start_session()
+        self.dispatcher._clock = lambda: 5.0           # two fires 0 ms apart
+        self._rule_reward()
+        self.rules._dispatch_reward(
+            FireReward(2, 300, "p2a_well_stem", "prime"))
+        self.session._drain_interventions()
+        self.session._note_new_rig_errors()
+        self.assertEqual(runtime_errors.entries(), [])
+        self.assertEqual(self.session._notelog.entries(), [])
+        self.rules._poll()
+        self.assertNotIn("send_fail", self.rules._status_var.get())
+
+    def test_send_fail_counter_restarts_at_arm_and_at_start(self):
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.dispatcher._send = lambda _cmd: False
+        self.rules._dispatch_reward(
+            FireReward(2, 300, "p2a_well_stem", "prime"))
+        self.rules._poll()
+        self.assertIn("send_fail:1", self.rules._status_var.get())
+        self.rules._on_enable()                        # a re-arm that succeeds
+        self.rules._poll()
+        self.assertNotIn("send_fail", self.rules._status_var.get())
+        self.rules._dispatch_reward(
+            FireReward(2, 300, "p2a_well_stem", "prime"))
+        self.session._start_session()
+        self.rules._poll()
+        self.assertNotIn("send_fail", self.rules._status_var.get())
+
+    def test_the_no_dispatcher_path_reports_a_failed_or_raising_send(self):
+        """The path used without the shared dispatcher (test setups only;
+        ADR-0238) treats a send that returns False or raises as failed, and
+        reports it the same way (docs/decisions/0268)."""
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.session._start_session()
+        self.rules._dispatcher = None
+
+        def boom(_cmd):
+            raise OSError("socket closed")
+
+        for send in (lambda _cmd: False, boom):
+            self.rules._send = send
+            self.rules._dispatch_reward(
+                FireReward(2, 300, "p2a_well_stem", "prime"))
+        self.assertEqual(self.rules.session_reward_pulses(), [])
+        self.session._drain_interventions()
+        self.assertEqual(runtime_errors.get("rules_reward_send").count, 2)
+        self.assertEqual(
+            [e.tag for e in self.session._notelog.entries()],
+            [session_notes.AUTO_SEND_FAILED] * 2)
+        self.rules._poll()
+        self.assertIn("send_fail:2", self.rules._status_var.get())
+
+    def test_a_send_failure_between_sessions_is_not_noted_in_the_next(self):
+        """A send that fails while no session records (Rules armed before
+        Start) shows on the badge and the counter, but the Session panel
+        drops its queued note at Start, so it cannot land in the next
+        session - perhaps another rat's (docs/decisions/0268)."""
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.dispatcher._send = lambda _cmd: False
+        self.rules._dispatch_reward(
+            FireReward(2, 300, "p2a_well_stem", "prime"))
+        self.assertEqual(runtime_errors.get("rules_reward_send").count, 1)
+        self.rules._poll()
+        self.assertIn("send_fail:1", self.rules._status_var.get())
+        self.session._start_session()
+        self.session._drain_interventions()
+        self.assertEqual(
+            [e.tag for e in self.session._notelog.entries()
+             if e.tag == session_notes.AUTO_SEND_FAILED], [])
+        # A failure after Start is noted as before.
+        self.rules._dispatch_reward(
+            FireReward(2, 300, "p2a_well_stem", "prime"))
+        self.session._drain_interventions()
+        self.assertEqual(
+            [e.tag for e in self.session._notelog.entries()
+             if e.tag == session_notes.AUTO_SEND_FAILED],
+            [session_notes.AUTO_SEND_FAILED])
 
     # ------------------------------- the task interface (ADR-0265)
     def test_the_rules_tab_answers_every_task_question(self):

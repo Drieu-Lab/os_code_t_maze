@@ -64,6 +64,7 @@ SOURCE_HELP: Dict[str, str] = {
     "video_file": "finishing the video file (its last frames may be missing)",
     "phase3_reward_send": "a Phase 3 reward command did not reach the Due",
     "phase3_cue_send": "a Phase 3 cue command did not reach the Due",
+    "rules_reward_send": "a Rules reward command did not reach the Due",
     "firmware_txdrop": "the Due dropped serial lines (some beam/lick/event lines lost)",
     "session_summary": "building the end-of-session summary",
     "manual_pulse": "recording a Solenoid-test press in the session (water "

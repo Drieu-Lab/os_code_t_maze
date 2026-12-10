@@ -78,6 +78,7 @@ from tmaze.core.phase3.phase3_config import (
     load_phase3_config, resolve_seed, reward_min_interval_ms,
     save_phase3_config, to_cue_stimulus, to_session_cap_config, to_trial_config,
     validate_phase3_config, with_cue_mapping_used, with_reward_pulse_used)
+from tmaze.core.reward import reward_dispatcher
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
 from tmaze.core.phase3.probe_blocks import probe_start_trials
 from tmaze.core.phase3 import session_cap
@@ -2096,7 +2097,8 @@ class Phase3ControlView(VisionActuator):
         # (broker/socket down) worth showing so a silent rig isn't mistaken for a
         # well-behaved one - the matching auto:send_failed notes carry the detail.
         if self._send_fails:
-            extra += f"  send_fail:{self._send_fails}"
+            extra += "  " + reward_dispatcher.send_fail_count_text(
+                self._send_fails)
         # A mid-session tracking flicker was resumed, not restarted (ADR-0120):
         # show the count so the operator knows the run survived the reopen.
         if self._reopen_resumes:
@@ -2205,11 +2207,12 @@ class Phase3ControlView(VisionActuator):
         self._send_fails += 1
         runtime_errors.report(
             "phase3_reward_send",
-            f"R{fire.port}1,{fire.ms} ({fire.reason}) not sent - no water counted")
+            reward_dispatcher.send_failed_badge_text(
+                fire.reason, fire.port, fire.ms))
         self._emit_intervention(
             AUTO_SEND_FAILED,
-            f"Reward {fire.reason} send failed (not on the wire) - "
-            f"R{fire.port}1,{fire.ms} not delivered, no water counted",
+            reward_dispatcher.send_failed_note_text(
+                fire.reason, fire.port, fire.ms),
             self._task.index if self._task is not None else 0, _now_iso())
 
     # ---------------------------------------------------------------- gating

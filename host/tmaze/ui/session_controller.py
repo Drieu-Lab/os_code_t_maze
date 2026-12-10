@@ -1241,6 +1241,15 @@ class SessionControlView:
         except Exception:
             pass
 
+    def _discard_interventions(self) -> None:
+        """Empty the tab-note queue without noting anything (session Start;
+        docs/decisions/0268)."""
+        while True:
+            try:
+                self._intervention_q.get_nowait()
+            except queue.Empty:
+                return
+
     def _drain_interventions(self) -> None:
         """Fold any queued Phase 3 intervention events into the note log as auto
         entries (docs/decisions/0111). Runs on the Tk thread from _resolve_paths,
@@ -1929,6 +1938,10 @@ class SessionControlView:
                 runtime_errors.report(e.source, e.last_text)
         self._err_noted = set()
         self._txdrop.reset()
+        # Tab notes queued since the last session (a send that failed while no
+        # session recorded) belong to no session: drop them, so they cannot land
+        # in this one - perhaps another rat's (docs/decisions/0268).
+        self._discard_interventions()
 
         # Per-session folder tree: <root>/<session_id>/{video,task,serial}/ with the
         # manifest at its root (docs/decisions/0049). Create it up front so every
