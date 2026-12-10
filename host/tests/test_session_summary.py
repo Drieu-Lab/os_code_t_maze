@@ -650,6 +650,18 @@ class TestSessionCapAndWaterTarget(unittest.TestCase):
             session_id="s", animal="a", t0=_T0, t_end=_T_END, session_cap=cap)
         self.assertIn("REACHED on time: 90 trials in 45:00", summ.render_text())
 
+    def test_cap_clock_not_a_number_reads_dashes(self):
+        # The clock text is the shared session_limit.mmss (ADR-0264, WP-4G6);
+        # a summary file value that is not a number still reads "--".
+        for bad in (None, "x", float("nan")):
+            cap = {"enabled": True, "max_trials": 120, "max_minutes": 45.0,
+                   "reached": {"reason": "trials", "completed": 120,
+                               "elapsed_s": bad}}
+            summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                          session_cap=cap)
+            self.assertIn("REACHED on trials: 120 trials in --",
+                          summ.render_text())
+
     def test_cap_off(self):
         summ = _build(
             session_id="s", animal="a", t0=_T0, t_end=_T_END,

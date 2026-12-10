@@ -7,7 +7,10 @@
   from WP-4G2 the Start refusals), `host/tmaze/ui/rules_view.py`,
   `host/tmaze/ui/phase3_controller.py`, `host/tmaze/ui/session_controller.py`
   (WP-4G2), `host/tests/test_session_rules_wiring.py`,
-  `host/tests/test_session_start.py` (WP-4G2)
+  `host/tests/test_session_start.py` (WP-4G2),
+  `host/tmaze/core/session/session_limit.py`,
+  `host/tmaze/core/phase3/session_cap.py`,
+  `host/tmaze/core/session/session_summary.py` (WP-4G6)
 - **Supersedes / Superseded by:** —
 
 ## Context
@@ -225,3 +228,32 @@ function it shares. Earlier text is not rewritten.
     the new refusal tests in `host/tests/test_rules_reward_ul.py`, and the
     Phase 3 tests that record its fallback in
     `host/tests/test_session_phase3_wiring.py`.
+- **2026-12-10 - WP-4G6: the session-limit arithmetic.** The check "has the
+  limit been reached?", the `m:ss` clock text and the live countdown token
+  moved from the Phase 3 file `core/phase3/session_cap.py` to a task-neutral
+  `host/tmaze/core/session/session_limit.py` (`evaluate`, `LimitStatus`,
+  `mmss`, `format_countdown`), so WP-4M4's shaping limit reuses them instead
+  of copying them. Shaping has no limit yet, so only Phase 3 calls it today.
+  - **A neutral word (owner, 2026-12-10).** The shared check calls its count
+    limit `count` (`REASON_COUNT`) and takes plain numbers, not Phase 3's
+    settings block. `session_cap.evaluate` translates `count` back to
+    `trials` and returns its own `CapStatus` (`trials_left`), so every name
+    `phase3_controller.py` uses, and the word a bundle saves (`trials` /
+    `time`), stay as they were. The owner chose this over having each caller
+    pass its own word.
+  - **A limit may have one side (owner, 2026-12-10).** A blank (None)
+    maximum count or maximum minutes means no limit of that kind; with both
+    blank the limit never fires. The countdown then shows that side without
+    a maximum (`limit: 87 · 22:10/45:00`, `limit: 87/150 · 22:10`). Phase 3
+    always sets both sides, so its banner reads as before
+    (`cap: 87/120 · 22:10/45:00`; the label is now the caller's).
+  - **The summary's clock text is the shared one (owner OK, a related item
+    beyond the plan).** `session_summary._mmss` calls `session_limit.mmss`
+    and still shows `--` for a saved value that is not a number. Its copy of
+    the water-target sentence is not shared yet:
+    [FW-0106](../future-work.md#fw-0106-one-water-target-sentence-for-the-summary-and-the-cap-banner).
+  - Nothing a session does or saves changes. Tests:
+    `host/tests/test_session_limit.py` (including a check that
+    `session_cap.evaluate` gives the same answer as the old formula over a
+    grid of counts and times), and `test_session_cap.py` and the cap test in
+    `test_session_phase3_wiring.py`, unchanged.

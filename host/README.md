@@ -109,7 +109,7 @@ and Tk. Each module's docstring has the details.
 | `phase3_log.py`, `phase3_log_reader.py` | The per-session trial table, and rebuilding it from a recorded CSV (ADR-0047, 0117). |
 | `excursion_log.py` | One row per outbound trip, stem and non-stem (ADR-0109). |
 | `debias.py`, `alternation.py`, `probe_blocks.py`, `intervention_stack.py` | Closed-loop side-bias and alternation corrections, unrewarded probe blocks, and how they combine (ADR-0115, 0134). |
-| `session_cap.py` | The session cap and the daily-water reward rule (ADR-0190, 0191). |
+| `session_cap.py` | The session cap and the daily-water reward rule (ADR-0190, 0191); the limit check itself is the shared `core/session/session_limit.py`. |
 | `phase3_stats.py`, `phase3_traces.py`, `phase3_ribbon.py`, `trace_viewport.py` | Live stats, Metrics-tab traces, the trial ribbon, and the zoomable time window (ADR-0051, 0052, 0114, 0116). |
 | `bundle_format.py` | The bundle's self-describing data contract, `config/format.json`. |
 
@@ -118,6 +118,7 @@ and Tk. Each module's docstring has the details.
 | `session_log.py` | The session manifest `session_<id>.json` (ADR-0048). |
 | `session_config.py`, `session_meta.py` | The per-session config snapshot and sticky metadata (ADR-0079; trainer / reward type remembered in `rig_prefs.json`, ADR-0243). |
 | `session_start.py` | What Session Start checks in each session mode (Phase 3 armed, or Free Roam for Rules Shaping), and the stage name of a Rules session (ADR-0245). |
+| `session_limit.py` | The task-neutral session-limit check (a count or minutes, either may be blank), the `m:ss` clock text and the countdown token (ADR-0190, 0264). |
 | `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |
 | `manual_pulse_log.py` | The bundle's `task/manual_pulses_<id>.csv`: Solenoid-test presses during the recording, with their firmware echo time (ADR-0257). |
 | `session_summary.py`, `session_notes.py`, `session_timer.py` | Behavioural summary, operator notes log, and session timer (ADR-0071, 0074). |

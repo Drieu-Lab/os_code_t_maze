@@ -20,7 +20,10 @@ pinning one magnitude for every rat) while the daily target still drives the
 earned / supplement readout.
 
 This module is the arithmetic only: it decides whether a cap has been reached and
-what the per-reward volume should be. The thin controller shell owns the clock,
+what the per-reward volume should be. The limit check and the clock text are the
+task-neutral ones in ``core/session/session_limit.py`` (docs/decisions/0264,
+WP-4G6); this module keeps its names and its ``"trials"`` word by calling them.
+The thin controller shell owns the clock,
 the trial counting, muting the cues and the banner (docs/decisions/0190); the
 pulse width for a target volume comes from ``reward_volume.pulse_ms_for_volume``.
 
@@ -33,6 +36,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+from tmaze.core.session import session_limit
+
 # Accuracy of a rat that ignores the cue (alternation / side bias). The reward
 # rule is anchored here so "50 % of the session earns X" reads directly off the
 # config (docs/decisions/0191).
@@ -41,7 +46,7 @@ CHANCE_ACCURACY = 0.5
 # Cap-reached reasons (the ``CapStatus.reason`` vocabulary; also written to the
 # session summary / auto-note so a bundle says WHICH limit ended it).
 REASON_TRIALS = "trials"
-REASON_TIME = "time"
+REASON_TIME = session_limit.REASON_TIME
 
 # Where a resolved per-reward volume came from (docs/decisions/0191). Recorded
 # next to the pulse width in the trial-CSV header / manifest / summary.
@@ -89,15 +94,10 @@ def evaluate(completed: int, elapsed_s: float, cfg: SessionCapConfig) -> CapStat
     never triggers. Trials win the tie when both limits are met on the same call
     (the trial count is the scientific quantity; the clock is the backstop).
     """
-    trials_left = max(0, cfg.max_trials - int(completed))
-    seconds_left = max(0.0, cfg.max_minutes * 60.0 - float(elapsed_s))
-    if not cfg.enabled:
-        return CapStatus(False, None, trials_left, seconds_left)
-    if trials_left == 0:
-        return CapStatus(True, REASON_TRIALS, 0, seconds_left)
-    if seconds_left == 0.0:
-        return CapStatus(True, REASON_TIME, trials_left, 0.0)
-    return CapStatus(False, None, trials_left, seconds_left)
+    st = session_limit.evaluate(completed, cfg.max_trials, elapsed_s,
+                                cfg.max_minutes, enabled=cfg.enabled)
+    reason = REASON_TRIALS if st.reason == session_limit.REASON_COUNT else st.reason
+    return CapStatus(st.reached, reason, st.count_left, st.seconds_left)
 
 
 def reward_ul_for_target(daily_water_ml: float, cfg: SessionCapConfig) -> float:
@@ -162,13 +162,10 @@ def format_water_target(summary: Optional[dict]) -> str:
             f"target, supplement {summary['supplement_ml']:.2f} mL")
 
 
-def mmss(sec: float) -> str:
-    """``m:ss`` for a duration in seconds (floored at 0)."""
-    s = max(0, int(sec))
-    return f"{s // 60:d}:{s % 60:02d}"
+mmss = session_limit.mmss
 
 
 def format_countdown(cfg: SessionCapConfig, completed: int, elapsed_s: float) -> str:
     """The live banner token, e.g. ``cap: 87/120 · 22:10/45:00``."""
-    return (f"cap: {int(completed)}/{cfg.max_trials} \u00b7 "
-            f"{mmss(elapsed_s)}/{mmss(cfg.max_minutes * 60.0)}")
+    return session_limit.format_countdown(
+        "cap", completed, cfg.max_trials, elapsed_s, cfg.max_minutes)

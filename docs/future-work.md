@@ -153,6 +153,7 @@ criteria).
 | [FW-0103](#fw-0103-refuse-a-cued-reward-volume-without-a-measured-curve) | Refuse a cued reward volume (and flag the summary's water estimate) when the calibration has no measured curve for that port and liquid | `ui/phase3_controller.py`, `core/reward/reward_volume.py` | Proposed |
 | [FW-0104](#fw-0104-lock-the-reward-field-once-a-task-is-armed) | Lock the Session panel's Reward field (or refuse Start) once a task has sized its reward for a liquid | `ui/session_controller.py`, `ui/rules_view.py` | Proposed |
 | [FW-0105](#fw-0105-rename-free-roam-now-that-it-is-the-only-mode-in-use) | Rename "Free Roam" (screen words on the PC; serial-line words at a reflash, with FW-0068): the name no longer says what the mode is for | `ui/experiment_control.py`, `ui/rules_view.py`, `ui/phase3_controller.py`, `core/session/session_start.py`, firmware, docs | Proposed |
+| [FW-0106](#fw-0106-one-water-target-sentence-for-the-summary-and-the-cap-banner) | One water-target sentence for the session summary and the cap banner (the summary keeps its own copy of `format_water_target`'s words) | `core/session/session_summary.py`, `core/phase3/session_cap.py` | Proposed |
 
 ## Entries
 
@@ -4708,6 +4709,38 @@ doing at all if the firmware becomes single-mode.
 
 **ADR needed?** Yes - operator-visible wording, and a protocol change for
 part 2.
+
+### FW-0106: One water-target sentence for the summary and the cap banner
+
+- **Status:** Proposed
+- **Date added:** 2026-12-10
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/core/session/session_summary.py`
+  (`_water_target_str`), `host/tmaze/core/phase3/session_cap.py`
+  (`format_water_target`)
+- **Related ADRs:** [ADR-0191](decisions/0191-per-animal-reward-volume-from-daily-water.md)
+  (the water target), [ADR-0264](decisions/0264-guards-shared-by-the-task-tabs.md)
+  (shared by default; WP-4G6 shared the summary's clock text)
+
+**Motivation / context.** Found in WP-4G6 (2026-12-10). The sentence
+"earned X mL = Y% of Z mL target, supplement W mL" is written twice: once for
+the Phase 3 cap banner (`session_cap.format_water_target`) and once for the
+session summary (`session_summary._water_target_str`). The words are the same
+today, but a change to one would not reach the other. The summary's copy also
+shows `--` when the saved dict holds a value that is not a number, which the
+banner's copy does not need (it formats a dict it just built).
+
+**Sketch of approach.** Make `_water_target_str` keep its own "not a number ->
+`--`" check and call `format_water_target` for the text, as WP-4G6 did for the
+summary's `m:ss` clock text. If shaping later shows a water target (WP-4M4 or
+after), move the function to a task-neutral core first.
+
+**Evaluation / acceptance.** The existing summary and `session_cap` tests of
+the sentence pass unchanged; one test that a bad saved value still reads `--`.
+
+**Effort / risk.** Small; no visible change.
+
+**ADR needed?** No - a follow-up line in ADR-0264 is enough.
 
 ## Completed
 

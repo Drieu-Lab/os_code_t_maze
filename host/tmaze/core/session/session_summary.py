@@ -76,6 +76,7 @@ from tmaze.core.cue_command import (
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_calibration import (
     liquid_label, normalize_liquid, normalize_port)
+from tmaze.core.session import session_limit
 from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
 
 if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
@@ -640,11 +641,12 @@ def _water_target_str(target: Dict[str, Any]) -> str:
 
 
 def _mmss(sec: Any) -> str:
+    """The shared ``m:ss`` clock text (docs/decisions/0264), or ``--`` for a
+    value a summary file can hold but is not a number."""
     try:
-        s = max(0, int(float(sec)))
+        return session_limit.mmss(float(sec))
     except (TypeError, ValueError):
         return "--"
-    return f"{s // 60:d}:{s % 60:02d}"
 
 
 def _cap_line(cap: Optional[Dict[str, Any]]) -> str:
