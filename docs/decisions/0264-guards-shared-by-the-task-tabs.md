@@ -3,9 +3,11 @@
 - **Status:** Accepted
 - **Date:** 2026-12-10
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
-- **Affects:** `host/tmaze/core/session/session_start.py` (`FREEROAM_TOKENS`),
-  `host/tmaze/ui/rules_view.py`, `host/tmaze/ui/phase3_controller.py`,
-  `host/tests/test_session_rules_wiring.py`
+- **Affects:** `host/tmaze/core/session/session_start.py` (`FREEROAM_TOKENS`;
+  from WP-4G2 the Start refusals), `host/tmaze/ui/rules_view.py`,
+  `host/tmaze/ui/phase3_controller.py`, `host/tmaze/ui/session_controller.py`
+  (WP-4G2), `host/tests/test_session_rules_wiring.py`,
+  `host/tests/test_session_start.py` (WP-4G2)
 - **Supersedes / Superseded by:** —
 
 ## Context
@@ -98,3 +100,26 @@ have let a tab give reward in a mode where Start refuses, or the reverse.
 
 Each later package of the shared guard package adds a dated entry here for the
 function it shares. Earlier text is not rewritten.
+
+- **2026-12-10 - WP-4G2: Start refusals in one place.** Every refusal Session
+  Start shows now lives in `session_start.py`; the Session panel only gathers
+  the inputs and shows the result.
+  - The Phase 3 "files changed since arm" refusal (ADR-0248) moved there from
+    `session_controller.py` as `phase3_files_changed_refusal`, with the same
+    words. Start still asks the Phase 3 tab only outside Rules mode, at the
+    same point in the order (after the armed / Free Roam check, before the
+    pending re-arm).
+  - Each pair of look-alike refusals is one check that takes the wording:
+    `armed_for_another_rat_refusal` ("armed for another rat", ADR-0261 /
+    ADR-0263) and `files_changed_refusal` ("changed since arm", ADR-0248 /
+    ADR-0263; owner, 2026-12-10, beyond the plan's first pair). The four
+    wordings are named templates (`PHASE3_ARMED_FOR_ANOTHER_RAT`,
+    `RULES_ARMED_FOR_ANOTHER_RAT`, `PHASE3_FILES_CHANGED`,
+    `RULES_FILES_CHANGED`), so each tab keeps its own words.
+  - The four per-tab names (`animal_mismatch_refusal`,
+    `rules_animal_mismatch_refusal`, `phase3_files_changed_refusal`,
+    `rules_files_changed_refusal`) stay as short wrappers that keep each
+    tab's mode check; WP-4G0's wording tests call them and pass unchanged.
+  - Kept as is: a "files changed" check that raises in a tab counts as
+    nothing changed, so Start goes ahead. Noted for WP-4G7, which replaces
+    those lookups.

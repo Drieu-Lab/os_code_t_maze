@@ -12,10 +12,12 @@ The Session panel records two kinds of task session (docs/decisions/0245):
   not known yet, because the window only learns it from a ``MODE`` line.
 
 A Phase 3 session is also refused when the Phase 3 run it would take over was
-armed for another rat than the one in the Animal ID box (docs/decisions/0261).
-A Rules session is refused when the rules were armed - and their reward sized -
-for another rat, or when the roster or the reward calibration changed since
-(docs/decisions/0263).
+armed for another rat than the one in the Animal ID box (docs/decisions/0261),
+or when the roster or the reward calibration changed since it was armed
+(docs/decisions/0248). A Rules session is refused when the rules were armed -
+and their reward sized - for another rat, or when the roster or the reward
+calibration changed since (docs/decisions/0263). Each of these pairs is one
+check with each tab's own wording (docs/decisions/0264).
 
 This module decides those questions - "may this session start?" and "what
 is a Rules session's stage called?" - with no Tk and no file access, so the
@@ -104,6 +106,79 @@ def _animal_key(raw: str, normalize: Optional[Callable[[str], Optional[str]]]
     return canonical or sanitize_animal_id(text)
 
 
+# The wording of the "armed for another rat" and "files changed since arm"
+# refusals, one per task tab. Each is a Refusal of templates: ``{armed}`` and
+# ``{start}`` are the two rats, ``{names}`` the changed files. The checks are
+# shared; each tab keeps its own words (docs/decisions/0264).
+PHASE3_ARMED_FOR_ANOTHER_RAT = Refusal(
+    "blocked: Phase 3 armed for {armed} - re-arm for {start}",
+    "Session - re-arm Phase 3 for this rat",
+    "Phase 3 was armed for {armed}; re-arm for {start}.\n\n"
+    "The running task's cue side, reward and trial file belong to the "
+    'rat it was armed for. Untick and re-tick "Arm Phase 3" (Phase 3 '
+    "tab), then press Start again.\n\n"
+    "The re-arm only takes effect while tracking is on and the rig is in "
+    "Free Roam: turn those on first if they are off. If you just "
+    "re-ticked it, wait a moment and press Start again. "
+    "See docs/decisions/0261.")
+RULES_ARMED_FOR_ANOTHER_RAT = Refusal(
+    "blocked: rules armed for {armed} - re-arm for {start}",
+    "Session - re-arm the rules for this rat",
+    "The rules were armed for {armed}; re-arm them for {start}.\n\n"
+    "The reward size was taken from the rat in the Animal ID box when "
+    '"Arm rules" was ticked. Untick and re-tick "Arm rules" (Rules tab), '
+    "then press Start again. See docs/decisions/0263.")
+PHASE3_FILES_CHANGED = Refusal(
+    "blocked: {names} changed since arm - re-arm",
+    "Session - re-arm Phase 3 first",
+    "{names} changed on disk after Phase 3 was armed.\n\n"
+    'Untick and re-tick "Arm Phase 3" (Phase 3 tab) so the run uses '
+    "the current file, then press Start again. Re-arming restarts "
+    "the planned trials. See docs/decisions/0248.")
+RULES_FILES_CHANGED = Refusal(
+    "blocked: {names} changed since the rules were armed - re-arm",
+    "Session - re-arm the rules first",
+    "{names} changed on disk after the rules were armed.\n\n"
+    'Untick and re-tick "Arm rules" (Rules tab) so the reward is sized '
+    "from the current file, then press Start again. "
+    "See docs/decisions/0263.")
+
+
+def _filled(wording: Refusal, **values: str) -> Refusal:
+    """``wording`` with its placeholders filled in. Only the templates are
+    formatted, so a brace in an animal id or a file name is shown as typed."""
+    return Refusal(*(text.format(**values) for text in wording))
+
+
+def armed_for_another_rat_refusal(
+        start_animal: str, armed_animal: Optional[str], wording: Refusal,
+        normalize: Optional[Callable[[str], Optional[str]]] = None
+) -> Optional[Refusal]:
+    """None when the task armed for ``armed_animal`` may record
+    ``start_animal``, else ``wording`` filled with the two rats.
+
+    ``armed_animal`` None means nothing was armed for a rat, so there is
+    nothing to compare. Both ids are compared after ``normalize`` (the roster
+    lookup), so an alias matches its rat; an id the roster does not know, or a
+    lookup that fails, compares by the slug the trial file names it by."""
+    if armed_animal is None:
+        return None
+    armed_key = _animal_key(armed_animal, normalize)
+    start_key = _animal_key(start_animal, normalize)
+    if armed_key == start_key:
+        return None
+    return _filled(wording, armed=armed_key, start=start_key)
+
+
+def files_changed_refusal(changed: List[str],
+                          wording: Refusal) -> Optional[Refusal]:
+    """None when no file read at arm changed on disk since, else ``wording``
+    filled with the changed file names."""
+    if not changed:
+        return None
+    return _filled(wording, names=", ".join(changed))
+
+
 def animal_mismatch_refusal(
         mode: str, *, start_animal: str, armed_animal: Optional[str],
         normalize: Optional[Callable[[str], Optional[str]]] = None
@@ -121,23 +196,10 @@ def animal_mismatch_refusal(
     different rat from any typed id: its cue side and reward were resolved
     with no rat. Rules Shaping never refuses here (it does not use Phase 3);
     a Bench / Test Run is checked like any other session."""
-    if mode == MODE_RULES or armed_animal is None:
+    if mode == MODE_RULES:
         return None
-    armed_key = _animal_key(armed_animal, normalize)
-    start_key = _animal_key(start_animal, normalize)
-    if armed_key == start_key:
-        return None
-    return Refusal(
-        f"blocked: Phase 3 armed for {armed_key} - re-arm for {start_key}",
-        "Session - re-arm Phase 3 for this rat",
-        f"Phase 3 was armed for {armed_key}; re-arm for {start_key}.\n\n"
-        "The running task's cue side, reward and trial file belong to the "
-        'rat it was armed for. Untick and re-tick "Arm Phase 3" (Phase 3 '
-        "tab), then press Start again.\n\n"
-        "The re-arm only takes effect while tracking is on and the rig is in "
-        "Free Roam: turn those on first if they are off. If you just "
-        "re-ticked it, wait a moment and press Start again. "
-        "See docs/decisions/0261.")
+    return armed_for_another_rat_refusal(
+        start_animal, armed_animal, PHASE3_ARMED_FOR_ANOTHER_RAT, normalize)
 
 
 def rules_animal_mismatch_refusal(
@@ -152,20 +214,21 @@ def rules_animal_mismatch_refusal(
     (the box as it was at arm), or None when the rules are not armed - nothing
     was sized, so there is nothing to compare. Ids are compared as in
     :func:`animal_mismatch_refusal`; only Rules Shaping is checked here."""
-    if mode != MODE_RULES or armed_animal is None:
+    if mode != MODE_RULES:
         return None
-    armed_key = _animal_key(armed_animal, normalize)
-    start_key = _animal_key(start_animal, normalize)
-    if armed_key == start_key:
+    return armed_for_another_rat_refusal(
+        start_animal, armed_animal, RULES_ARMED_FOR_ANOTHER_RAT, normalize)
+
+
+def phase3_files_changed_refusal(mode: str,
+                                 changed: List[str]) -> Optional[Refusal]:
+    """None unless a file Phase 3 read its cue side and reward from at arm
+    (animals.json, reward_calibration.csv) changed on disk since; then the
+    :class:`Refusal` (docs/decisions/0248). Rules Shaping never refuses here;
+    any other mode is checked as a Phase 3 session."""
+    if mode == MODE_RULES:
         return None
-    return Refusal(
-        f"blocked: rules armed for {armed_key} - re-arm for {start_key}",
-        "Session - re-arm the rules for this rat",
-        f"The rules were armed for {armed_key}; re-arm them for "
-        f"{start_key}.\n\n"
-        "The reward size was taken from the rat in the Animal ID box when "
-        '"Arm rules" was ticked. Untick and re-tick "Arm rules" (Rules tab), '
-        "then press Start again. See docs/decisions/0263.")
+    return files_changed_refusal(changed, PHASE3_FILES_CHANGED)
 
 
 def rules_files_changed_refusal(mode: str,
@@ -173,16 +236,9 @@ def rules_files_changed_refusal(mode: str,
     """None unless a file the rules sized their reward from at arm
     (animals.json, reward_calibration.csv) changed on disk since; then the
     :class:`Refusal` (docs/decisions/0263, as ADR-0248 for Phase 3)."""
-    if mode != MODE_RULES or not changed:
+    if mode != MODE_RULES:
         return None
-    names = ", ".join(changed)
-    return Refusal(
-        f"blocked: {names} changed since the rules were armed - re-arm",
-        "Session - re-arm the rules first",
-        f"{names} changed on disk after the rules were armed.\n\n"
-        'Untick and re-tick "Arm rules" (Rules tab) so the reward is sized '
-        "from the current file, then press Start again. "
-        "See docs/decisions/0263.")
+    return files_changed_refusal(changed, RULES_FILES_CHANGED)
 
 
 def rearm_pending_refusal(mode: str, *, rearm_pending: bool) -> Optional[Refusal]:

@@ -247,6 +247,86 @@ class TestRefusalWording(unittest.TestCase):
             rules_files_changed_refusal("phase3", ["animals.json"]))
 
 
+class TestPhase3FilesChanged(unittest.TestCase):
+    """WP-4G2: the Phase 3 "files changed since arm" refusal (ADR-0248), moved
+    here from the Session panel with the same words as WP-4G0 recorded in
+    test_session_phase3_wiring's test_files_changed_since_arm_refusal_wording."""
+
+    @staticmethod
+    def _expected(names):
+        return Refusal(
+            f"blocked: {names} changed since arm - re-arm",
+            "Session - re-arm Phase 3 first",
+            f"{names} changed on disk after Phase 3 was armed.\n\n"
+            'Untick and re-tick "Arm Phase 3" (Phase 3 tab) so the run uses '
+            "the current file, then press Start again. Re-arming restarts "
+            "the planned trials. See docs/decisions/0248.")
+
+    def test_one_changed_file(self):
+        self.assertEqual(
+            session_start.phase3_files_changed_refusal(
+                "phase3", ["animals.json"]),
+            self._expected("animals.json"))
+
+    def test_two_changed_files(self):
+        self.assertEqual(
+            session_start.phase3_files_changed_refusal(
+                "phase3", ["animals.json", "reward_calibration.csv"]),
+            self._expected("animals.json, reward_calibration.csv"))
+
+    def test_nothing_changed_passes(self):
+        self.assertIsNone(
+            session_start.phase3_files_changed_refusal("phase3", []))
+
+    def test_rules_shaping_never_refuses(self):
+        self.assertIsNone(session_start.phase3_files_changed_refusal(
+            "rules", ["animals.json"]))
+
+    def test_any_other_mode_is_checked_as_phase3(self):
+        self.assertEqual(
+            session_start.phase3_files_changed_refusal(
+                "passive", ["animals.json"]),
+            self._expected("animals.json"))
+
+
+class TestSharedRefusals(unittest.TestCase):
+    """WP-4G2 (ADR-0264): the two checks each pair of tab refusals shares,
+    given a wording of their own."""
+
+    WORDING = Refusal("{armed}>{start}", "title", "body {armed} {start}")
+    FILES = Refusal("s {names}", "t", "b {names}")
+
+    def setUp(self):
+        self.normalize = AnimalRegistry(
+            [{"id": "600", "aliases": ["Rat 600"]}, {"id": "601"}]).normalize
+
+    def _rat(self, start, armed):
+        return session_start.armed_for_another_rat_refusal(
+            start, armed, self.WORDING, self.normalize)
+
+    def test_another_rat_fills_the_wording_with_both_rats(self):
+        self.assertEqual(self._rat("601", "Rat 600"),
+                         Refusal("600>601", "title", "body 600 601"))
+
+    def test_same_rat_alias_and_nothing_armed_pass(self):
+        self.assertIsNone(self._rat("600", "600"))
+        self.assertIsNone(self._rat("Rat 600", "600"))
+        self.assertIsNone(self._rat("601", None))
+
+    def test_a_brace_in_an_id_is_shown_as_typed(self):
+        refusal = session_start.armed_for_another_rat_refusal(
+            "{x}", "600", self.WORDING)
+        self.assertEqual(refusal.status, "600>x")   # the trial-file slug
+        refusal = session_start.files_changed_refusal(["{a}.json"], self.FILES)
+        self.assertEqual(refusal.status, "s {a}.json")
+
+    def test_files_changed_names_every_file(self):
+        self.assertEqual(
+            session_start.files_changed_refusal(["a", "b"], self.FILES),
+            Refusal("s a, b", "t", "b a, b"))
+        self.assertIsNone(session_start.files_changed_refusal([], self.FILES))
+
+
 class TestModeLabel(unittest.TestCase):
     def test_labels(self):
         self.assertEqual(session_mode_label("phase3"), "Phase 3 Cued")
