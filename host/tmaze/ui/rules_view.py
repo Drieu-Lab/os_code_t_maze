@@ -1254,29 +1254,29 @@ class RulesControlView(VisionActuator):
             tracking_on=self._tracking_running(),
             firmware_mode=self._mode)
 
-    def _gate_open(self) -> bool:
-        """All conditions that must hold before the engine may actuate."""
-        if not (self._enable_var.get() and self._engine is not None
-                and self._engine.rules and self._rewards_sized):
-            return False
-        if self._needs_scale() and not self._scale.valid():
-            return False
-        return self._shared_gate_block() is None
-
-    def _gate_reason(self) -> str:
+    def _gate_block(self) -> Optional[str]:
+        """Why the engine may not actuate now, or None when it may: the one
+        list behind both the yes/no and the status text (docs/decisions/0265).
+        "" = "Arm rules" is not ticked, which the status line leaves blank."""
         if not self._enable_var.get():
             return ""
         if self._engine is None or not self._engine.rules:
-            return task_gate.gated_text("no rules loaded")
+            return "no rules loaded"
         if not self._rewards_sized:
-            return task_gate.gated_text(
-                "reward not sized - untick and re-tick Arm rules")
+            return "reward not sized - untick and re-tick Arm rules"
         if self._needs_scale() and not self._scale.valid():
-            return task_gate.gated_text("no scale calibration")
-        block = self._shared_gate_block()
-        if block:
-            return task_gate.gated_text(block)
-        return "ARMED: firing enabled"
+            return "no scale calibration"
+        return self._shared_gate_block()
+
+    def _gate_open(self) -> bool:
+        """All conditions that must hold before the engine may actuate."""
+        return self._gate_block() is None
+
+    def _gate_reason(self) -> str:
+        block = self._gate_block()
+        if block is None:
+            return "ARMED: firing enabled"
+        return task_gate.gated_text(block) if block else ""
 
     # ------------------------------------------------------------- executor
     def _execute(self, actions) -> None:

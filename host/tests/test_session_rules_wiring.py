@@ -32,7 +32,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tmaze.core import protocol
-from tmaze.core import runtime_errors
+from tmaze.core import runtime_errors, task_gate
 from tmaze.core.records.animals import AnimalRegistry
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
@@ -1442,6 +1442,30 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertTrue(self.session.is_active())
         self.assertEqual(self.session._manifest.animal, "600")
         self.assertNotIn("not in registry", self.session._status_var.get())
+
+    def test_the_gate_answer_and_its_text_come_from_one_list(self):
+        self._load_profile_with_both_kinds_of_rule()
+        self._ready()
+        steps = (
+            ("open", lambda: self.rules.apply(
+                protocol.classify("0,MODE,FREEROAM"))),
+            ("not Free Roam", lambda: self.rules.apply(
+                protocol.classify("0,MODE,FULLTASK"))),
+            ("no tracking", lambda: setattr(
+                self.camera, "tracking_enabled", lambda: False)),
+            ("no scale", lambda: setattr(self.rules, "_scale", Scale())),
+            ("unticked", lambda: self.rules._enable_var.set(False)))
+        for label, change in steps:
+            change()
+            block = self.rules._gate_block()
+            if label == "open":
+                self.assertIsNone(block)
+            self.assertEqual(self.rules._gate_open(), block is None, msg=label)
+            self.assertEqual(
+                self.rules._gate_reason(),
+                "ARMED: firing enabled" if block is None
+                else task_gate.gated_text(block) if block else "", msg=label)
+        self.assertEqual(block, "")
 
     def test_a_raising_stop_answer_still_finishes_with_a_note(self):
         def on_stop():
