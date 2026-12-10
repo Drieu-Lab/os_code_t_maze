@@ -2309,6 +2309,54 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3._resolve_reward_pulse(),
                          (470, "config", None))
 
+    def _liquid_in_the_line(self, liquid):
+        from tmaze.core.reward.reward_dispatcher import RewardDispatcher
+        disp = RewardDispatcher(lambda _cmd: True, min_interval_ms=0)
+        disp.set_active_liquid(liquid)
+        self.phase3._dispatcher = disp
+
+    def test_a_liquid_with_no_measured_curve_is_still_sized_on_the_fallback(self):
+        """Today's behaviour, recorded before WP-4G12 changes it on purpose
+        (FW-0103): with no measured curve for the liquid in the line, a roster
+        volume is sized on the water placeholder row (300 ms = 60 uL), so
+        70 uL arms 350 ms. Shaping refuses this case (ADR-0263)."""
+        self.phase3._pulse_var.set("470")
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "reward_ul": 70.0}])
+        for liquid in ("water", "juice"):
+            with self.subTest(liquid=liquid):
+                self._liquid_in_the_line(liquid)
+                self.assertEqual(self.phase3._resolve_reward_pulse(),
+                                 (350, "animals.json:reward_ul", None))
+
+    def test_a_volume_the_curve_turns_into_no_time_uses_the_field(self):
+        """ADR-0264 (WP-4G5): the shared step reports no time above 0 ms, and
+        Phase 3 keeps the Pulse field, as it did before (ADR-0191)."""
+        from tmaze.core.reward import reward_volume as rv
+        path = os.path.join(self.recordings, "flat_start_calibration.csv")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(
+                "# schema_version=1\n"
+                "port,liquid,pulse_ms,volume_ul,n_pulses,measured_ul,date,"
+                "operator,notes\n"
+                "center,sucrose_10pct,50,20,10,200,2026-08-11,RJ,\n"
+                "center,sucrose_10pct,100,25,10,250,2026-08-11,RJ,\n")
+        rv.reload_calibration(path)
+
+        def _restore():
+            rv._CALIBRATION_PATH = None
+            rv.reload_calibration()
+        self.addCleanup(_restore)
+        self.phase3._pulse_var.set("470")
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "reward_ul": 10.0}])
+        self.assertEqual(self.phase3._resolve_reward_pulse(),
+                         (470, "config", None))
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "reward_ul": 22.0}])
+        self.assertEqual(self.phase3._resolve_reward_pulse(),
+                         (70, "animals.json:reward_ul", None))
+
     def test_cap_note_carries_the_water_target(self):
         self._cap(enabled=True, max_trials=1, max_minutes=45.0)
         self.phase3._animal_registry = AnimalRegistry(

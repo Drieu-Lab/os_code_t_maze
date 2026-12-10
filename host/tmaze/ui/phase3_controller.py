@@ -99,8 +99,7 @@ from tmaze.core.phase3.phase3_task import (
 from tmaze.core.reward.reward_dispenser import WellDispenser
 from tmaze.core.reward import arm_inputs
 from tmaze.core.reward.reward_volume import (
-    DEFAULT_REWARD_LIQUID, format_volume, pulse_ms_for_volume, reward_volume_ul,
-    round_pulse_ms)
+    DEFAULT_REWARD_LIQUID, format_volume, reward_volume_ul, width_for_volume)
 from tmaze.core.rig_config import load_rig_config
 from tmaze.paths import host_dir
 from tmaze.ui.trial_ribbon_view import (
@@ -3340,9 +3339,12 @@ class Phase3ControlView(VisionActuator):
         ``session_cap.reward_ul_for_target`` under the session cap, likewise
         inverted; else the tab's Pulse field (phase3.json's value). The daily
         target is returned whichever branch sized the reward, for the water-target
-        readout. A volume the curve can't invert (no calibration) falls back to
-        the field too, so the rig always has a positive width. Runs on the Tk poll
-        like the cue mapping."""
+        readout. The volume -> width step is the one shaping uses
+        (``width_for_volume``, docs/decisions/0264). A volume the curve turns
+        into no time above 0 ms falls back to the field too, so the rig always
+        has a positive width. ``width.measured`` is not checked yet: a liquid
+        with no measured curve is sized on the water curve or the in-code point
+        until WP-4G12 (FW-0103). Runs on the Tk poll like the cue mapping."""
         field_ms = self._current_pulse_ms()
         reg = self._cue_registry()
         animal = self._current_animal()
@@ -3355,11 +3357,11 @@ class Phase3ControlView(VisionActuator):
             return field_ms, session_cap.SOURCE_CONFIG, daily
         if ul is None:
             return field_ms, session_cap.SOURCE_CONFIG, daily
-        ms = pulse_ms_for_volume(ul, port=self.reward_port(),
+        width = width_for_volume(ul, port=self.reward_port(),
                                  liquid=self._reward_liquid())
-        if ms <= 0.0:
+        if width.pulse_ms is None:
             return field_ms, session_cap.SOURCE_CONFIG, daily
-        return round_pulse_ms(ms), source, daily
+        return width.pulse_ms, source, daily
 
     def reward_port(self) -> int:
         """The task reward port (firmware index) from the armed config - the
