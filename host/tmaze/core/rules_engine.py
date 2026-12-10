@@ -661,20 +661,10 @@ def resolve_rule_rewards(rules: List[dict], *, liquid: str,
                 f"0 uL (got {ul:g}). Fix it in the Records Manager's Roster "
                 "tab.")
         width = reward_volume.width_for_volume(ul, port=port, liquid=liquid)
-        if not width.measured:
-            raise RewardSizeError(
-                f"{reward_volume.unmeasured_curve_text(port, liquid)}, "
-                f"so the {ul:g} uL reward of rule {rule_id!r} cannot be "
-                "sized. Check the Reward field (Session panel) names the "
-                "liquid in the line, or measure that liquid with "
-                "reward_calibrate.")
-        if width.pulse_ms is None:
-            raise RewardSizeError(
-                f"{reward_volume.no_positive_width_text(ul, port, liquid)}, "
-                f"so the reward of rule {rule_id!r} cannot be sized. Check "
-                "that liquid's rows in "
-                "reward_calibration.csv, or measure it again with "
-                "reward_calibrate.")
+        refusal = reward_volume.cannot_size_text(
+            width, ul, port, liquid, f"reward of rule {rule_id!r}")
+        if refusal:
+            raise RewardSizeError(refusal)
         out.append(ResolvedReward(rule_id, port, width.pulse_ms, source, ul,
                                   liquid, animal, ignored_pulse_ms=typed_ms))
     return out

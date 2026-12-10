@@ -274,6 +274,66 @@ class TestWidthForVolume(_CalFile):
             "of water at the left port")
 
 
+class TestMeasuredRowsOnly(_CalFile):
+    """docs/decisions/0270: a curve with a measured row is built from its
+    measured rows only; a curve of seed rows (n_pulses 0) only is kept."""
+
+    def test_a_measured_curve_ignores_its_seed_rows(self):
+        self.load([CalibrationPoint("center", "water", 200, 50.0, n_pulses=10),
+                   CalibrationPoint("center", "water", 300, 60.0)])
+        # One measured point -> proportional through it; the 300 ms seed row
+        # (60 uL) would have given 55 uL at 250 ms.
+        self.assertAlmostEqual(
+            rv.reward_volume_ul(300, port=2, liquid="water"), 75.0)
+        self.assertEqual(rv.width_for_volume(75.0, port=2, liquid="water"),
+                         rv.VolumeWidth(300, True))
+
+    def test_a_seed_only_curve_is_still_used_but_not_measured(self):
+        self.load([CalibrationPoint("center", "water", 300, 60.0),
+                   CalibrationPoint("center", "sucrose_10pct", 300, 55.0,
+                                    n_pulses=10)])
+        self.assertAlmostEqual(
+            rv.reward_volume_ul(300, port=2, liquid="water"), 60.0)
+        self.assertFalse(rv.has_measured_curve(2, "water"))
+        self.assertTrue(rv.has_measured_curve(2, "sucrose_10pct"))
+
+    def test_real_file_unchanged(self):
+        rv._CALIBRATION_PATH = None
+        rv.reload_calibration()
+        self.assertAlmostEqual(
+            rv.reward_volume_ul(300, port=2, liquid="water"), 60.0)
+        self.assertAlmostEqual(
+            rv.reward_volume_ul(365, port=2, liquid="10% sucrose"), 69.9667,
+            places=3)
+
+
+class TestCannotSizeText(_CalFile):
+    """docs/decisions/0270: the one refusal sentence both tabs show."""
+
+    def test_sizable_is_none(self):
+        self.assertIsNone(rv.cannot_size_text(
+            rv.VolumeWidth(365, True), 70, 2, "sucrose_10pct", "reward"))
+
+    def test_unmeasured(self):
+        self.assertEqual(
+            rv.cannot_size_text(rv.VolumeWidth(350, False), 70, 2, "water",
+                                "reward for rat 600"),
+            "reward_calibration.csv has no measured curve for water at the "
+            "center port, so the 70 uL reward for rat 600 cannot be sized. "
+            "Check the Reward field (Session panel) names the liquid in the "
+            "line, or measure that liquid with reward_calibrate.")
+
+    def test_no_positive_width(self):
+        self.assertEqual(
+            rv.cannot_size_text(rv.VolumeWidth(None, True), 10, 2, "water",
+                                "reward of rule 'prime'"),
+            "reward_calibration.csv gives no valve time above 0 ms for 10 uL "
+            "of water at the center port, so the reward of rule 'prime' "
+            "cannot be sized. Check that liquid's rows in "
+            "reward_calibration.csv, or measure it again with "
+            "reward_calibrate.")
+
+
 class TestCohort1Parity(unittest.TestCase):
     """ADR-0238 acceptance: Cohort 1 runs "10% sucrose" at the center port, which
     is exactly what the old default arguments assumed - so threading the real

@@ -40,7 +40,7 @@ __all__ = [
     "reward_volume_ul", "pulse_ms_for_volume", "round_pulse_ms",
     "reload_calibration", "calibration_path", "format_volume",
     "has_measured_curve", "VolumeWidth", "width_for_volume",
-    "unmeasured_curve_text", "no_positive_width_text",
+    "unmeasured_curve_text", "no_positive_width_text", "cannot_size_text",
 ]
 
 # Pulse widths derived from a target volume are rounded to this step (ms) so a
@@ -80,13 +80,20 @@ def reload_calibration(path=None) -> int:
     a temporary file. Passing a path makes it the source for subsequent lookups.
     Returns how many data rows of that same read could not be used, which the
     arm-time warning shows (docs/decisions/0266).
+
+    A curve with at least one measured row is built from its measured rows
+    only: its seed rows are dropped, so a curve called measured never has an
+    unmeasured point shaping it (docs/decisions/0270). A curve of seed rows
+    only is kept as it is, for the fallback chain.
     """
     global _CALIBRATION, _CALIBRATION_PATH, _MEASURED
     if path is not None:
         _CALIBRATION_PATH = path
     points, skipped = read_points_counted(calibration_path())
-    _CALIBRATION = to_lookup(points)
     _MEASURED = {(pt.port, pt.liquid) for pt in points if pt.n_pulses > 0}
+    _CALIBRATION = to_lookup(
+        pt for pt in points
+        if pt.n_pulses > 0 or (pt.port, pt.liquid) not in _MEASURED)
     return skipped
 
 
@@ -258,8 +265,8 @@ def width_for_volume(target_ul: float, *, port: str | int,
     """The valve time both task tabs arm for ``target_ul`` (docs/decisions/0264).
 
     A volume that cannot be sized - no measured curve, or ``pulse_ms`` None -
-    is treated the same way by each tab: shaping refuses to arm, the cued task
-    keeps its Pulse field (until WP-4G12)."""
+    is refused by both tabs, with :func:`cannot_size_text` (docs/decisions/
+    0270)."""
     measured = has_measured_curve(port, liquid)
     ms = pulse_ms_for_volume(target_ul, port=port, liquid=liquid)
     return VolumeWidth(round_pulse_ms(ms) if ms > 0.0 else None, measured)
@@ -281,6 +288,24 @@ def no_positive_width_text(target_ul: float, port: str | int,
             f"{float(target_ul):g} uL of "
             f"{liquid_label(normalize_liquid(liquid))} at the "
             f"{normalize_port(port)} port")
+
+
+def cannot_size_text(width: VolumeWidth, target_ul: float, port: str | int,
+                     liquid: str, what: str) -> Optional[str]:
+    """The refusal both task tabs show when ``width`` cannot be armed, or None
+    when it can (docs/decisions/0270). ``what`` names the reward, e.g.
+    ``"reward of rule 'prime'"`` or ``"reward for rat 600"``."""
+    if not width.measured:
+        return (f"{unmeasured_curve_text(port, liquid)}, so the "
+                f"{float(target_ul):g} uL {what} cannot be sized. Check the "
+                "Reward field (Session panel) names the liquid in the line, "
+                "or measure that liquid with reward_calibrate.")
+    if width.pulse_ms is None:
+        return (f"{no_positive_width_text(target_ul, port, liquid)}, so the "
+                f"{what} cannot be sized. Check that liquid's rows in "
+                "reward_calibration.csv, or measure it again with "
+                "reward_calibrate.")
+    return None
 
 
 def format_volume(ul: float) -> str:

@@ -139,7 +139,7 @@ and Tk. Each module's docstring has the details.
 
 | `core/reward/` | What it is for |
 |--------|----------------|
-| `reward_calibration.py`, `reward_volume.py` | Measured pulse -> volume curves per liquid (ADR-0091); `width_for_volume` is the one volume -> valve time step both task tabs arm with, and says whether the curve was measured (ADR-0264). |
+| `reward_calibration.py`, `reward_volume.py` | Measured pulse -> volume curves per liquid (ADR-0091); `width_for_volume` is the one volume -> valve time step both task tabs arm with, and says whether the curve was measured (ADR-0264); `cannot_size_text` is the refusal both tabs show, and a curve with measured rows ignores its seed rows (ADR-0270). |
 | `reward_dispatcher.py`, `reward_dispenser.py` | The one seam that sends reward, and the well-reward rule (ADR-0068). |
 | `arm_inputs.py` | What both task tabs read when Arm is ticked: when to read, the roster and calibration with their file stamps, and the one wording of the warnings (ADR-0264). |
 
