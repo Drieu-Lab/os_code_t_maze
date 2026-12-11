@@ -103,8 +103,9 @@ LIVE_APPLIED_KEYS = frozenset({
 # A short, self-describing block written into a fresh phase3.json so the file
 # explains itself (mirrors rules.json's ``_schema``). Preserved on round-trip.
 _SCHEMA = {
-    "note": ("Host-owned Phase 3 config (FW-0024, ADR-0070). Delete this file to "
-             "reset to built-in defaults. 'reward' + 'cue' + the sequence "
+    "note": ("Host-owned Phase 3 config (FW-0024, ADR-0070). Do not delete this "
+             "file: Phase 3 will not arm without it (docs/decisions/0271). "
+             "'reward' + 'cue' + the sequence "
              "'generator'/'debias_blocks'/'alternation_blocks' are editable from "
              "the Phase 3 tab (Save settings); the rest of 'sequence' holds "
              "scientific schedule params - hand-edit here only. seed: null = fresh "

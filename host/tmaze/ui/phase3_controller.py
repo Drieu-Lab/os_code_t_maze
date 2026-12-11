@@ -2437,17 +2437,21 @@ class Phase3ControlView(VisionActuator):
     # -------------------------------------------------- phase3.json config
     def _load_config(self, *, keep_on_error: bool = False) -> None:
         """(Re)load host/phase3.json into ``self._config``, validating it,
-        including a check for keys the code does not know (a typo). A missing
-        file yields built-in defaults. A malformed or mistyped one records the
-        error in ``self._config_error``, which blocks arming, shows on the red
-        warning line and is listed in the start-up warning, so the rig never
-        runs a rat on defaults unseen (docs/decisions/0243). The tab then shows
+        including a check for keys the code does not know (a typo). A missing,
+        malformed or mistyped file records the error in ``self._config_error``,
+        which blocks arming, shows on the red warning line and is listed in
+        the start-up warning, so the rig never runs a rat on defaults unseen
+        (docs/decisions/0243; a missing file since 0271). The tab then shows
         the defaults, or with ``keep_on_error`` (a Reload while armed) keeps
         the last good config so the running arm carries on unchanged
         (``self._config_kept``). Pure read - the caller re-seeds the Tk vars
         (see :meth:`_apply_config_to_vars`)."""
         name = os.path.basename(self._config_path)
         try:
+            # load_phase3_config gives defaults for a missing file (archived
+            # bundles rely on that); arming on them unseen is refused here.
+            if not os.path.exists(self._config_path):
+                raise FileNotFoundError(self._config_path)
             cfg = load_phase3_config(self._config_path)
             validate_phase3_config(cfg, strict_keys=True)
             self._config = cfg
@@ -2460,7 +2464,9 @@ class Phase3ControlView(VisionActuator):
                 not self._config_error or self._config_kept)
             if not self._config_kept:
                 self._config = default_config()
-            self._config_error = f"{type(e).__name__}: {e}"
+            self._config_error = (
+                f"{type(e).__name__}: {e}" if os.path.exists(self._config_path)
+                else config_problems.missing_file_text(name))
             config_problems.report(
                 name, self._config_path,
                 config_problems.will_not_arm_note(self._config_error,

@@ -138,12 +138,20 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.recordings = tempfile.mkdtemp(prefix="test_session_wiring_")
         self.addCleanup(shutil.rmtree, self.recordings, ignore_errors=True)
         self.camera = _FakeCamera()
-        # The tab loads its config at construction, so point it at a not-yet-
-        # existing test file first (= built-in defaults): the rig's real
-        # host/phase3.json must not decide what these tests see (e.g. an
-        # am_noise stimulus blocks arming without a firmware handshake).
-        _cfg = mock.patch("tmaze.ui.phase3_controller.PHASE3_PATH",
-                          os.path.join(self.recordings, "phase3_test.json"))
+        # The tab loads its config at construction, so point it at a test file
+        # holding the built-in defaults first: the rig's real host/phase3.json
+        # must not decide what these tests see (e.g. an am_noise stimulus
+        # blocks arming without a firmware handshake). A missing file would
+        # block arming (docs/decisions/0271).
+        from tmaze.core.phase3.phase3_config import (default_config,
+                                                     save_phase3_config)
+        cfg_dir = tempfile.mkdtemp(prefix="test_session_wiring_cfg_")
+        self.addCleanup(shutil.rmtree, cfg_dir, ignore_errors=True)
+        test_cfg = os.path.join(cfg_dir, "phase3_test.json")
+        save_phase3_config(test_cfg, default_config())
+        with open(test_cfg, "rb") as fh:
+            self.cfg_bytes_at_setup = fh.read()
+        _cfg = mock.patch("tmaze.ui.phase3_controller.PHASE3_PATH", test_cfg)
         _cfg.start()
         self.addCleanup(_cfg.stop)
         # Start remembers the trainer / reward type in rig_prefs.json and reads
@@ -189,9 +197,14 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.addCleanup(self.root.destroy)
         self.addCleanup(self.session.close)
         self.addCleanup(self.phase3.close)
-        self.phase3._config_path = os.path.join(self.recordings, "phase3_test.json")
+        self.phase3._config_path = test_cfg
 
     # ------------------------------------------------------------- helpers
+    def _assert_host_config_untouched(self):
+        """The tab's phase3.json is byte for byte what setUp wrote."""
+        with open(self.phase3._config_path, "rb") as fh:
+            self.assertEqual(fh.read(), self.cfg_bytes_at_setup)
+
     def _open_gate(self):
         """Put Phase 3's gate in the open state (armed + Free Roam + tracking)."""
         self.phase3._mode = "FREEROAM"
@@ -783,7 +796,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._open_gate()
         session_dir = self._start_session()
 
-        self.assertFalse(os.path.exists(self.phase3._config_path))
+        self._assert_host_config_untouched()
         self.assertFalse(os.path.exists(
             os.path.join(self.recordings, "session_meta_test.json")))
         with open(self.prefs_file, encoding="utf-8") as fh:
@@ -993,6 +1006,80 @@ class SessionPhase3WiringTest(unittest.TestCase):
         with open(self.phase3._config_path, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), "{not json")
 
+    def test_a_missing_phase3_json_blocks_arming_until_restored(self):
+        """A missing phase3.json no longer means "arm on the built-in
+        defaults": the tick is refused in plain words, the red line says why,
+        the file is on the start-up list and Save writes nothing; restoring it
+        and pressing Reload clears all of it (WP-4G13, ADR-0271)."""
+        import tkinter.messagebox as mb
+        from tmaze.core import config_problems
+        from tmaze.core.phase3.phase3_config import (default_config,
+                                                     save_phase3_config)
+        name = os.path.basename(self.phase3._config_path)
+        missing = config_problems.missing_file_text(name)
+        os.remove(self.phase3._config_path)
+        self.phase3._reload_settings()
+        self.assertEqual(self.phase3._config_error, missing)
+        self.assertEqual(
+            config_problems.get(name).error,
+            config_problems.will_not_arm_note(missing, "Phase 3"))
+
+        mb.showerror.reset_mock()
+        self._open_gate()
+        self.assertFalse(self.phase3._enable_var.get())
+        self.assertFalse(self.phase3._gate_open())
+        mb.showerror.assert_called_once_with(
+            "Arm Phase 3",
+            f"{name} could not be used, so Phase 3 will not arm:\n{missing}"
+            "\n\nFix the file, then press Reload.")
+        self.phase3._refresh_arm_warnings()
+        self.assertIn(f"{name} could not be used ({missing}). Phase 3 will "
+                      "not arm", self.phase3._arm_warn_var.get())
+        self.phase3._save_settings()
+        self.assertFalse(os.path.exists(self.phase3._config_path))
+
+        save_phase3_config(self.phase3._config_path, default_config())
+        self.phase3._reload_settings()
+        self.assertEqual(self.phase3._config_error, "")
+        self.assertIsNone(config_problems.get(name))
+        self._open_gate()
+        self.assertTrue(self.phase3._enable_var.get())
+
+    def test_a_missing_phase3_json_at_launch_is_listed(self):
+        """A tab built with no phase3.json lists it from the start
+        (ADR-0271)."""
+        import unittest.mock as mock
+        from tmaze.core import config_problems
+        missing_path = os.path.join(self.recordings, "phase3_absent.json")
+        with mock.patch("tmaze.ui.phase3_controller.PHASE3_PATH",
+                        missing_path):
+            view = Phase3ControlView(
+                self.root, camera=self.camera, pipeline=_FakePipeline(),
+                send=lambda _cmd: True, animal_id=lambda: "600",
+                animal_registry=AnimalRegistry(),
+                animals_path=os.path.join(self.recordings,
+                                          "animals_test.json"))
+        self.addCleanup(view.close)
+        missing = config_problems.missing_file_text("phase3_absent.json")
+        self.assertEqual(view._config_error, missing)
+        self.assertEqual(config_problems.get("phase3_absent.json").path,
+                         missing_path)
+
+    def test_a_deleted_phase3_json_mid_session_keeps_the_run(self):
+        """phase3.json deleted and Reloaded during a session is treated like
+        a broken file: the running arm keeps its settings and only the next
+        arm is refused (ADR-0243, ADR-0271)."""
+        from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
+        self._arm()
+        self._start_session()
+        os.remove(self.phase3._config_path)
+        self.phase3._reload_settings()
+        self.assertTrue(self.phase3._config_kept)
+        self.assertTrue(self.phase3._gate_open())
+        self.assertIn("the file is missing", self.phase3._config_error)
+        notes = self._auto_notes(AUTO_CONFIG_EDIT)
+        self.assertTrue(any("Reload failed" in n.text for n in notes))
+
     def test_mid_session_edits_leave_one_note_each(self):
         """A tab change during a session is noted once it settles, saying
         whether it applies now (cue gating) or only at the next arm (pulse)."""
@@ -1081,7 +1168,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(
             self.session._manifest.provenance["reward_policy"]["pulse_ms"], 365)
         self.assertIn("reward_pulse_ms=365", self.phase3._log.render_csv())
-        self.assertFalse(os.path.exists(self.phase3._config_path))
+        self._assert_host_config_untouched()
         self.assertEqual(task_summary.task_params_from_bundle(session_dir)
                          ["reward_pulse_ms"], 365)
 
