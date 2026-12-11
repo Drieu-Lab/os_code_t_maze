@@ -121,6 +121,15 @@ Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.
   earned credit, on `first_reward_on` (`well_arrival` or `well_lick`), plus up
   to `first_reward_max_topups` lick top-ups (default 0). Shipped on for
   Phase 1 only (ADR-0272).
+- `session_limit` on a profile, `{"max_rewards": N, "max_minutes": M}`, stops
+  the rules after N counted rewards (`prime`, `first_reward`,
+  `first_reward_topup`; not top-ups or manual presses) or M minutes after
+  Session Start; the last reward keeps its lick top-ups. Either side may be left out; no block = no limit. Shipped:
+  150 rewards / 45 min on Phase 1, 2a and 2b. Edited in the Rules editor's
+  **Session limit** row (an empty box removes that side). Read at Session
+  Start: a Save, Reload or Phase switch applies from the next recording. A
+  value the rig cannot read is a load error and **Arm rules** is refused
+  (ADR-0273).
 - Broken: the Rules tab has no profiles and the start-up list names the file.
 
 **`host/cue_calibration.json`** (tracked; in the bundle). Per-tone volume

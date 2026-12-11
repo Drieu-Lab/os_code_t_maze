@@ -3,7 +3,10 @@
     "about": "Declarative position-based task rules for the T-maze rig. Edit this file to add/tune rules without touching Python. Loaded by host/rules_view.py; evaluated by host/rules_engine.py. See docs/decisions/0023 and 0026. Distances (radius_cm) are in CENTIMETERS and converted to pixels via host/rig_scale.json (Rules tab 'Measure scale'). Zone/loop templates instead use the maze zone map host/zones.json (Tracking tab) via the maze-state estimator - no cm scale needed.",
     "layout": {
       "flat": "A top-level 'rules' list (legacy): one active rule set.",
-      "profiles": "A 'profiles' map of named phases; 'active_profile' selects the default; the Rules tab exposes a Phase dropdown to switch. Each profile has a 'label', an optional 'defaults' override, and its own 'rules' list."
+      "profiles": "A 'profiles' map of named phases; 'active_profile' selects the default; the Rules tab exposes a Phase dropdown to switch. Each profile has a 'label', an optional 'defaults' override, an optional 'session_limit', and its own 'rules' list."
+    },
+    "profile_fields": {
+      "session_limit": "optional {max_rewards, max_minutes}: in a recorded session, once max_rewards rewards have reached the rat or max_minutes have passed since Session Start (whichever first), the last reward still gets its lick top-ups, then the next reward is refused and the rules stop for the rest of the recording; the Start/Stop button and the Rig view show CAP REACHED, and a session note is written; the operator still presses Stop. Counted: earned rewards and the first reward with its top-ups; NOT lick top-ups, manual presses or rewards before Start. Leave a side out for no limit of that kind; no block = no limit. A recording keeps the limit it started with. Editable in the Rules editor. See docs/decisions/0273."
     },
     "defaults": {
       "min_confidence": "0..1; only act while the track is TRACKING with confidence >= this",
@@ -51,6 +54,10 @@
   "profiles": {
     "phase1": {
       "label": "Phase 1 - well + explore (choice credit)",
+      "session_limit": {
+        "max_rewards": 150,
+        "max_minutes": 45
+      },
       "rules": [
         {
           "id": "p1_well_choice",
@@ -73,6 +80,10 @@
     },
     "phase2a": {
       "label": "Phase 2a - stem-gated choice (prime at choice)",
+      "session_limit": {
+        "max_rewards": 150,
+        "max_minutes": 45
+      },
       "rules": [
         {
           "id": "p2a_well_stem",
@@ -91,6 +102,10 @@
     },
     "phase2b": {
       "label": "Phase 2b - stem-gated choice + anti-bias (prime at choice)",
+      "session_limit": {
+        "max_rewards": 150,
+        "max_minutes": 45
+      },
       "rules": [
         {
           "id": "p2b_well_stem_bias",

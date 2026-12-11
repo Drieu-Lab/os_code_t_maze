@@ -94,6 +94,12 @@ appear on screen.
      reaches the well after **Start session**. A rat already at the well gets
      it after it leaves the hub and comes back. The Stop summary lists it as
      "incl. 1 first-reward pulse".
+   - Each shaping phase stops rewarding after **150 rewards or 45 minutes**
+     from **Start session**, whichever comes first. The status line under
+     **Arm rules** counts down (`cap: 87/150 · 22:10/45:00`). Lick top-ups
+     and your **Solenoid test** presses are not counted. To change the limit,
+     use the **Session limit** row in the Rules editor and **Save**; it applies
+     from the next recording.
 
 ### 5. Session panel (Rig view, bottom right)
 
@@ -118,7 +124,10 @@ appear on screen.
    Presses before Start are in neither.
 6. When the cap is reached the maze view shows `CAP REACHED` and the button
    turns into **STOP SESSION - cap reached**. The task stops cueing and
-   rewarding on its own.
+   rewarding on its own. In Rules Shaping this is the session limit (150
+   rewards or 45 minutes): the last reward still gets its lick top-ups, then
+   the rules stop and give nothing more, and the Rules tab line reads
+   `CAP REACHED`. **Solenoid test** presses still give water.
 
 ### 7. Stop
 
@@ -126,7 +135,8 @@ appear on screen.
    out. Stop waits a few seconds for the video to finish writing.
 2. There is no summary pop-up. The water earned, the daily target and the
    supplement owed are written to `summary/session_summary_<id>.txt` in the
-   session folder. For Phase 3 they are also in the cap-reached note.
+   session folder. They are also in the cap-reached note (for Rules Shaping,
+   the water earned only).
 3. Give the home-cage supplement and enter it in the Records Manager (step 9).
 
 ### 8. Next rat

@@ -717,12 +717,12 @@ class SessionControlView:
             pass
 
     def _update_cap_alert(self) -> None:
-        """Turn the Start/Stop button red + loud while a session is active AND the
-        Phase 3 cap has fired (docs/decisions/0190); restore it otherwise. Only
-        reconfigures on a state change (idempotent per tick). The Rig-view banner
-        does the same off the published snapshot; this points at the button to
-        click. Asks the recorded task's ``limit_reached`` (docs/decisions/0265):
-        a Rules Shaping session has no limit yet (docs/decisions/0245)."""
+        """Turn the Start/Stop button red + loud while a session is active AND
+        its limit has fired - the Phase 3 cap (docs/decisions/0190) or a Rules
+        Shaping profile's session limit (docs/decisions/0273); restore it
+        otherwise. Only reconfigures on a state change (idempotent per tick).
+        The Rig-view banner does the same; this points at the button to
+        click. Asks the recorded task's ``limit_reached`` (docs/decisions/0265)."""
         task = self._session_task()
         capped = bool(self._active
                       and self._ask(task, task.limit_reached, None))
@@ -1974,8 +1974,10 @@ class SessionControlView:
         # Rules Shaping: have the Rules tab open its event log in task/ and start
         # counting reward pulses NOW, as close to t0 as possible, so the count
         # covers the same span as the serial capture (docs/decisions/0245).
-        # Phase 3 is tied to the session after the camera starts, below.
-        bound = rules_mode and self._bind_task(task, task_dir)
+        # Phase 3 is tied to the session after the camera starts, below. The
+        # session limit's clock starts at t0 (docs/decisions/0273).
+        bound = rules_mode and self._bind_task(task, task_dir,
+                                               session_t0=self._manifest.t0)
         # Record what produced this session - code sha, python/package versions,
         # host, firmware proto (declared in rig_config.h + last seen on the wire).
         # P1/P6, docs/decisions/0180. Guarded inside collect(), so it never blocks

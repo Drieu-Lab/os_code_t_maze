@@ -119,7 +119,13 @@ if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
 # - how many of its ``pulses`` were the profile's one-off first reward and its
 # top-ups (already counted in ``pulses`` and ``ul``; docs/decisions/0272). A
 # Phase 3 summary has the same contents as in v11 (only the version differs).
-SCHEMA_VERSION = 12
+# v13: a Rules Shaping summary adds ``session_limit`` - the profile's limit the
+# recording ran under (``max_rewards`` / ``max_minutes``, None = no limit of
+# that kind), the rewards it counted and, when it fired, ``reached`` (which
+# side, when, after how many rewards); None when the profile had no limit
+# (docs/decisions/0273). A Phase 3 summary has no such key; its contents are
+# as in v12 (only the version differs).
+SCHEMA_VERSION = 13
 
 # Both inputs are measured from the Phase 3 arm edge, not Session Start (see the
 # module docstring + docs/future-work.md FW-0028); recorded so a reader knows what
@@ -194,6 +200,10 @@ class SessionSummary:
     # How many of ``rules_pulses`` were the profile's one-off first reward and
     # its top-ups (docs/decisions/0272); 0 in a Phase 3 session.
     rules_first_reward_pulses: int = 0
+    # A Rules Shaping recording's session limit (docs/decisions/0273):
+    # ``{max_rewards, max_minutes, rewards, reached}``; None when the profile
+    # had none. Unused in a Phase 3 session.
+    session_limit: Optional[Dict[str, Any]] = None
     generated_iso: Optional[str] = None
     schema_version: int = SCHEMA_VERSION
     scope: str = SCOPE
@@ -376,7 +386,7 @@ class SessionSummary:
         Stat readouts are emitted verbatim (their own field names) so an offline
         reader gets every measure; fractions stay 0..1 (the text form does the
         percentage conversion for humans)."""
-        return {
+        out = {
             "schema_version": self.schema_version,
             "session_id": self.session_id,
             "session_mode": self.session_mode,
@@ -400,6 +410,9 @@ class SessionSummary:
             "locomotion": _stats_dict(self.locomotor),
             "notes": self.notes,
         }
+        if self.session_mode == MODE_RULES:
+            out["session_limit"] = self.session_limit
+        return out
 
     def render_json(self) -> str:
         """Render the summary as pretty JSON text (the shell writes it)."""
@@ -446,6 +459,7 @@ class SessionSummary:
                          f"at the {' + '.join(ports)} port"
                          f"{'s' if len(ports) > 1 else ''}")
             lines.append(f"  Water (est): {_rules_water_str(self.estimated_water)}")
+            lines.append(f"  Limit:       {_limit_line(self.session_limit)}")
         else:
             lines.append("")
             lines.append("Task params")
@@ -495,6 +509,7 @@ def build_summary(*, session_id: str, animal: str,
                   session_mode: str = MODE_PHASE3,
                   rules_pulses: Optional[List[Tuple[Any, float]]] = None,
                   rules_first_reward_pulses: int = 0,
+                  session_limit: Optional[Dict[str, Any]] = None,
                   generated_iso: Optional[str] = None) -> SessionSummary:
     """Build a :class:`SessionSummary` from the session metadata + the two frozen
     stat readouts, plus the folded task ``params``, the operator ``notes``
@@ -512,7 +527,8 @@ def build_summary(*, session_id: str, animal: str,
     shell counted between Start and Stop - and its scope reads "Session Start to
     Stop" (docs/decisions/0245). ``rules_first_reward_pulses`` is how many of
     those pulses were the profile's one-off first reward and its top-ups
-    (docs/decisions/0272). The default is a Phase 3 summary, unchanged.
+    (docs/decisions/0272). ``session_limit`` is the recording's shaping limit
+    block (docs/decisions/0273). The default is a Phase 3 summary, unchanged.
     ``generated_iso`` defaults to now (the moment the summary was built)."""
     mode = str(session_mode or MODE_PHASE3)
     return SessionSummary(
@@ -521,6 +537,7 @@ def build_summary(*, session_id: str, animal: str,
         rules_pulses=[(normalize_port(p), float(ms))
                       for p, ms in (rules_pulses or [])],
         rules_first_reward_pulses=int(rules_first_reward_pulses or 0),
+        session_limit=dict(session_limit) if session_limit else None,
         session_id=session_id, animal=animal, t0=t0, t_end=t_end,
         reward_liquid=normalize_liquid(reward_liquid),
         reward_port=normalize_port(reward_port),
@@ -681,6 +698,26 @@ def _cap_line(cap: Optional[Dict[str, Any]]) -> str:
         return f"{limits}   not reached (operator stopped first)"
     return (f"{limits}   REACHED on {hit.get('reason', '?')}: "
             f"{hit.get('completed', '--')} trials in {_mmss(hit.get('elapsed_s'))}")
+
+
+def _limit_line(limit: Optional[Dict[str, Any]]) -> str:
+    """A Rules Shaping recording's session limit as one line
+    (docs/decisions/0273): the limits, then whether / which one fired."""
+    if not limit:
+        return "none"
+    sides = []
+    if limit.get("max_rewards") is not None:
+        sides.append(f"{limit['max_rewards']} rewards")
+    if limit.get("max_minutes") is not None:
+        sides.append(f"{_mmss(float(limit['max_minutes']) * 60.0)} min")
+    limits = " / ".join(sides) or "--"
+    hit = limit.get("reached")
+    if not hit:
+        return (f"{limits}   not reached ({limit.get('rewards', '--')} "
+                "rewards counted; operator stopped first)")
+    return (f"{limits}   REACHED on {hit.get('reason', '?')}: "
+            f"{hit.get('rewards', '--')} rewards in "
+            f"{_mmss(hit.get('elapsed_s'))}")
 
 
 def _notes_lines(notes: List[Dict[str, Any]]) -> list:

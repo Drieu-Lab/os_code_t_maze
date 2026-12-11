@@ -364,6 +364,16 @@ TIPS: Dict[str, Entry] = {
     "rules.editor.field.first_reward_max_topups": "Lick top-ups after the "
                                                   "first reward, in the same "
                                                   "visit (0 = none).",
+    "rules.editor.limit.max_rewards": "Session limit: after this many rewards "
+                                      "in a recording (earned rewards and the "
+                                      "first reward; lick top-ups do not "
+                                      "count) the rig sends no more. Empty = "
+                                      "no reward limit. Saved to rules.json; "
+                                      "a recording keeps the limit it started "
+                                      "with.",
+    "rules.editor.limit.max_minutes": "Session limit: minutes after Session "
+                                      "Start after which the rig sends no more "
+                                      "rewards. Empty = no time limit.",
     "rules.measure.a": "First landmark of the measurement segment.",
     "rules.measure.b": "Second landmark of the measurement segment.",
     "rules.measure.cm": "The real-world distance between the two landmarks, in "

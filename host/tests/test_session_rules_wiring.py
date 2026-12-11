@@ -34,7 +34,7 @@ from types import SimpleNamespace
 from tmaze.core import protocol
 from tmaze.core import runtime_errors, task_gate
 from tmaze.core.records.animals import AnimalRegistry
-from tmaze.core.reward import reward_volume
+from tmaze.core.reward import reward_volume, shaping_limit
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.rules_engine import FireReward, Scale
 from tmaze.core.session import (
@@ -415,11 +415,11 @@ class SessionRulesWiringTest(unittest.TestCase):
                 {"id": rat, "aliases": [], "reward_ul": ul}
                 for rat, ul in reward_ul_by_rat.items()]}, fh)
 
-    def _rule_reward(self, ms=300, port=2):
+    def _rule_reward(self, ms=300, port=2, reason="prime"):
         """One rule-fired reward, through the seam the actuation thread uses,
         plus the firmware's echo of the pulse on the serial stream."""
         before = len(self.sent)
-        self.rules._dispatch_reward(FireReward(port, ms, "p2a_well_stem", "prime"))
+        self.rules._dispatch_reward(FireReward(port, ms, "p2a_well_stem", reason))
         self.assertEqual(len(self.sent), before + 1)
         self._serial(f"{1000 + before},REWARD,{port},MANUAL,{ms}")
 
@@ -798,7 +798,9 @@ class SessionRulesWiringTest(unittest.TestCase):
             "rewards": [{"rule_id": "p1_well_choice", "port": 2,
                          "reward_ul": None, "pulse_ms": 300,
                          "source": "profile_ms", "liquid": "sucrose_10pct",
-                         "animal": "600", "ignored_pulse_ms": None}]})
+                         "animal": "600", "ignored_pulse_ms": None}],
+            # The test profile has no session limit (docs/decisions/0273).
+            "session_limit": None})
         self.assertEqual(
             self._read_json("config", "session_meta.json")["stage"], "Phase 1")
 
@@ -1864,7 +1866,8 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(self.rules.stage_label(), "Phase 2a")
         self.assertEqual(self.rules.summary_inputs(None), {
             "reward_port": 2, "session_mode": session_meta.MODE_RULES,
-            "rules_pulses": [(2, 300)], "rules_first_reward_pulses": 0})
+            "rules_pulses": [(2, 300)], "rules_first_reward_pulses": 0,
+            "session_limit": None})
         self.assertIsNone(self.rules.current_trial_index())
         self.assertIsNone(self.rules.limit_reached())
         self.rules.on_stop()
@@ -2044,13 +2047,15 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertNotIn("not in registry", self.session._status_var.get())
 
     # ------------------------------- one-off first reward (ADR-0272)
-    def _use_first_reward(self, **fields):
+    def _use_first_reward(self, session_limit=None, **fields):
         """Phase 1 with the first reward ticked, picked in the Phase
         dropdown, and the rat's tracked position fed through the tab's own
         actuation step (``_walk``)."""
         config = json.loads(json.dumps(_RULES_JSON))
         config["profiles"]["phase1"]["rules"][0].update(
             first_reward=True, **fields)
+        if session_limit:
+            config["profiles"]["phase1"]["session_limit"] = session_limit
         with open(self.rules_path, "w", encoding="utf-8") as fh:
             json.dump(config, fh)
         self.rules._reload_rules()
@@ -2241,6 +2246,314 @@ class SessionRulesWiringTest(unittest.TestCase):
             [rule] = json.load(fh)["profiles"]["phase2a"]["rules"]
         self.assertFalse({"first_reward", "first_reward_on",
                           "first_reward_max_topups"} & set(rule))
+
+    # ------------------------------- shaping session limit (ADR-0273)
+    def _use_limit(self, profile="phase2a", **block):
+        """The test rules.json with a session limit on ``profile``, loaded
+        as a Reload would."""
+        config = json.loads(json.dumps(_RULES_JSON))
+        config["profiles"][profile]["session_limit"] = block
+        self._write_rules(config)
+
+    def _write_rules(self, config):
+        with open(self.rules_path, "w", encoding="utf-8") as fh:
+            json.dump(config, fh)
+        self.rules._reload_rules()
+
+    def _fire(self, reason="prime"):
+        """A rule fire of ``reason``; True when it reached the wire."""
+        before = len(self.sent)
+        self.rules._dispatch_reward(
+            FireReward(2, 300, "p2a_well_stem", reason))
+        return len(self.sent) > before
+
+    def _cap_notes(self):
+        self.session._drain_interventions()
+        return self._auto_notes(session_notes.AUTO_CAP_REACHED)
+
+    def test_no_reward_is_sent_after_the_limit(self):
+        self._use_limit(max_rewards=3, max_minutes=45)
+        self._ready()
+        self.session._start_session()
+        for _ in range(3):
+            self.assertIsNone(self.rules.limit_reached())
+            self._rule_reward()
+        hit = self.rules.limit_reached()
+        self.assertEqual((hit["reason"], hit["rewards"], hit["max_rewards"]),
+                         ("rewards", 3, 3))
+        # The last reward keeps its lick top-up, and the rules still run.
+        self._rule_reward(reason="topup")
+        self.assertFalse(self.rules._limit_stopped())
+        # The next earned reward is refused and stops the rules; after it a
+        # top-up and a first reward are refused too.
+        for reason in ("prime", "topup", "first_reward"):
+            self.assertFalse(self._fire(reason), reason)
+        self.assertEqual(len(self.sent), 4)
+        self.assertEqual(self.rules._gate_reason(),
+                         task_gate.gated_text(
+                             "session cap reached - remove rat, Stop session"))
+        self.session._update_cap_alert()
+        self.assertEqual(self.session._start_btn.cget("text"),
+                         "STOP SESSION - cap reached")
+        [note] = self._cap_notes()
+        self.assertTrue(note.text.startswith(
+            "session cap reached (3 rewards): 3 rewards in "), note.text)
+        self.assertTrue(note.text.endswith("- remove rat, Stop session"))
+        self.session._stop_session()
+        rows = self._rules_csv()[1:]
+        self.assertEqual([r[3] for r in rows],
+                         ["prime"] * 3 + ["session_limit_reached", "topup"]
+                         + ["suppressed"] * 3)
+        for row in rows[-3:]:
+            self.assertEqual(json.loads(row[7])["reason"], "session_limit")
+        summary = self._summary()
+        self.assertEqual(summary["estimated_water"]["pulses"], 4)
+        self.assertEqual(summary["session_limit"]["reached"]["reason"],
+                         "rewards")
+        self.assertEqual(summary["session_limit"]["rewards"], 3)
+        self.assertEqual(self._manifest()["provenance"]["rules"]
+                         ["session_limit"],
+                         {"max_rewards": 3, "max_minutes": 45})
+        self._assert_clean_audit()
+        self.assertIsNone(self.rules.limit_reached())   # no recording now
+
+    def test_topups_and_rewards_before_start_do_not_count(self):
+        self._use_limit(max_rewards=2)
+        self._ready()
+        self._rule_reward()                            # before Start
+        self.session._start_session()
+        for _ in range(4):
+            self.assertTrue(self._fire("topup"))
+        self.assertIsNone(self.rules.limit_reached())
+        self.assertTrue(self._fire("prime"))
+        self.assertTrue(self._fire("first_reward"))
+        self.assertEqual(self.rules.limit_reached()["rewards"], 2)
+        self.assertTrue(self._fire("topup"))           # the last one's
+        self.assertFalse(self._fire("prime"))
+        self.assertFalse(self._fire("topup"))
+
+    def test_a_failed_send_does_not_count(self):
+        self._use_limit(max_rewards=1)
+        self._ready()
+        self.session._start_session()
+        self.dispatcher._send = lambda _cmd: False
+        self._fire("prime")
+        self.dispatcher._send = lambda cmd: self.sent.append(cmd) or True
+        self.assertIsNone(self.rules.limit_reached())
+        self.assertTrue(self._fire("prime"))
+        self.assertIsNotNone(self.rules.limit_reached())
+
+    def test_the_limit_holds_through_rule_changes(self):
+        """The limit taken at Start stays for the recording: re-arm, Save,
+        a phase switch and a Reload of a file with another limit."""
+        self._use_limit(max_rewards=2)
+        self._ready()
+        self.session._start_session()
+        self._rule_reward()
+        self.rules._enable_var.set(False)
+        self._ready()
+        self.rules._save_rules()
+        self.assertIn("next recording", self.showinfo.call_args[0][1])
+        self._ready()
+        self._pick_profile(self._PHASE1_LABEL)         # no limit there
+        self._pick_profile(_RULES_JSON["profiles"]["phase2a"]["label"])
+        self._use_limit(max_rewards=10)
+        self._ready()
+        self.assertEqual(self.rules._limit.rewards, 1)
+        self.assertEqual(self.rules.resolved_settings()["session_limit"],
+                         {"max_rewards": 2, "max_minutes": None})
+        self._rule_reward()
+        self.assertEqual(self.rules.limit_reached()["max_rewards"], 2)
+        self.assertFalse(self._fire())
+
+    def test_a_new_recording_starts_a_fresh_limit(self):
+        self._use_limit(max_rewards=1)
+        for _ in range(2):
+            self._ready()
+            self.session._start_session()
+            self._rule_reward()
+            self.assertFalse(self._fire())
+            self.session._stop_session()
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(len(self._cap_notes()), 0)    # a new notes log
+        self.assertEqual(self._summary()["session_limit"]["rewards"], 1)
+
+    def test_the_time_limit_fires_with_no_reward_due(self):
+        self._use_limit(max_rewards=150, max_minutes=45)
+        self._ready()
+        self.session._start_session()
+        self.rules._poll()
+        self.assertIsNone(self.rules.limit_reached())
+        self.rules._limit.t0_mono -= 45 * 60           # 45 minutes later
+        self.rules._poll()
+        hit = self.rules.limit_reached()
+        self.assertEqual((hit["reason"], hit["rewards"]), ("time", 0))
+        self.assertEqual(len(self._cap_notes()), 1)
+        self.rules._poll()                             # still one note
+        self.assertEqual(len(self._cap_notes()), 1)
+        self.assertIn("CAP REACHED (45:00 min)", self.rules._status_var.get())
+        self.assertFalse(self._fire())
+
+    def test_the_status_line_counts_down(self):
+        self._use_limit(max_rewards=150, max_minutes=45)
+        self._ready()
+        self.session._start_session()
+        self._rule_reward()
+        self.rules._poll()
+        self.assertIn("cap: 1/150 \u00b7 0:00/45:00",
+                      self.rules._status_var.get())
+
+    def test_a_profile_without_a_limit_is_unchanged(self):
+        self._ready()
+        self.session._start_session()
+        for _ in range(5):
+            self._rule_reward()
+        self.rules._poll()
+        self.assertIsNone(self.rules.limit_reached())
+        self.assertNotIn("cap:", self.rules._status_var.get())
+        self.session._stop_session()
+        self.assertEqual(self._events(), ["prime"] * 5)
+        self.assertEqual(self._cap_notes(), [])
+        self.assertIsNone(self._summary()["session_limit"])
+        self._assert_clean_audit()
+
+    def test_a_limit_the_rig_cannot_read_refuses_arming(self):
+        self._use_limit(max_rewards=-1)
+        self.assertIn("max_rewards", self.rules._load_error)
+        self._ready()
+        self.assertFalse(self.rules.is_armed())
+        self.showerror.assert_called()
+
+    def test_the_editor_saves_the_limit_and_an_empty_box_removes_it(self):
+        self._use_limit(max_rewards=150, max_minutes=45)
+        self.assertEqual(self.rules._limit_vars["max_rewards"].get(), "150")
+        self.rules._limit_vars["max_minutes"].set("")
+        self.rules._save_rules()
+        with open(self.rules_path, encoding="utf-8") as fh:
+            prof = json.load(fh)["profiles"]["phase2a"]
+        self.assertEqual(prof["session_limit"], {"max_rewards": 150})
+        self.rules._limit_vars["max_rewards"].set("")
+        self.rules._save_rules()
+        with open(self.rules_path, encoding="utf-8") as fh:
+            prof = json.load(fh)["profiles"]["phase2a"]
+        self.assertNotIn("session_limit", prof)
+
+    def test_the_editor_refuses_a_bad_limit(self):
+        self._use_limit(max_rewards=150)
+        self.rules._limit_vars["max_rewards"].set("lots")
+        self.rules._save_rules()
+        self.showerror.assert_called()
+        with open(self.rules_path, encoding="utf-8") as fh:
+            prof = json.load(fh)["profiles"]["phase2a"]
+        self.assertEqual(prof["session_limit"], {"max_rewards": 150})
+
+    def test_through_the_rules_the_last_reward_keeps_its_topups_then_stop(self):
+        """The rules running on frames and licks, not a direct call: after the
+        limit the last reward's top-up goes, the next reward is refused, and
+        the rules then do nothing more (like the cued task after its cap)."""
+        from tests.test_well_reward import P_HUB
+        self._use_first_reward(session_limit={"max_rewards": 1},
+                               first_reward_max_topups=2)
+        self._arm()
+        self.session._start_session()
+        self._visit()                                  # first reward = 1
+        self.assertEqual(self.rules.limit_reached()["reason"], "rewards")
+        self.assertTrue(self.rules._gate_open(), self.rules._gate_reason())
+        self._walk(*[P_HUB] * 6)                       # past the cooldown
+
+        def lick():
+            snap = rules_view._GateSnapshot(
+                gate_open=self.rules._gate_open(), needs_task=True)
+            self.rules._process_act_item(
+                ("lick", "1,L,2,1", self._t - 0.09), snap)
+            self._t += 1.0
+
+        lick()                                         # its top-up: sent
+        self.assertEqual(len(self.sent), 2)
+        self.assertFalse(self._fire("prime"))          # next reward: refused
+        self.assertFalse(self.rules._gate_open())
+        lick()                                         # rules stopped
+        self._visit()
+        self._walk(*[P_HUB] * 6)
+        lick()
+        self.assertEqual(len(self.sent), 2)
+        self.session._stop_session()
+        self.assertEqual(self._events(),
+                         ["first_reward", "session_limit_reached",
+                          "first_reward_topup", "suppressed"])
+        limit = self._summary()["session_limit"]
+        self.assertEqual(limit["rewards"], 2)          # the top-up counts
+
+    def test_the_clock_starts_at_session_start_not_at_arm(self):
+        self._use_limit(max_minutes=45)
+        self._ready()
+        self.rules._limit.t0_mono = 0.0                 # a stale arm-time value
+        time.sleep(0.01)
+        self.session._start_session()
+        t0 = self.session._manifest.t0["mono"]
+        self.assertEqual(self.rules._limit.t0_mono, t0)
+        self.rules._enable_var.set(False)              # re-arm mid-recording
+        self._ready()
+        self._pick_profile(self._PHASE1_LABEL)
+        self._pick_profile(_RULES_JSON["profiles"]["phase2a"]["label"])
+        self._ready()
+        self.assertEqual(self.rules._limit.t0_mono, t0)
+
+    def test_solenoid_presses_do_not_count(self):
+        self._use_limit(max_rewards=1)
+        self._ready()
+        self.session._start_session()
+        for i in range(3):
+            self.session.note_operator_reward(300, port=2)
+            self.session.note_operator_pulse(2, 1, 300, counted=True)
+            self._serial(f"{2000 + i},REWARD,2,MANUAL,300")
+        self.assertEqual(self.rules._limit.rewards, 0)
+        self.assertIsNone(self.rules.limit_reached())
+        self.assertTrue(self._fire())
+
+    def test_a_phase3_recording_never_shows_the_shaping_banner(self):
+        self._use_limit(max_rewards=1)
+        self._ready()
+        self._rule_reward()                            # armed rules, no session
+        self._phase3_selected_and_armed()
+        self.phase3.limit_reached = lambda: None       # Phase 3 below its cap
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self._rule_reward()
+        task_tab = SimpleNamespace(rules=self.rules)
+        self.assertIsNone(experiment_control.rules_limit_reached(task_tab))
+        self.session._update_cap_alert()
+        self.assertNotIn("cap reached", self.session._start_btn.cget("text"))
+
+    def test_the_shipped_profiles_stop_at_150_rewards_or_45_minutes(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "rules.json")
+        with open(path, encoding="utf-8") as fh:
+            profiles = json.load(fh)["profiles"]
+        limits = {name: shaping_limit.parse_session_limit(p, name).as_dict()
+                  for name, p in profiles.items()}
+        self.assertEqual(limits, {
+            name: {"max_rewards": 150, "max_minutes": 45}
+            for name in ("phase1", "phase2a", "phase2b")})
+
+    def test_the_rig_view_banner_sees_the_shaping_limit(self):
+        from tmaze.ui.rig_view import RigView
+        task_tab = SimpleNamespace(rules=self.rules)
+        self._use_limit(max_rewards=1)
+        self._ready()
+        self.session._start_session()
+        self.assertIsNone(experiment_control.rules_limit_reached(task_tab))
+        self._rule_reward()
+        hit = experiment_control.rules_limit_reached(task_tab)
+        self.assertEqual(RigView._cap_banner_text(hit),
+                         "CAP REACHED (1 rewards) - remove rat, Stop session")
+        self.assertEqual(
+            RigView._cap_banner_text(dict(hit, reason="time", max_minutes=45)),
+            "CAP REACHED (45:00 min) - remove rat, Stop session")
+        self.assertIsNone(experiment_control.rules_limit_reached(None))
+        view = RigView(self.root, limit_getter=lambda: hit)
+        self.addCleanup(view.close)
+        self.assertEqual(view._cap_hit(), hit)
 
 
 class _Child(task_interface.NoTask):

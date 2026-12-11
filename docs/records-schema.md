@@ -29,7 +29,7 @@ provenance-labelled channels**, never summed (see the registry below).
 Related per-bundle streams these join (not re-defined here): the session manifest
 `session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
 the behavioural summary `summary/session_summary_<id>.json`
-(ADR-0071/0073/0078; v12, ADR-0245/0262/0272), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
+(ADR-0071/0073/0078; v13, ADR-0245/0262/0272/0273), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
 
 **Where the bundles are.** The folders scanned for bundles are the tracked
 `host/recordings_roots.json` (ADR-0156): `primary` (null = the rig's write folder)
@@ -260,7 +260,13 @@ Session Start. It differs from a Phase 3 bundle in these places:
   A profile with the one-off first reward (ADR-0272) adds `first_reward` /
   `first_reward_topup` reward rows, or one `first_reward_skipped` row
   (`detail` `{"reason": "earned_first", "earned": <event>}`) when an earned
-  reward went out first.
+  reward went out first. A profile with a session limit (ADR-0273) adds one
+  `session_limit_reached` row when it is reached (`detail` `{reason, iso,
+  rewards, elapsed_s, max_rewards, max_minutes}`, `reason` `rewards` or
+  `time`). After it, only the last reward's top-ups appear; the next other
+  reward is one `suppressed` row with `detail` `{"reason": "session_limit",
+  "intended": <event>, "port": <port>}`, and then the rules stop, so the file
+  has no more rule rows for that recording.
 - `config/rules.json` — the rules the Rules tab had loaded and was running at
   Start, with `active_profile` set to the profile in use; its entry in
   `config_snapshot.json` is marked `rewritten: true`. It is not a copy of the
@@ -279,7 +285,10 @@ Session Start. It differs from a Phase 3 bundle in these places:
   ignored_pulse_ms}`: `source` is `roster` (the rat's `reward_ul`),
   `profile_ul` (the rule's `reward_ul`) or `profile_ms` (the rule's typed
   `pulse_ms`; `reward_ul` is then `null`), and `ignored_pulse_ms` a typed width
-  a volume overrode. Bundles from before WP-4M2 have no `rewards`. The rules
+  a volume overrode. Bundles from before WP-4M2 have no `rewards`. From
+  WP-4M4, `session_limit` is the limit in force for the recording,
+  `{max_rewards, max_minutes}` (either may be `null`), or `null` for a profile
+  without one (ADR-0273). The rules
   log also gets a `reward_sized` row per rule for an arm during a recording.
   There are no `cue_mapping`,
   `session_cap` or `reward_policy` blocks.
@@ -289,7 +298,10 @@ Session Start. It differs from a Phase 3 bundle in these places:
   `{ul, pulses, pulse_ms, per_pulse_ul, by_ms}`, written with `pulses: 0` when
   no rule fired. From schema 12 it also has `first_reward_pulses`: how many of
   `pulses` were the first reward and its top-ups (already in `pulses` and
-  `ul`; ADR-0272). `cued_task`, `locomotion`, `session_cap`, `water_target`,
+  `ul`; ADR-0272). From schema 13 it has `session_limit`: `{max_rewards,
+  max_minutes, rewards, reached}` (the limit, the rewards counted, and the
+  `session_limit_reached` detail or `null`), or `null` for a profile without
+  a limit (ADR-0273). `cued_task`, `locomotion`, `session_cap`, `water_target`,
   `pre_start_trials` and `seed` are `null`.
 
 From schema 10 every summary carries `session_mode`; a Phase 3 summary is
@@ -305,6 +317,10 @@ unchanged. Up to schema 10 both figures covered the last run only.
 Schema 12 adds `estimated_water.first_reward_pulses` to a Rules Shaping
 summary (above; ADR-0272). A Phase 3 summary has the same contents as in
 schema 11; only its `schema_version` reads 12.
+
+Schema 13 adds `session_limit` to a Rules Shaping summary (above; ADR-0273).
+A Phase 3 summary has no `session_limit` key and the same contents as in
+schema 12; only its `schema_version` reads 13.
 
 ## `session_registry.csv` (v6)
 

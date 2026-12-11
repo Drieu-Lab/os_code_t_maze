@@ -49,6 +49,7 @@ from typing import Optional, Tuple, Union
 
 from tmaze.core import protocol
 from tmaze.core.phase3 import session_cap
+from tmaze.core.reward import shaping_limit
 from tmaze.core.rig_config import load_rig_config
 from tmaze.ui.tooltips import canvas_tip
 
@@ -320,12 +321,16 @@ class RigView:
     Module contract used by experiment_control.py: widget() and apply(line).
     """
 
-    def __init__(self, parent: tk.Misc, state_getter=None):
+    def __init__(self, parent: tk.Misc, state_getter=None, limit_getter=None):
         # ``state_getter`` (optional) returns the latest published
         # Phase3StateSnapshot (or None); when given, the view self-polls it to
         # raise the session-cap banner (docs/decisions/0190), mirroring how the
         # trial ribbon pulls the same snapshot on the Rig view (ADR-0057/0135).
+        # ``limit_getter`` (optional) returns a shaping recording's reached
+        # session limit (or None), shown in the same banner
+        # (docs/decisions/0273).
         self._state_getter = state_getter
+        self._limit_getter = limit_getter
         self.state = initial_state()
         self.canvas = tk.Canvas(
             parent, width=CANVAS_W, height=CANVAS_H,
@@ -347,7 +352,7 @@ class RigView:
         self._cap_blink = False
         self._cap_after: Optional[str] = None
         self._add_marker_tooltips()
-        if self._state_getter is not None:
+        if self._state_getter is not None or self._limit_getter is not None:
             self._poll_cap()
 
     def _add_marker_tooltips(self) -> None:
@@ -397,22 +402,32 @@ class RigView:
     @staticmethod
     def _cap_banner_text(hit: dict) -> str:
         """One loud line from the controller's cap record: which limit bound, and
-        the action to take. Pure (no Tk), so it is unit-testable headless."""
+        the action to take. Pure (no Tk), so it is unit-testable headless.
+        A shaping limit names its rewards (docs/decisions/0273)."""
         if hit.get("reason") == session_cap.REASON_TRIALS:
             limit = f"{hit.get('max_trials')} trials"
+        elif hit.get("reason") == shaping_limit.REASON_REWARDS:
+            limit = f"{hit.get('max_rewards')} rewards"
         else:
             limit = f"{session_cap.mmss((hit.get('max_minutes') or 0.0) * 60.0)} min"
         return f"CAP REACHED ({limit}) - remove rat, Stop session"
 
     def _cap_hit(self):
-        """The published snapshot's cap record, or None. Never raises."""
-        if self._state_getter is None:
-            return None
-        try:
-            snap = self._state_getter()
-        except Exception:
-            return None
-        return getattr(snap, "cap_reached", None) if snap is not None else None
+        """The published snapshot's cap record, else a shaping recording's
+        reached limit, or None. Never raises."""
+        hit = None
+        if self._state_getter is not None:
+            try:
+                snap = self._state_getter()
+            except Exception:
+                snap = None
+            hit = getattr(snap, "cap_reached", None) if snap is not None else None
+        if not hit and self._limit_getter is not None:
+            try:
+                hit = self._limit_getter()
+            except Exception:
+                hit = None
+        return hit
 
     def _poll_cap(self) -> None:
         try:

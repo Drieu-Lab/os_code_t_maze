@@ -374,6 +374,19 @@ def session_recording(session_ref: dict) -> bool:
     return bool(session.is_active())
 
 
+def rules_limit_reached(task_tab) -> Optional[dict]:
+    """The Rules tab's session limit once reached in a recording, for the
+    Rig-view banner (docs/decisions/0273); None when there is no Rules tab,
+    no recording or no limit reached, or the tab raised."""
+    rules = getattr(task_tab, "rules", None)
+    if rules is None:
+        return None
+    try:
+        return rules.limit_reached()
+    except Exception:
+        return None
+
+
 def session_task_wiring(task_tab) -> dict:
     """The Session panel arguments that come from the Task tab: its Rules
     controller and the getter for the selected session mode. Both None when
@@ -1024,9 +1037,12 @@ def main() -> int:
     # together share one tab, packed left-to-right. The first tab puts the live
     # maze schematic (RigView) beside the camera preview/recording (CameraView).
     # RigView gets the Phase 3 snapshot getter so it can raise the session-cap
-    # banner on the view the operator actually watches (docs/decisions/0190).
+    # banner on the view the operator actually watches (docs/decisions/0190),
+    # and the Rules tab's limit for a shaping recording (docs/decisions/0273).
     tabs = [("Rig view",
-             [lambda parent: RigView(parent, state_getter=phase3_state),
+             [lambda parent: RigView(
+                 parent, state_getter=phase3_state,
+                 limit_getter=lambda: rules_limit_reached(task_ref.get("task"))),
               make_camera])]
     # Setup tab (ADR-0053 phase 3): the calibration/definition surface done
     # before a run. Tracking (tracker tuning + ROI/landmark editors) and Maze

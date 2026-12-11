@@ -379,7 +379,7 @@ class TestRewardLiquidAndPort(unittest.TestCase):
         summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
                       reward_liquid="H2O", reward_port=2)
         data = json.loads(summ.render_json())
-        self.assertEqual(data["schema_version"], 12)
+        self.assertEqual(data["schema_version"], 13)
         self.assertEqual(data["reward_liquid"], "water")
         self.assertEqual(data["reward_port"], "center")
         self.assertIn("Reward:      water at the center port", summ.render_text())
@@ -479,7 +479,7 @@ class TestRulesSession(unittest.TestCase):
         # v12 (docs/decisions/0272): already in "pulses", listed apart.
         summ = self._rules([(2, 300), (2, 300)], rules_first_reward_pulses=1)
         data = json.loads(summ.render_json())
-        self.assertEqual(data["schema_version"], 12)
+        self.assertEqual(data["schema_version"], 13)
         self.assertEqual(data["estimated_water"]["pulses"], 2)
         self.assertEqual(data["estimated_water"]["first_reward_pulses"], 1)
         self.assertIn("[2 rule-fired pulses @ 300 ms, incl. 1 first-reward "
@@ -489,6 +489,37 @@ class TestRulesSession(unittest.TestCase):
         summ = self._rules([(2, 300)])
         self.assertEqual(summ.estimated_water["first_reward_pulses"], 0)
         self.assertNotIn("first-reward", summ.render_text())
+
+    # v13 (docs/decisions/0273): the shaping session limit.
+    _LIMIT = {"max_rewards": 150, "max_minutes": 45.0, "rewards": 150,
+              "reached": {"reason": "rewards", "iso": "x", "rewards": 150,
+                          "elapsed_s": 1930.0, "max_rewards": 150,
+                          "max_minutes": 45.0}}
+
+    def test_session_limit_is_recorded_and_shown(self):
+        summ = self._rules([(2, 300)], session_limit=self._LIMIT)
+        data = json.loads(summ.render_json())
+        self.assertEqual(data["schema_version"], 13)
+        self.assertEqual(data["session_limit"], self._LIMIT)
+        self.assertIn("  Limit:       150 rewards / 45:00 min   REACHED on "
+                      "rewards: 150 rewards in 32:10", summ.render_text())
+
+    def test_session_limit_not_reached(self):
+        limit = dict(self._LIMIT, rewards=12, reached=None, max_minutes=None)
+        self.assertIn("  Limit:       150 rewards   not reached (12 rewards "
+                      "counted; operator stopped first)",
+                      self._rules([], session_limit=limit).render_text())
+
+    def test_no_session_limit(self):
+        summ = self._rules([(2, 300)])
+        self.assertIsNone(json.loads(summ.render_json())["session_limit"])
+        self.assertIn("  Limit:       none", summ.render_text())
+
+    def test_phase3_summary_has_no_session_limit_key(self):
+        summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      session_limit=self._LIMIT)
+        self.assertNotIn("session_limit", json.loads(summ.render_json()))
+        self.assertNotIn("Limit:", summ.render_text())
 
     def test_phase3_summary_gains_no_first_reward_key(self):
         summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,

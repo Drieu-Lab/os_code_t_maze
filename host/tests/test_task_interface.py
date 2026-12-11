@@ -86,7 +86,7 @@ class NoTaskTest(unittest.TestCase):
                              locomotor=lambda: self.fail("asked"))
         self.assertEqual(NoTask("rules").summary_inputs(ctx), {
             "reward_port": 2, "session_mode": "rules", "rules_pulses": [],
-            "rules_first_reward_pulses": 0})
+            "rules_first_reward_pulses": 0, "session_limit": None})
 
 
 class CollectPartsTest(unittest.TestCase):
@@ -169,9 +169,13 @@ class TaskSummaryTest(unittest.TestCase):
         self.assertEqual(task_summary.rules_summary_kwargs([(1, 300), (2, 300)]),
                          {"reward_port": 1, "session_mode": "rules",
                           "rules_pulses": [(1, 300), (2, 300)],
-                          "rules_first_reward_pulses": 0})
+                          "rules_first_reward_pulses": 0,
+                          "session_limit": None})
         self.assertEqual(task_summary.rules_summary_kwargs(
             [(2, 300)], first_reward_pulses=1)["rules_first_reward_pulses"], 1)
+        self.assertEqual(task_summary.rules_summary_kwargs(
+            [], session_limit={"max_rewards": 150})["session_limit"],
+            {"max_rewards": 150})
 
     def test_task_params_from_the_bundle_copy(self):
         self.assertEqual(task_summary.task_params_from_bundle(None), {})

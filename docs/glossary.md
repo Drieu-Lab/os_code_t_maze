@@ -774,6 +774,12 @@ half the time, so it earns half of what a cue-following rat does). Checked only
 at a **trial boundary**, so a trial already under way finishes normally. See
 ADR-0190 and [water target](#water-target-daily-water).
 
+Shaping (Phase 1 / 2a / 2b) has its own soft cap, the **session limit**: a
+profile's `session_limit` in `rules.json` stops the rules after a number of
+earned rewards (150) or minutes (45), once the last reward's lick top-ups are
+given, with the same "cap reached" words, red Stop button and banner. Lick top-ups and manual presses are not counted. See
+ADR-0273.
+
 ### Session group
 The label that links the sessions one rat recorded on one day, such as the
 pre-sleep, task and post-sleep [epochs](#epoch) of an ephys day. It is

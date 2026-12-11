@@ -88,7 +88,7 @@ from tmaze.core.rules_engine import (
     validate_profile_rules,
 )
 from tmaze.core.records import animals, changed_since
-from tmaze.core.reward import arm_inputs
+from tmaze.core.reward import arm_inputs, reward_volume, shaping_limit
 from tmaze.core.session import session_start, task_summary
 from tmaze.core.session.bundle_audit import RULES_TASK_STREAM
 from tmaze.core.session.session_meta import MODE_RULES
@@ -109,7 +109,8 @@ from tmaze.core import runtime_errors
 from tmaze.core.phase3.bundle_format import RULES_LOG_COLUMNS  # the rule-event log's column row (ADR-0252)
 from tmaze.core.reward import reward_dispatcher
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
-from tmaze.core.session.session_notes import AUTO_SEND_FAILED, AUTO_WRITE_FAILED
+from tmaze.core.session.session_notes import (
+    AUTO_CAP_REACHED, AUTO_SEND_FAILED, AUTO_WRITE_FAILED)
 from tmaze.core.timeutil import now_iso
 # Zone map / tracking / Free Roam: the gate checks both task tabs share; Free
 # Roam is the only firmware mode we actuate in (docs/decisions/0264).
@@ -244,6 +245,10 @@ class RulesControlView(VisionActuator):
         # bind; same lock.
         self._session_rewarded = False
         self._session_first_pulses = 0
+        # The bound recording's session limit (docs/decisions/0273): the
+        # active profile's, fixed at bind, counted and checked under the same
+        # lock. Kept after release so Stop's summary can read it.
+        self._limit = shaping_limit.ShapingLimit()
         # Reward pulses sent while NO session is bound, since the rules were
         # last armed (or the last session ended): water the rat earned that no
         # session counts. At the next bind they move to ``_pre_session_pulses``
@@ -384,8 +389,13 @@ class RulesControlView(VisionActuator):
         If the session's file cannot be opened, the next event falls back to a
         loose file, and ``current_log_path`` then names a file outside the
         bundle - which the Session panel does not register. The log line warns
-        until the session is released (docs/decisions/0269). ``session_t0`` is
-        part of the shared interface and is not used here."""
+        until the session is released (docs/decisions/0269).
+
+        The active profile's session limit is fixed here for the whole
+        recording, its clock started at ``session_t0`` (Session Start;
+        docs/decisions/0273)."""
+        limit_cfg = self._active_limit_config() if session_id else None
+        t0 = (session_t0 or {}).get("mono")
         with self._log_lock:
             self._close_log_locked()
             self._clear_write_error()
@@ -394,6 +404,8 @@ class RulesControlView(VisionActuator):
                 self._session_pulses = []
                 self._session_rewarded = False
                 self._session_first_pulses = 0
+                self._limit.start(limit_cfg, float(t0) if t0 is not None
+                                  else time.monotonic())
                 self._pre_session_pulses = self._unbound_pulses
                 self._unbound_pulses = []
                 self._send_fails = 0
@@ -472,7 +484,28 @@ class RulesControlView(VisionActuator):
             # rules are not armed.
             "rewards": ([r.as_dict() for r in self._armed_rewards]
                         if armed and self._rewards_sized else []),
+            # The session limit: the bound recording's (fixed at Start), else
+            # the active profile's; None = no limit (docs/decisions/0273).
+            "session_limit": self._limit_in_force_dict(),
         }
+
+    def _active_limit_config(self):
+        """The active profile's session limit, or None (no profile, no
+        block, or a block that cannot be read - refused at load)."""
+        prof = self._profiles.get(self._active_profile) if self._profiles else None
+        try:
+            return shaping_limit.parse_session_limit(prof or {},
+                                                     self._active_profile)
+        except ValueError:
+            return None
+
+    def _limit_in_force_dict(self) -> Optional[dict]:
+        with self._log_lock:
+            cfg = self._limit.cfg if self._session_id else None
+            bound = bool(self._session_id)
+        if not bound:
+            cfg = self._active_limit_config()
+        return cfg.as_dict() if cfg is not None else None
 
     def armed_animal(self) -> Optional[str]:
         """The Animal ID box as it was when the rules were armed - the rat
@@ -547,7 +580,12 @@ class RulesControlView(VisionActuator):
         return None
 
     def limit_reached(self) -> Optional[dict]:
-        return None
+        """The recording's session limit once reached, while the recording
+        runs; None otherwise (docs/decisions/0273)."""
+        with self._log_lock:
+            if not self._session_id or self._limit.reached is None:
+                return None
+            return dict(self._limit.reached)
 
     def pre_start_rewards(self) -> list:
         return self.pre_session_reward_pulses()
@@ -555,8 +593,10 @@ class RulesControlView(VisionActuator):
     def summary_inputs(self, ctx) -> dict:
         with self._log_lock:
             first = self._session_first_pulses
+            limit = self._limit.summary_block()
         return task_summary.rules_summary_kwargs(
-            self.session_reward_pulses(), first_reward_pulses=first)
+            self.session_reward_pulses(), first_reward_pulses=first,
+            session_limit=limit)
 
     def set_intervention_sink(self, cb) -> None:
         """Attach (or clear) the Session panel's enqueue-only note sink; a
@@ -638,6 +678,9 @@ class RulesControlView(VisionActuator):
             self._config = load_rules_config(RULES_PATH)
             self._defaults = EngineDefaults.from_dict(self._config.get("defaults"))
             self._profiles = dict(self._config.get("profiles") or {})
+            # A limit block the rig cannot read refuses arming like any
+            # broken rules.json (docs/decisions/0273, 0267).
+            shaping_limit.validate_profiles(self._profiles)
             if self._profiles:
                 # Pick the configured active profile (or the first defined).
                 want = self._config.get("active_profile")
@@ -785,6 +828,9 @@ class RulesControlView(VisionActuator):
         for child in body.winfo_children():
             child.destroy()
         self._editor_rows = []
+        self._limit_vars = None
+        if self._profiles:
+            self._build_limit_editor(body)
         rules = self._active_rule_dicts()
         if not rules:
             ttk.Label(body, text="(no editable rules in this phase)").pack(
@@ -792,6 +838,26 @@ class RulesControlView(VisionActuator):
             return
         for rule in rules:
             self._build_rule_editor(body, rule)
+
+    def _build_limit_editor(self, parent: tk.Misc) -> None:
+        """The active profile's session limit (docs/decisions/0273): two
+        boxes saved into its ``session_limit`` block; an empty box means no
+        limit of that kind."""
+        prof = self._profiles.get(self._active_profile, {})
+        block = prof.get(shaping_limit.SESSION_LIMIT_KEY)
+        block = block if isinstance(block, dict) else {}
+        box = ttk.LabelFrame(parent, text="Session limit (empty = none)")
+        box.pack(side=tk.TOP, fill=tk.X, padx=2, pady=2)
+        self._limit_vars = {}
+        for col, key in enumerate(shaping_limit.LIMIT_FIELDS):
+            ttk.Label(box, text=key + ":").grid(
+                row=0, column=2 * col, sticky="w", padx=(2, 4), pady=1)
+            value = block.get(key)
+            var = tk.StringVar(value="" if value is None else str(value))
+            entry = ttk.Entry(box, width=6, textvariable=var)
+            entry.grid(row=0, column=2 * col + 1, sticky="w", padx=2, pady=1)
+            tip(entry, f"rules.editor.limit.{key}")
+            self._limit_vars[key] = var
 
     def _build_rule_editor(self, parent: tk.Misc, rule: dict) -> None:
         template = rule.get("template", "")
@@ -919,6 +985,12 @@ class RulesControlView(VisionActuator):
                         n=(db["vars"]["n"].get() or 3),
                         lo=(db["vars"]["min"].get() or 3),
                         hi=(db["vars"]["max"].get() or 5))
+            limit_vars = getattr(self, "_limit_vars", None)
+            if limit_vars and self._profiles:
+                shaping_limit.set_session_limit(
+                    self._profiles[self._active_profile],
+                    limit_vars["max_rewards"].get(),
+                    limit_vars["max_minutes"].get(), self._active_profile)
         except (ValueError, TypeError) as e:
             messagebox.showerror("Save rules", f"Invalid field value: {e}")
             return
@@ -949,10 +1021,16 @@ class RulesControlView(VisionActuator):
         self._engine.enabled = False
         self._log_session_change("rules_saved",
                                  profile=self._active_profile or None)
+        with self._log_lock:
+            recording = bool(self._session_id)
+        later = ("\n\nThis recording keeps the session limit it started "
+                 "with; a new limit applies from the next recording."
+                 if recording else "")
         messagebox.showinfo(
             "Save rules",
             f"Saved {len(rules)} rule(s) to rules.json "
-            f"(phase: {self._active_profile or 'flat'}). Re-arm when ready.")
+            f"(phase: {self._active_profile or 'flat'}). Re-arm when ready."
+            + later)
 
     def _load_scale(self) -> None:
         if not os.path.exists(SCALE_PATH):
@@ -1356,6 +1434,8 @@ class RulesControlView(VisionActuator):
         "" = "Arm rules" is not ticked, which the status line leaves blank."""
         if not self._enable_var.get():
             return ""
+        if self._limit_stopped():
+            return "session cap reached - remove rat, Stop session"
         if self._engine is None or not self._engine.rules:
             return "no rules loaded"
         if not self._rewards_sized:
@@ -1390,8 +1470,26 @@ class RulesControlView(VisionActuator):
         is now derived from the returned record, so the rule-event CSV is unchanged
         in shape (plus a volume_ul detail). A bare reward-spout fire (sol=1) is
         echoed by the firmware as REWARD,<port>,MANUAL,<ms>, so the GUI tally still
-        counts it. See PROTOCOL.md / ADR-0007/0019."""
+        counts it. See PROTOCOL.md / ADR-0007/0019.
+
+        Once the recording's session limit is reached only the last reward's
+        lick top-ups are sent; the first other reward is logged ``suppressed``
+        with reason ``session_limit`` and the rules stop (docs/decisions/0273)."""
         owed = self._first_reward_owed()
+        self._poll_limit()
+        if self._limit_refuses(fire.reason):
+            self._log_event(LogEvent("suppressed", fire.rule_id,
+                                     {"reason": shaping_limit.SUPPRESSED_REASON,
+                                      "intended": fire.reason,
+                                      "port": fire.port}))
+            self._after_reward(fire, False, owed)
+            return
+        try:
+            self._send_reward(fire, owed)
+        finally:
+            self._poll_limit()
+
+    def _send_reward(self, fire: FireReward, owed: bool) -> None:
         if self._dispatcher is None:
             # Legacy fallback (no shared dispatcher wired): send directly, no
             # backstop/volume record. A send that returns False or raises did
@@ -1427,6 +1525,57 @@ class RulesControlView(VisionActuator):
             if rec.suppressed_reason == "send_failed":
                 self._note_reward_send_failed(fire)
         self._after_reward(fire, rec.fired, owed)
+
+    # ------------------------------------------- session limit (0273)
+    def _limit_refuses(self, reason: str) -> bool:
+        """True when the recording's session limit refuses a reward of
+        ``reason`` (refusing one that is not a top-up stops the rules)."""
+        with self._log_lock:
+            return bool(self._session_id) and self._limit.refuses(reason)
+
+    def _limit_stopped(self) -> bool:
+        """True while a recording runs whose rules the limit has stopped."""
+        with self._log_lock:
+            return bool(self._session_id) and self._limit.stopped
+
+    def _poll_limit(self) -> None:
+        """Check the recording's session limit now (Tk poll and actuation
+        thread). The first time it is reached: one ``session_limit_reached``
+        row in the session's file and one ``auto:cap_reached`` note. Never
+        raises: it runs on the actuation thread."""
+        now = time.monotonic()
+        with self._log_lock:
+            if not self._session_id:
+                return
+            hit = self._limit.check(now, now_iso())
+            pulses = list(self._session_pulses) if hit else []
+        if hit is None:
+            return
+        earned = 0.0
+        try:
+            liquid = self._reward_liquid()
+            earned = sum(reward_volume.reward_volume_ul(ms, port=port,
+                                                        liquid=liquid)
+                         for port, ms in pulses)
+        except Exception:
+            pass
+        self._log_event(LogEvent("session_limit_reached", "", dict(hit)),
+                        session_only=True)
+        self._emit_note(AUTO_CAP_REACHED,
+                        shaping_limit.reached_note_text(hit, earned))
+
+    def _limit_status(self) -> str:
+        """The limit on the status line while recording: the countdown, or
+        what fired; "" with no limit."""
+        with self._log_lock:
+            if not self._session_id:
+                return ""
+            hit = self._limit.reached
+            countdown = self._limit.countdown(time.monotonic())
+        if hit:
+            return (f"CAP REACHED ({shaping_limit.limit_text(hit)}) - "
+                    "remove rat, Stop session")
+        return countdown
 
     # ------------------------------------------- first reward (0272)
     def _first_reward_owed(self) -> bool:
@@ -1629,13 +1778,16 @@ class RulesControlView(VisionActuator):
         count, or - with no session bound - to the pulses sent outside a
         session (docs/decisions/0245). A pulse in the session also marks it
         rewarded, and a first-reward pulse is counted apart for the summary
-        (docs/decisions/0272). Called under ``_log_lock``."""
+        (docs/decisions/0272), and the session limit counts it if it is a
+        reward the limit counts (docs/decisions/0273). Called under
+        ``_log_lock``."""
         pulse = (int(port), float(ms))
         if self._session_id:
             self._session_pulses.append(pulse)
             self._session_rewarded = True
             if reason in FIRST_REWARD_REASONS:
                 self._session_first_pulses += 1
+            self._limit.note_reward(reason)
         else:
             self._unbound_pulses.append(pulse)
 
@@ -1865,6 +2017,9 @@ class RulesControlView(VisionActuator):
         # Hand the actuation thread a fresh, atomic gate snapshot; mirror the
         # thread-set log status into the Tk label. Actuation itself runs on the
         # worker thread now (ADR-0043) - not here.
+        # The time side of the session limit fires here when no reward is
+        # due (docs/decisions/0273).
+        self._poll_limit()
         self._publish_gate_snapshot()
         self._log_status.set(self._log_status_line())
         if not self._use_worker_actuation:
@@ -1895,7 +2050,8 @@ class RulesControlView(VisionActuator):
         # Sends that never reached the wire (docs/decisions/0268); the
         # auto:send_failed notes carry the detail.
         fails = reward_dispatcher.send_fail_count_text(self._send_fails)
-        self._status_var.set(f"{status}  {fails}" if fails else status)
+        extra = "  ".join(t for t in (fails, self._limit_status()) if t)
+        self._status_var.set(f"{status}  {extra}" if extra else status)
         self._gate_var.set(self._gate_reason())
 
     def _draw_preview(self, disp, scale: float) -> None:
