@@ -42,6 +42,7 @@ class ConfigProblemsTests(unittest.TestCase):
         self.assertIn("rig_prefs.json: bad comma - defaults used", text)
         self.assertIn("/h/rig_prefs.json", text)
         self.assertIn("0243", text)
+        self.assertIn("Fix or restore the file", text)
 
 
 class ArmBlockedWordingTests(unittest.TestCase):
@@ -95,6 +96,32 @@ class ArmBlockedWordingTests(unittest.TestCase):
             config_problems.arm_blocked_line("rules.json", err, task, reload),
             "\u26a0 rules.json could not be used (JSONDecodeError: x). The "
             "rules will not arm: fix the file, then press Reload rules.json.")
+
+    def test_a_missing_file_in_each_sentence(self):
+        """A missing settings file is named in one plain sentence, passed as
+        the error to the same three wordings (docs/decisions/0271)."""
+        missing = config_problems.missing_file_text("phase3.json")
+        self.assertEqual(
+            missing,
+            "the file is missing (restore it with: git checkout -- "
+            "host/phase3.json)")
+        task, reload = self.p3
+        self.assertEqual(
+            config_problems.will_not_arm_note(missing, task),
+            f"{missing} - Phase 3 will not arm until it is fixed and reloaded")
+        self.assertEqual(
+            config_problems.arm_refusal_text("phase3.json", missing, task,
+                                             reload),
+            f"phase3.json could not be used, so Phase 3 will not arm:\n"
+            f"{missing}\n\nFix the file, then press Reload.")
+        task, reload = self.rules
+        missing = config_problems.missing_file_text("rules.json")
+        self.assertEqual(
+            config_problems.arm_blocked_line("rules.json", missing, task,
+                                             reload),
+            "\u26a0 rules.json could not be used (the file is missing "
+            "(restore it with: git checkout -- host/rules.json)). The rules "
+            "will not arm: fix the file, then press Reload rules.json.")
 
 
 if __name__ == "__main__":

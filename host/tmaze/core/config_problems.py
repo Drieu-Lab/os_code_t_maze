@@ -5,7 +5,9 @@ Several host config readers fall back to defaults when a file is present but
 broken (a stray comma in hand-edited JSON), so the rig keeps running. Falling
 back is right; doing it without a word is not (review [B-18]). Each reader
 reports the problem here, and the Experiment Control window lists every
-reported file in one warning at start-up (docs/decisions/0243).
+reported file in one warning at start-up (docs/decisions/0243). The two task
+tabs also report their own settings file when it is missing
+(docs/decisions/0271).
 
 Keyed by a short file name, so re-reading the same broken file does not pile up
 entries; a reader that later reads the file cleanly calls :func:`resolve`.
@@ -22,7 +24,7 @@ from typing import Dict, List, Optional
 
 @dataclass(frozen=True)
 class ConfigProblem:
-    """One config file that exists but could not be used."""
+    """One config file that is missing or could not be used."""
     name: str
     path: str
     error: str
@@ -73,6 +75,13 @@ def clear() -> None:
 # how the tab names what will not arm ("Phase 3", "the rules"); ``reload`` is
 # how the message names the tab's reload button.
 
+def missing_file_text(file_name: str) -> str:
+    """The error for a tracked settings file under ``host/`` that is missing,
+    passed as ``error`` to the sentences below (docs/decisions/0271)."""
+    return (f"the file is missing (restore it with: "
+            f"git checkout -- host/{file_name})")
+
+
 def will_not_arm_note(error: str, task: str) -> str:
     """The reported error with what the rig does instead, for the start-up
     list: "<error> - <task> will not arm until it is fixed and reloaded"."""
@@ -104,6 +113,7 @@ def summary_text(items: Optional[List[ConfigProblem]] = None) -> str:
     lines = ["These settings files could not be read (each line says what the "
              "rig does instead):", ""]
     lines += [p.describe() for p in items]
-    lines += ["", "Fix the file (usually a typo or a stray comma) and restart, "
-              "or ask whoever maintains the rig. See docs/decisions/0243."]
+    lines += ["", "Fix or restore the file (usually a typo or a stray comma) "
+              "and restart, or ask whoever maintains the rig. See "
+              "docs/decisions/0243."]
     return "\n".join(lines)
