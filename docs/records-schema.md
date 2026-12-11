@@ -42,14 +42,14 @@ machine without `TMAZE_RECORDINGS_ARCHIVES` set it sees the rig folder alone. Th
 file is plain JSON (`{"primary": path|null, "archives": [path, ...]}`), so a
 mirror reader there is a small addition when needed.
 
-## `animals.json` (v5)
+## `animals.json` (v6)
 
 Canonical animal identity — the join key between recordings and husbandry.
 
 - `schema_version` — layout version (a GUI save writes the current one, but
   never lowers a newer one already in the file; ADR-0242).
 - `animals[]` — `{id, aliases[], date_of_birth, high_tone_is_left, reward_ul,
-  daily_water_ml, cohort, active, implanted, tracker_profile}`:
+  daily_water_ml, cohort, active, implanted, tracker_profile, task_preset}`:
   - `id` + `aliases` — the canonical id plus any loose spellings that normalize
     to it (ADR-0075).
   - `date_of_birth` (v2, ADR-0161) — `YYYY-MM-DD`, or `""` when not yet
@@ -75,8 +75,13 @@ Canonical animal identity — the join key between recordings and husbandry.
   - `implanted` (default `false`) and `tracker_profile` (default `null`) (v5) —
     reserved for the ephys block; not shown on the Roster form, and kept when a
     rat is edited there.
+  - `task_preset` (v6, ADR-0274) — the name of the rat's
+    [cued preset](glossary.md#preset-cued) in the code repo's
+    `host/phase3_presets.json`; `""` (default) = none: the rat runs on
+    `host/phase3.json` alone. Not on the Roster form yet (WP-4M5b), and kept when
+    a rat is edited there.
 
-  An older file (v1-v4) still loads, with the missing fields at their defaults.
+  An older file (v1-v5) still loads, with the missing fields at their defaults.
 
   A save keeps any per-animal key the code does not know, unchanged (ADR-0242).
   This lets a newer schema add fields without an older copy of the code

@@ -108,6 +108,23 @@ cues, trial sequence, session cap.
 - `reward.port` other than center is untested: the lick top-ups only watch the
   center port.
 
+**`host/phase3_presets.json`** (tracked; new, not yet used by the rig). Named
+[cued presets](glossary.md#preset-cued): for a rat whose roster `task_preset`
+cell names one, its values replace the matching `phase3.json` values for that
+rat's sessions only. A preset may hold only `cue.stimulus`, `cue.am_fast_hz` /
+`am_slow_hz`, `sequence.high_tone_hz` / `low_tone_hz`,
+`sequence.probe_blocks.windows` / `block_len` and `session_cap.enabled` /
+`max_trials` / `max_minutes`; anything else is refused. Ships two templates,
+`template_tones` (8000 / 4000 Hz) and `template_am_noise` (32 / 2 Hz), both with
+probe 40-100 / 10 trials and limit 120 trials / 45 min.
+- Edit: by hand. Copy a template, rename it (e.g. after the rat), change its
+  values, and dry-run it with animal `000`.
+- Applying a preset when Phase 3 is armed, showing it and recording it arrive
+  with WP-4M5b; until then the file is read only by the tests. Refusals:
+  ADR-0274.
+- A rat with a blank cell never reads this file, so a missing or broken file
+  cannot stop a Cohort 1 session.
+
 **`host/rules.json`** (tracked; in the bundle, as the rules that ran). The
 Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.
 - Edit: the Rules editor on the Task tab (**Save to rules.json**, which
@@ -149,8 +166,9 @@ the rat's resolved values go into `config/animal_state.json` and the trial file
 header). The roster: ids and aliases, date of birth, cohort, `active` (untick
 when retired: hidden from daily alarms and dropdowns), per-rat cue side
 (`high_tone_is_left`), `daily_water_ml`, `reward_ul`; `implanted` and
-`tracker_profile` are reserved for the ephys work. Schema v5, columns in
-[`records-schema.md`](records-schema.md).
+`tracker_profile` are reserved for the ephys work; `task_preset` names the rat's
+cued preset (blank = none). Schema v6 (the live file is upgraded at Gate 4-I),
+columns in [`records-schema.md`](records-schema.md).
 - Edit: Records Manager, **Roster** tab, then **Commit records**. Older rig code
   keeps fields it doesn't know (ADR-0242), except code from before Gate 1a.
 - Read at Session Start (id check) and at every Phase 3 arm.

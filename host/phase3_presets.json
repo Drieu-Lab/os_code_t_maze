@@ -1,0 +1,56 @@
+{
+  "_schema": {
+    "note": "Per-rat cued presets for the Phase 3 task (docs/decisions/0274). A rat's task_preset cell in animals.json names one preset here; when Phase 3 is armed for that rat, the preset's values replace the matching values of phase3.json for that session only (phase3.json itself is never edited). A rat with a blank cell runs on phase3.json alone. A preset uses phase3.json's layout and may hold only: cue.stimulus, cue.am_fast_hz, cue.am_slow_hz, sequence.high_tone_hz, sequence.low_tone_hz, sequence.probe_blocks.windows, sequence.probe_blocks.block_len, session_cap.enabled, session_cap.max_trials, session_cap.max_minutes. Anything it leaves out comes from phase3.json. Reward size and which sound means which side stay per rat in animals.json. Name presets as you like (e.g. one per rat, '700'): copy a template block, rename it, edit its values, then dry-run it with animal 000 before a real rat uses it. Phase 3 refuses to arm a rat whose preset is missing, holds another key, has a value the rig cannot use, plays a tone with no volume calibration, sets a trial limit above sequence.max_trials, or whose high_tone_is_left cell is blank. Hand-edit here only."
+  },
+  "schema_version": 1,
+  "presets": {
+    "template_tones": {
+      "_note": "Pure tones: HIGH = 8000 Hz, LOW = 4000 Hz (both volume-calibrated). Cohort 2's sound is tones for now, still to be decided (owner, 2026-12-11).",
+      "cue": {
+        "stimulus": "tone"
+      },
+      "sequence": {
+        "high_tone_hz": 8000,
+        "low_tone_hz": 4000,
+        "probe_blocks": {
+          "block_len": 10,
+          "windows": [
+            [
+              40,
+              100
+            ]
+          ]
+        }
+      },
+      "session_cap": {
+        "enabled": true,
+        "max_trials": 120,
+        "max_minutes": 45
+      }
+    },
+    "template_am_noise": {
+      "_note": "Amplitude-modulated noise: HIGH = FAST 32 Hz, LOW = SLOW 2 Hz (Cohort 1's rates). Needs firmware protocol 11+.",
+      "cue": {
+        "stimulus": "am_noise",
+        "am_fast_hz": 32.0,
+        "am_slow_hz": 2.0
+      },
+      "sequence": {
+        "probe_blocks": {
+          "block_len": 10,
+          "windows": [
+            [
+              40,
+              100
+            ]
+          ]
+        }
+      },
+      "session_cap": {
+        "enabled": true,
+        "max_trials": 120,
+        "max_minutes": 45
+      }
+    }
+  }
+}

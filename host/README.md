@@ -106,6 +106,7 @@ and Tk. Each module's docstring has the details.
 | `trial_sequence.py` | Seeded trial schedule and cue identity, a port of the firmware's generator (ADR-0046, 0047). |
 | `phase3_task.py` | The Phase 3 trial state machine: scoring, reward, advancing (ADR-0046). |
 | `phase3_config.py` | Reads and checks `host/phase3.json`. |
+| `cued_presets.py` | Per-rat cued presets from `host/phase3_presets.json`: reads them, lays one over `phase3.json` in memory, and says why one cannot be armed (ADR-0274). |
 | `phase3_log.py`, `phase3_log_reader.py` | The per-session trial table, and rebuilding it from a recorded CSV (ADR-0047, 0117). |
 | `excursion_log.py` | One row per outbound trip, stem and non-stem (ADR-0109). |
 | `debias.py`, `alternation.py`, `probe_blocks.py`, `intervention_stack.py` | Closed-loop side-bias and alternation corrections, unrewarded probe blocks, and how they combine (ADR-0115, 0134). |

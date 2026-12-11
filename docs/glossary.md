@@ -514,6 +514,15 @@ was seen blinking for — this measures how much the camera catches (it misses
 most licks, since they are faster than a frame or two) and is reported as
 coverage, not folded into the score. See `host/tmaze/core/sync/matching.py`.
 
+### Preset (cued)
+A small named block of cued-task settings in `host/phase3_presets.json`: the
+sound pair, the probe window and length, and the session limit. A rat's
+`task_preset` cell in the roster (`animals.json`) names one; for that rat's
+sessions the preset's values replace the matching ones of `host/phase3.json`,
+which is itself never edited. A rat with a blank cell runs on `phase3.json`
+alone. Presets are named by the experimenter (often one per rat); two templates
+ship to copy from. See [ADR-0274](decisions/0274-per-rat-cued-presets.md).
+
 ### Probe block
 A short run of **unrewarded** trials dropped into an otherwise normal Phase 3
 session: the cue plays and the choice is scored as usual, but no reward is

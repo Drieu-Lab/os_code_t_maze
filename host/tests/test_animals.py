@@ -129,7 +129,7 @@ class TestRosterEditing(unittest.TestCase):
             {"id": "601"},                                     # no aliases key
         ])
         v5 = {"cohort": "", "active": True, "implanted": False,
-              "tracker_profile": None}
+              "tracker_profile": None, "task_preset": ""}
         self.assertEqual(recs, [
             {"id": "600", "aliases": ["Rat 600", "R600"], "date_of_birth": "",
              "high_tone_is_left": None, "daily_water_ml": None, "reward_ul": None,
@@ -541,11 +541,12 @@ class TestUnknownKeyPassthrough(unittest.TestCase):
             path = self._write_sample(d)
             write_records(load_records(path), path)
             doc = self._read(path)
-        self.assertEqual(doc["animals"], _V5_SAMPLE["animals"][:1] + [
+        self.assertEqual(doc["animals"], [
+            dict(_V5_SAMPLE["animals"][0], task_preset=""),
             {"id": "701", "aliases": [], "date_of_birth": "",
              "high_tone_is_left": None, "daily_water_ml": None,
              "reward_ul": None, "cohort": "cohort2", "active": True,
-             "implanted": False, "tracker_profile": None}])
+             "implanted": False, "tracker_profile": None, "task_preset": ""}])
         self.assertEqual(doc["_schema"], {"note": "hand note"})
 
     def test_known_fields_still_coerced_and_validated(self):
@@ -583,6 +584,8 @@ class TestUnknownKeyPassthrough(unittest.TestCase):
         v4_known = KNOWN_FIELDS[:6]
         with mock.patch.object(A, "KNOWN_FIELDS", v4_known), \
                 mock.patch.object(A, "V5_DEFAULTS", {}), \
+                mock.patch.object(A, "V6_DEFAULTS", {}), \
+                mock.patch.object(A, "ANIMALS_SCHEMA_VERSION", 4), \
                 tempfile.TemporaryDirectory() as d:
             path = self._write_sample(d)
             write_records(load_records(path), path)
@@ -592,9 +595,9 @@ class TestUnknownKeyPassthrough(unittest.TestCase):
 
     def test_newer_schema_version_is_not_lowered(self):
         with tempfile.TemporaryDirectory() as d:
-            path = self._write_sample(d, dict(_V5_SAMPLE, schema_version=6))
+            path = self._write_sample(d, dict(_V5_SAMPLE, schema_version=7))
             write_records(load_records(path), path)
-            self.assertEqual(self._read(path)["schema_version"], 6)
+            self.assertEqual(self._read(path)["schema_version"], 7)
 
     def test_older_or_garbage_version_stamps_current(self):
         for old in (1, 3, ANIMALS_SCHEMA_VERSION, "9", True, None):
@@ -609,7 +612,7 @@ class TestUnknownKeyPassthrough(unittest.TestCase):
 class TestSchemaV5(unittest.TestCase):
     """cohort / active + the reserved ephys fields (ADR-0242 part 2)."""
 
-    def test_v4_file_gets_defaults_and_is_written_as_v5(self):
+    def test_v4_file_gets_defaults_and_is_written_as_current(self):
         doc = {"schema_version": 4, "animals": [
             {"id": "600", "aliases": ["Rat 600"], "reward_ul": 70.0}]}
         rec = load_records_from(doc)[0]
@@ -624,7 +627,7 @@ class TestSchemaV5(unittest.TestCase):
             write_records(load_records(path), path)
             with open(path, "r", encoding="utf-8") as fh:
                 out = json.load(fh)
-        self.assertEqual(out["schema_version"], 5)
+        self.assertEqual(out["schema_version"], ANIMALS_SCHEMA_VERSION)
         self.assertIn("cohort", out["_schema"]["note"])
 
     def test_v4_stock_note_is_refreshed(self):
@@ -685,6 +688,91 @@ class TestSchemaV5(unittest.TestCase):
         self.assertEqual(active_ids(roster), ["601", "701"])
         self.assertEqual(active_ids(roster, show_retired=True),
                          ["600", "601", "701"])
+
+
+class TestSchemaV6(unittest.TestCase):
+    """task_preset: the rat's cued preset by name (ADR-0274)."""
+
+    def _roundtrip(self, doc):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "animals.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            reg = load_registry(path)
+            write_records(load_records(path), path)
+            with open(path, "r", encoding="utf-8") as fh:
+                return reg, json.load(fh)
+
+    def test_v5_file_loads_with_no_preset_and_is_written_as_v6(self):
+        reg, out = self._roundtrip(_V5_SAMPLE)
+        self.assertEqual(reg.task_preset("600"), "")
+        self.assertEqual(reg.task_preset("701"), "")
+        self.assertEqual(reg.cohort("701"), "cohort2")         # rest unchanged
+        self.assertIs(reg.high_tone_is_left("600"), True)
+        self.assertEqual(out["schema_version"], 6)
+        self.assertEqual([a["task_preset"] for a in out["animals"]], ["", ""])
+
+    def test_registry_reads_the_cell(self):
+        reg = AnimalRegistry(normalize_records([
+            {"id": "700", "aliases": ["Rat 700"], "task_preset": " template_tones "},
+            {"id": "600"}]))
+        self.assertEqual(reg.task_preset("rat 700"), "template_tones")
+        self.assertEqual(reg.task_preset("600"), "")
+        self.assertEqual(reg.task_preset("999"), "")           # unknown rat
+
+    def test_a_number_in_the_cell_names_a_preset(self):
+        # A hand-typed 700 must not be read as "no preset" (review of WP-4M5a).
+        recs = normalize_records([{"id": "700", "task_preset": 700}])
+        self.assertEqual(recs[0]["task_preset"], "700")
+        self.assertEqual(validate_records(recs), [])
+        self.assertEqual(AnimalRegistry(recs).task_preset("700"), "700")
+        raw = AnimalRegistry([{"id": "700", "task_preset": 700}])
+        self.assertEqual(raw.task_preset("700"), "700")
+
+    def test_any_other_non_blank_cell_still_names_a_preset(self):
+        # Never silently "no preset": the odd name is refused at arm instead.
+        for odd, text in ((700.5, "700.5"), (True, "True"),
+                          (["template_tones"], "['template_tones']")):
+            reg = AnimalRegistry(normalize_records(
+                [{"id": "700", "task_preset": odd}]))
+            self.assertEqual(reg.task_preset("700"), text, msg=repr(odd))
+
+    def test_validate_rejects_non_text(self):
+        for bad in (7.5, True, ["template_tones"], {"name": "x"}):
+            errs = validate_records(normalize_records(
+                [{"id": "700", "task_preset": bad}]))
+            self.assertTrue(any("task_preset" in e for e in errs), msg=repr(bad))
+        self.assertEqual(validate_records(normalize_records(
+            [{"id": "700", "task_preset": "700"}, {"id": "701"}])), [])
+
+    def test_v5_stock_note_is_refreshed(self):
+        from tmaze.core.records.animals import _V5_NOTE
+        _, out = self._roundtrip({"_schema": {"note": _V5_NOTE},
+                                  "schema_version": 5,
+                                  "animals": [{"id": "600"}]})
+        self.assertIn("task_preset", out["_schema"]["note"])
+
+    def test_v6_file_through_v5_style_writer_keeps_the_cell(self):
+        # Code without the v6 field still writes it back (ADR-0242).
+        from unittest import mock
+        from tmaze.core.records import animals as A
+        v5_known = tuple(k for k in KNOWN_FIELDS if k != "task_preset")
+        doc = {"schema_version": 6, "animals": [
+            {"id": "700", "aliases": [], "task_preset": "template_tones"}]}
+        with mock.patch.object(A, "KNOWN_FIELDS", v5_known), \
+                mock.patch.object(A, "V6_DEFAULTS", {}), \
+                mock.patch.object(A, "ANIMALS_SCHEMA_VERSION", 5):
+            _, out = self._roundtrip(doc)
+        self.assertEqual(out["animals"][0]["task_preset"], "template_tones")
+        self.assertEqual(out["schema_version"], 6)
+
+    def test_roster_form_edit_keeps_the_cell(self):
+        roster = normalize_records([{"id": "700", "task_preset": "700"}])
+        form = normalize_records([{"id": "700", "aliases": ["Rat 700"],
+                                   "cohort": "cohort2"}])[0]
+        rec = apply_roster_edit(roster, form)[0]
+        self.assertEqual(rec["task_preset"], "700")
+        self.assertEqual(rec["cohort"], "cohort2")
 
 
 class TestApplyRosterEdit(unittest.TestCase):
