@@ -295,15 +295,16 @@ class TestShippedFile(unittest.TestCase):
         self.config = load_phase3_config(_HOST_PHASE3)
         self.gains = load_gains(_HOST_CUE_CAL)
 
-    def test_two_templates_and_no_problem(self):
+    def test_two_templates_two_rats_and_no_problem(self):
         self.assertEqual(self.presets.problem, "")
         self.assertEqual(sorted(self.presets.presets),
-                         ["template_am_noise", "template_tones"])
+                         ["600", "601", "template_am_noise", "template_tones"])
 
     def test_each_template_arms_and_gives_the_owner_values(self):
         expected_sound = {"template_tones": (STIM_TONE, 8000, 4000),
                           "template_am_noise": (STIM_AM_NOISE, 32.0, 2.0)}
-        for name, preset in self.presets.presets.items():
+        for name in expected_sound:
+            preset = self.presets.presets[name]
             self.assertEqual(disallowed_keys(preset), [], msg=name)
             self.assertEqual(preset_arm_problem(
                 animal="700", preset_name=name, presets=self.presets,
@@ -326,6 +327,26 @@ class TestShippedFile(unittest.TestCase):
             pb = merged["sequence"]["probe_blocks"]
             self.assertEqual((pb["block_len"], pb["windows"]),
                              (10, [[40, 100]]), msg=name)
+
+    def test_rats_600_and_601_get_their_past_week_settings(self):
+        # Owner, 2026-12-11: their sessions of 2026-12-04..09 all ran AM noise
+        # 32 / 2 Hz, probe 10 trials in 40-100, limit 120 trials / 60 min.
+        for name in ("600", "601"):
+            preset = self.presets.presets[name]
+            self.assertEqual(preset_arm_problem(
+                animal=name, preset_name=name, presets=self.presets,
+                config=self.config, high_tone_is_left=True,
+                tone_gains=self.gains), "", msg=name)
+            merged, _ = apply_preset(self.config, preset)
+            stim = to_cue_stimulus(merged)
+            cap = to_session_cap_config(merged)
+            pb = merged["sequence"]["probe_blocks"]
+            self.assertEqual(
+                (stim.kind, stim.am_fast_hz, stim.am_slow_hz,
+                 pb["block_len"], pb["windows"],
+                 cap.enabled, cap.max_trials, cap.max_minutes),
+                (STIM_AM_NOISE, 32.0, 2.0, 10, [[40, 100]], True, 120, 60.0),
+                msg=name)
 
     def test_allowed_keys_are_real_phase3_keys(self):
         # Every allowed key exists in phase3.json's layout, so an overlay can

@@ -51,6 +51,54 @@
         "max_trials": 120,
         "max_minutes": 45
       }
+    },
+    "600": {
+      "_note": "Rat 600 as run in its sessions of 2026-12-04 to 2026-12-09 (phase3.json at the time): AM noise FAST 32 / SLOW 2 Hz, probe 10 trials starting in 40-100, limit 120 trials / 60 min. Whether a session has a probe is the Phase 3 tab's 'Probe this session' tick (docs/decisions/0276).",
+      "cue": {
+        "stimulus": "am_noise",
+        "am_fast_hz": 32.0,
+        "am_slow_hz": 2.0
+      },
+      "sequence": {
+        "probe_blocks": {
+          "block_len": 10,
+          "windows": [
+            [
+              40,
+              100
+            ]
+          ]
+        }
+      },
+      "session_cap": {
+        "enabled": true,
+        "max_trials": 120,
+        "max_minutes": 60
+      }
+    },
+    "601": {
+      "_note": "Rat 601 as run in its sessions of 2026-12-04 to 2026-12-09 (phase3.json at the time): AM noise FAST 32 / SLOW 2 Hz, probe 10 trials starting in 40-100, limit 120 trials / 60 min. Whether a session has a probe is the Phase 3 tab's 'Probe this session' tick (docs/decisions/0276).",
+      "cue": {
+        "stimulus": "am_noise",
+        "am_fast_hz": 32.0,
+        "am_slow_hz": 2.0
+      },
+      "sequence": {
+        "probe_blocks": {
+          "block_len": 10,
+          "windows": [
+            [
+              40,
+              100
+            ]
+          ]
+        }
+      },
+      "session_cap": {
+        "enabled": true,
+        "max_trials": 120,
+        "max_minutes": 60
+      }
     }
   }
 }

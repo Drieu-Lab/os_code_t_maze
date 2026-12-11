@@ -125,7 +125,10 @@ rat's sessions only. A preset may hold only `cue.stimulus`, `cue.am_fast_hz` /
 `sequence.probe_blocks.windows` / `block_len` and `session_cap.enabled` /
 `max_trials` / `max_minutes`; anything else is refused. Ships two templates,
 `template_tones` (8000 / 4000 Hz) and `template_am_noise` (32 / 2 Hz), both with
-probe 40-100 / 10 trials and limit 120 trials / 45 min.
+probe 40-100 / 10 trials and limit 120 trials / 45 min, and one preset each
+for rats `600` and `601` (AM noise 32 / 2 Hz, probe 40-100 / 10 trials, limit
+120 trials / 60 min: their settings of 2026-12-04 to 12-09), used once their
+roster cells name them.
 - Edit: by hand. Copy a template, rename it (e.g. after the rat), change its
   values, and dry-run it with animal `000`.
 - Read at every Phase 3 arm, with the roster, and checked for the rat in the

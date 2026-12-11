@@ -99,6 +99,17 @@ Cohort 1 session, so the master plan's `animals.json` v6 contract and its
 - Gate 4-I's Cohort 1-style dry run is done once with the tick on and once
   off.
 
+## Follow-up: presets for rats 600 and 601
+
+In the same chat (owner, 2026-12-11) `host/phase3_presets.json` got presets
+`600` and `601`, read from their sessions of 2026-12-04 to 12-09 (all alike:
+AM noise 32 / 2 Hz, probe 10 trials starting in 40-100, limit 120 trials /
+60 min). They hold no probe on/off; the tick above decides. They take effect
+only when the owner names them in the rats' roster cells (Gate 4-I). From
+then on those rats' bundles carry the preset records, Start is blocked if the
+presets file changes after Arm, and a later `phase3.json` edit to a value the
+preset sets no longer reaches them (ADR-0275).
+
 ## Evidence / links
 
 - Smaller Phase 4 plan, WP-4M5c entry and its owner decisions (2026-12-11);
