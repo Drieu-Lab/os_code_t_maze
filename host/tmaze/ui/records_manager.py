@@ -84,6 +84,7 @@ from tmaze.core.records import (
     session_annotations,
     session_ignore,
 )
+from tmaze.core.phase3 import cued_presets
 from tmaze.core.session import session_detail, session_registry
 from tmaze.paths import (
     archives_env_override,
@@ -285,6 +286,28 @@ def _cue_value(label: str):
     if label == _CUE_HIGH_RIGHT:
         return False
     return None
+
+
+def _preset_choices(names, current: str = "") -> List[str]:
+    """The Roster form's cued-preset drop-down (docs/decisions/0275): blank
+    (no preset) first, then the names in the presets file, then the rat's own
+    cell when the file lacks it, so a save never drops it unseen."""
+    choices = [""] + sorted(names)
+    if current and current not in choices:
+        choices.append(current)
+    return choices
+
+
+def _preset_note(name: str, names, problem: str = "") -> str:
+    """The grey line under the drop-down: what the rat's cell means to the
+    rig at Arm."""
+    if not name:
+        return "blank = Phase 3 runs on phase3.json"
+    if problem:
+        return f"phase3_presets.json cannot be used: {problem}"
+    if name not in names:
+        return "not in phase3_presets.json: Phase 3 will refuse to arm"
+    return "laid over phase3.json when Phase 3 is armed"
 
 
 def _num_label(value) -> str:
@@ -948,7 +971,13 @@ class RecordsManager:
                  "reward_ul": _num_label(r.get("reward_ul")),
                  # Cohort + retired status (animals.json v5, ADR-0242).
                  "cohort": str(r.get("cohort", "") or ""),
-                 "active": "false" if r.get("active") is False else "true"}
+                 "active": "false" if r.get("active") is False else "true",
+                 # Cue side (v3; blank = unset) and cued preset (v6),
+                 # docs/decisions/0275.
+                 "high_tone_is_left": ("" if r.get("high_tone_is_left") is None
+                                       else str(bool(r.get("high_tone_is_left"))
+                                                ).lower()),
+                 "task_preset": str(r.get("task_preset", "") or "")}
                 for r in records]
 
     # ---- guarded writes (ADR-0155) ---------------------------------------
@@ -1980,13 +2009,13 @@ class RecordsManager:
         left = ttk.Frame(tab)
         left.pack(side="left", fill="both", expand=True)
         ttk.Label(left, text="Rats (id  |  aliases  |  date of birth  |  cue  |  "
-                             "water budget  |  cohort  |  status)").pack(
-            side="top", anchor="w")
+                             "water budget  |  cued preset  |  cohort  |  "
+                             "status)").pack(side="top", anchor="w")
         rwrap = ttk.Frame(left)
         rwrap.pack(side="top", fill="both", expand=True)
         self.r_tree = ttk.Treeview(
             rwrap, columns=("id", "aliases", "dob", "age", "cue", "water", "reward",
-                            "cohort", "status"),
+                            "preset", "cohort", "status"),
             show="headings", height=14)
         self.r_tree.heading("id", text="id")
         self.r_tree.heading("aliases", text="aliases (comma-separated)")
@@ -1995,6 +2024,7 @@ class RecordsManager:
         self.r_tree.heading("cue", text="cue (high tone)")
         self.r_tree.heading("water", text="daily water (mL)")
         self.r_tree.heading("reward", text="reward (uL)")
+        self.r_tree.heading("preset", text="cued preset")
         self.r_tree.heading("cohort", text="cohort")
         self.r_tree.heading("status", text="status")
         self.r_tree.column("id", width=70, anchor="center")
@@ -2004,6 +2034,7 @@ class RecordsManager:
         self.r_tree.column("cue", width=100, anchor="center")
         self.r_tree.column("water", width=100, anchor="center")
         self.r_tree.column("reward", width=80, anchor="center")
+        self.r_tree.column("preset", width=110, anchor="center")
         self.r_tree.column("cohort", width=80, anchor="center")
         self.r_tree.column("status", width=70, anchor="center")
         self._grid_tree_with_scrollbars(rwrap, self.r_tree)
@@ -2057,35 +2088,60 @@ class RecordsManager:
             row=8, column=1, sticky="w")
         ttk.Label(right, text="explicit per-reward volume; overrides the derived one",
                   foreground="#555").grid(row=9, column=1, sticky="w")
+        # Cued preset (animals.json v6, docs/decisions/0274, 0275): one of the
+        # names in host/phase3_presets.json, or blank for phase3.json alone.
+        ttk.Label(right, text="cued preset").grid(row=10, column=0, sticky="e",
+                                                  pady=3)
+        self.r_preset = tk.StringVar(value="")
+        self.r_preset_box = ttk.Combobox(
+            right, textvariable=self.r_preset, width=16, state="readonly",
+            values=_preset_choices([]))
+        self.r_preset_box.grid(row=10, column=1, sticky="w")
+        self.r_preset_note = tk.StringVar(value="")
+        ttk.Label(right, textvariable=self.r_preset_note, foreground="#555",
+                  wraplength=220).grid(row=11, column=1, sticky="w")
+        self.r_preset.trace_add("write", lambda *_a: self._refresh_preset_box())
         # Cohort + retired status (animals.json v5, ADR-0242). Unticking Active
         # keeps the rat for old sessions but drops it from the daily checks.
-        ttk.Label(right, text="cohort").grid(row=10, column=0, sticky="e", pady=3)
+        ttk.Label(right, text="cohort").grid(row=12, column=0, sticky="e", pady=3)
         self.r_cohort = tk.StringVar()
         ttk.Entry(right, textvariable=self.r_cohort, width=14).grid(
-            row=10, column=1, sticky="w")
+            row=12, column=1, sticky="w")
         self.r_active = tk.BooleanVar(value=True)
         ttk.Checkbutton(right, text="Active (untick when the rat retires)",
-                        variable=self.r_active).grid(row=11, column=1, sticky="w")
+                        variable=self.r_active).grid(row=13, column=1, sticky="w")
         # The rat loaded into the form: what "Rename selected" renames.
         self._roster_selected_id = ""
         ttk.Button(right, text="Add / update",
-                   command=self._roster_add).grid(row=12, column=0, columnspan=2,
+                   command=self._roster_add).grid(row=14, column=0, columnspan=2,
                                                    sticky="we", pady=(6, 2))
         ttk.Button(right, text="Rename selected to the id above...",
-                   command=self._roster_rename).grid(row=13, column=0,
+                   command=self._roster_rename).grid(row=15, column=0,
                                                      columnspan=2, sticky="we",
                                                      pady=(0, 2))
         ttk.Button(right, text="Remove selected",
-                   command=self._roster_remove).grid(row=14, column=0, columnspan=2,
+                   command=self._roster_remove).grid(row=16, column=0, columnspan=2,
                                                       sticky="we")
-        ttk.Separator(right).grid(row=15, column=0, columnspan=2, sticky="we", pady=8)
+        ttk.Separator(right).grid(row=17, column=0, columnspan=2, sticky="we", pady=8)
         ttk.Button(right, text="Save roster -> animals.json",
-                   command=self._roster_save).grid(row=16, column=0, columnspan=2,
+                   command=self._roster_save).grid(row=18, column=0, columnspan=2,
                                                     sticky="we")
         ttk.Label(right, foreground="#555", wraplength=180,
                   text=("Edits stay in this window until you Save. Save validates "
                         "ids/aliases/dates/numbers before writing.")).grid(
-            row=17, column=0, columnspan=2, sticky="we", pady=(8, 0))
+            row=19, column=0, columnspan=2, sticky="we", pady=(8, 0))
+        self._refresh_preset_box()
+
+    def _refresh_preset_box(self) -> None:
+        """Re-read the presets file's names into the drop-down and say what
+        the chosen cell means (docs/decisions/0275)."""
+        presets = cued_presets.load_presets()
+        names = sorted(presets.presets)
+        current = self.r_preset.get().strip()
+        self.r_preset_box.configure(values=_preset_choices(names, current))
+        note = _preset_note(current, names, presets.problem)
+        if self.r_preset_note.get() != note:
+            self.r_preset_note.set(note)
 
     def _refresh_roster(self) -> None:
         self.r_tree.delete(*self.r_tree.get_children())
@@ -2100,6 +2156,7 @@ class RecordsManager:
                 _cue_label(rec.get("high_tone_is_left")),
                 _num_label(rec.get("daily_water_ml")),
                 _num_label(rec.get("reward_ul")),
+                str(rec.get("task_preset", "") or ""),
                 str(rec.get("cohort", "") or ""),
                 "retired" if animals.marked_retired(rec) else "active"))
 
@@ -2107,8 +2164,13 @@ class RecordsManager:
         sel = self.r_tree.selection()
         if not sel:
             return
-        (rid, aliases, dob, _age, cue, water, reward, cohort,
+        (rid, aliases, dob, _age, cue, water, reward, _preset, cohort,
          status) = self.r_tree.item(sel[0], "values")
+        # Tk hands number-like cells back as numbers ("007" -> 7), so the
+        # preset name comes from the roster record itself.
+        rec = next((r for r in self.roster if str(r.get("id")) == str(rid)),
+                   {"task_preset": _preset})
+        preset = str(rec.get("task_preset", "") or "")
         self._roster_selected_id = rid
         self.r_id.set(rid)
         self.r_aliases.set(aliases)
@@ -2116,6 +2178,7 @@ class RecordsManager:
         self.r_cue.set(cue or _CUE_DEFAULT)
         self.r_water.set(water)
         self.r_reward.set(reward)
+        self.r_preset.set(preset)
         self.r_cohort.set(cohort)
         self.r_active.set(status != "retired")
 
@@ -2134,7 +2197,8 @@ class RecordsManager:
             "daily_water_ml": _num_value(self.r_water.get()),
             "reward_ul": _num_value(self.r_reward.get()),
             "cohort": self.r_cohort.get().strip(),
-            "active": bool(self.r_active.get())}])
+            "active": bool(self.r_active.get()),
+            "task_preset": self.r_preset.get().strip()}])
         # Check the date + numbers here too so a typo is caught at Add rather
         # than at Save, when several staged edits would be refused together.
         errors = animals.validate_records(staged)

@@ -32,13 +32,14 @@ class FakeManager:
     def __init__(self):
         self.roster = animals.normalize_records([
             {"id": "600", "aliases": ["Rat 600"], "reward_ul": 70.0,
-             "implanted": True},
+             "implanted": True, "task_preset": "700"},
             {"id": "601", "active": False}])
         self.saved_roster = list(self.roster)
         self._roster_selected_id = ""
         self.r_id, self.r_aliases, self.r_dob = _Var(), _Var(), _Var()
         self.r_cue = _Var(RM._CUE_DEFAULT)
         self.r_water, self.r_reward, self.r_cohort = _Var(), _Var(), _Var()
+        self.r_preset = _Var("")
         self.r_active = _Var(True)
         self.status = ""
         self.prefs = {}
@@ -54,6 +55,7 @@ class FakeManager:
         self.r_id.set(rid)
         self.r_aliases.set(", ".join(rec["aliases"]))
         self.r_reward.set(RM._num_label(rec.get("reward_ul")))
+        self.r_preset.set(rec.get("task_preset", ""))
         self.r_active.set(not animals.marked_retired(rec))
 
     def ids(self):
@@ -132,6 +134,68 @@ class TestRosterButtons(unittest.TestCase):
         self.m._roster_rename()
         self.box.askyesno.assert_not_called()
         self.assertEqual(self.m.ids(), ["600", "601"])
+
+
+class TestCuedPresetCell(unittest.TestCase):
+    """The Roster form's cued-preset drop-down (docs/decisions/0275)."""
+
+    def setUp(self):
+        self.m = FakeManager()
+        patcher = mock.patch.object(RM, "messagebox")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _rec(self, rid):
+        return next(r for r in self.m.roster if r["id"] == rid)
+
+    def test_an_edit_keeps_the_cell_and_the_form_can_change_it(self):
+        self.m.select("600")
+        self.m.r_reward.set("60")
+        self.m._roster_add()
+        self.assertEqual(self._rec("600")["task_preset"], "700")
+        self.m.r_preset.set("template_tones")
+        self.m._roster_add()
+        self.assertEqual(self._rec("600")["task_preset"], "template_tones")
+        self.m.r_preset.set("")
+        self.m._roster_add()
+        self.assertEqual(self._rec("600")["task_preset"], "")
+
+    def test_selecting_a_row_keeps_a_number_like_name_as_text(self):
+        """Tk returns the cell "007" as the number 7; the form must still
+        load "007" (from the roster record), or a Save would rename it."""
+        self.m.roster[0]["task_preset"] = "007"
+
+        class _Tree:
+            def selection(self):
+                return ("row",)
+
+            def item(self, _row, _what):
+                return (600, "Rat 600", "", "", RM._CUE_DEFAULT, "", 70,
+                        7, "", "active")
+
+        self.m.r_tree = _Tree()
+        RM.RecordsManager._load_selected_roster(self.m)
+        self.assertEqual(self.m.r_preset.get(), "007")
+
+    def test_choices_keep_a_name_the_file_lacks(self):
+        self.assertEqual(RM._preset_choices(["b", "a"]), ["", "a", "b"])
+        self.assertEqual(RM._preset_choices(["a"], "700"), ["", "a", "700"])
+        self.assertEqual(RM._preset_choices(["a"], "a"), ["", "a"])
+
+    def test_note_says_what_arm_will_do(self):
+        self.assertIn("phase3.json", RM._preset_note("", ["a"]))
+        self.assertIn("refuse to arm", RM._preset_note("700", ["a"]))
+        self.assertIn("laid over", RM._preset_note("a", ["a"]))
+        self.assertIn("cannot be used", RM._preset_note("a", [], "bad JSON"))
+
+    def test_change_log_rows_include_cue_side_and_preset(self):
+        rows = RM.RecordsManager._roster_as_rows(animals.normalize_records([
+            {"id": "600", "high_tone_is_left": True, "task_preset": "700"},
+            {"id": "601", "high_tone_is_left": False},
+            {"id": "602"}]))
+        self.assertEqual([(r["high_tone_is_left"], r["task_preset"])
+                          for r in rows],
+                         [("true", "700"), ("false", ""), ("", "")])
 
 
 class TestShowRetiredToggle(unittest.TestCase):

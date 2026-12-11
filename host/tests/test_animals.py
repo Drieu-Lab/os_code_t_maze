@@ -22,8 +22,8 @@ from tmaze.core.records import (
     RecordsFileError, changed_since, file_mtime, stamp_files)
 from tmaze.core.records.animals import (
     ANIMALS_SCHEMA_VERSION, AnimalRegistry, animals_json_path,
-    KNOWN_FIELDS, active_ids, apply_roster_edit, carry_hidden_fields,
-    load_records,
+    KNOWN_FIELDS, ROSTER_FORM_FIELDS, active_ids, apply_roster_edit,
+    carry_hidden_fields, load_records,
     load_records_for_write, load_registry, normalize_records, parse_registry,
     resources_root, roster_problem, validate_records, write_records)
 
@@ -766,13 +766,20 @@ class TestSchemaV6(unittest.TestCase):
         self.assertEqual(out["animals"][0]["task_preset"], "template_tones")
         self.assertEqual(out["schema_version"], 6)
 
-    def test_roster_form_edit_keeps_the_cell(self):
+    def test_roster_form_edits_the_cell(self):
+        # The Roster form shows the cell (docs/decisions/0275): what the form
+        # says wins, blank included.
+        self.assertIn("task_preset", ROSTER_FORM_FIELDS)
         roster = normalize_records([{"id": "700", "task_preset": "700"}])
         form = normalize_records([{"id": "700", "aliases": ["Rat 700"],
-                                   "cohort": "cohort2"}])[0]
+                                   "cohort": "cohort2",
+                                   "task_preset": "template_tones"}])[0]
         rec = apply_roster_edit(roster, form)[0]
-        self.assertEqual(rec["task_preset"], "700")
+        self.assertEqual(rec["task_preset"], "template_tones")
         self.assertEqual(rec["cohort"], "cohort2")
+        cleared = normalize_records([{"id": "700", "task_preset": ""}])[0]
+        self.assertEqual(apply_roster_edit(roster, cleared)[0]["task_preset"],
+                         "")
 
 
 class TestApplyRosterEdit(unittest.TestCase):

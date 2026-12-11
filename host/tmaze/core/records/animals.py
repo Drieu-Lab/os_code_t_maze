@@ -358,11 +358,11 @@ OPTIONAL_FIELDS = (DOB_FIELD, HIGH_TONE_FIELD, DAILY_WATER_FIELD,
 # the code saving the Roster never deletes it (see docs/decisions/0242).
 KNOWN_FIELDS = ("id", "aliases") + OPTIONAL_FIELDS
 # The fields the Records Manager's Roster form edits. Editing a rat there keeps
-# every other field of its entry (the reserved ephys fields, ``task_preset``
-# until the form shows it, unknown keys).
+# every other field of its entry (the reserved ephys fields, unknown keys).
+# ``task_preset`` joined with its Roster column (docs/decisions/0275).
 ROSTER_FORM_FIELDS = ("id", "aliases", DOB_FIELD, HIGH_TONE_FIELD,
                       DAILY_WATER_FIELD, REWARD_UL_FIELD, COHORT_FIELD,
-                      ACTIVE_FIELD)
+                      ACTIVE_FIELD, TASK_PRESET_FIELD)
 
 
 def coerce_number(value: object) -> object:

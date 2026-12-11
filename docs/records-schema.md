@@ -78,8 +78,8 @@ Canonical animal identity — the join key between recordings and husbandry.
   - `task_preset` (v6, ADR-0274) — the name of the rat's
     [cued preset](glossary.md#preset-cued) in the code repo's
     `host/phase3_presets.json`; `""` (default) = none: the rat runs on
-    `host/phase3.json` alone. Not on the Roster form yet (WP-4M5b), and kept when
-    a rat is edited there.
+    `host/phase3.json` alone. Edited on the Roster form's "cued preset"
+    drop-down (the names in the presets file, or blank; ADR-0275).
 
   An older file (v1-v5) still loads, with the missing fields at their defaults.
 

@@ -222,7 +222,7 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | Phase 3 reward line: "The Reward field now says ..." | You changed the **Reward** liquid after arming; the reward still uses the liquid it was armed with. Untick and re-tick **Arm Phase 3** to size it again. |
 | **Pre-session weight** | Enter today's weight, or confirm starting without one. |
 | **Arm Phase 3**: "phase3.json could not be used" | A typo or unknown key in `host/phase3.json`. Fix it, press **Reload phase3.json**, arm again. |
-| **Arm Phase 3**: "Rat ... task_preset cell ..." or "Preset '...' in ..." | The rat's cued preset can't be used (the message says why: unknown name, a setting a preset may not hold, a bad value, an uncalibrated tone, a blank cue side). Fix the rat's `task_preset` cell in `animals.json` or `host/phase3_presets.json` as it says, or clear the cell to run the rat on `phase3.json`, then arm again. |
+| **Arm Phase 3**: "Rat ... task_preset cell ..." or "Preset '...' in ..." | The rat's cued preset can't be used (the message says why: unknown name, a setting a preset may not hold, a bad value, an uncalibrated tone, a blank cue side). Fix the rat's **cued preset** on the Records Manager's Roster tab or `host/phase3_presets.json` as it says, or clear the cell to run the rat on `phase3.json`, then arm again. |
 | **Controller** / **Switch training mode**: "Stop the session first." | You tried to change the controller or the firmware mode mid-session. Stop first. |
 | **Storage**: "Can't change the recordings folder while a session is running." | Change it between sessions. |
 | Camera: "The video writer has stopped - not recording." | Stop the session, restart Experiment Control. |

@@ -175,7 +175,7 @@ header). The roster: ids and aliases, date of birth, cohort, `active` (untick
 when retired: hidden from daily alarms and dropdowns), per-rat cue side
 (`high_tone_is_left`), `daily_water_ml`, `reward_ul`; `implanted` and
 `tracker_profile` are reserved for the ephys work; `task_preset` names the rat's
-cued preset (blank = none). Schema v6 (the live file is upgraded at Gate 4-I),
+cued preset (blank = none; the Roster tab's "cued preset" drop-down). Schema v6 (the live file is upgraded at Gate 4-I),
 columns in [`records-schema.md`](records-schema.md).
 - Edit: Records Manager, **Roster** tab, then **Commit records**. Older rig code
   keeps fields it doesn't know (ADR-0242), except code from before Gate 1a.
