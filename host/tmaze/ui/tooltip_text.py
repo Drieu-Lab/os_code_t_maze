@@ -432,6 +432,15 @@ TIPS: Dict[str, Entry] = {
                           "on phase3.json. Phase 3 refuses to arm when the preset "
                           "is missing or unusable, or the rat's cue side is blank "
                           "(docs/decisions/0275).",
+    "phase3.probe_tick": "Tick on a probe day, BEFORE ticking Arm: this "
+                         "session gets the unrewarded probe block (window and "
+                         "length from the rat's preset or phase3.json). "
+                         "Unticked = no probe, for every rat. It is read at Arm "
+                         "and locked while armed or recording; it goes back to "
+                         "unticked when the Animal ID changes or a session "
+                         "stops. Forgot it before Start? It cannot be added to "
+                         "that recording; Stop, tick it, re-arm and Start again "
+                         "(docs/decisions/0276).",
     "phase3.choice": "Play the CHOICE tone while the rat is in the central-stem "
                      "zone, on a trip that set OFF up the stem from the hub "
                      "(ADR-0067) - a lap run backwards, out along a return arm, "

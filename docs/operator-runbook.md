@@ -76,7 +76,19 @@ appear on screen.
    with a cued preset shows its name, sound, probe and limit; the Tone /
    AM noise buttons are then greyed with "will be set by preset ...". A line
    starting "⚠ Next arm will be refused" says what to fix (the roster cell or
-   `host/phase3_presets.json`). Then tick **Arm Phase 3**.
+   `host/phase3_presets.json`). On a probe day for this rat, tick **Probe this
+   session** (under the preset line) after typing the Animal ID. Then tick
+   **Arm Phase 3**.
+   - **Probe this session** is unticked for every rat, Cohort 1 included:
+     unticked means no unrewarded probe block (ADR-0276). It is read at Arm
+     and greyed out while armed or recording. It goes back to unticked when
+     the Animal ID changes or a session stops, so tick it again for each
+     probe session. The probe-start line says "Probe: off (Probe this session
+     is not ticked)" or shows the drawn start trial.
+   - Forgot the tick? Before Start: untick Arm, tick the probe, tick Arm.
+     After Start the probe cannot be added to that recording (re-ticking Arm
+     resumes the same run, and Restart keeps the first Arm's choice); Stop,
+     tick the probe, re-arm and start a new session if needed.
    - Once armed, the line says "Preset 'name' (applied at arm): ..." or
      "Preset: none (phase3.json)". If the preset is wrong, untick, fix the
      roster cell or the presets file, and tick again.

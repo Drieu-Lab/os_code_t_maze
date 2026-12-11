@@ -78,7 +78,7 @@ from tmaze.core.phase3.phase3_config import (
     load_phase3_config, resolve_seed, reward_min_interval_ms,
     save_phase3_config, to_cue_stimulus, to_session_cap_config, to_trial_config,
     validate_phase3_config, with_cue_mapping_used, with_preset_used,
-    with_reward_pulse_used)
+    with_probe_tick_used, with_reward_pulse_used)
 from tmaze.core.phase3 import cued_presets
 from tmaze.core.reward import reward_dispatcher
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
@@ -231,6 +231,16 @@ class _ArmedPreset:
         return key in cued_presets.preset_values(self.preset)
 
 
+def _with_probe_on(config: dict, probe_on: bool) -> dict:
+    """A copy of ``config`` whose ``sequence.probe_blocks.enabled`` is the
+    "Probe this session" tick (docs/decisions/0276); ``config`` is not
+    modified."""
+    seq = dict(config.get("sequence") or {})
+    seq["probe_blocks"] = {**(seq.get("probe_blocks") or {}),
+                           "enabled": bool(probe_on)}
+    return {**config, "sequence": seq}
+
+
 @dataclass(frozen=True)
 class _Phase3Snapshot:
     """Atomic, immutable Tk->thread hand-off (read whole by the actuation thread).
@@ -353,6 +363,14 @@ class Phase3ControlView(VisionActuator):
         # Animal ID or either file changes (owner, docs/decisions/0275):
         # (what it depends on, text, cue-type badge).
         self._preset_preview: Optional[tuple] = None
+        # The "Probe this session" tick decides the probe for every rat
+        # (owner, docs/decisions/0276). Its value is taken at a fresh arm and
+        # kept for the run (a resume or a Restart in the recording keeps it);
+        # None while no run holds one. The tick goes back to unticked when the
+        # Animal ID changes or a session stops, once nothing locks it.
+        self._armed_probe_on: Optional[bool] = None
+        self._probe_reset_pending = False
+        self._probe_tick_animal: Optional[str] = None
         # Set at arm when animals.json / reward_calibration.csv is unreadable.
         self._roster_error = ""
         self._calib_error = ""
@@ -2353,10 +2371,57 @@ class Phase3ControlView(VisionActuator):
         preset leaves to phase3.json. Not to be written back: Save uses
         :meth:`_collect_live_config`."""
         p = self._armed_preset
-        if p is None:
-            return self._config
-        merged, _keys = cued_presets.apply_preset(self._config, p.preset)
-        return merged
+        config = self._config
+        if p is not None:
+            config, _keys = cued_presets.apply_preset(self._config, p.preset)
+        return _with_probe_on(config, self._probe_on())
+
+    def _probe_on(self) -> bool:
+        """Whether the probe runs: the "Probe this session" tick as taken at
+        arm while a run holds it, else the tick as it stands now (the next
+        arm's value; docs/decisions/0276)."""
+        if self._armed_probe_on is not None:
+            return self._armed_probe_on
+        var = getattr(self, "_probe_tick_var", None)
+        if var is None:
+            return False
+        try:
+            return bool(var.get())
+        except tk.TclError:
+            return False
+
+    def _probe_tick_locked(self) -> bool:
+        """The tick is fixed while Phase 3 is armed and while a recording runs:
+        the bundle's phase3.json is written at Start (docs/decisions/0276)."""
+        return bool(self._enable_var.get()) or bool(self._session_id)
+
+    def _sync_probe_tick(self) -> None:
+        """Tk poll: grey the tick out while it is locked, showing the run's
+        value; once unlocked, untick it if the Animal ID changed or a session
+        stopped meanwhile, so it never carries over to the next rat (owner,
+        docs/decisions/0276)."""
+        var = getattr(self, "_probe_tick_var", None)
+        if var is None:
+            return
+        animal = self._current_animal()
+        if animal != self._probe_tick_animal:
+            self._probe_tick_animal = animal
+            self._probe_reset_pending = True
+        locked = self._probe_tick_locked()
+        if locked:
+            if self._armed_probe_on is not None \
+                    and bool(var.get()) != self._armed_probe_on:
+                var.set(self._armed_probe_on)
+        elif self._probe_reset_pending:
+            self._probe_reset_pending = False
+            if var.get():
+                var.set(False)
+                self._preset_preview = None
+                self._refresh_seq_info()
+        state = "disabled" if locked else "normal"
+        box = getattr(self, "_probe_tick_box", None)
+        if box is not None and str(box.cget("state")) != state:
+            box.configure(state=state)
 
     def _tab_stimulus_kind(self) -> str:
         """The tab's own Tone / AM-noise choice (what Save writes), whatever
@@ -2727,7 +2792,7 @@ class Phase3ControlView(VisionActuator):
         s = self._effective_config().get("sequence", {})
         pb = s.get("probe_blocks", {})
         if not pb.get("enabled", False):
-            var.set("Probe: off in phase3.json")
+            var.set("Probe: off (Probe this session is not ticked)")
             return
         raw_win = pb.get("windows", []) or []
         try:
@@ -2785,8 +2850,8 @@ class Phase3ControlView(VisionActuator):
             var.set(badge)
 
     def _preview_key(self, animal: str) -> tuple:
-        """What the preset preview depends on: the Animal ID and when the
-        presets file and the roster were last written."""
+        """What the preset preview depends on: the Animal ID, when the
+        presets file and the roster were last written, and the probe tick."""
         def mtime(path):
             try:
                 return os.path.getmtime(path)
@@ -2797,7 +2862,7 @@ class Phase3ControlView(VisionActuator):
                       else self._animals_path or animals.animals_json_path())
         except Exception:
             roster = None
-        return animal, mtime(self._presets_path), mtime(roster)
+        return animal, mtime(self._presets_path), mtime(roster), self._probe_on()
 
     def _preview_preset(self, animal: str) -> tuple:
         """``(text, cue-type badge)`` previewing the preset the next arm would
@@ -2820,6 +2885,7 @@ class Phase3ControlView(VisionActuator):
             return f"\u26a0 Next arm will be refused: {problem}", ""
         preset = presets.presets[name]
         merged, _keys = cued_presets.apply_preset(config, preset)
+        merged = _with_probe_on(merged, self._probe_on())
         stimulus = to_cue_stimulus(merged)
         text = (f"Next arm: preset '{name}': " + cued_presets.describe_settings(
             merged, stimulus=stimulus, high_tone_is_left=bool(high_left)))
@@ -3026,6 +3092,14 @@ class Phase3ControlView(VisionActuator):
             wraplength=440, justify="left")
         self._preset_label.pack(side=tk.TOP, anchor="w", pady=(2, 0))
         tip(self._preset_label, "phase3.cued_preset")
+        # Probe on or off for this session, every rat; unticked by default
+        # (owner, docs/decisions/0276). Locked by _sync_probe_tick.
+        self._probe_tick_var = tk.BooleanVar(value=False)
+        self._probe_tick_box = ttk.Checkbutton(
+            cue_box, text="Probe this session",
+            variable=self._probe_tick_var, command=self._refresh_seq_info)
+        self._probe_tick_box.pack(side=tk.TOP, anchor="w", pady=(2, 0))
+        tip(self._probe_tick_box, "phase3.probe_tick")
 
         self._up_stem_var = tk.BooleanVar(
             value=self._config["cue"]["require_up_stem"])
@@ -3380,6 +3454,7 @@ class Phase3ControlView(VisionActuator):
         try:
             self._publish_snapshot()
             self._maybe_ask_version()
+            self._sync_probe_tick()
             self._refresh_preset_line()
             self._sync_stimulus_lock()
             self._status_var.set(self._status_text)
@@ -3448,10 +3523,16 @@ class Phase3ControlView(VisionActuator):
             self._armed_reward = None
             if not self._session_id:
                 # Outside a recording an untick ends the run; inside one it
-                # pauses it, and the run keeps its preset (docs/decisions/0275).
+                # pauses it, and the run keeps its preset (docs/decisions/0275)
+                # and its probe tick (docs/decisions/0276).
                 self._armed_preset = None
+                self._armed_probe_on = None
         else:
             if not self._was_armed:
+                if self._armed_probe_on is None:
+                    # A fresh run takes the tick; a resume in the recording
+                    # keeps the run's value (docs/decisions/0276).
+                    self._armed_probe_on = self._probe_on()
                 self._reload_at_arm()
                 problem = self._apply_preset_at_arm()
                 if problem:
@@ -3475,6 +3556,7 @@ class Phase3ControlView(VisionActuator):
             self._refusing_arm = False
         if not self._session_id:
             self._armed_preset = None       # never armed; a paused run keeps its
+            self._armed_probe_on = None
         messagebox.showerror("Arm Phase 3", text)
 
     def _reload_at_arm(self) -> None:
@@ -3609,10 +3691,14 @@ class Phase3ControlView(VisionActuator):
         """Release the session context once the bundle is written, so a
         re-arm between animals cannot mint its data file inside the closed
         session's task/ folder (docs/decisions/0066). A run paused by an
-        untick ends here, and with it its cued preset (docs/decisions/0275)."""
+        untick ends here, and with it its cued preset (docs/decisions/0275)
+        and probe tick; the tick goes back to unticked for the next rat
+        once Arm is unticked (docs/decisions/0276)."""
         self.set_session_context()
+        self._probe_reset_pending = True
         if not self.is_armed():
             self._armed_preset = None
+            self._armed_probe_on = None
 
     def stream_paths(self) -> dict:
         return collect_parts(MODE_PHASE3, [
@@ -3885,7 +3971,8 @@ class Phase3ControlView(VisionActuator):
             # decisions/0275). The live copy holds the tab's own cue type.
             cfg = with_preset_used(cfg, p.name,
                                    cued_presets.preset_values(p.preset))
-        return cfg
+        # The probe tick decides for every rat (owner, docs/decisions/0276).
+        return with_probe_tick_used(cfg, self._probe_on())
 
     def _intervention_trial_index(self) -> int:
         """The current trial index for a note raised on the Tk thread (from the

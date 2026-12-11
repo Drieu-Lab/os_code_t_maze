@@ -3200,6 +3200,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._config["sequence"]["probe_blocks"] = {
             "enabled": True, "block_len": 10, "windows": [[1, 1]],
         }
+        self.phase3._probe_tick_var.set(True)       # docs/decisions/0276
         self.phase3._seed_var.set("12345")
         self.phase3._refresh_seq_info()
         (want,) = probe_start_trials(((1, 1),), 12345)

@@ -105,6 +105,12 @@ cues, trial sequence, session cap.
   preset `<key>_field` / `<key>_source` beside each setting the preset set
   (ADR-0275), which record the value used and its source; they are allowed
   only there.
+- `sequence.probe_blocks.enabled` no longer decides whether the probe runs:
+  the Phase 3 tab's **Probe this session** tick does, for every rat, and it
+  starts unticked (owner, ADR-0276). The file's value is kept in the bundle
+  copy as `probe_blocks.enabled_field`, beside the tick as armed (`enabled`)
+  and `enabled_source: "tab:probe_this_session"`. The probe's window and
+  length still come from this file or the rat's preset.
 - Start never rewrites this file. The bundle copy is built from the tab's live
   values. A tab change during a session is logged as an `auto:config_edit` note.
 - `reward.port` other than center is untested: the lick top-ups only watch the

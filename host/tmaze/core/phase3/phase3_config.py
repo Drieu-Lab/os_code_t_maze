@@ -99,6 +99,8 @@ _DOC_KEYS = frozenset({"_schema", "_note"})
 _ARCHIVE_ONLY_KEYS = frozenset({
     "reward.pulse_ms_field", "reward.pulse_ms_source",
     "sequence.high_tone_is_left_field", "sequence.high_tone_is_left_source",
+    "sequence.probe_blocks.enabled_field",
+    "sequence.probe_blocks.enabled_source",
 }) | frozenset(key + suffix for key in PRESET_KEYS
                for suffix in (_FIELD_SUFFIX, _SOURCE_SUFFIX))
 
@@ -333,6 +335,32 @@ def with_preset_used(config: dict, preset_name: str,
         node[leaf + _FIELD_SUFFIX] = node.get(leaf)
         node[leaf] = json.loads(json.dumps(value))
         node[leaf + _SOURCE_SUFFIX] = preset_source(preset_name)
+    return out
+
+
+# The ``probe_blocks.enabled_source`` of every session since the Phase 3 tab's
+# "Probe this session" tick decides the probe (docs/decisions/0276).
+PROBE_TICK_SOURCE = "tab:probe_this_session"
+
+
+def with_probe_tick_used(config: dict, probe_on: bool) -> dict:
+    """A copy of ``config`` whose ``sequence.probe_blocks.enabled`` is the
+    Phase 3 tab's "Probe this session" tick as armed, for the bundle's
+    ``config/phase3.json`` (docs/decisions/0276). phase3.json's own value is
+    kept as ``enabled_field`` and :data:`PROBE_TICK_SOURCE` as
+    ``enabled_source``, as for the reward pulse. The input is not modified."""
+    out = json.loads(json.dumps(config))
+    seq = out.get("sequence")
+    if not isinstance(seq, dict):
+        seq = {}
+        out["sequence"] = seq
+    pb = seq.get("probe_blocks")
+    if not isinstance(pb, dict):
+        pb = {}
+        seq["probe_blocks"] = pb
+    pb["enabled_field"] = pb.get("enabled")
+    pb["enabled"] = bool(probe_on)
+    pb["enabled_source"] = PROBE_TICK_SOURCE
     return out
 
 
