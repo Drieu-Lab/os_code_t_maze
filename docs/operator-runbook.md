@@ -71,7 +71,19 @@ appear on screen.
 2. **Controller:** pick the kind of session:
    - **Phase 3 Cued**: the cued left/right task.
    - **Rules Shaping**: the Phase 1 / 2a / 2b shaping rules.
-3. **Phase 3 Cued:** tick **Arm Phase 3**.
+3. **Phase 3 Cued:** before ticking, read the blue preset line under the cue
+   row. "Next arm: no preset (phase3.json)" is the normal Cohort 1 case. A rat
+   with a cued preset shows its name, sound, probe and limit; the Tone /
+   AM noise buttons are then greyed with "will be set by preset ...". A line
+   starting "⚠ Next arm will be refused" says what to fix (the roster cell or
+   `host/phase3_presets.json`). Then tick **Arm Phase 3**.
+   - Once armed, the line says "Preset 'name' (applied at arm): ..." or
+     "Preset: none (phase3.json)". If the preset is wrong, untick, fix the
+     roster cell or the presets file, and tick again.
+   - Unticking during a recording pauses the run; the line then says the
+     preset is "kept for this recording". Re-ticking checks the preset again;
+     if it is refused (for example after a `phase3.json` Reload), the task
+     stays off until you fix what the message names.
    - Read the red line under the controls, if there is one. It names any file
      that could not be read (`phase3.json`, `animals.json`,
      `reward_calibration.csv`) or a tone with no speaker calibration. Fix it
@@ -198,7 +210,7 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 |---|---|
 | **Session - Phase 3 not armed** | Task tab, tick **Arm Phase 3**, press Start again. |
 | **Session - rig not in Free Roam** | Rig view, click **Free Roam**, press Start again. |
-| **Session - re-arm Phase 3 first** | `animals.json` or `reward_calibration.csv` changed since you armed. Untick and re-tick **Arm Phase 3**, check the Pulse and cue side, press Start. |
+| **Session - re-arm Phase 3 first** | `animals.json`, `reward_calibration.csv` or (for a rat with a cued preset) `phase3_presets.json` changed since you armed. Untick and re-tick **Arm Phase 3**, check the Pulse and cue side, press Start. |
 | **Session - re-arm Phase 3 for this rat** | Phase 3 is still armed for another rat, or its reward was sized for another rat because the Animal ID changed after you ticked Arm (the message names both). Untick and re-tick **Arm Phase 3** (with **New** seed, as in step 8), press Start. The re-arm only takes effect with tracking on and the rig in Free Roam; turn them on first. If you just re-ticked it, wait a moment and press Start again. |
 | **Session - Phase 3 re-arm not applied yet** | You re-ticked **Arm Phase 3**, but the fresh run has not begun. It begins once the task can run: usually tracking on and the rig in Free Roam; the Phase 3 status line names what is missing. Fix it, wait a moment, press Start again. |
 | **Session - rules not armed** | No = don't start, go tick **Arm rules**. Yes = start anyway; no reward until you tick it. |
@@ -210,6 +222,7 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | Phase 3 reward line: "The Reward field now says ..." | You changed the **Reward** liquid after arming; the reward still uses the liquid it was armed with. Untick and re-tick **Arm Phase 3** to size it again. |
 | **Pre-session weight** | Enter today's weight, or confirm starting without one. |
 | **Arm Phase 3**: "phase3.json could not be used" | A typo or unknown key in `host/phase3.json`. Fix it, press **Reload phase3.json**, arm again. |
+| **Arm Phase 3**: "Rat ... task_preset cell ..." or "Preset '...' in ..." | The rat's cued preset can't be used (the message says why: unknown name, a setting a preset may not hold, a bad value, an uncalibrated tone, a blank cue side). Fix the rat's `task_preset` cell in `animals.json` or `host/phase3_presets.json` as it says, or clear the cell to run the rat on `phase3.json`, then arm again. |
 | **Controller** / **Switch training mode**: "Stop the session first." | You tried to change the controller or the firmware mode mid-session. Stop first. |
 | **Storage**: "Can't change the recordings folder while a session is running." | Change it between sessions. |
 | Camera: "The video writer has stopped - not recording." | Stop the session, restart Experiment Control. |

@@ -109,6 +109,11 @@ class SessionTask(Protocol):
         """``(file name, contents)`` the bundle's config/ copy of the task's
         settings file is replaced with, or None for a plain copy."""
 
+    def config_files(self) -> Dict[str, str]:
+        """``{file name: path}`` of extra settings files to copy into the
+        bundle's config/ folder for this run, e.g. the cued presets file of a
+        rat with a preset (docs/decisions/0275); ``{}`` for none."""
+
     def stage_label(self) -> str:
         """The training stage this task records (docs/decisions/0079)."""
 
@@ -133,7 +138,7 @@ class SessionTask(Protocol):
 TASK_METHODS = (
     "is_armed", "armed_animal", "armed_registry", "start_checks",
     "set_session_context", "on_stop", "after_stop", "stream_paths",
-    "manifest_provenance", "config_copy", "stage_label",
+    "manifest_provenance", "config_copy", "config_files", "stage_label",
     "current_trial_index", "limit_reached", "pre_start_rewards",
     "summary_inputs", "set_intervention_sink")
 
@@ -177,6 +182,9 @@ class NoTask:
 
     def config_copy(self) -> Optional[Tuple[str, dict]]:
         return None
+
+    def config_files(self) -> Dict[str, str]:
+        return {}
 
     def stage_label(self) -> str:
         # A Rules session still names its stage; a Phase 3 one with no tab

@@ -31,22 +31,18 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from tmaze.core.cue_calibration import uncalibrated_tones
+from tmaze.core.cue_command import FAST_LABEL, CueStimulus, format_rate
 from tmaze.core.phase3.phase3_config import (
-    to_cue_stimulus, to_session_cap_config, to_trial_config,
+    PRESET_KEYS, to_cue_stimulus, to_session_cap_config, to_trial_config,
     validate_phase3_config)
 from tmaze.paths import host_dir
 
 PRESETS_FILE_NAME = "phase3_presets.json"
 PRESETS_SCHEMA_VERSION = 1
 
-# The settings a preset may hold, as dotted phase3.json paths. Adding one is a
-# package of its own (docs/decisions/0274).
-PRESET_KEYS = frozenset({
-    "cue.stimulus", "cue.am_fast_hz", "cue.am_slow_hz",
-    "sequence.high_tone_hz", "sequence.low_tone_hz",
-    "sequence.probe_blocks.windows", "sequence.probe_blocks.block_len",
-    "session_cap.enabled", "session_cap.max_trials", "session_cap.max_minutes",
-})
+# PRESET_KEYS (the settings a preset may hold, as dotted phase3.json paths)
+# lives in phase3_config, whose archive-key list is built from it
+# (docs/decisions/0274, 0275).
 
 # The JSON type each allowed key must have. Stricter than phase3.json's loader,
 # which converts loosely ("false" -> on, true -> 1 trial, 8000.9 -> 8000 Hz):
@@ -259,3 +255,30 @@ def preset_arm_problem(*, animal: str, preset_name: str, presets: PresetFile,
                 "cell in animals.json. Set which side the HIGH / FAST sound "
                 "means in the Roster before arming.")
     return ""
+
+
+def describe_settings(config: dict, *, stimulus: CueStimulus,
+                      high_tone_is_left: bool) -> str:
+    """One line of what a preset sets, for the Phase 3 tab: the sound and
+    which side it means ("FAST = LEFT" for noise, "HIGH = LEFT" for tones),
+    the probe and the session limit, read from ``config`` (phase3.json with
+    the preset laid over it; docs/decisions/0275). Raises like the
+    phase3_config readers on an invalid config."""
+    side = "LEFT" if high_tone_is_left else "RIGHT"
+    trials = to_trial_config(config)
+    cap = to_session_cap_config(config)
+    if stimulus.is_am:
+        sound = (f"AM noise {format_rate(stimulus.am_fast_hz)}/"
+                 f"{format_rate(stimulus.am_slow_hz)} Hz, {FAST_LABEL} = {side}")
+    else:
+        sound = (f"tones {trials.high_tone_hz}/{trials.low_tone_hz} Hz, "
+                 f"HIGH = {side}")
+    probe = trials.probe
+    if probe is not None and probe.enabled:
+        windows = ", ".join(f"{a}-{b}" for a, b in probe.windows) or "no window"
+        probe_txt = f"probe {probe.block_len} trials, start in {windows}"
+    else:
+        probe_txt = "probe off"
+    cap_txt = (f"limit {cap.max_trials} trials / {cap.max_minutes:g} min"
+               if cap.enabled else "no session limit")
+    return " \u00b7 ".join((sound, probe_txt, cap_txt))

@@ -1,0 +1,561 @@
+"""
+test_phase3_presets_wiring.py - per-rat cued presets applied, shown and
+recorded by the Phase 3 tab (WP-4M5b, docs/decisions/0275).
+
+Drives the real Phase 3 and Session shells with the harness of
+``test_session_phase3_wiring`` (stub camera and pipeline, synthetic frames, a
+temp phase3.json), so it needs a Tk display and skips itself without one.
+
+The first test pins what a rat WITHOUT a preset arms and saves - the armed
+schedule, cue and limit, the trial-file header, the manifest provenance and
+the bundle's ``config/phase3.json`` - against
+``fixtures/phase3_no_preset_golden.json``, captured from the code before
+presets were wired in. A Cohort 1 session must stay exactly as it was.
+
+Run from host/:  python -m unittest tests.test_phase3_presets_wiring
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import time
+import unittest
+
+import tests.test_session_phase3_wiring as wiring
+from tmaze.core.phase3 import session_cap
+from tmaze.core.records.animals import AnimalRegistry
+from tmaze.core.reward.reward_volume import format_volume, width_for_volume
+
+GOLDEN = os.path.join(os.path.dirname(__file__), "fixtures",
+                      "phase3_no_preset_golden.json")
+_W = wiring.SessionPhase3WiringTest
+# Header values that are clock readings, masked before comparing.
+_CLOCK = re.compile(r"\b(session_t0_iso|session_t0_wall|session_t0_mono|"
+                    r"session_start_iso)=\S+")
+
+
+class _Harness(unittest.TestCase):
+    """The wiring suite's fixture and helpers, without re-running its tests."""
+    setUp = _W.setUp
+    _open_gate = _W._open_gate
+    _arm = _W._arm
+    _feed = _W._feed
+    _settle = _W._settle
+    _start_session = _W._start_session
+    _rearm = _W._rearm
+    _liquid_in_the_line = _W._liquid_in_the_line
+    _bundle_phase3 = _W._bundle_phase3
+    _assert_files_changed_refusal = _W._assert_files_changed_refusal
+    _roster_file = _W._roster_file
+
+    def _use_config(self, cfg: dict) -> None:
+        """Write ``cfg`` as the tab's phase3.json and Reload it."""
+        with open(self.phase3._config_path, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, indent=2)
+        self.phase3._reload_settings()
+        self.assertEqual(self.phase3._config_error, "")
+
+    def _no_preset_outputs(self, golden: dict) -> dict:
+        """Arm rat 600 (no preset) on the golden input config and start a
+        session; return what it armed and saved, in JSON-comparable form."""
+        p3 = self.phase3
+        self._use_config(golden["input_phase3"])
+        p3._fw_proto = 13                       # AM noise needs protocol 11+
+        p3._seed_var.set("12345")
+        p3._animal_registry = AnimalRegistry(golden["input_roster"])
+        self._liquid_in_the_line("10% sucrose")
+        self._arm()
+        self.assertTrue(p3.is_armed())
+        snap = p3._act_snapshot
+        session_dir = self._start_session()
+        sid = os.path.basename(session_dir)
+        header = [_CLOCK.sub(r"\1=<t>", line.replace(sid, "<sid>"))
+                  for line in p3._log.render_csv().splitlines()
+                  if line.startswith("#")]
+        prov = json.loads(json.dumps(self.session._manifest.provenance,
+                                     default=str))
+        return {
+            "trial_config": repr(snap.trial_config),
+            "stimulus": repr(snap.stimulus),
+            "session_cap": repr(snap.session_cap),
+            "reward": list(p3._resolve_reward_pulse()),
+            "header": header,
+            "provenance": {k: prov.get(k) for k in
+                           ("cue_mapping", "session_cap", "reward_policy")},
+            "bundle_phase3": self._bundle_phase3(session_dir),
+            "presets_copied": os.path.exists(os.path.join(
+                session_dir, "config", "phase3_presets.json")),
+        }
+
+
+    # ------------------------------------------------ presets fixture
+    def _golden(self) -> dict:
+        with open(GOLDEN, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def _presets(self, presets: dict) -> str:
+        """Write a temp presets file the tab reads at arm; each write gets a
+        newer modification time."""
+        path = os.path.join(self.recordings, "phase3_presets.json")
+        old = os.stat(path).st_mtime_ns if os.path.exists(path) else 0
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 1, "presets": presets}, fh, indent=2)
+        bumped = max(old + 1_000_000_000, time.time_ns())
+        os.utime(path, ns=(bumped, bumped))
+        self.phase3._presets_path = path
+        return path
+
+    def _cohort(self) -> None:
+        """Cohort 1's phase3.json (AM noise 32/2 Hz, limit 120 trials / 60
+        min, probe 10 trials in 40-100), a presets file with a tone preset
+        and a noise preset, and rats 600 (tones), 601 (noise) and 602 (none)
+        sharing one Animal ID box."""
+        self._use_config(self._golden()["input_phase3"])
+        self.phase3._fw_proto = 13
+        self._presets(dict(PRESETS))
+        self.phase3._animal_registry = AnimalRegistry([
+            {"id": "600", "high_tone_is_left": True, "task_preset": "c2_tone"},
+            {"id": "601", "high_tone_is_left": False,
+             "task_preset": "c2_noise"},
+            {"id": "602", "high_tone_is_left": True, "task_preset": ""}])
+        self.box = "600"
+        self.phase3._animal_id = lambda: self.box
+        self.session._animal_id = lambda: self.box
+
+    def _untick(self) -> None:
+        self.phase3._enable_var.set(False)
+
+    def _error_text(self) -> str:
+        import tkinter.messagebox as mb
+        return mb.showerror.call_args.args[1] if mb.showerror.called else ""
+
+
+del _W        # a TestCase class at module level would be run again here
+
+PRESETS = {
+    "c2_tone": {
+        "cue": {"stimulus": "tone"},
+        "sequence": {"high_tone_hz": 8000, "low_tone_hz": 4000,
+                     "probe_blocks": {"block_len": 8, "windows": [[20, 60]]}},
+        "session_cap": {"enabled": True, "max_trials": 100,
+                        "max_minutes": 40}},
+    "c2_noise": {
+        "cue": {"stimulus": "am_noise", "am_fast_hz": 40.0,
+                "am_slow_hz": 4.0}},
+}
+
+
+class NoPresetUnchangedTest(_Harness):
+    def test_a_rat_without_a_preset_arms_and_saves_as_before(self):
+        """docs/decisions/0275: rat 600 with a blank task_preset cell, on a
+        Cohort 1 phase3.json, arms and saves byte for byte what it did before
+        presets were wired in, with the shipped presets file present."""
+        golden = self._golden()
+        self.assertEqual(self._no_preset_outputs(golden), golden["outputs"])
+
+
+class PresetAppliedAtArmTest(_Harness):
+    def test_rats_in_turn_get_their_own_preset_then_phase3_json_again(self):
+        p3 = self.phase3
+        self._cohort()
+        self._arm()
+        self.assertEqual(p3._armed_preset.name, "c2_tone")
+        st, tc, cap = (p3._current_stimulus(), p3._current_trial_config(),
+                       p3._current_session_cap())
+        self.assertFalse(st.is_am)
+        self.assertEqual((tc.high_tone_hz, tc.low_tone_hz), (8000, 4000))
+        self.assertEqual((tc.probe.block_len, tc.probe.windows),
+                         (8, ((20, 60),)))
+        self.assertEqual((cap.max_trials, cap.max_minutes), (100, 40.0))
+        p3._publish_snapshot()
+        self.assertFalse(p3._act_snapshot.stimulus.is_am)
+        self.assertEqual(p3._act_snapshot.session_cap.max_trials, 100)
+        self.assertEqual(p3._stimulus_var.get(), "am_noise")  # tab untouched
+
+        self._untick()
+        self.assertIsNone(p3._armed_preset)
+        self.box = "601"
+        self._rearm()
+        st, cap = p3._current_stimulus(), p3._current_session_cap()
+        self.assertTrue(st.is_am)
+        self.assertEqual((st.am_fast_hz, st.am_slow_hz), (40.0, 4.0))
+        self.assertEqual(cap.max_trials, 120)            # not in the preset
+
+        self._untick()
+        self.box = "602"
+        self._rearm()
+        self.assertIsNone(p3._armed_preset)
+        st, tc, cap = (p3._current_stimulus(), p3._current_trial_config(),
+                       p3._current_session_cap())
+        self.assertEqual((st.kind, st.am_fast_hz, st.am_slow_hz),
+                         ("am_noise", 32.0, 2.0))
+        self.assertEqual(tc.probe.windows, ((40, 100),))
+        self.assertEqual((cap.max_trials, cap.max_minutes), (120, 60.0))
+
+    def test_each_refusal_undoes_the_tick(self):
+        p3 = self.phase3
+        self._cohort()
+        cases = {
+            "not in": {"id": "600", "high_tone_is_left": True,
+                       "task_preset": "nope"},
+            "blank high_tone_is_left": {"id": "600", "task_preset": "c2_tone"},
+            "may not hold": {"id": "600", "high_tone_is_left": True,
+                             "task_preset": "bad_key"},
+            "no volume entry": {"id": "600", "high_tone_is_left": True,
+                                "task_preset": "odd_tone"},
+            "beyond the schedule": {"id": "600", "high_tone_is_left": True,
+                                    "task_preset": "too_long"},
+        }
+        self._presets({**PRESETS,
+                       "bad_key": {"reward": {"pulse_ms": 10}},
+                       "odd_tone": {"cue": {"stimulus": "tone"},
+                                    "sequence": {"high_tone_hz": 12345}},
+                       "too_long": {"session_cap": {"max_trials": 100000}}})
+        for words, rec in cases.items():
+            with self.subTest(words):
+                import tkinter.messagebox as mb
+                mb.showerror.reset_mock()
+                p3._animal_registry = AnimalRegistry([rec])
+                self._rearm()
+                self.assertFalse(p3._enable_var.get())
+                self.assertIsNone(p3._armed_preset)
+                self.assertIn(words, self._error_text())
+                self.assertIn("Phase 3 was not armed.", self._error_text())
+
+    def test_noise_preset_on_old_firmware_blocks_the_gate(self):
+        p3 = self.phase3
+        self._cohort()
+        cfg = self._golden()["input_phase3"]
+        cfg["cue"]["stimulus"] = "tone"
+        self._use_config(cfg)
+        p3._fw_proto = 9
+        self.box = "602"                                 # no preset: tones
+        self._open_gate()
+        self.assertNotIn("AM noise", p3._gate_reason())
+        self._untick()
+        self.box = "601"                                 # noise preset
+        self._rearm()
+        self.assertIn("AM noise needs firmware protocol", p3._gate_reason())
+
+    def test_reward_from_daily_water_uses_the_preset_limit(self):
+        p3 = self.phase3
+        self._cohort()
+        p3._animal_registry = AnimalRegistry([
+            {"id": "600", "high_tone_is_left": True, "task_preset": "c2_tone",
+             "daily_water_ml": 8.0}])
+        self._liquid_in_the_line("10% sucrose")
+        self._arm()
+        self.assertTrue(p3.is_armed())
+        ul_100, _ = session_cap.resolve_reward_ul(
+            8.0, None, session_cap.SessionCapConfig(True, 100, 40.0))
+        ul_120, _ = session_cap.resolve_reward_ul(
+            8.0, None, session_cap.SessionCapConfig(True, 120, 60.0))
+        self.assertNotEqual(ul_100, ul_120)
+        width = width_for_volume(ul_100, port=p3.reward_port(),
+                                 liquid="10% sucrose")
+        self.assertEqual(p3._armed_reward.pulse_ms, width.pulse_ms)
+
+    def test_reload_keeps_the_presets_limit(self):
+        p3 = self.phase3
+        self._cohort()
+        self._arm()
+        p3._reload_settings()
+        self.assertEqual(p3._current_session_cap().max_trials, 100)
+
+    def test_save_keeps_the_tabs_own_cue_type(self):
+        p3 = self.phase3
+        self._cohort()
+        self._arm()                                      # tone preset armed
+        p3._save_settings()
+        with open(p3._config_path, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        self.assertEqual(saved["cue"]["stimulus"], "am_noise")
+        self.assertEqual(saved["session_cap"]["max_trials"], 120)
+        self.assertNotIn("stimulus_source", saved["cue"])
+
+    def test_an_untick_during_a_recording_keeps_the_preset_until_stop(self):
+        p3 = self.phase3
+        self._cohort()
+        self._arm()
+        self._start_session()
+        self._untick()
+        self.assertEqual(p3._armed_preset.name, "c2_tone")
+        self.assertFalse(p3._current_stimulus().is_am)
+        self._rearm()
+        self.assertEqual(p3._armed_preset.name, "c2_tone")
+        self._untick()
+        self.session._stop_session()
+        self._settle()
+        self.assertIsNone(p3._armed_preset)
+
+
+class PresetDuringARecordingTest(_Harness):
+    def test_a_reload_during_a_preset_recording_is_noted_as_not_used(self):
+        """The edit note must not say "applied now" for a value the preset
+        decides; the bundle and its notes then agree."""
+        import unittest.mock as mock
+        from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
+        p3 = self.phase3
+        self._cohort()
+        self._arm()
+        self._start_session()
+        p3._watch_config_edits()                         # baseline
+        cfg = self._golden()["input_phase3"]
+        cfg["session_cap"]["max_minutes"] = 30
+        cfg["cue"]["min_confidence"] = 0.9
+        self._use_config(cfg)
+        with mock.patch("tmaze.ui.phase3_controller.CONFIG_EDIT_SETTLE_S", 0.0):
+            p3._watch_config_edits()
+            p3._watch_config_edits()
+        self.session._drain_interventions()
+        texts = {n.text.split(":")[0]: n.text for n in
+                 self.session._notelog.entries() if n.tag == AUTO_CONFIG_EDIT}
+        self.assertIn("not used: preset 'c2_tone' sets it to 40",
+                      texts["Phase 3 session_cap.max_minutes"])
+        self.assertIn("applied now", texts["Phase 3 cue.min_confidence"])
+        self.assertEqual(p3._current_session_cap().max_minutes, 40.0)
+
+    def test_the_paused_line_shows_the_kept_preset_not_an_edited_file(self):
+        p3 = self.phase3
+        self._cohort()
+        self._arm()
+        self._start_session()
+        self._untick()
+        edited = json.loads(json.dumps(PRESETS))
+        edited["c2_tone"]["session_cap"]["max_trials"] = 90
+        self._presets(edited)
+        p3._refresh_preset_line()
+        p3._sync_stimulus_lock()
+        self.assertTrue(p3._preset_var.get().startswith(
+            "Preset 'c2_tone' (kept for this recording; re-tick Arm to "
+            "resume): tones 8000/4000 Hz"))
+        self.assertIn("limit 100 trials", p3._preset_var.get())
+        self.assertEqual(p3._stimulus_badge_var.get(),
+                         "set by preset 'c2_tone': Tone")
+        self._rearm()                                    # resumes the same run
+        self.assertEqual(p3._current_session_cap().max_trials, 100)
+
+    def test_a_resume_rechecks_the_preset_and_can_be_refused(self):
+        """Owner (2026-12-11): a re-tick inside a recording checks the preset
+        again. A refusal leaves the task off with the reason shown; the
+        recording and its preset stay."""
+        p3 = self.phase3
+        self._cohort()
+        self._arm()
+        self._start_session()
+        self._untick()
+        cfg = self._golden()["input_phase3"]
+        cfg["sequence"]["max_trials"] = 80             # below the preset's 100
+        cfg["session_cap"]["max_trials"] = 60
+        self._use_config(cfg)
+        self._rearm()
+        self.assertFalse(p3._enable_var.get())
+        self.assertIn("beyond the schedule length of 80", self._error_text())
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(p3._armed_preset.name, "c2_tone")
+        p3._refresh_preset_line()
+        self.assertIn("kept for this recording", p3._preset_var.get())
+
+    def test_two_sessions_back_to_back_each_record_their_own_preset(self):
+        self._cohort()
+        dirs = []
+        for rat in ("600", "601", "602"):
+            self.box = rat
+            self._untick()
+            self._arm()
+            dirs.append(self._start_session())
+            self.session._stop_session()
+            self._settle()
+            time.sleep(wiring.STAMP_TICK_S)
+        got = []
+        for session_dir in dirs:
+            sid = os.path.basename(session_dir)
+            with open(os.path.join(session_dir, f"session_{sid}.json"),
+                      encoding="utf-8") as fh:
+                prov = json.load(fh)["provenance"]
+            cue = self._bundle_phase3(session_dir)["cue"]
+            got.append(((prov.get("cued_preset") or {}).get("name"),
+                        cue["stimulus"], cue.get("stimulus_source"),
+                        os.path.exists(os.path.join(
+                            session_dir, "config", "phase3_presets.json"))))
+        self.assertEqual(got, [
+            ("c2_tone", "tone", "preset:c2_tone", True),
+            ("c2_noise", "am_noise", "preset:c2_noise", True),
+            (None, "am_noise", None, False)])
+
+    def test_the_trial_header_and_the_bundle_agree(self):
+        p3 = self.phase3
+        self._cohort()
+        self._arm()
+        session_dir = self._start_session()
+        header = dict(re.findall(r"(\w+)=(\S+)", "\n".join(
+            line for line in p3._log.render_csv().splitlines()
+            if line.startswith("#"))))
+        cfg = self._bundle_phase3(session_dir)
+        seq, cap = cfg["sequence"], cfg["session_cap"]
+        probe = seq["probe_blocks"]
+        self.assertEqual(header["cue_stimulus"], cfg["cue"]["stimulus"])
+        self.assertEqual((header["high_tone_hz"], header["low_tone_hz"]),
+                         (str(seq["high_tone_hz"]), str(seq["low_tone_hz"])))
+        self.assertEqual((header["session_cap_trials"],
+                          header["session_cap_minutes"]),
+                         (str(cap["max_trials"]), f"{cap['max_minutes']:g}"))
+        self.assertEqual(header["probe_block_len"], str(probe["block_len"]))
+        self.assertEqual(header["probe_windows"],
+                         ",".join(f"{a}-{b}" for a, b in probe["windows"]))
+
+
+class PresetStartBlockTest(_Harness):
+    def test_a_presets_file_edited_after_arm_blocks_start(self):
+        self._cohort()
+        self._arm()
+        self._presets({**PRESETS, "extra": {}})
+        self._assert_files_changed_refusal("phase3_presets.json")
+        self._untick()
+        self._arm()                                      # re-arm on the new file
+        self._start_session()
+        self.assertTrue(self.session.is_active(),
+                        self.session._status_var.get())
+
+    def test_for_a_rat_without_a_preset_the_file_is_not_watched(self):
+        self._cohort()
+        self.box = "602"
+        self._arm()
+        self._presets({**PRESETS, "extra": {}})
+        self._start_session()
+        self.assertTrue(self.session.is_active())
+
+
+class PresetRecordedTest(_Harness):
+    def test_the_bundle_records_the_preset(self):
+        self._cohort()
+        self._arm()
+        session_dir = self._start_session()
+        cfg = self._bundle_phase3(session_dir)
+        self.assertEqual(
+            (cfg["cue"]["stimulus"], cfg["cue"]["stimulus_field"],
+             cfg["cue"]["stimulus_source"]),
+            ("tone", "am_noise", "preset:c2_tone"))
+        cap = cfg["session_cap"]
+        self.assertEqual((cap["max_trials"], cap["max_trials_field"],
+                          cap["max_trials_source"]),
+                         (100, 120, "preset:c2_tone"))
+        probe = cfg["sequence"]["probe_blocks"]
+        self.assertEqual((probe["windows"], probe["windows_field"]),
+                         ([[20, 60]], [[40, 100]]))
+        self.assertNotIn("am_fast_hz_source", cfg["cue"])   # not in c2_tone
+        copied = os.path.join(session_dir, "config", "phase3_presets.json")
+        with open(copied, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        self.assertEqual(self.session._manifest.provenance["cued_preset"],
+                         {"name": "c2_tone", "file": "phase3_presets.json",
+                          "sha256": digest})
+
+    def test_a_session_without_a_preset_records_none(self):
+        self._cohort()
+        self.box = "602"
+        self._arm()
+        session_dir = self._start_session()
+        self.assertNotIn("cued_preset", self.session._manifest.provenance)
+        self.assertFalse(os.path.exists(
+            os.path.join(session_dir, "config", "phase3_presets.json")))
+        self.assertNotIn("stimulus_source",
+                         self._bundle_phase3(session_dir)["cue"])
+
+
+class PresetShownTest(_Harness):
+    def _poll(self) -> None:
+        self.phase3._refresh_preset_line()
+        self.phase3._sync_stimulus_lock()
+
+    def _radio_states(self):
+        return {str(rb.cget("state")) for rb in self.phase3._stimulus_radios}
+
+    def test_preview_follows_the_animal_id_and_arm_shows_the_run(self):
+        p3 = self.phase3
+        self._cohort()
+        self._poll()
+        self.assertTrue(p3._preset_var.get().startswith(
+            "Next arm: preset 'c2_tone': tones 8000/4000 Hz, HIGH = LEFT"))
+        self.assertEqual(p3._stimulus_badge_var.get(),
+                         "will be set by preset 'c2_tone': Tone")
+        self.assertEqual(self._radio_states(), {"disabled"})
+        self.box = "602"
+        self._poll()
+        self.assertEqual(p3._preset_var.get(),
+                         "Next arm: no preset (phase3.json)")
+        self.assertEqual(p3._stimulus_badge_var.get(), "")
+        self.assertEqual(self._radio_states(), {"normal"})
+        self._arm()
+        self._poll()
+        self.assertEqual(p3._preset_var.get(), "Preset: none (phase3.json)")
+        self._untick()
+        self.box = "601"
+        self._rearm()
+        self._poll()
+        self.assertEqual(
+            p3._preset_var.get(),
+            "Preset 'c2_noise' (applied at arm): AM noise 40/4 Hz, "
+            "FAST = RIGHT \u00b7 probe 10 trials, start in 40-100 \u00b7 "
+            "limit 120 trials / 60 min")
+        self.assertEqual(p3._stimulus_badge_var.get(),
+                         "set by preset 'c2_noise': AM noise")
+        self.assertIn("AM noise 40/4 Hz", p3._seq_info_var.get())
+
+    def test_preview_shows_a_daily_water_reward_under_the_preset_limit(self):
+        p3 = self.phase3
+        self._cohort()
+        p3._animal_registry = AnimalRegistry([
+            {"id": "600", "high_tone_is_left": True, "task_preset": "c2_tone",
+             "daily_water_ml": 8.0},
+            {"id": "601", "high_tone_is_left": False, "task_preset": "c2_noise",
+             "daily_water_ml": 8.0, "reward_ul": 70.0}])
+        ul, _ = session_cap.resolve_reward_ul(
+            8.0, None, session_cap.SessionCapConfig(True, 100, 40.0))
+        self._poll()
+        self.assertTrue(p3._preset_var.get().endswith(
+            f"limit 100 trials / 40 min \u00b7 reward {format_volume(ul)} "
+            "(daily water 8 mL under this limit)"))
+        self.box = "601"                       # an explicit reward_ul: no figure
+        self._poll()
+        self.assertNotIn("reward", p3._preset_var.get())
+
+    def test_preview_names_the_refusal(self):
+        p3 = self.phase3
+        self._cohort()
+        p3._animal_registry = AnimalRegistry(
+            [{"id": "600", "high_tone_is_left": True, "task_preset": "nope"}])
+        self._poll()
+        self.assertTrue(p3._preset_var.get().startswith(
+            "\u26a0 Next arm will be refused: Rat 600's task_preset cell"))
+
+    def test_preview_follows_an_edited_roster(self):
+        p3 = self.phase3
+        self._cohort()
+        self._roster_file([{"id": "600", "high_tone_is_left": True,
+                            "task_preset": "c2_tone"}])
+        self._poll()
+        self.assertIn("preset 'c2_tone'", p3._preset_var.get())
+        self._roster_file([{"id": "600", "high_tone_is_left": False,
+                            "task_preset": "c2_noise"}])
+        self._poll()
+        self.assertTrue(p3._preset_var.get().startswith(
+            "Next arm: preset 'c2_noise': AM noise 40/4 Hz, FAST = RIGHT"))
+
+    def test_preview_follows_an_edited_presets_file(self):
+        p3 = self.phase3
+        self._cohort()
+        self._poll()
+        self.assertIn("limit 100 trials", p3._preset_var.get())
+        edited = json.loads(json.dumps(PRESETS))
+        edited["c2_tone"]["session_cap"]["max_trials"] = 90
+        self._presets(edited)
+        self._poll()
+        self.assertIn("limit 90 trials", p3._preset_var.get())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -419,7 +419,19 @@ TIPS: Dict[str, Entry] = {
                            "phase3.json cue.am_fast_hz / am_slow_hz). FAST takes "
                            "the HIGH tone's side, and the data file still says "
                            "HIGH / LOW. Locked while armed. AM noise needs firmware "
-                           "protocol 11 - Phase 3 won't arm on older firmware.",
+                           "protocol 11 - Phase 3 won't arm on older firmware. A "
+                           "rat whose cued preset sets the sound uses the preset's "
+                           "(shown beside the buttons); the buttons keep your own "
+                           "choice for the next rat and for Save.",
+    "phase3.cued_preset": "The rat's cued preset (its task_preset cell in "
+                          "animals.json names one in host/phase3_presets.json). "
+                          "Before Arm this previews what the next arm will use; "
+                          "once armed it shows what the run uses. The preset "
+                          "replaces phase3.json's sound, probe window and session "
+                          "limit for that rat only; a rat with a blank cell runs "
+                          "on phase3.json. Phase 3 refuses to arm when the preset "
+                          "is missing or unusable, or the rat's cue side is blank "
+                          "(docs/decisions/0275).",
     "phase3.choice": "Play the CHOICE tone while the rat is in the central-stem "
                      "zone, on a trip that set OFF up the stem from the hub "
                      "(ADR-0067) - a lap run backwards, out along a return arm, "

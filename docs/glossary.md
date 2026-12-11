@@ -521,7 +521,9 @@ sound pair, the probe window and length, and the session limit. A rat's
 sessions the preset's values replace the matching ones of `host/phase3.json`,
 which is itself never edited. A rat with a blank cell runs on `phase3.json`
 alone. Presets are named by the experimenter (often one per rat); two templates
-ship to copy from. See [ADR-0274](decisions/0274-per-rat-cued-presets.md).
+ship to copy from. Phase 3 applies the preset when it is armed and records it
+in the session's bundle. See [ADR-0274](decisions/0274-per-rat-cued-presets.md)
+and [ADR-0275](decisions/0275-cued-presets-applied-shown-and-recorded-at-arm.md).
 
 ### Probe block
 A short run of **unrewarded** trials dropped into an otherwise normal Phase 3

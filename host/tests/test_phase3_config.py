@@ -19,11 +19,13 @@ import unittest
 from tmaze.core.cue_command import STIM_AM_NOISE, STIM_TONE, CueStimulus
 from tmaze.core.cue_gate import CueParams
 from tmaze.core.phase3.phase3_config import (
-    DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, check_unknown_keys, config_changes,
+    DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, PRESET_KEYS, check_unknown_keys,
+    config_changes,
     default_config, load_phase3_config, resolve_seed, reward_max_topups,
     reward_min_interval_ms, save_phase3_config, to_cue_params, to_cue_stimulus,
     to_phase3_config, to_session_cap_config, to_trial_config,
-    validate_phase3_config, with_cue_mapping_used, with_reward_pulse_used)
+    validate_phase3_config, with_cue_mapping_used, with_preset_used,
+    with_reward_pulse_used)
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
 from tmaze.core.phase3.session_cap import SessionCapConfig
 from tmaze.core.phase3.phase3_task import Phase3Config
@@ -270,6 +272,38 @@ class TestStrictKeys(unittest.TestCase):
                          "animals.json")
         self.assertIs(cfg["sequence"]["high_tone_is_left_field"],
                       default_config()["sequence"]["high_tone_is_left"])
+
+    def test_preset_record_keys_pass(self):
+        # docs/decisions/0275: each value a cued preset set, with what
+        # phase3.json held and where the value came from.
+        before = default_config()
+        cfg = with_preset_used(before, "c2", {
+            "cue.stimulus": STIM_AM_NOISE,
+            "sequence.probe_blocks.windows": [[20, 60]],
+            "session_cap.max_trials": 100})
+        validate_phase3_config(cfg, strict_keys=True)
+        self.assertEqual(
+            (cfg["cue"]["stimulus"], cfg["cue"]["stimulus_field"],
+             cfg["cue"]["stimulus_source"]),
+            (STIM_AM_NOISE, before["cue"]["stimulus"], "preset:c2"))
+        probe = cfg["sequence"]["probe_blocks"]
+        self.assertEqual(probe["windows"], [[20, 60]])
+        self.assertEqual(probe["windows_field"],
+                         before["sequence"]["probe_blocks"]["windows"])
+        self.assertEqual(cfg["session_cap"]["max_trials_source"], "preset:c2")
+        self.assertNotIn("max_minutes_source", cfg["session_cap"])
+        self.assertEqual(before, default_config())      # input not modified
+
+    def test_every_preset_key_can_be_recorded(self):
+        before = default_config()
+        values = {}
+        for key in PRESET_KEYS:
+            node = before
+            for part in key.split("."):
+                node = node.get(part, {}) if isinstance(node, dict) else {}
+            values[key] = node if node != {} else 1
+        validate_phase3_config(with_preset_used(before, "all", values),
+                               strict_keys=True)
 
     def test_check_unknown_keys_names_every_typo(self):
         cfg = default_config()

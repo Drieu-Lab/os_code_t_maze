@@ -566,6 +566,9 @@ class RulesControlView(VisionActuator):
         archived = self.archived_config()
         return None if archived is None else ("rules.json", archived)
 
+    def config_files(self) -> dict:
+        return {}
+
     def stage_label(self) -> str:
         """"Phase 1" / "Phase 2a" / "Phase 2b" from the active profile's
         label (``session_start.rules_stage``; docs/decisions/0079, 0245)."""

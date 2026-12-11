@@ -252,6 +252,9 @@ class _LeftoverPhase3:
     def config_copy(self):
         return ("phase3.json", self.archived_config())
 
+    def config_files(self):
+        return {}
+
     def stage_label(self):
         return "Phase 3"
 

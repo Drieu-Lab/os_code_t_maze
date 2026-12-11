@@ -66,7 +66,7 @@ from tmaze.core import protocol
 from tmaze.core import cue_calibration
 from tmaze.core import cue_command
 from tmaze.core.cue_command import CueStimulus
-from tmaze.core.records import animals, changed_since
+from tmaze.core.records import animals, changed_since, stamp_files
 from tmaze.core.timeutil import now_iso
 from tmaze.core.cue_gate import CHOICE, RETURN, CueGate, CueParams
 from tmaze.core.phase3.alternation import AlternationBlockConfig
@@ -77,7 +77,9 @@ from tmaze.core.phase3.phase3_config import (
     DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, config_changes, default_config,
     load_phase3_config, resolve_seed, reward_min_interval_ms,
     save_phase3_config, to_cue_stimulus, to_session_cap_config, to_trial_config,
-    validate_phase3_config, with_cue_mapping_used, with_reward_pulse_used)
+    validate_phase3_config, with_cue_mapping_used, with_preset_used,
+    with_reward_pulse_used)
+from tmaze.core.phase3 import cued_presets
 from tmaze.core.reward import reward_dispatcher
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
 from tmaze.core.phase3.probe_blocks import probe_start_trials
@@ -158,6 +160,14 @@ PHASE3_PATH = os.path.join(str(host_dir()), "phase3.json")
 PHASE3_TASK_NAME = "Phase 3"
 PHASE3_RELOAD_LABEL = "Reload"
 
+# The name the presets file's stamp is kept under; Start's "changed since
+# arm" refusal shows it (docs/decisions/0275).
+PRESETS_STAMP = cued_presets.PRESETS_FILE_NAME
+
+# The cue-type buttons' labels, also used by the "set by preset" badge.
+_STIM_TEXT = {cue_command.STIM_TONE: "Tone",
+              cue_command.STIM_AM_NOISE: "AM noise"}
+
 # A mid-session edit of a Phase 3 tab field is noted once it has stayed the
 # same this long, so typing "150" leaves one note, not three
 # (docs/decisions/0243).
@@ -204,6 +214,21 @@ class _RewardSizing:
     liquid: str
     animal: str
     refusal: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class _ArmedPreset:
+    """The cued preset applied at the last tick of Arm (docs/decisions/0275):
+    its name, its block from the presets file, the file and its SHA-256 as
+    read at that arm. Kept for the run, so a Reload or a paused recording
+    cannot put the rat back on phase3.json's values."""
+    name: str
+    preset: dict
+    path: str
+    sha256: Optional[str]
+
+    def sets(self, key: str) -> bool:
+        return key in cued_presets.preset_values(self.preset)
 
 
 @dataclass(frozen=True)
@@ -283,7 +308,8 @@ class Phase3ControlView(VisionActuator):
     def __init__(self, parent: tk.Misc, camera=None, pipeline=None, send=None,
                  dispatcher=None,
                  animal_id: Optional[Callable[[], str]] = None,
-                 animal_registry=None, animals_path: Optional[str] = None):
+                 animal_registry=None, animals_path: Optional[str] = None,
+                 presets_path: Optional[str] = None):
         self._parent = parent
         self._camera = camera
         self._pipeline = pipeline
@@ -314,6 +340,19 @@ class Phase3ControlView(VisionActuator):
         # The reward sized when Arm was last ticked, kept until it is unticked
         # (docs/decisions/0270); None while unarmed.
         self._armed_reward: Optional[_RewardSizing] = None
+        # Per-rat cued presets (docs/decisions/0274, 0275). The presets file is
+        # read with the roster when Arm is ticked; the rat's preset is applied
+        # then and kept for the run (until the next tick, an untick outside a
+        # recording, or the session's end). ``presets_path`` None = the
+        # code repo's host/phase3_presets.json.
+        self._presets_path = presets_path or cued_presets.default_presets_path()
+        self._preset_file: Optional[cued_presets.PresetFile] = None
+        self._preset_stamp = None
+        self._armed_preset: Optional[_ArmedPreset] = None
+        # The preview of the next arm's preset, worked out again when the
+        # Animal ID or either file changes (owner, docs/decisions/0275):
+        # (what it depends on, text, cue-type badge).
+        self._preset_preview: Optional[tuple] = None
         # Set at arm when animals.json / reward_calibration.csv is unreadable.
         self._roster_error = ""
         self._calib_error = ""
@@ -2307,14 +2346,35 @@ class Phase3ControlView(VisionActuator):
             min_confidence=conf,
             require_up_stem=bool(self._up_stem_var.get()))
 
+    def _effective_config(self) -> dict:
+        """The loaded phase3.json with the run's cued preset laid over it
+        (docs/decisions/0275), or the loaded config itself when there is none.
+        Laid over again at every read, so a Reload changes only what the
+        preset leaves to phase3.json. Not to be written back: Save uses
+        :meth:`_collect_live_config`."""
+        p = self._armed_preset
+        if p is None:
+            return self._config
+        merged, _keys = cued_presets.apply_preset(self._config, p.preset)
+        return merged
+
+    def _tab_stimulus_kind(self) -> str:
+        """The tab's own Tone / AM-noise choice (what Save writes), whatever
+        a preset says."""
+        return (self._stimulus_var.get() if hasattr(self, "_stimulus_var")
+                else self._config["cue"].get("stimulus", cue_command.STIM_TONE))
+
     def _current_stimulus(self) -> CueStimulus:
         """The cue stimulus for the NEXT arm: the tab's Tone / AM-noise choice with
-        the rates from phase3.json (docs/decisions/0222). Falls back to tones if
-        the file's rates are invalid (already reported by validation on load)."""
-        kind = (self._stimulus_var.get() if hasattr(self, "_stimulus_var")
-                else self._config["cue"].get("stimulus", cue_command.STIM_TONE))
+        the rates from phase3.json (docs/decisions/0222). A cued preset's sound
+        type and rates win over both (docs/decisions/0275). Falls back to tones
+        if the rates are invalid (already reported by validation on load)."""
+        cue = self._effective_config()["cue"]
+        p = self._armed_preset
+        kind = (cue.get("stimulus") if p is not None and p.sets("cue.stimulus")
+                else self._tab_stimulus_kind())
         try:
-            return to_cue_stimulus({"cue": {**self._config["cue"], "stimulus": kind}})
+            return to_cue_stimulus({"cue": {**cue, "stimulus": kind}})
         except (TypeError, ValueError):
             return CueStimulus()
 
@@ -2413,9 +2473,10 @@ class Phase3ControlView(VisionActuator):
         invalid edit it records the error and falls back to the last valid
         (loaded/saved) config, so the Tk poll never crashes on a half-typed field.
         """
+        config = self._effective_config()      # with the run's preset, if any
         if not hasattr(self, "_gen_var"):
-            return to_trial_config(self._config)
-        seq = dict(self._config["sequence"])
+            return to_trial_config(config)
+        seq = dict(config["sequence"])
         seq["generator"] = self._gen_var.get()
         seq["debias_blocks"] = {**seq.get("debias_blocks", {}),
                                 **self._current_debias_dict()}
@@ -2432,7 +2493,7 @@ class Phase3ControlView(VisionActuator):
             return tc
         except Exception as e:
             self._debias_error = f"{type(e).__name__}: {e}"
-            return to_trial_config(self._config)
+            return to_trial_config(config)
 
     # -------------------------------------------------- phase3.json config
     def _load_config(self, *, keep_on_error: bool = False) -> None:
@@ -2591,6 +2652,7 @@ class Phase3ControlView(VisionActuator):
         self._load_config(keep_on_error=bool(self._enable_var.get()))
         if not self._config_kept:
             self._apply_config_to_vars()
+        self._preset_preview = None             # previewed against the new file
         self._refresh_seq_info()
         if self._config_error:
             kept = ""
@@ -2613,8 +2675,9 @@ class Phase3ControlView(VisionActuator):
                 "next arm.")
 
     def _refresh_seq_info(self) -> None:
-        """Update the read-only sequence/tones readout from the current config."""
-        s = self._config["sequence"]
+        """Update the read-only sequence/tones readout from the current config,
+        with the armed rat's cued preset laid over it (docs/decisions/0275)."""
+        s = self._effective_config()["sequence"]
         left = "L" if s["high_tone_is_left"] else "R"
         seed = s.get("seed")
         seed_txt = "random each launch" if seed is None else str(seed)
@@ -2661,7 +2724,7 @@ class Phase3ControlView(VisionActuator):
         var = getattr(self, "_probe_start_var", None)
         if var is None:
             return
-        s = self._config.get("sequence", {})
+        s = self._effective_config().get("sequence", {})
         pb = s.get("probe_blocks", {})
         if not pb.get("enabled", False):
             var.set("Probe: off in phase3.json")
@@ -2700,11 +2763,125 @@ class Phase3ControlView(VisionActuator):
 
     def _sync_stimulus_lock(self) -> None:
         """Tk poll: the cue-type choice is fixed for an armed run, so grey it out
-        while the Arm box is ticked (docs/decisions/0222)."""
-        state = "disabled" if self._enable_var.get() else "normal"
+        while the Arm box is ticked (docs/decisions/0222), and while the rat's
+        cued preset sets the cue type, armed or previewed, with a label saying
+        so (docs/decisions/0275)."""
+        badge = ""
+        armed = bool(self._enable_var.get())
+        p = (self._armed_preset if armed or self._run_keeps_preset()
+             else None)
+        if p is not None and p.sets("cue.stimulus"):
+            badge = (f"set by preset '{p.name}': "
+                     f"{_STIM_TEXT.get(self._current_stimulus().kind, '?')}")
+        elif p is None and not armed and self._preset_preview is not None:
+            badge = self._preset_preview[2]
+        locked = bool(self._enable_var.get()) or bool(badge)
+        state = "disabled" if locked else "normal"
         for rb in getattr(self, "_stimulus_radios", []):
             if str(rb.cget("state")) != state:
                 rb.configure(state=state)
+        var = getattr(self, "_stimulus_badge_var", None)
+        if var is not None and var.get() != badge:
+            var.set(badge)
+
+    def _preview_key(self, animal: str) -> tuple:
+        """What the preset preview depends on: the Animal ID and when the
+        presets file and the roster were last written."""
+        def mtime(path):
+            try:
+                return os.path.getmtime(path)
+            except (OSError, TypeError, ValueError):
+                return None
+        try:
+            roster = (None if self._registry_injected
+                      else self._animals_path or animals.animals_json_path())
+        except Exception:
+            roster = None
+        return animal, mtime(self._presets_path), mtime(roster)
+
+    def _preview_preset(self, animal: str) -> tuple:
+        """``(text, cue-type badge)`` previewing the preset the next arm would
+        apply for ``animal`` (owner, docs/decisions/0275). Re-reads the roster
+        (unless one was injected) and the presets file, without stamping them;
+        the arm reads them again."""
+        reg = (self._animal_registry if self._registry_injected
+               else animals.load_registry(self._animals_path))
+        name = reg.task_preset(animal) if reg is not None else ""
+        if not name:
+            return "Next arm: no preset (phase3.json)", ""
+        presets = cued_presets.load_presets(self._presets_path)
+        config = copy.deepcopy(self._config)
+        config["cue"]["stimulus"] = self._tab_stimulus_kind()
+        high_left = reg.high_tone_is_left(animal)
+        problem = cued_presets.preset_arm_problem(
+            animal=animal, preset_name=name, presets=presets, config=config,
+            high_tone_is_left=high_left, tone_gains=cue_calibration.tone_gains())
+        if problem:
+            return f"\u26a0 Next arm will be refused: {problem}", ""
+        preset = presets.presets[name]
+        merged, _keys = cued_presets.apply_preset(config, preset)
+        stimulus = to_cue_stimulus(merged)
+        text = (f"Next arm: preset '{name}': " + cued_presets.describe_settings(
+            merged, stimulus=stimulus, high_tone_is_left=bool(high_left)))
+        # A reward sized from daily water depends on the preset's trial limit,
+        # so say what it will be before Arm (owner, docs/decisions/0275).
+        daily = reg.daily_water_ml(animal)
+        try:
+            ul, source = session_cap.resolve_reward_ul(
+                daily, reg.reward_ul(animal), to_session_cap_config(merged))
+        except ValueError:
+            ul, source = None, ""
+        if ul is not None and source == session_cap.SOURCE_DAILY_WATER:
+            text += (f" \u00b7 reward {format_volume(ul)} (daily water "
+                     f"{daily:g} mL under this limit)")
+        badge = ""
+        if "cue.stimulus" in cued_presets.preset_values(preset):
+            badge = (f"will be set by preset '{name}': "
+                     f"{_STIM_TEXT.get(stimulus.kind, '?')}")
+        return text, badge
+
+    def _refresh_preset_line(self) -> None:
+        """Tk poll: the preset line under the cue row (docs/decisions/0275).
+        Armed: the run's preset and the values it uses, or "none". Unarmed: a
+        preview for the Animal ID in the box, worked out again when the ID,
+        the presets file or the roster changes."""
+        var = getattr(self, "_preset_var", None)
+        if var is None:
+            return
+        armed = bool(self._enable_var.get())
+        paused = not armed and self._run_keeps_preset()
+        if armed or paused:
+            self._preset_preview = None
+            p = self._armed_preset
+            if p is None:
+                text = "Preset: none (phase3.json)"
+            else:
+                value, _source, _overrides = self._resolve_cue_mapping()
+                try:
+                    values = cued_presets.describe_settings(
+                        self._effective_config(),
+                        stimulus=self._current_stimulus(),
+                        high_tone_is_left=bool(value))
+                except (TypeError, ValueError) as e:
+                    values = f"(cannot be shown: {e})"
+                how = ("kept for this recording; re-tick Arm to resume"
+                       if paused else "applied at arm")
+                text = f"Preset '{p.name}' ({how}): {values}"
+        else:
+            animal = self._current_animal()
+            key = self._preview_key(animal)
+            if self._preset_preview is None or self._preset_preview[0] != key:
+                try:
+                    text, badge = self._preview_preset(animal)
+                except Exception as e:           # a preview never breaks the poll
+                    text, badge = f"Next arm: preset preview failed ({e})", ""
+                self._preset_preview = (key, text, badge)
+            text = self._preset_preview[1]
+        if var.get() != text:
+            var.set(text)
+        if self._armed_preset is not getattr(self, "_seq_info_preset", None):
+            self._seq_info_preset = self._armed_preset
+            self._refresh_seq_info()
 
     def _sync_debias_enabled(self) -> None:
         """Enable each intervention's controls to match the generator + its enable
@@ -2777,7 +2954,7 @@ class Phase3ControlView(VisionActuator):
                 f"\u26a0 cue_calibration.json could not be read ({cue_cal_error}). "
                 "Fix it in Setup or by hand.")
         elif not self._current_stimulus().is_am:
-            s = self._config.get("sequence", {})
+            s = self._effective_config().get("sequence", {})
             missing = cue_calibration.uncalibrated_tones(
                 [s.get("high_tone_hz"), s.get("low_tone_hz")])
             if missing:
@@ -2829,14 +3006,26 @@ class Phase3ControlView(VisionActuator):
         self._stimulus_var = tk.StringVar(
             value=self._config["cue"].get("stimulus", cue_command.STIM_TONE))
         self._stimulus_radios = []
-        for value, text in ((cue_command.STIM_TONE, "Tone"),
-                            (cue_command.STIM_AM_NOISE, "AM noise")):
+        for value, text in _STIM_TEXT.items():
             rb = ttk.Radiobutton(cue_row, text=text, value=value,
                                  variable=self._stimulus_var,
                                  command=self._refresh_seq_info)
             rb.pack(side=tk.LEFT, padx=(4, 0))
             tip(rb, "phase3.cue_stimulus")
             self._stimulus_radios.append(rb)
+        # Shown while a cued preset sets the cue type (docs/decisions/0275);
+        # the buttons keep the operator's own choice for the next rat.
+        self._stimulus_badge_var = tk.StringVar(value="")
+        ttk.Label(cue_row, textvariable=self._stimulus_badge_var,
+                  foreground="#b06000").pack(side=tk.LEFT, padx=(6, 0))
+        # The rat's cued preset: applied at arm, previewed before
+        # (docs/decisions/0275).
+        self._preset_var = tk.StringVar(value="")
+        self._preset_label = ttk.Label(
+            cue_box, textvariable=self._preset_var, foreground="#0b5d69",
+            wraplength=440, justify="left")
+        self._preset_label.pack(side=tk.TOP, anchor="w", pady=(2, 0))
+        tip(self._preset_label, "phase3.cued_preset")
 
         self._up_stem_var = tk.BooleanVar(
             value=self._config["cue"]["require_up_stem"])
@@ -3191,6 +3380,7 @@ class Phase3ControlView(VisionActuator):
         try:
             self._publish_snapshot()
             self._maybe_ask_version()
+            self._refresh_preset_line()
             self._sync_stimulus_lock()
             self._status_var.set(self._status_text)
             self._refresh_reward_readout()
@@ -3256,9 +3446,19 @@ class Phase3ControlView(VisionActuator):
         if not armed:
             self._disarm_count += 1
             self._armed_reward = None
+            if not self._session_id:
+                # Outside a recording an untick ends the run; inside one it
+                # pauses it, and the run keeps its preset (docs/decisions/0275).
+                self._armed_preset = None
         else:
             if not self._was_armed:
                 self._reload_at_arm()
+                problem = self._apply_preset_at_arm()
+                if problem:
+                    self._refuse_arm(f"{problem}\n\nPhase 3 was not armed.")
+                    return
+            # After the preset: a reward sized from daily_water_ml uses the
+            # preset's trial limit (docs/decisions/0191, 0275).
             sizing = self._size_reward()
             if sizing.refusal:
                 self._refuse_arm(f"{sizing.refusal}\n\nPhase 3 was not armed.")
@@ -3273,6 +3473,8 @@ class Phase3ControlView(VisionActuator):
             self._enable_var.set(False)
         finally:
             self._refusing_arm = False
+        if not self._session_id:
+            self._armed_preset = None       # never armed; a paused run keeps its
         messagebox.showerror("Arm Phase 3", text)
 
     def _reload_at_arm(self) -> None:
@@ -3303,7 +3505,53 @@ class Phase3ControlView(VisionActuator):
             no_roster_fallback="rewards and cue sides come from phase3.json")
         self._roster_error = notes.roster
         self._calib_error = notes.calibration or notes.skipped_rows
+        # The presets file is read with them; its stamp joins the Start check
+        # only for a rat that has a preset (owner, docs/decisions/0275).
+        self._preset_file = cued_presets.load_presets(self._presets_path)
+        self._preset_stamp = stamp_files(
+            {PRESETS_STAMP: self._presets_path})[PRESETS_STAMP]
         self._refresh_arm_warnings()
+
+    def _run_keeps_preset(self) -> bool:
+        """A recording is running with a cued preset while Arm is unticked:
+        the paused run keeps that preset (docs/decisions/0275)."""
+        return bool(self._session_id) and self._armed_preset is not None
+
+    def _apply_preset_at_arm(self) -> str:
+        """Look up the rat's cued preset and check it (docs/decisions/0274,
+        0275): "" and the preset kept for the run (None for a rat without
+        one), or the plain refusal text with nothing changed.
+
+        Uses the roster and presets file read at this arm, or, for a re-tick
+        inside a recording, those the recording started with. The tone check
+        gets the loaded cue_calibration.json gains, and the sound is the
+        tab's choice unless the preset sets it."""
+        reg = self._cue_registry()
+        animal = self._current_animal()
+        name = reg.task_preset(animal) if reg is not None else ""
+        if not name:
+            self._armed_preset = None
+            return ""
+        if self._preset_file is None:          # never read at an arm yet
+            self._preset_file = cued_presets.load_presets(self._presets_path)
+            self._preset_stamp = stamp_files(
+                {PRESETS_STAMP: self._presets_path})[PRESETS_STAMP]
+        config = copy.deepcopy(self._config)
+        config["cue"]["stimulus"] = self._tab_stimulus_kind()
+        problem = cued_presets.preset_arm_problem(
+            animal=animal, preset_name=name, presets=self._preset_file,
+            config=config,
+            high_tone_is_left=(reg.high_tone_is_left(animal)
+                               if reg is not None else None),
+            tone_gains=cue_calibration.tone_gains())
+        if problem:
+            return problem
+        self._armed_preset = _ArmedPreset(
+            name=name, preset=copy.deepcopy(self._preset_file.presets[name]),
+            path=self._preset_file.path, sha256=self._preset_stamp[2])
+        self._arm_stamps = {**self._arm_stamps, PRESETS_STAMP: self._preset_stamp}
+        self._refresh_seq_info()
+        return ""
 
     def files_changed_since_arm(self) -> list:
         """Names of the files read at arm that changed on disk since (empty
@@ -3360,8 +3608,11 @@ class Phase3ControlView(VisionActuator):
     def after_stop(self) -> None:
         """Release the session context once the bundle is written, so a
         re-arm between animals cannot mint its data file inside the closed
-        session's task/ folder (docs/decisions/0066)."""
+        session's task/ folder (docs/decisions/0066). A run paused by an
+        untick ends here, and with it its cued preset (docs/decisions/0275)."""
         self.set_session_context()
+        if not self.is_armed():
+            self._armed_preset = None
 
     def stream_paths(self) -> dict:
         return collect_parts(MODE_PHASE3, [
@@ -3371,16 +3622,35 @@ class Phase3ControlView(VisionActuator):
 
     def manifest_provenance(self) -> dict:
         """The cue mapping (ADR-0186), the session cap (ADR-0190) and the
-        reward sizing (ADR-0191) the run is armed under."""
-        return collect_parts(MODE_PHASE3, [
-            ("cue_mapping", self.resolved_cue_mapping),
-            ("session_cap", self.resolved_session_cap),
-            ("reward_policy", self.resolved_reward_policy)])
+        reward sizing (ADR-0191) the run is armed under, plus its cued preset
+        when it has one (docs/decisions/0275; absent otherwise)."""
+        parts = [("cue_mapping", self.resolved_cue_mapping),
+                 ("session_cap", self.resolved_session_cap),
+                 ("reward_policy", self.resolved_reward_policy)]
+        if self._armed_preset is not None:
+            parts.append(("cued_preset", self.resolved_cued_preset))
+        return collect_parts(MODE_PHASE3, parts)
+
+    def resolved_cued_preset(self) -> Optional[dict]:
+        """``{name, file, sha256}`` of the run's cued preset (the file as read
+        at arm), or None without one (docs/decisions/0275)."""
+        p = self._armed_preset
+        if p is None:
+            return None
+        return {"name": p.name, "file": os.path.basename(p.path),
+                "sha256": p.sha256}
 
     def config_copy(self):
         archived = self.archived_config()
         return (None if archived is None
                 else (task_summary.PHASE3_COPY, archived))
+
+    def config_files(self) -> dict:
+        """The presets file, copied into the bundle only when the run has a
+        cued preset (owner, docs/decisions/0275). Start refused if it changed
+        since arm, so the copy is the file the preset was read from."""
+        p = self._armed_preset
+        return {} if p is None else {cued_presets.PRESETS_FILE_NAME: p.path}
 
     def stage_label(self) -> str:
         return "Phase 3"
@@ -3429,11 +3699,12 @@ class Phase3ControlView(VisionActuator):
             return DEFAULT_GLOBAL_MIN_INTERVAL_MS
 
     def _current_session_cap(self) -> SessionCapConfig:
-        """The session cap from the loaded phase3.json (docs/decisions/0190);
-        the built-in default if the section is malformed (load already surfaced
+        """The session cap from the loaded phase3.json (docs/decisions/0190),
+        with the run's cued preset laid over it (docs/decisions/0275); the
+        built-in default if the section is malformed (load already surfaced
         the error), so the poll never crashes."""
         try:
-            return to_session_cap_config(self._config)
+            return to_session_cap_config(self._effective_config())
         except Exception:
             return SessionCapConfig()
 
@@ -3581,7 +3852,9 @@ class Phase3ControlView(VisionActuator):
         ``sequence.high_tone_is_left`` replaced by what the run actually uses -
         the same values the manifest's ``reward_policy`` / ``cue_mapping``
         record - plus their sources, so the bundle never contradicts itself
-        (docs/decisions/0223, 0243). host/phase3.json itself is not written.
+        (docs/decisions/0223, 0243). Each value a cued preset set is replaced
+        the same way, with ``<key>_field`` / ``<key>_source``
+        (docs/decisions/0275). host/phase3.json itself is not written.
 
         If a live field holds an invalid value (e.g. a blank Pulse box) the
         loaded file's values are archived instead and an ``auto:config_edit``
@@ -3605,7 +3878,14 @@ class Phase3ControlView(VisionActuator):
         policy = self.resolved_reward_policy()
         cfg = with_reward_pulse_used(cfg, policy["pulse_ms"], policy["source"])
         cue_value, cue_source, _overrides = self._resolve_cue_mapping()
-        return with_cue_mapping_used(cfg, cue_value, cue_source)
+        cfg = with_cue_mapping_used(cfg, cue_value, cue_source)
+        p = self._armed_preset
+        if p is not None:
+            # Each value the preset set, with the one it replaced (docs/
+            # decisions/0275). The live copy holds the tab's own cue type.
+            cfg = with_preset_used(cfg, p.name,
+                                   cued_presets.preset_values(p.preset))
+        return cfg
 
     def _intervention_trial_index(self) -> int:
         """The current trial index for a note raised on the Tk thread (from the
@@ -3630,7 +3910,8 @@ class Phase3ControlView(VisionActuator):
         ``auto:config_edit`` entry in the session's note log, once it has held
         for ``CONFIG_EDIT_SETTLE_S`` (docs/decisions/0243). Each line says
         whether the change applies at once or only at the next arm / Restart
-        (ADR-0210). No-op outside a session."""
+        (ADR-0210), or is not used because the run's cued preset sets that
+        value (docs/decisions/0275). No-op outside a session."""
         if not self._session_id or self._config_unusable():
             return
         try:
@@ -3651,9 +3932,18 @@ class Phase3ControlView(VisionActuator):
             return
         if now - self._edit_pending[1] < CONFIG_EDIT_SETTLE_S:
             return
+        preset = self._armed_preset
+        values = (cued_presets.preset_values(preset.preset)
+                  if preset is not None else {})
         for key, old, new in changes:
-            when = ("applied now" if key in LIVE_APPLIED_KEYS
-                    else "applies only after Restart / the next arm")
+            if key in values:
+                # The rat's preset decides this setting (docs/decisions/0275).
+                when = (f"not used: preset '{preset.name}' sets it to "
+                        f"{values[key]!r}")
+            elif key in LIVE_APPLIED_KEYS:
+                when = "applied now"
+            else:
+                when = "applies only after Restart / the next arm"
             self._emit_intervention(
                 AUTO_CONFIG_EDIT,
                 f"Phase 3 {key}: {old!r} -> {new!r} ({when})",

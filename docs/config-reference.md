@@ -101,14 +101,17 @@ cues, trial sequence, session cap.
   arm again.
 - Strict: unknown keys are refused (they are usually typos). The bundle copy may
   also hold `reward.pulse_ms_field` / `pulse_ms_source` and
-  `sequence.high_tone_is_left_field` / `_source`, which record the value used
-  and its source; they are allowed only there.
+  `sequence.high_tone_is_left_field` / `_source`, and for a rat with a cued
+  preset `<key>_field` / `<key>_source` beside each setting the preset set
+  (ADR-0275), which record the value used and its source; they are allowed
+  only there.
 - Start never rewrites this file. The bundle copy is built from the tab's live
   values. A tab change during a session is logged as an `auto:config_edit` note.
 - `reward.port` other than center is untested: the lick top-ups only watch the
   center port.
 
-**`host/phase3_presets.json`** (tracked; new, not yet used by the rig). Named
+**`host/phase3_presets.json`** (tracked; in the bundle only for a session with
+a preset). Named
 [cued presets](glossary.md#preset-cued): for a rat whose roster `task_preset`
 cell names one, its values replace the matching `phase3.json` values for that
 rat's sessions only. A preset may hold only `cue.stimulus`, `cue.am_fast_hz` /
@@ -119,11 +122,16 @@ rat's sessions only. A preset may hold only `cue.stimulus`, `cue.am_fast_hz` /
 probe 40-100 / 10 trials and limit 120 trials / 45 min.
 - Edit: by hand. Copy a template, rename it (e.g. after the rat), change its
   values, and dry-run it with animal `000`.
-- Applying a preset when Phase 3 is armed, showing it and recording it arrive
-  with WP-4M5b; until then the file is read only by the tests. Refusals:
-  ADR-0274.
-- A rat with a blank cell never reads this file, so a missing or broken file
-  cannot stop a Cohort 1 session.
+- Read at every Phase 3 arm, with the roster, and checked for the rat in the
+  Animal ID box; a problem undoes the tick (refusals: ADR-0274). The preset
+  then holds for the run, also through a Reload of `phase3.json`. Its sound
+  wins over the tab's Tone / AM noise buttons, which keep their own value for
+  Save and the next rat (ADR-0275).
+- An edit after Arm blocks Start until Phase 3 is re-armed, for a rat with a
+  preset only. The tab's preset line previews the next arm and re-reads the
+  file when it changes.
+- A rat with a blank cell never depends on this file, so a missing or broken
+  file cannot stop a Cohort 1 session.
 
 **`host/rules.json`** (tracked; in the bundle, as the rules that ran). The
 Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.

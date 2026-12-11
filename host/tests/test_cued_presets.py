@@ -22,10 +22,10 @@ from tmaze.core.cue_calibration import load_gains
 from tmaze.core.cue_command import STIM_AM_NOISE, STIM_TONE
 from tmaze.core.phase3.cued_presets import (
     PRESET_KEYS, PresetFile, apply_preset, default_presets_path,
-    disallowed_keys, load_presets, preset_arm_problem)
+    describe_settings, disallowed_keys, load_presets, preset_arm_problem)
 from tmaze.core.phase3.phase3_config import (
-    load_phase3_config, to_cue_stimulus, to_session_cap_config, to_trial_config,
-    validate_phase3_config)
+    default_config, load_phase3_config, to_cue_stimulus, to_session_cap_config,
+    to_trial_config, validate_phase3_config)
 from tmaze.paths import host_dir
 
 _HOST_PHASE3 = os.path.join(str(host_dir()), "phase3.json")
@@ -108,6 +108,38 @@ class TestApplyPreset(_Base):
                          self.config["sequence"]["probe_blocks"]["enabled"])
         self.assertEqual(keys, ["sequence.probe_blocks.block_len",
                                 "sequence.probe_blocks.windows"])
+
+
+class TestDescribeSettings(unittest.TestCase):
+    """The preset line on the Phase 3 tab (docs/decisions/0275)."""
+
+    def _config(self, **cap):
+        cfg = default_config()
+        cfg["sequence"].update(high_tone_hz=8000, low_tone_hz=4000)
+        cfg["sequence"]["probe_blocks"] = {
+            "enabled": True, "block_len": 10, "windows": [[40, 100]]}
+        cfg["session_cap"].update(cap)
+        return cfg
+
+    def test_tones(self):
+        cfg = self._config(enabled=True, max_trials=120, max_minutes=45)
+        cfg["cue"]["stimulus"] = STIM_TONE
+        self.assertEqual(
+            describe_settings(cfg, stimulus=to_cue_stimulus(cfg),
+                              high_tone_is_left=True),
+            "tones 8000/4000 Hz, HIGH = LEFT \u00b7 probe 10 trials, start "
+            "in 40-100 \u00b7 limit 120 trials / 45 min")
+
+    def test_noise_probe_off_no_limit(self):
+        cfg = self._config(enabled=False)
+        cfg["cue"].update(stimulus=STIM_AM_NOISE, am_fast_hz=32.0,
+                          am_slow_hz=2.5)
+        cfg["sequence"]["probe_blocks"]["enabled"] = False
+        self.assertEqual(
+            describe_settings(cfg, stimulus=to_cue_stimulus(cfg),
+                              high_tone_is_left=False),
+            "AM noise 32/2.5 Hz, FAST = RIGHT \u00b7 probe off \u00b7 "
+            "no session limit")
 
 
 class TestRefusals(_Base):

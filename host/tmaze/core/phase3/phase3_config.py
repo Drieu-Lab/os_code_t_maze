@@ -46,7 +46,7 @@ Pure and stdlib-only (json). Headless tests: python -m unittest test_phase3_conf
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from tmaze.core.cue_command import CueStimulus, make_stimulus
 from tmaze.core.cue_gate import CueParams
@@ -80,15 +80,27 @@ _SECTIONS = ("reward", "cue", "sequence", "session_cap")
 # Sub-sections of ``sequence`` whose keys are checked too (docs/decisions/0243).
 _NESTED_BLOCKS = ("debias_blocks", "alternation_blocks", "probe_blocks")
 
+# The settings a per-rat cued preset may replace, as dotted paths
+# (docs/decisions/0274). Adding one is a package of its own.
+PRESET_KEYS = frozenset({
+    "cue.stimulus", "cue.am_fast_hz", "cue.am_slow_hz",
+    "sequence.high_tone_hz", "sequence.low_tone_hz",
+    "sequence.probe_blocks.windows", "sequence.probe_blocks.block_len",
+    "session_cap.enabled", "session_cap.max_trials", "session_cap.max_minutes",
+})
+_FIELD_SUFFIX, _SOURCE_SUFFIX = "_field", "_source"
+
 # Keys the strict check accepts although default_config() has no such key:
 # documentation blocks anywhere, and the keys only the bundle's archived copy
 # carries (the resolved reward pulse, ADR-0223; the resolved cue mapping,
-# ADR-0243), so an archived config can be dropped back in as host/phase3.json.
+# ADR-0243; each value a cued preset replaced, docs/decisions/0275), so an
+# archived config can be dropped back in as host/phase3.json.
 _DOC_KEYS = frozenset({"_schema", "_note"})
 _ARCHIVE_ONLY_KEYS = frozenset({
     "reward.pulse_ms_field", "reward.pulse_ms_source",
     "sequence.high_tone_is_left_field", "sequence.high_tone_is_left_source",
-})
+}) | frozenset(key + suffix for key in PRESET_KEYS
+               for suffix in (_FIELD_SUFFIX, _SOURCE_SUFFIX))
 
 # The settings the running task reads every frame or every reward, so a
 # mid-session change applies at once: the cue-gate fields (tab), the reward gap
@@ -291,6 +303,36 @@ def with_reward_pulse_used(config: dict, pulse_ms: int, source: str) -> dict:
     reward["pulse_ms_field"] = reward.get("pulse_ms")
     reward["pulse_ms"] = int(pulse_ms)
     reward["pulse_ms_source"] = str(source)
+    return out
+
+
+def preset_source(preset_name: str) -> str:
+    """The ``<key>_source`` text of a value a cued preset set."""
+    return f"preset:{preset_name}"
+
+
+def with_preset_used(config: dict, preset_name: str,
+                     values: Dict[str, Any]) -> dict:
+    """A copy of ``config`` with the values a cued preset set, for the bundle's
+    ``config/phase3.json`` (docs/decisions/0275).
+
+    ``values`` maps each dotted key the preset set to the value the session
+    used. As for the reward pulse (:func:`with_reward_pulse_used`), the value
+    it replaced - phase3.json's, or the tab's for the cue type - is kept as
+    ``<key>_field`` and the deciding rule as ``<key>_source``
+    (``preset:<name>``). An empty ``values`` returns an unchanged copy. The
+    input is not modified."""
+    out = json.loads(json.dumps(config))
+    for path, value in sorted(values.items()):
+        *parents, leaf = path.split(".")
+        node = out
+        for part in parents:
+            if not isinstance(node.get(part), dict):
+                node[part] = {}
+            node = node[part]
+        node[leaf + _FIELD_SUFFIX] = node.get(leaf)
+        node[leaf] = json.loads(json.dumps(value))
+        node[leaf + _SOURCE_SUFFIX] = preset_source(preset_name)
     return out
 
 

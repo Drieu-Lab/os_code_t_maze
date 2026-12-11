@@ -2430,6 +2430,11 @@ class SessionControlView:
         archived = self._ask(task, task.config_copy, None)
         json_overrides = (None if archived is None
                           else {archived[0]: archived[1]})
+        # Extra settings files the task ran on, e.g. the cued presets file of
+        # a rat with a preset (docs/decisions/0275).
+        task_files = self._ask(task, task.config_files, {}) or {}
+        if task_files:
+            extra_sources = {**(extra_sources or {}), **task_files}
         try:
             from tmaze.core.phase3 import bundle_format
             result = session_config.write_config_snapshot(

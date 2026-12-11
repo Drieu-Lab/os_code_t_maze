@@ -246,6 +246,22 @@ manifest v4) means phase3 / task / no group / not a test / no ephys. Read them
 with `session_meta.resolve_tags(manifest, meta)` (the manifest's value first),
 not by hand. An older manifest re-saved by `sync_fit` keeps exactly its keys.
 
+### A Phase 3 bundle with a cued preset (ADR-0275)
+
+Recorded when the armed rat's `task_preset` cell names a
+[cued preset](glossary.md#preset-cued). A session without one has none of
+these, and no version number changes.
+
+- `config/phase3.json` — each setting the preset set holds the value used,
+  plus `<key>_field` (what `phase3.json` held; for `cue.stimulus`, the Phase 3
+  tab's own Tone / AM noise choice) and `<key>_source` (`preset:<name>`), e.g.
+  `session_cap.max_trials: 100`, `max_trials_field: 120`,
+  `max_trials_source: "preset:700"`.
+- `config/phase3_presets.json` — a copy of the presets file as it was at
+  Start (listed in `config_snapshot.json` like the other copies).
+- Manifest `provenance.cued_preset` — `{name, file, sha256}`: the preset's
+  name, the presets file's name and the SHA-256 of the file as read at Arm.
+
 ### A Rules Shaping bundle (`session_mode: "rules"`; ADR-0245)
 
 Recorded when the Task tab's Controller selector is on `Rules Shaping` at

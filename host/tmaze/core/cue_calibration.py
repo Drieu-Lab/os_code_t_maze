@@ -336,6 +336,13 @@ def _commanded() -> Dict[int, int]:
     return _COMMANDED or {}
 
 
+def tone_gains() -> Dict[int, int]:
+    """A copy of the loaded ``{target Hz: gain %}`` map: the tones that have a
+    volume entry. Phase 3 refuses a preset tone missing from it
+    (docs/decisions/0274, 0275)."""
+    return dict(_gains())
+
+
 def gain_pct_for(hz) -> int:
     """Playback volume percent (0..100) to send for a cue of TARGET frequency ``hz``.
 
