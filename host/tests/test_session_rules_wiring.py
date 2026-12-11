@@ -1505,18 +1505,55 @@ class SessionRulesWiringTest(unittest.TestCase):
             "\u26a0 rules.json could not be used (JSONDecodeError: "))
         self.assertTrue(view._reward_var.get().endswith(self._BLOCKED_ADVICE))
 
-    def test_a_missing_rules_json_is_refused_too(self):
+    _MISSING = ("the file is missing (restore it with: git checkout -- "
+                "host/rules.json)")
+
+    def test_a_missing_rules_json_is_refused_and_listed(self):
         """A missing rules.json gives no rules either, so arming is refused
-        the same way. It is not put on the start-up list (WP-4G13)."""
+        the same way, in plain words, and the file is on the start-up list
+        (WP-4G13, ADR-0271)."""
+        from tmaze.core import config_problems
         os.remove(self.rules_path)
         self.rules._reload_rules()
-        self.assertTrue(self.rules._load_error.startswith(
-            "FileNotFoundError: "), msg=self.rules._load_error)
+        self.assertEqual(self.rules._load_error, self._MISSING)
+        self.showerror.reset_mock()                    # the Reload's error
         self._ready()
         self.assertFalse(self.rules.is_armed())
-        self.assertIn("rules.json could not be used, so the rules will not "
-                      "arm:", self.showerror.call_args[0][1])
+        self.showerror.assert_called_once_with(
+            "Arm rules",
+            f"rules.json could not be used, so the rules will not arm:\n"
+            f"{self._MISSING}\n\nFix the file, then press Reload rules.json.")
+        self.assertEqual(
+            self.rules._reward_var.get(),
+            f"\u26a0 rules.json could not be used ({self._MISSING}). "
+            + self._BLOCKED_ADVICE)
+        problem = config_problems.get("rules.json")
+        self.assertEqual(problem.path, self.rules_path)
+        self.assertEqual(
+            problem.error,
+            f"{self._MISSING} - the rules will not arm until it is fixed and "
+            "reloaded")
+
+    def test_a_missing_rules_json_at_launch_is_listed_until_restored(self):
+        """A tab built with no rules.json lists it from the start; restoring
+        the file and pressing Reload takes it off (ADR-0271)."""
         from tmaze.core import config_problems
+        os.remove(self.rules_path)
+        config_problems.clear()
+        view = RulesControlView(
+            self.root, tracker=_FakeTracker(), camera=self.camera,
+            pipeline=_FakePipeline(), send=lambda _cmd: True,
+            dispatcher=self.dispatcher, animal_id=lambda: self.animal,
+            animals_path=self.roster_path)
+        self.addCleanup(view.close)
+        self.assertEqual(view._load_error, self._MISSING)
+        self.assertIsNotNone(config_problems.get("rules.json"))
+        self.assertTrue(view._reward_var.get().startswith(
+            f"\u26a0 rules.json could not be used ({self._MISSING})"))
+        with open(self.rules_path, "w", encoding="utf-8") as fh:
+            json.dump(_RULES_JSON, fh)
+        view._reload_rules()
+        self.assertIsNone(view._load_error)
         self.assertIsNone(config_problems.get("rules.json"))
 
     def test_the_start_up_list_names_rules_json_until_a_clean_reload(self):

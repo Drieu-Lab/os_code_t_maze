@@ -643,12 +643,14 @@ class RulesControlView(VisionActuator):
             self._profiles = {}
             self._active_profile = ""
             self._built_config = None
-            self._load_error = f"{type(e).__name__}: {e}"
-            if os.path.exists(RULES_PATH):
-                config_problems.report(
-                    "rules.json", RULES_PATH,
-                    config_problems.will_not_arm_note(self._load_error,
-                                                      RULES_TASK_NAME))
+            # A missing file is listed too, in plain words (docs/decisions/0271).
+            self._load_error = (
+                f"{type(e).__name__}: {e}" if os.path.exists(RULES_PATH)
+                else config_problems.missing_file_text("rules.json"))
+            config_problems.report(
+                "rules.json", RULES_PATH,
+                config_problems.will_not_arm_note(self._load_error,
+                                                  RULES_TASK_NAME))
             self._set_reward_line(*self._idle_reward_line())
         # The engine is always OFF until the user arms it (and the gate opens).
         self._engine.enabled = False
