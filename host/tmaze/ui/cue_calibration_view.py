@@ -32,14 +32,16 @@ Module contract (like the other tabs):
 
 from __future__ import annotations
 
+import os
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Dict, List, Optional, Tuple
 
-from tmaze.core import cue_calibration
+from tmaze.core import config_problems, cue_calibration
 from tmaze.core.cue_command import (
     FAST_LABEL, SLOW_LABEL, CueStimulus, am_cue_on, format_rate)
-from tmaze.core.phase3.phase3_config import load_phase3_config, to_cue_stimulus
+from tmaze.core.phase3.phase3_config import (
+    load_phase3_config, to_cue_stimulus, validate_phase3_config)
 from tmaze.paths import host_dir
 
 try:
@@ -52,6 +54,8 @@ except Exception:  # pragma: no cover
 # firmware/common/rig_config.h), used when phase3.json can't be read.
 _DEFAULT_HIGH_HZ = 8000
 _DEFAULT_LOW_HZ = 4000
+# The same orange as the Rules tab's warning lines.
+_WARN_COLOUR = "#a05000"
 # How long a test tone plays before the host sends CUE_OFF (so a preview doesn't
 # sound forever); the operator re-presses Play to hear it again.
 _TEST_BURST_MS = 700
@@ -63,14 +67,43 @@ _AM_TEST_BURST_MS = 1500
 _TEST_KIND = "CHOICE"
 
 
-def _phase3_cue_freqs() -> List[Tuple[str, int]]:
-    """The (label, frequency_hz) cues to calibrate, read from phase3.json so the
-    keys match the tones Phase 3 actually plays; falls back to the firmware
-    defaults if the config can't be read."""
-    hi, lo = _DEFAULT_HIGH_HZ, _DEFAULT_LOW_HZ
+def read_phase3_for_cues(path=None) -> Tuple[Optional[dict], str]:
+    """phase3.json as this page uses it: ``(config, problem)``. ``problem`` is
+    "" exactly when the Phase 3 tab would accept the file (the same strict
+    check); otherwise it says why (docs/decisions/0271). A missing file gives
+    the built-in defaults and an unparseable one None; a file that parses but
+    fails the check is still returned, so the page offers the tones it always
+    did."""
+    path = str(path or host_dir() / "phase3.json")
     try:
-        cfg = load_phase3_config(str(host_dir() / "phase3.json"))
-        seq = cfg.get("sequence", {})
+        cfg = load_phase3_config(path)
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+    if not os.path.exists(path):
+        return cfg, config_problems.missing_file_text(os.path.basename(path))
+    try:
+        validate_phase3_config(cfg, strict_keys=True)
+    except Exception as e:
+        return cfg, f"{type(e).__name__}: {e}"
+    return cfg, ""
+
+
+def phase3_problem_line(problem: str) -> str:
+    """The page's warning when phase3.json could not be used."""
+    return (f"\u26a0 phase3.json could not be used ({problem}). Phase 3 will "
+            f"not arm until it is fixed; the tones and AM rates shown here may "
+            f"not be the ones it plays.")
+
+
+def _phase3_cue_freqs(cfg: Optional[dict] = None) -> List[Tuple[str, int]]:
+    """The (label, frequency_hz) cues to calibrate, from ``cfg`` (default: read
+    phase3.json) so the keys match the tones Phase 3 actually plays; falls back
+    to the firmware defaults if the config can't be read."""
+    hi, lo = _DEFAULT_HIGH_HZ, _DEFAULT_LOW_HZ
+    if cfg is None:
+        cfg, _problem = read_phase3_for_cues()
+    try:
+        seq = (cfg or {}).get("sequence", {})
         hi = int(seq.get("high_tone_hz", hi))
         lo = int(seq.get("low_tone_hz", lo))
     except Exception:
@@ -78,10 +111,13 @@ def _phase3_cue_freqs() -> List[Tuple[str, int]]:
     return [("HIGH", hi), ("LOW", lo)]
 
 
-def phase3_am_rates() -> Tuple[float, float]:
-    """(fast, slow) AM modulation rates from phase3.json (defaults on error)."""
+def phase3_am_rates(cfg: Optional[dict] = None) -> Tuple[float, float]:
+    """(fast, slow) AM modulation rates from ``cfg`` (default: read
+    phase3.json); the built-in rates on error."""
+    if cfg is None:
+        cfg, _problem = read_phase3_for_cues()
     try:
-        st = to_cue_stimulus(load_phase3_config(str(host_dir() / "phase3.json")))
+        st = to_cue_stimulus(cfg or {})
     except Exception:
         st = CueStimulus()
     return st.am_fast_hz, st.am_slow_hz
@@ -94,7 +130,8 @@ class CueCalibrationView:
                  config_path=None) -> None:
         self._send = send
         self._path = config_path or cue_calibration.default_calibration_path()
-        self._cues = _phase3_cue_freqs()
+        phase3_cfg, self._phase3_problem = read_phase3_for_cues()
+        self._cues = _phase3_cue_freqs(phase3_cfg or {})
         self._pct_vars: Dict[int, tk.IntVar] = {}
         # Per-target: the current COMMANDED Hz (what we actually send), the
         # operator's measured-actual entry, and the label that echoes commanded.
@@ -118,7 +155,7 @@ class CueCalibrationView:
         except (OSError, ValueError):
             saved_noise = cue_calibration.DEFAULT_GAIN_PCT
         self._noise_var = tk.IntVar(value=int(saved_noise))
-        self._am_rates = phase3_am_rates()
+        self._am_rates = phase3_am_rates(phase3_cfg or {})
 
         frame = ttk.LabelFrame(
             parent, text="Cue calibration  -  balance volume + correct frequency, then Save")
@@ -129,9 +166,17 @@ class CueCalibrationView:
                  "spectrum app) and\nSet - the commanded tone is corrected so the "
                  "speaker emits the target.  Saved values auto-apply to Phase 3 "
                  "and the speaker test.")
-        ttk.Label(frame, text=intro, justify="left",
-                  font=("TkDefaultFont", 8)).grid(
-            row=0, column=0, columnspan=8, sticky="w", padx=6, pady=(6, 8))
+        head = ttk.Frame(frame)
+        head.grid(row=0, column=0, columnspan=8, sticky="w", padx=6, pady=(6, 8))
+        ttk.Label(head, text=intro, justify="left",
+                  font=("TkDefaultFont", 8)).pack(anchor="w")
+        self._phase3_warn_var = tk.StringVar(
+            value=(phase3_problem_line(self._phase3_problem)
+                   if self._phase3_problem else ""))
+        if self._phase3_problem:
+            ttk.Label(head, textvariable=self._phase3_warn_var,
+                      foreground=_WARN_COLOUR, wraplength=700,
+                      justify="left").pack(anchor="w", pady=(4, 0))
 
         # ---- Volume section ----
         ttk.Label(frame, text="Volume", font=("TkDefaultFont", 8, "bold")).grid(
