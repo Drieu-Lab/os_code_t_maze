@@ -398,6 +398,11 @@ visit pays out. Because the credit is consumed each time, the rat has to make a
 new out-and-back trip for every reward - which naturally spreads it around the
 maze and prevents camping.
 
+**A free first reward:** a rat new to the maze does not yet know the well
+gives water, so Phase 1 gives one reward per recording without a trip out:
+the first time the rat reaches the well after Session Start. If it is already
+in the hub, it has to leave and come back first (ADR-0272).
+
 **Optional gentle transition:** a `nonstem_reward_prob` setting lets a *non-stem*
 excursion count only some of the time (a stem excursion always counts). Fading
 this probability from 1.0 toward 0.0 across sessions smoothly turns Phase 1 into
@@ -619,6 +624,7 @@ live in `host/rules.json`, which you edit directly. Its knobs:
 | `rearm_refractory_ms`, `rearm_on_exit` | *(prime_and_lick_topup)* the between-visit timer and re-arm-on-exit behaviour. |
 | `credential` | *(well_reward_with_excursion)* which excursion earns the next payout: `choice`, `choice_via_stem`, or `clean_loop`. |
 | `prime_on` | *(well_reward_with_excursion)* when the prime fires: `well_arrival` (on reaching the well), `well_lick` (first lick there), or `credential` (at the choice arm the moment the credential is earned; Phase 2a/2b). Legacy `prime_on_arrival` (true/false) still accepted. |
+| `first_reward`, `first_reward_on`, `first_reward_max_topups` | *(well_reward_with_excursion)* one reward per recording with no credential needed (Phase 1 only in the shipped file): on `well_arrival` (default) or `well_lick`, plus up to `first_reward_max_topups` lick top-ups (default 0). A rat already in the hub must leave and come back; an earned reward given first uses it up (ADR-0272). |
 | `debias` | *(well_reward_with_excursion, clean_loop or choice_via_stem)* cap on same-side runs to nudge the rat to alternate; e.g. `{mode:"uniform", min:3, max:5}`. |
 
 **Shaping profiles** (the Phase dropdown selects one; `active_profile` sets the

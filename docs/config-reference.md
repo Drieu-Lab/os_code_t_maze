@@ -117,6 +117,10 @@ Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.
   volume). With both, `reward_ul` wins and the line under **Arm rules** says
   the `pulse_ms` was ignored. A `reward_ul` that is not above 0 is refused on
   save (ADR-0263).
+- `first_reward` on a well rule gives one reward per recording without an
+  earned credit, on `first_reward_on` (`well_arrival` or `well_lick`), plus up
+  to `first_reward_max_topups` lick top-ups (default 0). Shipped on for
+  Phase 1 only (ADR-0272).
 - Broken: the Rules tab has no profiles and the start-up list names the file.
 
 **`host/cue_calibration.json`** (tracked; in the bundle). Per-tone volume

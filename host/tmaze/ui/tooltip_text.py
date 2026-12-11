@@ -353,6 +353,17 @@ TIPS: Dict[str, Entry] = {
                                               "excursion earns credit (stem "
                                               "excursions always do). 1.0 = "
                                               "Phase 1, 0.0 = Phase 2a.",
+    "rules.editor.field.first_reward": "One free reward the first time the rat "
+                                       "reaches the well in a recorded session "
+                                       "(after Start), before it has earned "
+                                       "one. Same volume as this rule's reward.",
+    "rules.editor.field.first_reward_on": "Where the first reward fires: "
+                                          "well_arrival (entering the well "
+                                          "area) or well_lick (first lick at "
+                                          "the well).",
+    "rules.editor.field.first_reward_max_topups": "Lick top-ups after the "
+                                                  "first reward, in the same "
+                                                  "visit (0 = none).",
     "rules.measure.a": "First landmark of the measurement segment.",
     "rules.measure.b": "Second landmark of the measurement segment.",
     "rules.measure.cm": "The real-world distance between the two landmarks, in "

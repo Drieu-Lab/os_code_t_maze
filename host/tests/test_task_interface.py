@@ -85,7 +85,8 @@ class NoTaskTest(unittest.TestCase):
         ctx = SummaryContext(t0_iso=None, session_dir=self.tmp,
                              locomotor=lambda: self.fail("asked"))
         self.assertEqual(NoTask("rules").summary_inputs(ctx), {
-            "reward_port": 2, "session_mode": "rules", "rules_pulses": []})
+            "reward_port": 2, "session_mode": "rules", "rules_pulses": [],
+            "rules_first_reward_pulses": 0})
 
 
 class CollectPartsTest(unittest.TestCase):
@@ -167,7 +168,10 @@ class TaskSummaryTest(unittest.TestCase):
     def test_rules_kwargs_name_the_first_pulse_port(self):
         self.assertEqual(task_summary.rules_summary_kwargs([(1, 300), (2, 300)]),
                          {"reward_port": 1, "session_mode": "rules",
-                          "rules_pulses": [(1, 300), (2, 300)]})
+                          "rules_pulses": [(1, 300), (2, 300)],
+                          "rules_first_reward_pulses": 0})
+        self.assertEqual(task_summary.rules_summary_kwargs(
+            [(2, 300)], first_reward_pulses=1)["rules_first_reward_pulses"], 1)
 
     def test_task_params_from_the_bundle_copy(self):
         self.assertEqual(task_summary.task_params_from_bundle(None), {})

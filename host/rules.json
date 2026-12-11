@@ -30,6 +30,9 @@
       "nonstem_reward_prob": "well_reward_with_excursion ('choice' credential only): probability 0..1 that a NON-stem excursion earns a credit (stem excursions always do). 1.0 = Phase 1 (any choice); 0.0 = exactly Phase 2a (stem-only). Lower it across sessions to fade Phase 1 into 2a without an extinction cliff (see ADR-0028); settable live in the Rules tab's Shaping control. Default 1.0.",
       "seed": "well_reward_with_excursion (optional): RNG seed for the non-stem fade roll and the debias cap draw, for reproducibility",
       "prime_on": "well_reward_with_excursion: when/where the prime fires - 'well_arrival' (on reaching the well while credited; default), 'well_lick' (first lick at the well fires the prime; lick-gated), or 'credential' (fire the instant the credential is earned, out at the choice zone, so the central-spout solenoid is the correct-choice signal; used by Phase 2a/2b - see ADR-0030). Legacy 'prime_on_arrival' (true/false) still accepted as an alias for well_arrival/well_lick.",
+      "first_reward": "well_reward_with_excursion: true = one free reward the first time the rat reaches the well in a recorded session (after Start), before it has earned one; same volume as the rule's reward. Once per recording, even after a re-arm, Save, Reload or Phase switch. A rat already in the hub at Start must leave the hub and come back first. An earned reward that reaches the rat first uses it up (logged first_reward_skipped); a blocked one (backstop, failed send) is offered again at the next arrival. Logged as first_reward; counted in the session's water and shown apart in the Stop summary. See docs/decisions/0272.",
+      "first_reward_on": "well_reward_with_excursion: where the first reward fires - 'well_arrival' (entering the well area; default) or 'well_lick' (first lick at the well).",
+      "first_reward_max_topups": "well_reward_with_excursion: lick top-ups after the first reward in the same visit (default 0), spaced by topup_cooldown_ms; logged as first_reward_topup.",
       "debias": "well_reward_with_excursion (clean_loop or choice_via_stem): anti-bias cap on the same-side run - {mode:'fixed', n:3} or {mode:'uniform', min:3, max:5, seed:optional}. clean_loop caps consecutive same-side loops; choice_via_stem caps consecutive same-side stem-gated choice entries. A run beyond the cap is logged (debias_withhold) but WITHHELD, nudging the animal to the other side. Omit for no cap."
     },
     "templates": {
@@ -61,7 +64,10 @@
           "max_topups": 3,
           "lick_debounce_ms": 150,
           "topup_cooldown_ms": 500,
-          "min_confidence": 0.5
+          "min_confidence": 0.5,
+          "first_reward": true,
+          "first_reward_on": "well_arrival",
+          "first_reward_max_topups": 0
         }
       ]
     },

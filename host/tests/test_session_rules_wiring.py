@@ -1864,7 +1864,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(self.rules.stage_label(), "Phase 2a")
         self.assertEqual(self.rules.summary_inputs(None), {
             "reward_port": 2, "session_mode": session_meta.MODE_RULES,
-            "rules_pulses": [(2, 300)]})
+            "rules_pulses": [(2, 300)], "rules_first_reward_pulses": 0})
         self.assertIsNone(self.rules.current_trial_index())
         self.assertIsNone(self.rules.limit_reached())
         self.rules.on_stop()
@@ -2042,6 +2042,205 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertTrue(self.session.is_active())
         self.assertEqual(self.session._manifest.animal, "600")
         self.assertNotIn("not in registry", self.session._status_var.get())
+
+    # ------------------------------- one-off first reward (ADR-0272)
+    def _use_first_reward(self, **fields):
+        """Phase 1 with the first reward ticked, picked in the Phase
+        dropdown, and the rat's tracked position fed through the tab's own
+        actuation step (``_walk``)."""
+        config = json.loads(json.dumps(_RULES_JSON))
+        config["profiles"]["phase1"]["rules"][0].update(
+            first_reward=True, **fields)
+        with open(self.rules_path, "w", encoding="utf-8") as fh:
+            json.dump(config, fh)
+        self.rules._reload_rules()
+        self._pick_profile(self._PHASE1_LABEL)
+        from tests.test_well_reward import make_zone_map
+        from tmaze.core.maze_state import MazeStateEstimator, MazeStateParams
+        self._est = MazeStateEstimator(make_zone_map(),
+                                       MazeStateParams(min_dwell_ticks=1))
+        self._t = 0.0
+
+    def _arm(self):
+        self._ready()
+        self.rules.apply(protocol.classify("0,MODE,FREEROAM"))
+        self.assertTrue(self.rules._gate_open(), msg=self.rules._gate_reason())
+
+    def _walk(self, *pts):
+        """The rat at each position in turn, one tracked frame each, through
+        the tab's actuation step with the gate as the tab sees it now."""
+        from tests.test_well_reward import tr
+        for pt in pts:
+            state = self._est.update(tr(*pt), self._t)
+            snap = rules_view._GateSnapshot(
+                gate_open=self.rules._gate_open(), needs_task=True)
+            self.rules._process_act_item(
+                ("frame", SimpleNamespace(state=state, track_result=None,
+                                          mono_ts=self._t)), snap)
+            self._t += 0.1
+
+    def _visit(self):
+        """Out to the stem and back to the well."""
+        from tests.test_well_reward import P_HUB, P_STEM
+        self._walk(P_STEM, P_HUB)
+
+    def _events(self):
+        return [r[3] for r in self._rules_csv()[1:]]
+
+    def test_first_reward_waits_for_start_and_is_counted(self):
+        self._use_first_reward()
+        self._arm()
+        self._visit()                                  # armed, not recording
+        self.assertEqual(self.sent, [])
+        self.session._start_session()
+        self._visit()
+        self.assertEqual(len(self.sent), 1)
+        self._visit()                                  # never a second one
+        self.assertEqual(len(self.sent), 1)
+        self.session._stop_session()
+        self.assertEqual(self._events(), ["first_reward"])
+        water = self._summary()["estimated_water"]
+        self.assertEqual(water["pulses"], 1)
+        self.assertEqual(water["first_reward_pulses"], 1)
+
+    def test_first_reward_is_once_per_recording_through_rule_changes(self):
+        """Re-arm, Save, Reload and a phase switch rebuild or re-arm the
+        rules; none of them makes the first reward owed again."""
+        self._use_first_reward()
+        self._arm()
+        self.session._start_session()
+        self._visit()
+        self.assertEqual(len(self.sent), 1)
+        self.rules._enable_var.set(False)
+        self._visit()                                  # gate shut
+        self._arm()
+        self._visit()
+        self.rules._save_rules()
+        self._arm()
+        self._visit()
+        self.rules._reload_rules()
+        self._arm()
+        self._visit()
+        self._pick_profile(_RULES_JSON["profiles"]["phase2a"]["label"])
+        self._pick_profile(self._PHASE1_LABEL)
+        self._arm()
+        self._visit()
+        self.assertEqual(len(self.sent), 1)
+        self.session._stop_session()
+        self.assertEqual(self._summary()["estimated_water"]
+                         ["first_reward_pulses"], 1)
+
+    def test_the_next_recording_gets_its_own_first_reward(self):
+        self._use_first_reward()
+        for _ in range(2):
+            self._arm()
+            self.session._start_session()
+            self._visit()
+            self.session._stop_session()
+            self.assertEqual(self._events(), ["first_reward"])
+        self.assertEqual(len(self.sent), 2)
+
+    def test_a_first_reward_that_did_not_go_out_stays_owed(self):
+        from tests.test_well_reward import P_HUB
+        self._use_first_reward()
+        self._arm()
+        self.session._start_session()
+        self.dispatcher._send = lambda _cmd: False
+        self._visit()
+        self.dispatcher._send = lambda cmd: self.sent.append(cmd) or True
+        self._walk(P_HUB)                              # same visit: not yet
+        self.assertEqual(self.sent, [])
+        self._visit()                                  # next arrival
+        self.assertEqual(len(self.sent), 1)
+        self.session._stop_session()
+        self.assertEqual(self._events(), ["suppressed", "first_reward"])
+        water = self._summary()["estimated_water"]
+        self.assertEqual((water["pulses"], water["first_reward_pulses"]),
+                         (1, 1))
+
+    def test_a_rat_at_the_well_at_start_must_leave_and_come_back(self):
+        from tests.test_well_reward import P_HUB
+        self._use_first_reward()
+        self._arm()
+        self._walk(P_HUB)
+        self.session._start_session()
+        self._walk(*[P_HUB] * 5)                       # stays put
+        self.assertEqual(self.sent, [])
+        self._visit()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_first_reward_stopped_by_the_minimum_gap_stays_owed(self):
+        self._use_first_reward()
+        self._arm()
+        self._rule_reward()                            # before Start
+        self.session._start_session()
+        self.dispatcher._clock = lambda: self._clock   # gap not yet over
+        self._visit()
+        self._clock += 5.0
+        self._visit()
+        self.session._stop_session()
+        self.assertEqual(self._events(), ["suppressed", "first_reward"])
+        self.assertEqual(self._summary()["estimated_water"]
+                         ["first_reward_pulses"], 1)
+
+    def test_a_blocked_earned_reward_leaves_the_first_reward_owed(self):
+        self._use_first_reward()
+        self._arm()
+        self.session._start_session()
+        self.dispatcher._send = lambda _cmd: False
+        self.rules._dispatch_reward(
+            FireReward(2, 300, "p1_well_choice", "prime"))
+        self.dispatcher._send = lambda cmd: self.sent.append(cmd) or True
+        self._visit()
+        self.session._stop_session()
+        self.assertEqual(self._events(), ["suppressed", "first_reward"])
+
+    def test_first_reward_topups_are_counted_with_it(self):
+        from tests.test_well_reward import P_HUB
+        self._use_first_reward(first_reward_max_topups=1)
+        self._arm()
+        self.session._start_session()
+        self._visit()
+        self._walk(*[P_HUB] * 6)                       # past the cooldown
+        snap = rules_view._GateSnapshot(gate_open=True, needs_task=True)
+        for _ in range(2):                             # the second is over
+            self.rules._process_act_item(               # the top-up limit
+                ("lick", "1,L,2,1", self._t - 0.09), snap)
+            self._t += 1.0
+        self.session._stop_session()
+        self.assertEqual(self._events(), ["first_reward", "first_reward_topup"])
+        water = self._summary()["estimated_water"]
+        self.assertEqual((water["pulses"], water["first_reward_pulses"]),
+                         (2, 2))
+
+    def test_an_earned_reward_first_uses_up_the_first_reward(self):
+        self._use_first_reward()
+        self._arm()
+        self.session._start_session()
+        self._rule_reward()                            # earned, sent first
+        self._visit()
+        self.assertEqual(len(self.sent), 1)
+        self.session._stop_session()
+        self.assertEqual(self._events(), ["prime", "first_reward_skipped"])
+        water = self._summary()["estimated_water"]
+        self.assertEqual((water["pulses"], water["first_reward_pulses"]),
+                         (1, 0))
+
+    def test_a_profile_without_it_writes_no_first_reward_rows(self):
+        self._ready()
+        self.session._start_session()
+        self._rule_reward()
+        self.session._stop_session()
+        self.assertEqual(self._events(), ["prime"])
+        self.assertEqual(self._summary()["estimated_water"]
+                         ["first_reward_pulses"], 0)
+
+    def test_save_adds_no_first_reward_fields_to_a_rule_without_them(self):
+        self.rules._save_rules()                       # Phase 2a, box off
+        with open(self.rules_path, encoding="utf-8") as fh:
+            [rule] = json.load(fh)["profiles"]["phase2a"]["rules"]
+        self.assertFalse({"first_reward", "first_reward_on",
+                          "first_reward_max_topups"} & set(rule))
 
 
 class _Child(task_interface.NoTask):

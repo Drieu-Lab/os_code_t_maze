@@ -115,7 +115,11 @@ if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
 # ``pulses``) and ``water_target`` also count the runs the Restart ended, listed
 # under ``estimated_water.earlier_runs``; before, both covered the last run only
 # (docs/decisions/0262).
-SCHEMA_VERSION = 11
+# v12: a Rules Shaping summary's ``estimated_water`` adds ``first_reward_pulses``
+# - how many of its ``pulses`` were the profile's one-off first reward and its
+# top-ups (already counted in ``pulses`` and ``ul``; docs/decisions/0272). A
+# Phase 3 summary has the same contents as in v11 (only the version differs).
+SCHEMA_VERSION = 12
 
 # Both inputs are measured from the Phase 3 arm edge, not Session Start (see the
 # module docstring + docs/future-work.md FW-0028); recorded so a reader knows what
@@ -187,6 +191,9 @@ class SessionSummary:
     # between Session Start and Stop of a Rules Shaping session; the shell
     # counts them where they are sent. Unused in a Phase 3 session.
     rules_pulses: List[Tuple[str, float]] = field(default_factory=list)
+    # How many of ``rules_pulses`` were the profile's one-off first reward and
+    # its top-ups (docs/decisions/0272); 0 in a Phase 3 session.
+    rules_first_reward_pulses: int = 0
     generated_iso: Optional[str] = None
     schema_version: int = SCHEMA_VERSION
     scope: str = SCOPE
@@ -329,6 +336,8 @@ class SessionSummary:
             "pulse_ms": ",".join(w for w, _ in widths),
             "per_pulse_ul": round(total / pulses, 1) if pulses else None,
             "by_ms": {w: c for w, c in widths},
+            # Already inside ``pulses`` / ``ul`` (docs/decisions/0272).
+            "first_reward_pulses": int(self.rules_first_reward_pulses),
         }
 
     @property
@@ -485,6 +494,7 @@ def build_summary(*, session_id: str, animal: str,
                   restart_water: Optional[Dict[str, Any]] = None,
                   session_mode: str = MODE_PHASE3,
                   rules_pulses: Optional[List[Tuple[Any, float]]] = None,
+                  rules_first_reward_pulses: int = 0,
                   generated_iso: Optional[str] = None) -> SessionSummary:
     """Build a :class:`SessionSummary` from the session metadata + the two frozen
     stat readouts, plus the folded task ``params``, the operator ``notes``
@@ -500,7 +510,9 @@ def build_summary(*, session_id: str, animal: str,
     ``session_mode="rules"`` makes this a Rules Shaping summary: its task water
     is ``rules_pulses`` - the ``(port, pulse_ms)`` of each rule-fired pulse the
     shell counted between Start and Stop - and its scope reads "Session Start to
-    Stop" (docs/decisions/0245). The default is a Phase 3 summary, unchanged.
+    Stop" (docs/decisions/0245). ``rules_first_reward_pulses`` is how many of
+    those pulses were the profile's one-off first reward and its top-ups
+    (docs/decisions/0272). The default is a Phase 3 summary, unchanged.
     ``generated_iso`` defaults to now (the moment the summary was built)."""
     mode = str(session_mode or MODE_PHASE3)
     return SessionSummary(
@@ -508,6 +520,7 @@ def build_summary(*, session_id: str, animal: str,
         scope=SCOPE_RULES if mode == MODE_RULES else SCOPE,
         rules_pulses=[(normalize_port(p), float(ms))
                       for p, ms in (rules_pulses or [])],
+        rules_first_reward_pulses=int(rules_first_reward_pulses or 0),
         session_id=session_id, animal=animal, t0=t0, t_end=t_end,
         reward_liquid=normalize_liquid(reward_liquid),
         reward_port=normalize_port(reward_port),
@@ -617,8 +630,12 @@ def _rules_water_str(water: Dict[str, Any]) -> str:
     """A Rules Shaping session's rule-fired reward water as a one-line string
     (docs/decisions/0245); a session with no rule reward reads ``0 pulses``."""
     widths = f" @ {water['pulse_ms']} ms" if water["pulses"] else ""
+    first = water.get("first_reward_pulses") or 0
+    incl = (f", incl. {first} first-reward pulse{'s' if first != 1 else ''}"
+            if first else "")
     return (f"{reward_volume.format_volume(water['ul'])}   "
-            f"[{water['pulses']} rule-fired pulses{widths}; excl. manual]")
+            f"[{water['pulses']} rule-fired pulses{widths}{incl}; "
+            "excl. manual]")
 
 
 def _manual_water_str(water: Dict[str, Any]) -> str:

@@ -29,7 +29,7 @@ provenance-labelled channels**, never summed (see the registry below).
 Related per-bundle streams these join (not re-defined here): the session manifest
 `session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
 the behavioural summary `summary/session_summary_<id>.json`
-(ADR-0071/0073/0078; v10, ADR-0245), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
+(ADR-0071/0073/0078; v12, ADR-0245/0262/0272), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
 
 **Where the bundles are.** The folders scanned for bundles are the tracked
 `host/recordings_roots.json` (ADR-0156): `primary` (null = the rig's write folder)
@@ -257,6 +257,10 @@ Session Start. It differs from a Phase 3 bundle in these places:
   leaves one row each: `profile_set` (the Phase dropdown), `rules_saved` (Save)
   and `rules_reloaded` (Reload), with the profile key in `detail` (and the
   error text if a reload failed). All three also untick "Arm rules".
+  A profile with the one-off first reward (ADR-0272) adds `first_reward` /
+  `first_reward_topup` reward rows, or one `first_reward_skipped` row
+  (`detail` `{"reason": "earned_first", "earned": <event>}`) when an earned
+  reward went out first.
 - `config/rules.json` — the rules the Rules tab had loaded and was running at
   Start, with `active_profile` set to the profile in use; its entry in
   `config_snapshot.json` is marked `rewritten: true`. It is not a copy of the
@@ -279,11 +283,13 @@ Session Start. It differs from a Phase 3 bundle in these places:
   log also gets a `reward_sized` row per rule for an arm during a recording.
   There are no `cue_mapping`,
   `session_cap` or `reward_policy` blocks.
-- Summary (`session_summary_<id>.json`, schema 10) — `session_mode: "rules"`,
+- Summary (`session_summary_<id>.json`, from schema 10) — `session_mode: "rules"`,
   `scope: "Session Start to Stop"`, and `estimated_water` built from the
   rule-fired pulses the Rules tab counted between Start and Stop:
   `{ul, pulses, pulse_ms, per_pulse_ul, by_ms}`, written with `pulses: 0` when
-  no rule fired. `cued_task`, `locomotion`, `session_cap`, `water_target`,
+  no rule fired. From schema 12 it also has `first_reward_pulses`: how many of
+  `pulses` were the first reward and its top-ups (already in `pulses` and
+  `ul`; ADR-0272). `cued_task`, `locomotion`, `session_cap`, `water_target`,
   `pre_start_trials` and `seed` are `null`.
 
 From schema 10 every summary carries `session_mode`; a Phase 3 summary is
@@ -295,6 +301,10 @@ water, and `estimated_water.earlier_runs` = `{runs, ul, pulses}` lists them;
 the block's other fields (`rewarded`, `topups`, `pulse_ms`, `by_ms`, ...)
 describe the last run only (ADR-0262). Without a Restart the summary is
 unchanged. Up to schema 10 both figures covered the last run only.
+
+Schema 12 adds `estimated_water.first_reward_pulses` to a Rules Shaping
+summary (above; ADR-0272). A Phase 3 summary has the same contents as in
+schema 11; only its `schema_version` reads 12.
 
 ## `session_registry.csv` (v6)
 

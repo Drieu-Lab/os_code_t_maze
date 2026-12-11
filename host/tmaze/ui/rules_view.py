@@ -78,7 +78,9 @@ except Exception:  # pragma: no cover
     _draw_overlay = None  # type: ignore
 
 from tmaze.core.rules_engine import (
-    DEBIAS_CREDENTIALS, NONSTEM_CREDENTIALS, RULE_EDIT_FIELDS,
+    DEBIAS_CREDENTIALS, FIRST_REWARD_REASONS, FIRST_REWARD_SKIPPED,
+    FIRST_REWARD_SUBFIELDS, NONSTEM_CREDENTIALS, REASON_FIRST_REWARD,
+    RULE_EDIT_FIELDS,
     RULE_FIELD_CHOICES, EngineDefaults, FireReward, LogEvent, RewardSizeError,
     RulesEngine, Scale, apply_rule_rewards, coerce_rule_field,
     describe_rule_rewards, load_rules_config, resolve_landmark,
@@ -236,6 +238,12 @@ class RulesControlView(VisionActuator):
         # actuation thread counts).
         self._session_id = ""
         self._session_pulses: list = []
+        # Whether a reward reached the wire in the bound session (it ends the
+        # profile's first reward), and how many of its pulses were first-
+        # reward pulses, for the summary (docs/decisions/0272). Reset at each
+        # bind; same lock.
+        self._session_rewarded = False
+        self._session_first_pulses = 0
         # Reward pulses sent while NO session is bound, since the rules were
         # last armed (or the last session ended): water the rat earned that no
         # session counts. At the next bind they move to ``_pre_session_pulses``
@@ -384,6 +392,8 @@ class RulesControlView(VisionActuator):
             self._session_id = str(session_id or "")
             if self._session_id:
                 self._session_pulses = []
+                self._session_rewarded = False
+                self._session_first_pulses = 0
                 self._pre_session_pulses = self._unbound_pulses
                 self._unbound_pulses = []
                 self._send_fails = 0
@@ -543,7 +553,10 @@ class RulesControlView(VisionActuator):
         return self.pre_session_reward_pulses()
 
     def summary_inputs(self, ctx) -> dict:
-        return task_summary.rules_summary_kwargs(self.session_reward_pulses())
+        with self._log_lock:
+            first = self._session_first_pulses
+        return task_summary.rules_summary_kwargs(
+            self.session_reward_pulses(), first_reward_pulses=first)
 
     def set_intervention_sink(self, cb) -> None:
         """Attach (or clear) the Session panel's enqueue-only note sink; a
@@ -793,8 +806,12 @@ class RulesControlView(VisionActuator):
             ttk.Label(grid, text=key + ":").grid(
                 row=r, column=0, sticky="w", padx=(2, 4), pady=1)
             if kind == "bool":
-                var: tk.Variable = tk.BooleanVar(value=bool(rule.get(key, True)))
+                var: tk.Variable = tk.BooleanVar(
+                    value=bool(rule.get(key, key != "first_reward")))
                 w: tk.Widget = ttk.Checkbutton(grid, variable=var)
+                if key == "first_reward":
+                    w.configure(
+                        command=lambda rw=row: self._sync_editor_enable(rw))
             elif key in RULE_FIELD_CHOICES:
                 choices = RULE_FIELD_CHOICES[key]
                 var = tk.StringVar(value=str(rule.get(key, choices[0])))
@@ -854,6 +871,14 @@ class RulesControlView(VisionActuator):
         if nonstem is not None:
             nonstem.configure(
                 state=("normal" if cred in NONSTEM_CREDENTIALS else "disabled"))
+        first_var = row["vars"].get("first_reward")
+        first_on = bool(first_var.get()) if first_var is not None else False
+        for key in FIRST_REWARD_SUBFIELDS:
+            w = row["widgets"].get(key)
+            if w is not None:
+                w.configure(state=(
+                    ("readonly" if key in RULE_FIELD_CHOICES else "normal")
+                    if first_on else "disabled"))
         db = row.get("debias")
         if db:
             applies = cred in DEBIAS_CREDENTIALS
@@ -874,11 +899,18 @@ class RulesControlView(VisionActuator):
         try:
             for row in rows:
                 rule = row["rule"]
+                first_var = row["vars"].get("first_reward")
+                first_on = bool(first_var.get()) if first_var is not None \
+                    else False
                 for key, var in row["vars"].items():
                     kind = row["kinds"][key]
                     raw = var.get()
                     if kind in ("int", "float") and str(raw).strip() == "":
                         continue      # leave a blank optional numeric unset
+                    if not first_on and key not in rule and (
+                            key == "first_reward"
+                            or key in FIRST_REWARD_SUBFIELDS):
+                        continue      # a profile without it stays without it
                     rule[key] = coerce_rule_field(kind, raw)
                 db = row.get("debias")
                 if db is not None:
@@ -1359,20 +1391,23 @@ class RulesControlView(VisionActuator):
         in shape (plus a volume_ul detail). A bare reward-spout fire (sol=1) is
         echoed by the firmware as REWARD,<port>,MANUAL,<ms>, so the GUI tally still
         counts it. See PROTOCOL.md / ADR-0007/0019."""
+        owed = self._first_reward_owed()
         if self._dispatcher is None:
             # Legacy fallback (no shared dispatcher wired): send directly, no
             # backstop/volume record. A send that returns False or raises did
             # not reach the wire (RigClient.send), so it is not counted for the
             # session and is reported like a dispatcher send failure.
-            if self._send is not None:
-                try:
-                    sent = self._send(f"R{fire.port}1,{fire.ms}") is not False
-                except Exception:
-                    sent = False
-                if sent:
-                    self._count_session_pulse(fire.port, fire.ms)
-                else:
-                    self._note_reward_send_failed(fire)
+            if self._send is None:
+                return
+            try:
+                sent = self._send(f"R{fire.port}1,{fire.ms}") is not False
+            except Exception:
+                sent = False
+            if sent:
+                self._count_session_pulse(fire.port, fire.ms, fire.reason)
+            else:
+                self._note_reward_send_failed(fire)
+            self._after_reward(fire, sent, owed)
             return
         rec = self._dispatcher.fire(fire.port, fire.ms, reason=fire.reason,
                                     rule_id=fire.rule_id,
@@ -1391,6 +1426,37 @@ class RulesControlView(VisionActuator):
                                       "intended": rec.reason, "port": rec.port}))
             if rec.suppressed_reason == "send_failed":
                 self._note_reward_send_failed(fire)
+        self._after_reward(fire, rec.fired, owed)
+
+    # ------------------------------------------- first reward (0272)
+    def _first_reward_owed(self) -> bool:
+        """The first reward of a profile that has one is owed while a session
+        records and no reward has reached the wire in it yet (only rewards
+        sent after Start count; docs/decisions/0272)."""
+        with self._log_lock:
+            return bool(self._session_id) and not self._session_rewarded
+
+    def _after_reward(self, fire: FireReward, delivered: bool,
+                      owed_before: bool) -> None:
+        """Tell the engine how a reward went (actuation thread). A blocked
+        first reward stays owed for the next arrival; a delivered reward of
+        any kind ends the first reward at once, so no stale "owed" reaches
+        the next tick; an earned reward delivered first leaves a
+        ``first_reward_skipped`` row."""
+        engine = self._engine
+        if engine is None:
+            return
+        if fire.reason == REASON_FIRST_REWARD:
+            engine.first_reward_delivered(fire.rule_id, delivered)
+        if not (delivered and owed_before):
+            return
+        engine.set_first_reward_allowed(False)
+        if fire.reason not in FIRST_REWARD_REASONS and \
+                engine.has_first_reward():
+            self._log_event(LogEvent(FIRST_REWARD_SKIPPED, fire.rule_id,
+                                     {"reason": "earned_first",
+                                      "earned": fire.reason}),
+                            session_only=True)
 
     def _note_reward_send_failed(self, fire: FireReward) -> None:
         """A reward command did not reach the wire: nothing was counted, so
@@ -1429,6 +1495,10 @@ class RulesControlView(VisionActuator):
         engine = self._engine
         if engine is None:
             return
+        # Owed only while the gate is open, so a reopen re-checks where the
+        # rat is (docs/decisions/0272).
+        engine.set_first_reward_allowed(
+            snap.gate_open and self._first_reward_owed())
         kind = item[0]
         if kind == "frame":
             bundle = item[1]
@@ -1554,21 +1624,26 @@ class RulesControlView(VisionActuator):
         file in use. Reads two plain strings; no lock."""
         return self._log_warn_text + self._log_status_text
 
-    def _count_pulse_locked(self, port, ms) -> None:
+    def _count_pulse_locked(self, port, ms, reason: str = "") -> None:
         """Add one reward pulse that reached the wire to the bound session's
         count, or - with no session bound - to the pulses sent outside a
-        session (docs/decisions/0245). Called under ``_log_lock``."""
+        session (docs/decisions/0245). A pulse in the session also marks it
+        rewarded, and a first-reward pulse is counted apart for the summary
+        (docs/decisions/0272). Called under ``_log_lock``."""
         pulse = (int(port), float(ms))
         if self._session_id:
             self._session_pulses.append(pulse)
+            self._session_rewarded = True
+            if reason in FIRST_REWARD_REASONS:
+                self._session_first_pulses += 1
         else:
             self._unbound_pulses.append(pulse)
 
-    def _count_session_pulse(self, port, ms) -> None:
+    def _count_session_pulse(self, port, ms, reason: str = "") -> None:
         """``_count_pulse_locked`` for the no-dispatcher path, which writes no
         log row."""
         with self._log_lock:
-            self._count_pulse_locked(port, ms)
+            self._count_pulse_locked(port, ms, reason)
 
     def _log_session_change(self, name: str, **detail) -> None:
         """Write a row for a change made in this tab (profile switch, Save,
@@ -1589,7 +1664,7 @@ class RulesControlView(VisionActuator):
             if session_only and not self._session_id:
                 return
             if session_pulse is not None:
-                self._count_pulse_locked(*session_pulse)
+                self._count_pulse_locked(*session_pulse, reason=ev.name)
             self._ensure_log()
             if self._log_writer is None:
                 return

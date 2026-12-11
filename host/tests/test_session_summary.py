@@ -379,7 +379,7 @@ class TestRewardLiquidAndPort(unittest.TestCase):
         summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
                       reward_liquid="H2O", reward_port=2)
         data = json.loads(summ.render_json())
-        self.assertEqual(data["schema_version"], 11)
+        self.assertEqual(data["schema_version"], 12)
         self.assertEqual(data["reward_liquid"], "water")
         self.assertEqual(data["reward_port"], "center")
         self.assertIn("Reward:      water at the center port", summ.render_text())
@@ -449,7 +449,8 @@ class TestRulesSession(unittest.TestCase):
             data = json.loads(self._rules(pulses).render_json())
             self.assertEqual(data["estimated_water"],
                              {"ul": 0.0, "pulses": 0, "pulse_ms": "",
-                              "per_pulse_ul": None, "by_ms": {}})
+                              "per_pulse_ul": None, "by_ms": {},
+                              "first_reward_pulses": 0})
 
     def test_json_names_the_mode_and_scope(self):
         data = json.loads(self._rules([(2, 300)]).render_json())
@@ -473,6 +474,26 @@ class TestRulesSession(unittest.TestCase):
     def test_text_for_a_session_with_no_rule_reward(self):
         text = self._rules([]).render_text()
         self.assertIn("[0 rule-fired pulses; excl. manual]", text)
+
+    def test_first_reward_pulses_are_reported_inside_the_total(self):
+        # v12 (docs/decisions/0272): already in "pulses", listed apart.
+        summ = self._rules([(2, 300), (2, 300)], rules_first_reward_pulses=1)
+        data = json.loads(summ.render_json())
+        self.assertEqual(data["schema_version"], 12)
+        self.assertEqual(data["estimated_water"]["pulses"], 2)
+        self.assertEqual(data["estimated_water"]["first_reward_pulses"], 1)
+        self.assertIn("[2 rule-fired pulses @ 300 ms, incl. 1 first-reward "
+                      "pulse; excl. manual]", summ.render_text())
+
+    def test_no_first_reward_says_nothing_in_the_text(self):
+        summ = self._rules([(2, 300)])
+        self.assertEqual(summ.estimated_water["first_reward_pulses"], 0)
+        self.assertNotIn("first-reward", summ.render_text())
+
+    def test_phase3_summary_gains_no_first_reward_key(self):
+        summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      rules_first_reward_pulses=3)
+        self.assertNotIn("first_reward", summ.render_json())
 
     def test_phase3_summary_ignores_rules_pulses(self):
         # The default mode is Phase 3: still no estimate without cued stats.

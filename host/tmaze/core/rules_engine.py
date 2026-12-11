@@ -61,6 +61,9 @@ from tmaze.core.reward.reward_dispenser import (  # noqa: F401  (LickAt/CONJUNCT
     CONJUNCTION_FRESH_S, FireReward, LickAt, LogEvent, RewardTrigger, WellDispenser,
 )
 from tmaze.core.reward import reward_volume
+from tmaze.core.reward.first_reward import (  # noqa: F401  (re-export)
+    FIRST_REWARD_MODES, FIRST_REWARD_REASONS, FIRST_REWARD_SKIPPED,
+    REASON_FIRST_REWARD, FirstReward)
 from tmaze.core.reward.reward_calibration import (
     liquid_label, normalize_liquid, normalize_port)
 
@@ -454,6 +457,12 @@ class WellRewardWithExcursionRule:
         self._dispenser = WellDispenser(
             params, default_topup_cooldown_ms=defaults.topup_cooldown_ms,
             rule_id=self.id)
+        # The one-off first reward of a recorded session (docs/decisions/
+        # 0272); inert unless the rule sets ``first_reward``.
+        self._first = FirstReward(
+            params, rule_id=self.id, port=self._dispenser.port,
+            lick_debounce_ms=self._dispenser.lick_debounce_ms,
+            topup_cooldown_ms=self._dispenser.topup_cooldown_ms)
         # Read-only mirrors used by the wiring below and status().
         self.credential = self._trigger.credential
         self.prime_on = self._dispenser.prime_on
@@ -486,8 +495,26 @@ class WellRewardWithExcursionRule:
         """Delegate to the Trigger (kept for direct-drive tests of the fade)."""
         return self._trigger._earn_credential(task)
 
+    # --------------------------------------------------- first reward (0272)
+    @property
+    def has_first_reward(self) -> bool:
+        return self._first.enabled
+
+    def set_first_reward_allowed(self, allowed: bool) -> None:
+        self._first.set_allowed(allowed)
+
+    def first_reward_delivered(self, ok: bool) -> None:
+        self._first.delivered(ok)
+
     # ------------------------------------------------------------------ tick
     def tick(self, frame: Frame) -> List:
+        actions = self._tick_earned(frame)
+        earned = any(isinstance(a, FireReward) for a in actions)
+        actions.extend(self._first.tick(frame.task, self.pulse_ms,
+                                        earned_fired=earned))
+        return actions
+
+    def _tick_earned(self, frame: Frame) -> List:
         task = frame.task
         if task is None:
             return []
@@ -518,18 +545,23 @@ class WellRewardWithExcursionRule:
                                       credit_pending=self._trigger.armed)
         if res.consumed_credit:
             self._trigger.armed = False
-        return res.actions
+        earned = any(isinstance(a, FireReward) for a in res.actions)
+        return list(res.actions) + self._first.on_lick(
+            port, now, self.pulse_ms, earned_fired=earned)
 
     # ---------------------------------------------------------------- status
     def status(self) -> dict:
-        return {"id": self.id, "state": self._dispenser.state,
-                "armed": self._trigger.armed,
-                "credential": self._trigger.credential,
-                "prime_on": self._dispenser.prime_on,
-                "topups": self._dispenser.topups,
-                "max_topups": self._dispenser.max_topups,
-                "fires": self._dispenser.fires,
-                "nonstem_reward_prob": self._trigger.nonstem_reward_prob}
+        st = {"id": self.id, "state": self._dispenser.state,
+              "armed": self._trigger.armed,
+              "credential": self._trigger.credential,
+              "prime_on": self._dispenser.prime_on,
+              "topups": self._dispenser.topups,
+              "max_topups": self._dispenser.max_topups,
+              "fires": self._dispenser.fires,
+              "nonstem_reward_prob": self._trigger.nonstem_reward_prob}
+        if self._first.enabled:
+            st["first_reward"] = self._first.status()
+        return st
 
 
 TEMPLATES = {
@@ -549,6 +581,12 @@ def build_rule(params: dict, defaults: EngineDefaults):
     if cls is None:
         raise ValueError(
             f"unknown rule template {name!r}; known: {sorted(TEMPLATES)}")
+    if cls is not WellRewardWithExcursionRule and \
+            params.get("first_reward"):
+        raise ValueError(
+            f"rule {params.get('id', '?')!r}: first_reward is only for "
+            f"{WellRewardWithExcursionRule.TEMPLATE!r} rules "
+            "(docs/decisions/0272)")
     rule_reward_ul(params)
     if params.get("reward_ul") is not None:
         params = dict(params, pulse_ms=0)
@@ -798,6 +836,27 @@ class RulesEngine:
                 out.extend(rule.on_lick(port, now))
         return out
 
+    # --------------------------------------------------- first reward (0272)
+    def has_first_reward(self) -> bool:
+        """Whether an enabled rule gives a one-off first reward."""
+        return any(getattr(r, "has_first_reward", False) for r in self.rules
+                   if getattr(r, "enabled", True))
+
+    def set_first_reward_allowed(self, allowed: bool) -> None:
+        """Whether the first reward is owed now (the Rules tab: a session
+        records, the gate is open and nothing was delivered in it yet)."""
+        for rule in self.rules:
+            if hasattr(rule, "set_first_reward_allowed"):
+                rule.set_first_reward_allowed(allowed)
+
+    def first_reward_delivered(self, rule_id: str, ok: bool) -> None:
+        """The outcome of a ``first_reward`` pulse: not ``ok`` (blocked) makes
+        it owed again from the rat's next visit to the well."""
+        for rule in self.rules:
+            if getattr(rule, "id", None) == rule_id and \
+                    hasattr(rule, "first_reward_delivered"):
+                rule.first_reward_delivered(ok)
+
     # --------------------------------------------------------------- gating
     @staticmethod
     def _parse_lick(line: str) -> Optional[int]:
@@ -857,13 +916,21 @@ RULE_EDIT_FIELDS: Dict[str, List[Tuple[str, str]]] = {
         ("credential", "str"),
         ("prime_on", "str"),
         ("nonstem_reward_prob", "float"),
+        ("first_reward", "bool"),
+        ("first_reward_on", "str"),
+        ("first_reward_max_topups", "int"),
     ],
 }
 
 RULE_FIELD_CHOICES: Dict[str, List[str]] = {
     "credential": list(WellRewardWithExcursionRule._CREDENTIALS),
     "prime_on": ["well_arrival", "well_lick", "credential"],
+    "first_reward_on": list(FIRST_REWARD_MODES),
 }
+
+# Fields that only mean something when ``first_reward`` is ticked; the GUI
+# greys them out otherwise (docs/decisions/0272).
+FIRST_REWARD_SUBFIELDS = ("first_reward_on", "first_reward_max_topups")
 
 # Credentials for which the conditionally-meaningful well fields apply; the GUI
 # grays them out otherwise (the engine already ignores them). nonstem_reward_prob

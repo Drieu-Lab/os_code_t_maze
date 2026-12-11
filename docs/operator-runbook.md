@@ -90,6 +90,10 @@ appear on screen.
    - If **Arm rules** unticks itself with "no measured curve", the **Reward**
      liquid (Session panel, step 5) has no calibration. Set it to the liquid in
      the reservoir (normally `10% sucrose`) and tick **Arm rules** again.
+   - **Phase 1** gives one free reward per session, the first time the rat
+     reaches the well after **Start session**. A rat already at the well gets
+     it after it leaves the hub and comes back. The Stop summary lists it as
+     "incl. 1 first-reward pulse".
 
 ### 5. Session panel (Rig view, bottom right)
 
