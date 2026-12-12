@@ -770,6 +770,9 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertTrue(self.session.is_active())
         self.assertIn("rules not armed", self.session._status_var.get())
         self.assertIs(self._manifest()["provenance"]["rules"]["armed"], False)
+        # Nothing was armed, so no settings record (docs/decisions/0280).
+        self.assertFalse(os.path.exists(os.path.join(
+            self.session._session_dir, "config", "session_settings_used.json")))
 
     # ------------------------------------------------------ what the bundle holds
     def test_bundle_is_labelled_rules_with_the_profile_stage(self):
@@ -837,13 +840,79 @@ class SessionRulesWiringTest(unittest.TestCase):
         expected["active_profile"] = "phase1"          # the profile that ran
         self.assertEqual(kept, expected)
         self.assertIs(self._snapshot_entry("rules.json").get("rewritten"), True)
-        # Shaping sessions write no settings record yet (docs/decisions/0277).
-        self.assertFalse(os.path.exists(os.path.join(
-            self.session._session_dir, "config", "session_settings_used.json")))
         # The file on disk was only read, never written by the session.
         with open(self.rules_path, encoding="utf-8") as fh:
             self.assertEqual(json.load(fh), on_disk)
         self._assert_clean_audit()                     # hash matches the copy
+
+    # ------------------------------- the shaping settings record (0280)
+    def _settings_used_path(self):
+        return os.path.join(self.session._session_dir, "config",
+                            "session_settings_used.json")
+
+    def _used_rows(self):
+        return {r["setting"]: r for r in self._read_json(
+            "config", "session_settings_used.json")["settings"]}
+
+    def test_bundle_records_the_shaping_settings_used(self):
+        """An armed shaping session's bundle lists what it ran with, each
+        value with its source, and arms the same reward as before."""
+        self._write_roster({"600": 70.0})
+        self._pick_profile(self._PHASE1_LABEL)
+        self.rules._profiles["phase1"]["session_limit"] = {
+            "max_rewards": 150, "max_minutes": 45}
+        self._set_profile_reward_ul(70.0)
+        self._ready()
+        self.assertEqual(self._armed_widths(), [365])  # as before 0280
+        self.session._start_session()
+        self._rule_reward(ms=365)
+        self.session._stop_session()
+
+        record = self._read_json("config", "session_settings_used.json")
+        self.assertEqual(
+            {k: record[k] for k in ("schema_version", "session_id",
+                                    "session_mode", "stage", "task_label",
+                                    "settings_from")},
+            {"schema_version": 1, "session_id": self.session._session_id,
+             "session_mode": "rules", "stage": "Phase 1",
+             "task_label": "shaping", "settings_from": "files"})
+        rows = self._used_rows()
+
+        def row(name):
+            return rows[name]["value"], rows[name]["source"]
+
+        self.assertEqual(row("rules.active_profile"), ("phase1", "tab"))
+        self.assertEqual(row("rules.p1_well_choice.reward_ul"),
+                         (70.0, "animals.json"))
+        self.assertEqual(row("rules.p1_well_choice.pulse_ms"),
+                         (365, "animals.json"))
+        self.assertEqual(row("rules.p1_well_choice.nonstem_reward_prob"),
+                         (0.4, "rules.json"))
+        self.assertEqual(row("rules.p1_well_choice.max_topups"),
+                         (1, "rules.json"))
+        self.assertEqual(row("defaults.global_min_interval_ms"),
+                         (500, "rules.json"))
+        self.assertEqual(row("session_limit.max_rewards"), (150, "rules.json"))
+        self.assertEqual(row("session_limit.max_minutes"), (45, "rules.json"))
+        self.assertEqual(row("animals.reward_ul"), (70.0, "animals.json"))
+        self.assertEqual(row("animals.daily_water_ml"), (None, "animals.json"))
+        # The record agrees with the manifest's block of what was armed.
+        armed = self._manifest()["provenance"]["rules"]["rewards"][0]
+        self.assertEqual((armed["reward_ul"], armed["pulse_ms"]), (70.0, 365))
+        self.assertIsNone(self._snapshot_entry(
+            "session_settings_used.json").get("source"))
+        self._assert_clean_audit()
+
+    def test_a_typed_width_rule_records_no_volume(self):
+        self._ready()                                  # phase2a, pulse_ms 300
+        self.session._start_session()
+        rows = self._used_rows()
+        self.assertEqual(rows["rules.p2a_well_stem.pulse_ms"]["value"], 300)
+        self.assertEqual(rows["rules.p2a_well_stem.pulse_ms"]["source"],
+                         "rules.json")
+        self.assertIsNone(rows["rules.p2a_well_stem.reward_ul"]["value"])
+        self.assertNotIn("rules.p2a_well_stem.nonstem_reward_prob", rows)
+        self.assertFalse(any(n.startswith("session_limit.") for n in rows))
 
     def test_bundle_gets_a_plain_copy_when_the_rules_did_not_load(self):
         with open(self.rules_path, "w", encoding="utf-8") as fh:
@@ -857,6 +926,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         # ordinary file copy. (That copy is of the checkout's host/rules.json,
         # so this test asserts nothing about its contents.)
         self.assertFalse(self._snapshot_entry("rules.json").get("rewritten"))
+        self.assertFalse(os.path.exists(self._settings_used_path()))
 
     def test_profile_without_a_choice_rule_has_no_nonstem_probability(self):
         self._ready()

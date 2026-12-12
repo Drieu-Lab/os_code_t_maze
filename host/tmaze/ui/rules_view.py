@@ -87,6 +87,7 @@ from tmaze.core.rules_engine import (
     resolve_rule_rewards, save_rules_config, set_rule_debias,
     validate_profile_rules,
 )
+from tmaze.core import rules_settings
 from tmaze.core.records import animals, changed_since
 from tmaze.core.reward import arm_inputs, reward_volume, shaping_limit
 from tmaze.core.session import session_start, task_summary
@@ -570,8 +571,26 @@ class RulesControlView(VisionActuator):
         return {}
 
     def settings_used(self):
-        # Shaping sessions write no settings record yet (docs/decisions/0277).
-        return None
+        """The shaping settings with their sources, for the bundle's
+        ``config/session_settings_used.json`` (docs/decisions/0280), or None
+        when rules.json did not load or the rules are not armed with their
+        rewards sized: an unarmed Start writes no record."""
+        if self._built_config is None or not self.is_armed() \
+                or not self._rewards_sized:
+            return None
+        animal = self._armed_animal or ""
+        reg = self._animal_registry
+        roster_ul = daily_ml = None
+        if reg is not None and animal:
+            try:
+                roster_ul = reg.reward_ul(animal)
+                daily_ml = reg.daily_water_ml(animal)
+            except Exception:
+                roster_ul = daily_ml = None
+        return rules_settings.files_settings(
+            self._built_config, rewards=self._armed_rewards,
+            limit=self._limit_in_force_dict(),
+            roster_reward_ul=roster_ul, roster_daily_water_ml=daily_ml)
 
     def stage_label(self) -> str:
         """"Phase 1" / "Phase 2a" / "Phase 2b" from the active profile's

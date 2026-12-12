@@ -23,7 +23,7 @@ provenance-labelled channels**, never summed (see the registry below).
 | `rig_log.jsonl` | resources · `records/rig/` | Records Manager GUI (Rig log tab) or Experiment Control's **Rig note...** button (core `rig_log.py`) | 1 (first line) | 0235 |
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
 | `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 2 | 0079, 0244 |
-| `session_settings_used.json` | code · per-bundle `config/` (Phase 3 sessions) | `session_controller` at Start (core `settings_used.py`, rows from `phase3_config.settings_rows`) | 1 | 0277 |
+| `session_settings_used.json` | code · per-bundle `config/` (Phase 3 sessions; armed Rules Shaping sessions) | `session_controller` at Start (core `settings_used.py`; rows from `phase3/settings_source.py` or `rules_settings.py`) | 1 | 0277, 0279, 0280 |
 | `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 6 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244 |
 | `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 6 (comment line; tracks the registry's number) | 0081, 0157 |
 
@@ -297,8 +297,10 @@ Session Start. It differs from a Phase 3 bundle in these places:
   `config_snapshot.json` is marked `rewritten: true`. It is not a copy of the
   file on disk, which may have been edited since it was loaded or name another
   profile. (If nothing was loaded, it is the plain file copy. A Phase 3
-  bundle's `rules.json` is always the plain copy.) There is no
-  `config/session_settings_used.json` yet (WP-4M8d; ADR-0277).
+  bundle's `rules.json` is always the plain copy.)
+- `config/session_settings_used.json` — the shaping settings the session ran
+  with, each with its source (ADR-0280; layout below). Written only when the
+  rules were armed at Start and `rules.json` had loaded.
 - Notes: an `auto:rules_pre_start` entry when the rules had already given
   reward between being armed and Start. It gives the number of pulses and the
   estimated volume; that water is in no session's `estimated_water`.
@@ -350,44 +352,86 @@ schema 12; only its `schema_version` reads 13.
 
 ## `session_settings_used.json` (v1)
 
-The settings a Phase 3 session ran on, one row per setting, frozen into the
-bundle's `config/` at Start beside `config/phase3.json` (ADR-0277). Listed in
-`config_snapshot.json` with `source: null` and `rewritten: true`, since it is
-made for the session, not copied.
+The settings a session ran on, one row per setting, frozen into the bundle's
+`config/` at Start (ADR-0277): beside `config/phase3.json` for a Phase 3
+session, beside `config/rules.json` for a Rules Shaping session (ADR-0280).
+Listed in `config_snapshot.json` with `source: null` and `rewritten: true`,
+since it is made for the session, not copied.
 
 `schema_version, session_id, session_mode, stage, task_label, settings_from`,
 then `settings`: a list of `{setting, value, source}`.
 
 - `session_mode` and `stage` are the values in `session_meta.json`;
-  `task_label` is `cued task` for `phase3` (`shaping` for `rules`, when
-  WP-4M8d adds it).
-- `settings_from` — `files` for now; `tab` arrives with the Phase 3 tab's
-  "Settings from" switch (WP-4M8c).
-- `setting` — the dotted path in `phase3.json` (`reward.pulse_ms`,
-  `sequence.debias_blocks.window`, ...), in the file's order, plus two roster
-  rows `animals.reward_ul` and `animals.daily_water_ml` (the rat's cells,
-  `null` when blank). `sequence.seed` has no row (the drawn seed is in the
-  trial-file header) and neither do the `_schema` notes.
-- `source` — where the value came from:
-  - `tab`: a value the Phase 3 tab holds (Pulse ms, top-ups, reward on a wrong
-    choice, the cue ticks, min confidence, Tone / AM noise, the generator, the
-    bias and alternation block boxes, the probe tick), whether saved or not;
-  - `animals.json`: the rat's reward (`reward.pulse_ms` when the roster sized
-    it), its cue side (`sequence.high_tone_is_left` when set) and the two
-    roster rows;
-  - `preset:<name>`: a value the rat's cued preset set (ADR-0275);
-  - `phase3.json`: everything else, read from the file as loaded.
+  `task_label` is `cued task` for `phase3` and `shaping` for `rules`.
+- `settings_from` — the Phase 3 tab's "Settings from" switch at Arm, `files`
+  or `tab` (ADR-0279); always `files` for a shaping session until the Rules
+  tab gets its switch (WP-4M8d3).
 
-If a tab value was invalid at Start, the tab's settings are not recorded:
-those rows hold the loaded file's values with source `phase3.json` (the probe
-tick keeps `tab`), and an `auto:config_edit` note says so.
+**Phase 3 rows.**
+
+- `setting` — the dotted path in `phase3.json` (`reward.pulse_ms`,
+  `sequence.debias_blocks.window`, ...), in the file's order. Under Files,
+  also two roster rows `animals.reward_ul` and `animals.daily_water_ml` (the
+  rat's cells, `null` when blank); under Tab there are no roster rows. Every
+  record has `reward.reward_ul` (`phase3.json`'s default volume under Files,
+  `null` for today's file; the tab's microlitre box under Tab, `null` when the
+  ms box was chosen). `sequence.seed` has no row (the drawn seed is in the
+  trial-file header) and neither do the `_schema` notes.
+- `source` under **Files** (ADR-0278, 0279):
+  - `animals.json`: the rat's reward (`reward.pulse_ms` when the roster's
+    `reward_ul` or `daily_water_ml` sized it), its cue side
+    (`sequence.high_tone_is_left` when set) and the two roster rows;
+  - `preset:<name>`: a value the rat's cued preset set (ADR-0275);
+  - `tab`: the "Probe this session" tick only;
+  - `phase3.json`: everything else, read from the file as loaded (the tab's
+    boxes only show these values under Files).
+- `source` under **Tab**: `tab` for every box the tab has (and the probe
+  tick); `phase3.json` for a setting with no box (reward port, minimum reward
+  gap, schedule length, block size, run limits, the bias-block "signal"
+  choices, water share at chance).
+
+If the switch is on Tab but a box held a value the rig cannot read when the
+record was taken outside an armed run, the Files values are recorded instead
+(`settings_from` `files`) and an `auto:config_edit` note says so.
+
+Records made between WP-4M8a and WP-4M8c (ADR-0277 only) have no
+`reward.reward_ul` row and label every value the Phase 3 tab held `tab`,
+whether or not it equalled the file.
+
+**Rules Shaping rows** (ADR-0280; core `rules_settings.py`). Written only when
+the rules were armed at Start and `rules.json` had loaded; otherwise there is
+no file.
+
+- `rules.active_profile` — the profile picked in the Phase dropdown, source
+  `tab` (no row for a flat `rules.json` without profiles).
+- `defaults.<key>` — the defaults block the profile ran with (its own, else
+  the file's top-level one), source `rules.json`.
+- `session_limit.max_rewards` / `.max_minutes` — the limit in force for the
+  recording (ADR-0273), source `rules.json`; no rows for a profile without a
+  limit.
+- `rules.<rule_id>.<field>` — each rule of the profile in use as written in
+  `rules.json`, nested fields flattened (`rules.p2b_well_stem_bias.debias.min`),
+  source `rules.json`. A field the profile leaves out (the code then uses its
+  own default) has no row. For an enabled rule, `reward_ul` and `pulse_ms` are
+  the reward sized at Arm (ADR-0263): source `animals.json` when the rat's
+  roster volume sized it, else `rules.json`; `reward_ul` is `null` for a
+  typed width. A rule whose id is missing, contains a dot or is shared with
+  another rule is listed under its position (`rules.0`, ...). Other profiles
+  are not listed; the whole file is in `config/rules.json`.
+- `animals.reward_ul` / `animals.daily_water_ml` — the armed rat's roster
+  cells, source `animals.json`, `null` when blank.
+
+The record is taken at Start. A re-arm, Save, Reload or Phase switch later in
+the same recording is not in it (until WP-4M8d3 freezes the shaping values);
+those leave rows in `task/rules_<id>.csv`.
 
 `config/phase3.json` is now the file as the Phase 3 tab last loaded it
 (launch, Reload or Save), byte for byte. **Older bundles** (before WP-4M8a)
 have no `session_settings_used.json`; their `config/phase3.json` was rebuilt
 from the tab's values and may hold `<key>_field` / `<key>_source` keys. The
 summary code reads the new file and falls back to the old copy
-(`task_summary.task_params_from_bundle`).
+(`task_summary.task_params_from_bundle`; Phase 3 sessions only). Rules
+Shaping bundles made before ADR-0280 have no `session_settings_used.json`.
 
 ## `session_registry.csv` (v6)
 

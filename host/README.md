@@ -90,6 +90,7 @@ and Tk. Each module's docstring has the details.
 | `task_gate.py` | The gate checks the Rules and Phase 3 tabs share (zone map, tracking, Free Roam) and the one `gated: <reason>` wording (ADR-0264). |
 | `cue_command.py`, `cue_calibration.py` | Which cue stimulus plays, its firmware command, and per-cue volume/frequency calibration. |
 | `rules_engine.py` | Position-based reward rules for the shaping phases (ADR-0023, 0026). |
+| `rules_settings.py` | The shaping settings an armed Rules session ran with, each with its source (`rules.json`, `tab`, `animals.json`), as rows for `session_settings_used.json` (ADR-0280). |
 | `behavior_stats.py` | Live Phase 2a training readout. |
 | `camera_health.py`, `disk_space.py` | Camera frame-drop accounting and the free-disk-space display. |
 | `cpu_policy.py` | The logical processors rig programs stay off (the faulty core, ADR-0240; per machine, ADR-0258). |

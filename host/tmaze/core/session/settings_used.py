@@ -17,7 +17,9 @@ it, and what the session used is listed here, in
 One row per setting, each with where its value came from. The task tab gives
 ``settings_from`` and the rows; the Session panel adds the header, because the
 stage (an operator override) is known only there. A Rules Shaping session
-writes no record until WP-4M8d; a reader then falls back to the old copy.
+writes the same file with ``session_mode`` ``rules`` and rows from
+``core/rules_settings.py`` (docs/decisions/0280), when the rules were armed at
+Start.
 
 Pure stdlib; headless tests: python -m unittest tests.test_settings_used
 """
@@ -64,7 +66,8 @@ def build_record(*, session_id: str, session_mode: str, stage: str,
 
 def read_record(config_dir: str) -> Optional[Dict[str, Any]]:
     """The record in a bundle's ``config/`` folder, or None when the file is
-    absent (a bundle made before docs/decisions/0277, or a Rules session).
+    absent (a bundle made before docs/decisions/0277, a Rules session made
+    before docs/decisions/0280, or one started with the rules not armed).
     Raises ``ValueError`` (JSON errors included) when the file is there but
     is not a record, so a caller can tell "old bundle" from "broken file"."""
     path = os.path.join(config_dir, FILE_NAME)

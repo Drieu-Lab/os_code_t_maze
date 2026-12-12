@@ -171,6 +171,12 @@ their roster cells name them.
 Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.
 - Edit: the Rules editor on the Task tab (**Save to rules.json**, which
   disarms) or by hand, then **Reload rules.json**.
+- What an armed shaping session ran with - the profile picked, its defaults,
+  the limit in force, each rule's fields as written and the reward sized at
+  Arm, plus the rat's roster cells - is listed setting by setting, each with
+  its source, in the bundle's `config/session_settings_used.json` (ADR-0280).
+  A field the profile leaves out has no row; a session started without Arm
+  has no such file.
 - A rule's reward is `reward_ul` (uL, used when the rat has no roster volume)
   or `pulse_ms` (ms, used only when neither the roster nor the rule gives a
   volume). With both, `reward_ul` wins and the line under **Arm rules** says
