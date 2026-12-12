@@ -21,8 +21,9 @@ from tmaze.core.phase3.phase3_config import (
     PROBE_ENABLED_KEY, config_from_bytes, load_phase3_config,
     to_cue_stimulus, to_session_cap_config, to_trial_config)
 from tmaze.core.phase3.settings_source import (
-    REWARD_UL_KEY, TAB_BOX_KEYS, files_settings, tab_arm_problem,
-    tab_settings)
+    NO_SIDE_TEXT, REWARD_UL_KEY, SIDE_KEY, TAB_BOX_KEYS, defaults_to_save,
+    files_settings, format_probe_windows, parse_probe_windows,
+    tab_arm_problem, tab_settings, tab_values_from)
 from tmaze.core.reward.reward_volume import VolumeWidth
 from tmaze.paths import host_dir
 
@@ -194,6 +195,90 @@ class FilesSourcesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             files_settings(self.config, probe_on=False, preset_name="700")
 
+    def test_a_reward_from_the_phase3_default_volume(self):
+        """docs/decisions/0279: a rat without a roster reward_ul sized from
+        phase3.json's reward.reward_ul is recorded ``phase3.json``."""
+        config = copy.deepcopy(self.config)
+        config["reward"]["reward_ul"] = 55.0
+        got = _by_setting(files_settings(
+            config, probe_on=False, pulse_ms=300,
+            pulse_source="phase3.json:reward_ul").rows)
+        self.assertEqual(got["reward.pulse_ms"], (300, "phase3.json"))
+        self.assertEqual(got[REWARD_UL_KEY], (55.0, "phase3.json"))
+        self.assertEqual(got["animals.reward_ul"], (None, "animals.json"))
+
+
+class TabValuesAndSaveTest(unittest.TestCase):
+    """The helpers the Phase 3 tab shows and saves with (docs/decisions/0279)."""
+
+    def setUp(self):
+        self.config = _golden()["input_phase3"]
+
+    def test_tab_values_from_a_files_config_start_the_tab_unchanged(self):
+        files = _files_for_rat_600(self.config, probe_on=False,
+                                   preset_name="700",
+                                   preset={"session_cap": {"max_trials": 90}})
+        values = tab_values_from(files.config)
+        self.assertEqual(set(values), set(TAB_BOX_KEYS))
+        self.assertEqual(values["session_cap.max_trials"], 90)
+        self.assertEqual(values["reward.pulse_ms"], 365)
+        got = tab_settings(self.config, tab_values=values, probe_on=False)
+        self.assertEqual(repr(to_trial_config(got.config)),
+                         repr(to_trial_config(files.config)))
+        self.assertEqual(repr(to_session_cap_config(got.config)),
+                         repr(to_session_cap_config(files.config)))
+
+    def test_save_writes_the_boxes_and_the_default_reward(self):
+        values = _tab_values(self.config, cue__stimulus="tone",
+                             sequence__high_tone_hz=9000,
+                             sequence__high_tone_is_left=False,
+                             session_cap__max_minutes=30)
+        out = defaults_to_save(self.config, tab_values=values, reward_ul=70)
+        self.assertEqual(out["cue"]["stimulus"], "tone")
+        self.assertEqual(out["sequence"]["high_tone_hz"], 9000)
+        self.assertIs(out["sequence"]["high_tone_is_left"], False)
+        self.assertEqual(out["session_cap"]["max_minutes"], 30)
+        self.assertEqual(out["reward"]["reward_ul"], 70.0)
+        ms = defaults_to_save(self.config, tab_values=values, reward_ul=None)
+        self.assertIsNone(ms["reward"]["reward_ul"])
+
+    def test_save_never_writes_the_seed_or_the_probe_tick(self):
+        config = copy.deepcopy(self.config)
+        config["sequence"]["seed"] = 1234
+        values = _tab_values(config)
+        out = defaults_to_save(config, tab_values=values, reward_ul=None)
+        self.assertEqual(out["sequence"]["seed"], 1234)
+        self.assertEqual(out["sequence"]["probe_blocks"]["enabled"],
+                         config["sequence"]["probe_blocks"]["enabled"])
+        self.assertNotIn(PROBE_ENABLED_KEY, TAB_BOX_KEYS)
+        self.assertNotIn("sequence.seed", TAB_BOX_KEYS)
+
+    def test_save_refuses_without_a_side_or_with_a_wrong_box_set(self):
+        with self.assertRaisesRegex(ValueError, "No side"):
+            defaults_to_save(self.config, tab_values=_tab_values(
+                self.config, sequence__high_tone_is_left=None), reward_ul=None)
+        values = _tab_values(self.config)
+        del values["cue.am_slow_hz"]
+        with self.assertRaisesRegex(ValueError, "cue.am_slow_hz"):
+            defaults_to_save(self.config, tab_values=values, reward_ul=None)
+
+    def test_the_input_config_is_not_modified(self):
+        before = copy.deepcopy(self.config)
+        defaults_to_save(self.config, tab_values=_tab_values(
+            self.config, cue__stimulus="tone"), reward_ul=70)
+        self.assertEqual(self.config, before)
+
+    def test_probe_windows_text_round_trips(self):
+        windows = [[40, 100], [150, 200]]
+        self.assertEqual(format_probe_windows(windows), "40-100, 150-200")
+        self.assertEqual(parse_probe_windows("40-100, 150-200"), windows)
+        self.assertEqual(parse_probe_windows(" 40 - 100 ,"), [[40, 100]])
+        self.assertEqual(parse_probe_windows(""), [])
+        self.assertEqual(format_probe_windows([]), "")
+        for bad in ("40", "40-", "a-b", "40-100-200", "-5-10"):
+            with self.assertRaisesRegex(ValueError, "not like 40-100"):
+                parse_probe_windows(bad)
+
 
 class TabSettingsTest(unittest.TestCase):
     def setUp(self):
@@ -209,7 +294,9 @@ class TabSettingsTest(unittest.TestCase):
         want = {k: v for k, (v, _s) in _by_setting(files.rows).items()
                 if not k.startswith("animals.")}
         values = {k: v for k, (v, _s) in _by_setting(got.rows).items()}
-        self.assertEqual(values.pop(REWARD_UL_KEY), None)
+        # phase3.json's default volume and the tab's uL box share one key
+        # (docs/decisions/0279); both null here.
+        self.assertIsNone(values[REWARD_UL_KEY])
         self.assertEqual(values, want)
 
     def test_box_rows_are_tab_and_the_rest_phase3_json(self):
@@ -325,6 +412,15 @@ class TabArmProblemTest(unittest.TestCase):
                                                width=VolumeWidth(None, True)))
         with self.assertRaises(ValueError):
             self._problem(self._used(reward_ul=70), width=None)
+
+    def test_no_side_selected_is_refused_first(self):
+        """Owner, docs/decisions/0279: a blank roster side leaves both side
+        buttons unselected in "Tab"; Arm refuses until one is picked."""
+        used = self._used(sequence__high_tone_is_left=None,
+                          cue__am_fast_hz=200.0)
+        self.assertEqual(self._problem(used), NO_SIDE_TEXT)
+        self.assertIsNone(used["sequence"]["high_tone_is_left"])
+        self.assertEqual(SIDE_KEY, "sequence.high_tone_is_left")
 
     def test_the_ms_box_needs_no_width(self):
         self.assertEqual(self._problem(self._used(reward__pulse_ms=300)), "")

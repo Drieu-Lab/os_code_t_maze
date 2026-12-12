@@ -7,7 +7,7 @@ every launch, unlike the Rules engine which is fully driven by a versioned
 `rules.json` with load/validate/write-back (docs/decisions/0031). This core closes
 that gap for Phase 3 (FW-0024): a versioned `host/phase3.json` with three
 sections, loaded with defaults that reproduce today's behavior, validated before
-use, and written back from the Phase 3 tab's "Save settings" button.
+use, and written back from the Phase 3 tab's "Save to phase3 defaults" button.
 
 Layering (like `rules_engine`'s editor support): this is a PURE core - it reads /
 merges / validates / resolves the config dict and builds the three frozen
@@ -46,6 +46,7 @@ Pure and stdlib-only (json). Headless tests: python -m unittest test_phase3_conf
 from __future__ import annotations
 
 import json
+import math
 from typing import Optional
 
 from tmaze.core.cue_command import CueStimulus, make_stimulus
@@ -54,7 +55,8 @@ from tmaze.core.phase3.alternation import AlternationBlockConfig
 from tmaze.core.phase3.debias import DebiasBlockConfig
 from tmaze.core.phase3.probe_blocks import ProbeBlockConfig
 from tmaze.core.phase3.phase3_task import Phase3Config
-from tmaze.core.phase3.session_cap import SOURCE_CONFIG, SessionCapConfig
+from tmaze.core.phase3.session_cap import (
+    SOURCE_CONFIG, SOURCE_CONFIG_UL, SessionCapConfig)
 from tmaze.core.phase3.trial_sequence import (
     GEN_BALANCED, GEN_DEBIAS_BLOCKS, GEN_INTERVENTION_BLOCKS, TrialConfig,
 )
@@ -127,10 +129,12 @@ LIVE_APPLIED_KEYS = frozenset({
 _SCHEMA = {
     "note": ("Host-owned Phase 3 config (FW-0024, ADR-0070). Do not delete this "
              "file: Phase 3 will not arm without it (docs/decisions/0271). "
-             "'reward' + 'cue' + the sequence "
-             "'generator'/'debias_blocks'/'alternation_blocks' are editable from "
-             "the Phase 3 tab (Save settings); the rest of 'sequence' holds "
-             "scientific schedule params - hand-edit here only. seed: null = fresh "
+             "Every value the Phase 3 tab has a box for (reward incl. the "
+             "default 'reward_ul', null = use pulse_ms; cue; tone pitches; "
+             "noise rates; side; generator and bias blocks; probe window and "
+             "length; session limit) is written by its 'Save to phase3 "
+             "defaults' button (docs/decisions/0279); the rest is hand-edited "
+             "here. seed: null = fresh "
              "random each launch, an integer pins the schedule. generator: "
              "'balanced' (counterbalanced, default), 'debias_blocks' "
              "(counterbalanced + closed-loop side-bias corrective blocks; params in "
@@ -182,6 +186,9 @@ def default_config() -> dict:
             # Phase 3's own reward backstop (docs/decisions/0243); it used to
             # be inherited from rules.json. Same 500 ms as before.
             "min_interval_ms": DEFAULT_GLOBAL_MIN_INTERVAL_MS,
+            # The default reward volume for a rat whose roster has no
+            # reward_ul; null = use pulse_ms (docs/decisions/0279).
+            "reward_ul": None,
         },
         "cue": {
             "choice_enabled": cp.choice_enabled,
@@ -381,7 +388,8 @@ def settings_rows(used: dict, *, pulse_source: str, cue_source: str,
     resolved reward pulse and cue side, the preset and the probe tick laid
     in). A source, in order of precedence: ``preset:<name>`` for
     ``preset_keys``; for ``reward.pulse_ms``, ``animals.json`` unless
-    ``pulse_source`` is "config" (the Pulse box); for
+    ``pulse_source`` is "config" (the Pulse box) or phase3.json's default
+    volume (``phase3.json``, docs/decisions/0279); for
     ``sequence.high_tone_is_left``, ``animals.json`` when ``cue_source``
     says so; ``tab`` for :data:`TAB_KEYS` (owner: always, whether or not the
     box equals the file); else ``phase3.json``. ``tab_values`` False means
@@ -399,6 +407,8 @@ def settings_rows(used: dict, *, pulse_source: str, cue_source: str,
             return SOURCE_TAB
         if path in preset_keys:
             return preset_source(str(preset_name))
+        if path == "reward.pulse_ms" and pulse_source == SOURCE_CONFIG_UL:
+            return SOURCE_FILE
         if path == "reward.pulse_ms" and pulse_source != SOURCE_CONFIG:
             return SOURCE_ROSTER
         if path == "sequence.high_tone_is_left" and cue_source == SOURCE_ROSTER:
@@ -506,6 +516,20 @@ def reward_min_interval_ms(config: dict) -> int:
     if n < 0:
         raise ValueError("reward.min_interval_ms must be >= 0")
     return n
+
+
+def default_reward_ul(config: dict) -> Optional[float]:
+    """phase3.json's default reward volume (uL) for a rat whose roster has no
+    ``reward_ul``, or None = use ``reward.pulse_ms`` (docs/decisions/0279).
+    Written by "Save to phase3 defaults" when the tab's uL box is chosen."""
+    raw = config.get("reward", {}).get("reward_ul")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError("reward.reward_ul must be a number of uL or null")
+    if not math.isfinite(float(raw)) or float(raw) <= 0.0:
+        raise ValueError("reward.reward_ul must be > 0 (or null for Pulse ms)")
+    return float(raw)
 
 
 def to_cue_params(config: dict) -> CueParams:
@@ -703,8 +727,8 @@ def to_session_cap_config(config: dict) -> SessionCapConfig:
     fraction = float(d.get("water_at_chance_fraction", sc.water_at_chance_fraction))
     if max_trials <= 0:
         raise ValueError("session_cap.max_trials must be > 0")
-    if max_minutes <= 0.0:
-        raise ValueError("session_cap.max_minutes must be > 0")
+    if not math.isfinite(max_minutes) or max_minutes <= 0.0:
+        raise ValueError("session_cap.max_minutes must be a number > 0")
     if not 0.0 < fraction <= 1.0:
         raise ValueError("session_cap.water_at_chance_fraction must be in (0, 1]")
     return SessionCapConfig(enabled=enabled, max_trials=max_trials,
@@ -723,6 +747,7 @@ def validate_phase3_config(config: dict, *, strict_keys: bool = False) -> None:
     to_phase3_config(config)
     reward_max_topups(config)
     reward_min_interval_ms(config)
+    default_reward_ul(config)
     to_cue_params(config)
     to_cue_stimulus(config)
     to_trial_config(config)

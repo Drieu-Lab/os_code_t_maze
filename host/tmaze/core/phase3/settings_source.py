@@ -159,6 +159,76 @@ def tab_settings(config: dict, *, tab_values: Mapping[str, object],
     return UsedSettings(SETTINGS_FROM_TAB, used, rows)
 
 
+def _get_path(config: dict, path: str):
+    node = config
+    for part in path.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return copy.deepcopy(node)
+
+
+def tab_values_from(used: dict) -> Dict[str, object]:
+    """The value of every "Tab" box (:data:`TAB_BOX_KEYS`) in ``used``, e.g.
+    the "Files" config, so the tab can show it and "Tab" starts from it
+    (owner, docs/decisions/0279). A missing setting is None."""
+    return {path: _get_path(used, path) for path in sorted(TAB_BOX_KEYS)}
+
+
+def defaults_to_save(config: dict, *, tab_values: Mapping[str, object],
+                     reward_ul: Optional[float]) -> dict:
+    """What "Save to phase3 defaults" writes: ``config`` (phase3.json as
+    loaded) with every box in ``tab_values`` laid over it and
+    ``reward.reward_ul`` set to ``reward_ul`` (None = the ms box was chosen).
+    The seed and the probe tick are not boxes, so they are never written
+    (owner, docs/decisions/0279). ``tab_values`` must hold exactly
+    :data:`TAB_BOX_KEYS`; raises ``ValueError`` when no side is selected (the
+    side is None). Values are not checked here: validate before writing."""
+    missing = sorted(TAB_BOX_KEYS - set(tab_values))
+    extra = sorted(set(tab_values) - TAB_BOX_KEYS)
+    if missing or extra:
+        raise ValueError("tab values must be exactly the tab's boxes"
+                         + (f"; missing: {', '.join(missing)}" if missing else "")
+                         + (f"; not boxes: {', '.join(extra)}" if extra else ""))
+    if tab_values[SIDE_KEY] is None:
+        raise ValueError(NO_SIDE_TEXT)
+    out = copy.deepcopy(config)
+    for path, value in tab_values.items():
+        _set_path(out, path, value)
+    _set_path(out, REWARD_UL_KEY,
+              None if reward_ul is None else float(reward_ul))
+    return out
+
+
+def format_probe_windows(windows) -> str:
+    """The probe windows as the tab's box shows them: ``[[40, 100], [150,
+    200]]`` -> ``"40-100, 150-200"`` ("" for none)."""
+    return ", ".join(f"{int(a)}-{int(b)}" for a, b in (windows or []))
+
+
+def parse_probe_windows(text: str) -> List[List[int]]:
+    """The probe windows typed in the tab's box: ``"40-100, 150-200"`` ->
+    ``[[40, 100], [150, 200]]``; blank -> ``[]``. Raises ``ValueError`` on a
+    part that is not two whole numbers joined by "-". The ranges themselves
+    are checked with the rest of the config."""
+    out: List[List[int]] = []
+    for part in str(text).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        bits = [b.strip() for b in part.split("-")]
+        if len(bits) != 2 or not all(b.isdigit() for b in bits):
+            raise ValueError(f"probe window '{part}' is not like 40-100")
+        out.append([int(bits[0]), int(bits[1])])
+    return out
+
+
+# A blank roster side leaves both side buttons unselected in "Tab"; Arm and
+# Save refuse until one is picked (owner, docs/decisions/0279).
+NO_SIDE_TEXT = ("No side is selected: pick FAST/HIGH = LEFT or RIGHT on the "
+                "Phase 3 tab.")
+
+
 def tab_arm_problem(used: dict, *, tone_gains: Dict[int, int],
                     firmware_proto: Optional[int],
                     reward_width: Optional[VolumeWidth] = None,
@@ -166,7 +236,8 @@ def tab_arm_problem(used: dict, *, tone_gains: Dict[int, int],
     """Why Phase 3 must not arm with the "Tab" settings ``used`` (from
     :func:`tab_settings`), or "" when it may (owner, docs/decisions/0278).
 
-    One plain message for the first of: a value the rig cannot use (the same
+    One plain message for the first of: no side selected (owner,
+    docs/decisions/0279); a value the rig cannot use (the same
     checks as phase3.json, which include noise rates within 1-128 Hz and the
     fast rate above the slow one); a tone pitch with no volume entry in
     ``tone_gains`` when the sound is tones; AM noise when the board reports a
@@ -175,6 +246,12 @@ def tab_arm_problem(used: dict, *, tone_gains: Dict[int, int],
     that ``reward_width`` (``width_for_volume`` for ``port`` / ``liquid``)
     cannot size from a measured curve."""
     fix = "Correct it on the Phase 3 tab, or switch Settings from back to Files."
+    if _get_path(used, SIDE_KEY) is None:
+        return NO_SIDE_TEXT
+    reward_ul = _get_path(used, REWARD_UL_KEY)
+    if isinstance(reward_ul, (int, float)) and not isinstance(reward_ul, bool) \
+            and float(reward_ul) <= 0.0:
+        return f"The Phase 3 tab's reward must be above 0 uL. {fix}"
     try:
         validate_phase3_config(used)
         stimulus = to_cue_stimulus(used)
@@ -201,10 +278,7 @@ def tab_arm_problem(used: dict, *, tone_gains: Dict[int, int],
         return (f"The Phase 3 tab sets a trial limit of {cap.max_trials}, "
                 f"beyond the schedule length of {trials.max_trials} trials "
                 f"(sequence.max_trials in phase3.json). {fix}")
-    reward_ul = (used.get("reward") or {}).get("reward_ul")
     if reward_ul is not None:
-        if float(reward_ul) <= 0.0:
-            return f"The Phase 3 tab's reward must be above 0 uL. {fix}"
         if reward_width is None:
             raise ValueError("a microlitre reward needs its reward_width")
         refusal = cannot_size_text(reward_width, float(reward_ul), port,

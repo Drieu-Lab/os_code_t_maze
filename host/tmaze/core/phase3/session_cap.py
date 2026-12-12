@@ -53,6 +53,10 @@ REASON_TIME = session_limit.REASON_TIME
 SOURCE_DAILY_WATER = "animals.json:daily_water_ml"
 SOURCE_REWARD_UL = "animals.json:reward_ul"
 SOURCE_CONFIG = "config"
+# phase3.json's default volume for a rat without a roster reward_ul
+# (docs/decisions/0279), and the uL box of a "Tab" session.
+SOURCE_CONFIG_UL = "phase3.json:reward_ul"
+SOURCE_TAB_UL = "tab:reward_ul"
 
 
 @dataclass(frozen=True)
@@ -116,20 +120,24 @@ def reward_ul_for_target(daily_water_ml: float, cfg: SessionCapConfig) -> float:
 
 
 def resolve_reward_ul(daily_water_ml: Optional[float], reward_ul: Optional[float],
-                      cfg: SessionCapConfig):
+                      cfg: SessionCapConfig,
+                      default_ul: Optional[float] = None):
     """The per-animal reward volume and its source, or ``(None, "config")``.
 
     Priority (docs/decisions/0191): an EXPLICIT per-animal ``reward_ul`` wins -
     it is the operator pinning the reward magnitude (e.g. one constant volume
-    across rats so the per-trial reward signal is the same size for all); else a
-    recorded ``daily_water_ml`` derives the volume via
-    :func:`reward_ul_for_target`; else None, meaning the rig keeps the
-    phase3.json / GUI pulse width. ``daily_water_ml`` stays the water TARGET for
-    the earned / supplement readout whichever branch sizes the reward. A blank
-    cell (None / "") is "unset", never zero.
+    across rats so the per-trial reward signal is the same size for all); then
+    phase3.json's ``reward.reward_ul`` default, ``default_ul`` (owner, before
+    the daily target; docs/decisions/0279); else a recorded ``daily_water_ml``
+    derives the volume via :func:`reward_ul_for_target`; else None, meaning the
+    rig keeps the phase3.json pulse width. ``daily_water_ml`` stays the water
+    TARGET for the earned / supplement readout whichever branch sizes the
+    reward. A blank cell (None / "") is "unset", never zero.
     """
     if reward_ul not in (None, "") and float(reward_ul) > 0.0:
         return float(reward_ul), SOURCE_REWARD_UL
+    if default_ul not in (None, "") and float(default_ul) > 0.0:
+        return float(default_ul), SOURCE_CONFIG_UL
     if daily_water_ml not in (None, "") and float(daily_water_ml) > 0.0:
         return reward_ul_for_target(float(daily_water_ml), cfg), SOURCE_DAILY_WATER
     return None, SOURCE_CONFIG

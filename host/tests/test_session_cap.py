@@ -113,6 +113,20 @@ class TestResolve(unittest.TestCase):
         self.assertEqual(sc.resolve_reward_ul(0, 0, self.cfg),
                          (None, sc.SOURCE_CONFIG))
 
+    def test_phase3_default_volume_comes_before_the_daily_target(self):
+        """Owner, docs/decisions/0279: the roster's reward_ul, then
+        phase3.json's reward.reward_ul, then the roster's daily water."""
+        self.assertEqual(sc.resolve_reward_ul(8.0, 70.0, self.cfg, 55.0),
+                         (70.0, sc.SOURCE_REWARD_UL))
+        self.assertEqual(sc.resolve_reward_ul(8.0, None, self.cfg, 55.0),
+                         (55.0, sc.SOURCE_CONFIG_UL))
+        self.assertEqual(sc.resolve_reward_ul(None, None, self.cfg, 55.0),
+                         (55.0, sc.SOURCE_CONFIG_UL))
+        ul, src = sc.resolve_reward_ul(8.0, None, self.cfg, None)
+        self.assertEqual(src, sc.SOURCE_DAILY_WATER)
+        self.assertEqual(sc.resolve_reward_ul(None, None, self.cfg, 0),
+                         (None, sc.SOURCE_CONFIG))
+
 
 class TestWaterTarget(unittest.TestCase):
     def test_summary_and_text(self):

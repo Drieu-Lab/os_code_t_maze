@@ -21,7 +21,8 @@ from tmaze.core.cue_gate import CueParams
 from tmaze.core.phase3.phase3_config import (
     DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, PRESET_KEYS, ROSTER_DAILY_WATER_ML,
     ROSTER_REWARD_UL, TAB_KEYS, check_unknown_keys, config_changes,
-    config_from_bytes, default_config, load_phase3_config, resolve_seed,
+    config_from_bytes, default_config, default_reward_ul,
+    load_phase3_config, resolve_seed,
     reward_max_topups, reward_min_interval_ms, save_phase3_config,
     settings_rows, to_cue_params, to_cue_stimulus, to_phase3_config,
     to_session_cap_config, to_trial_config, validate_phase3_config)
@@ -200,6 +201,8 @@ class TestValidation(unittest.TestCase):
         # Save rather than the day the cap is switched on.
         self._bad("session_cap", "max_trials", 0)
         self._bad("session_cap", "max_minutes", 0)
+        self._bad("session_cap", "max_minutes", float("nan"))
+        self._bad("session_cap", "max_minutes", float("inf"))
         self._bad("session_cap", "water_at_chance_fraction", 0)
         self._bad("session_cap", "water_at_chance_fraction", 1.5)
         cfg = default_config()
@@ -218,6 +221,19 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(reward_min_interval_ms(cfg), 0)
         self.assertEqual(reward_min_interval_ms({}),
                          DEFAULT_GLOBAL_MIN_INTERVAL_MS)
+
+    def test_default_reward_ul(self):
+        """docs/decisions/0279: null (use pulse_ms) by default, else a
+        volume above 0; known to the strict check."""
+        cfg = default_config()
+        self.assertIsNone(cfg["reward"]["reward_ul"])
+        self.assertIsNone(default_reward_ul(cfg))
+        self.assertIsNone(default_reward_ul({}))
+        for bad in (0, -5, True, "70", float("nan"), float("inf")):
+            self._bad("reward", "reward_ul", bad)
+        cfg["reward"]["reward_ul"] = 70
+        validate_phase3_config(cfg, strict_keys=True)
+        self.assertEqual(default_reward_ul(cfg), 70.0)
 
 
 class TestStrictKeys(unittest.TestCase):

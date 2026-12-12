@@ -214,6 +214,9 @@ class NoPresetUnchangedTest(_Harness):
         for sec in ("reward", "cue", "sequence", "session_cap"):
             walk(old[sec], f"{sec}.")
         del old_leaves["sequence.seed"]
+        # phase3.json's default reward volume, added later (null;
+        # docs/decisions/0279).
+        old_leaves["reward.reward_ul"] = None
         self.assertEqual(
             {k: rows[k]["value"] for k in rows if not k.startswith("animals.")},
             old_leaves)

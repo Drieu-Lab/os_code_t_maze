@@ -1,5 +1,5 @@
 {
-  "_note": "Captured from the code before WP-4M5b (docs/decisions/0275): what rat 600 without a preset arms and saves on a Cohort 1 phase3.json. Do not regenerate to make a failing test pass. Updated on purpose by WP-4M8a (docs/decisions/0277): outputs.bundle_phase3 is now the file as loaded, outputs.settings_used lists the settings used, and the old rebuilt copy is kept as bundle_phase3_before_wp4m8a; a test checks the values did not change.",
+  "_note": "Captured from the code before WP-4M5b (docs/decisions/0275): what rat 600 without a preset arms and saves on a Cohort 1 phase3.json. Do not regenerate to make a failing test pass. Updated on purpose by WP-4M8a (docs/decisions/0277): outputs.bundle_phase3 is now the file as loaded, outputs.settings_used lists the settings used, and the old rebuilt copy is kept as bundle_phase3_before_wp4m8a; a test checks the values did not change. Updated on purpose by",
   "input_phase3": {
     "_schema": {
       "note": "Host-owned Phase 3 config (FW-0024, ADR-0070). Do not delete this file: Phase 3 will not arm without it (docs/decisions/0271). 'reward' + 'cue' + the sequence 'generator'/'debias_blocks'/'alternation_blocks' are editable from the Phase 3 tab (Save settings); the rest of 'sequence' holds scientific schedule params - hand-edit here only. seed: null = fresh random each launch, an integer pins the schedule. generator: 'balanced' (counterbalanced, default), 'debias_blocks' (counterbalanced + closed-loop side-bias corrective blocks; params in 'debias_blocks'), or 'intervention_blocks' (counterbalanced + the 'enabled' interventions in 'debias_blocks' and/or 'alternation_blocks' run concurrently, one active at a time). 'session_cap' ends cueing/reward after max_trials SCORED trials or max_minutes since Session Start, whichever comes first (soft stop: the operator still clicks Stop; ADR-0190); water_at_chance_fraction sizes the per-animal reward from animals.json daily_water_ml (ADR-0191). Hand-edit here only."
@@ -208,6 +208,11 @@
       {
         "setting": "reward.min_interval_ms",
         "value": 500,
+        "source": "phase3.json"
+      },
+      {
+        "setting": "reward.reward_ul",
+        "value": null,
         "source": "phase3.json"
       },
       {
