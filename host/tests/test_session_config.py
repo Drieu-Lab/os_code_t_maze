@@ -100,6 +100,37 @@ class SnapshotTest(unittest.TestCase):
             entry = {e["name"]: e for e in json.load(fh)["files"]}["phase3.json"]
         self.assertNotIn("rewritten", entry)
 
+    def test_bytes_override_is_written_byte_for_byte(self):
+        """docs/decisions/0277: phase3.json as the tab loaded it, even when
+        the file on disk was edited since."""
+        src = os.path.join(self.host, "phase3.json")
+        _write(src, '{"reward": {"pulse_ms": 999}}')
+        loaded = b'{\r\n  "reward": {"pulse_ms": 470}\r\n}\r\n'
+        dest = os.path.join(self.root, "config")
+        session_config.write_config_snapshot(
+            dest, host_dir=self.host, json_overrides={"phase3.json": loaded})
+        with open(os.path.join(dest, "phase3.json"), "rb") as fh:
+            self.assertEqual(fh.read(), loaded)
+
+    def test_a_file_made_for_the_session_is_written_and_indexed(self):
+        """docs/decisions/0277: an override with no source file
+        (session_settings_used.json) is written, hashed and listed."""
+        dest = os.path.join(self.root, "config")
+        record = {"schema_version": 1, "settings": []}
+        out = session_config.write_config_snapshot(
+            dest, host_dir=self.host,
+            json_overrides={"session_settings_used.json": record})
+        self.assertIn("session_settings_used.json", out["present"])
+        path = os.path.join(dest, "session_settings_used.json")
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), record)
+        with open(os.path.join(dest, "config_snapshot.json"), encoding="utf-8") as fh:
+            entry = {e["name"]: e for e in json.load(fh)["files"]}[
+                "session_settings_used.json"]
+        self.assertIsNone(entry["source"])
+        self.assertTrue(entry["rewritten"])
+        self.assertEqual(entry["sha256"], session_config.sha256_file(path))
+
     def test_extra_sources_and_runtime_params(self):
         # An "extra" file living outside the host dir (e.g. lens calibration).
         cal = os.path.join(self.root, "camera_calibration.json")

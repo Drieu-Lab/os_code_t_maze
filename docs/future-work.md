@@ -155,6 +155,7 @@ criteria).
 | [FW-0105](#fw-0105-rename-free-roam-now-that-it-is-the-only-mode-in-use) | Rename "Free Roam" (screen words on the PC; serial-line words at a reflash, with FW-0068): the name no longer says what the mode is for | `ui/experiment_control.py`, `ui/rules_view.py`, `ui/phase3_controller.py`, `core/session/session_start.py`, firmware, docs | Proposed |
 | [FW-0106](#fw-0106-one-water-target-sentence-for-the-summary-and-the-cap-banner) | One water-target sentence for the session summary and the cap banner (the summary keeps its own copy of `format_water_target`'s words) | `core/session/session_summary.py`, `core/phase3/session_cap.py` | Proposed |
 | [FW-0107](#fw-0107-one-shared-roster-with-a-snapshot-per-task-tab) | One shared roster with a snapshot per task tab, instead of three copies of `animals.json` in the window | `core/reward/arm_inputs.py`, `ui/phase3_controller.py`, `ui/rules_view.py`, `ui/session_controller.py` | Proposed |
+| [FW-0108](#fw-0108-the-analysis-repo-reads-the-cue-settings-from-session_settings_usedjson) | The analysis repo reads `cue.min_confidence` / `require_up_stem` from `session_settings_used.json`, not the bundle's `phase3.json` copy | `drieu_lab_analysis` `cue_latency.py` | Proposed |
 
 ## Entries
 
@@ -4796,6 +4797,36 @@ leaves the other tab's snapshot untouched.
 handed out by reference and then changed.
 
 **ADR needed?** Yes - it changes who owns the roster.
+
+### FW-0108: The analysis repo reads the cue settings from `session_settings_used.json`
+
+- **Status:** Proposed
+- **Date added:** 2026-12-11
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `drieu_lab_analysis` `src/tmaze_analysis/cue_latency.py`
+  (`_replay_params`) and its tests
+- **Related ADRs:** [ADR-0277](decisions/0277-session-settings-used-record.md)
+
+**Motivation / context.** `cue_latency._replay_params` reads
+`cue.min_confidence` and `cue.require_up_stem` from the bundle's
+`config/phase3.json`. Since ADR-0277 that copy is the file as the Phase 3 tab
+loaded it, and the values the session ran on are in
+`config/session_settings_used.json`. Both keys are tab values, so a value
+changed in the tab and not saved before Start is in the new file only, and the
+replay would use the file's value. Bundles made before WP-4M8a are unaffected.
+
+**Sketch of approach.** In `_replay_params`, read
+`config/session_settings_used.json` when present (plain JSON; the analysis
+repo must not import `tmaze`) and take the two rows' values; otherwise keep
+reading `config/phase3.json`.
+
+**Evaluation / acceptance.** A test bundle whose two files disagree gives the
+record's values; an older bundle without the record gives the copy's values.
+
+**Effort / risk.** Small; one function and two tests in the other repo.
+
+**ADR needed?** No - follows ADR-0277; the analysis repo may log it in its own
+decisions.
 
 ## Completed
 

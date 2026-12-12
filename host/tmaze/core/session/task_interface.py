@@ -105,14 +105,22 @@ class SessionTask(Protocol):
     def manifest_provenance(self) -> Dict[str, Any]:
         """Blocks to add to the manifest's provenance (key -> value)."""
 
-    def config_copy(self) -> Optional[Tuple[str, dict]]:
+    def config_copy(self) -> Optional[Tuple[str, Any]]:
         """``(file name, contents)`` the bundle's config/ copy of the task's
-        settings file is replaced with, or None for a plain copy."""
+        settings file is replaced with - a JSON object, or the file's exact
+        bytes as the tab loaded it (docs/decisions/0277) - or None for a plain
+        copy."""
 
     def config_files(self) -> Dict[str, str]:
         """``{file name: path}`` of extra settings files to copy into the
         bundle's config/ folder for this run, e.g. the cued presets file of a
         rat with a preset (docs/decisions/0275); ``{}`` for none."""
+
+    def settings_used(self) -> Optional[Dict[str, Any]]:
+        """``{"settings_from": ..., "settings": [{setting, value, source}]}``
+        the session runs with, for the bundle's
+        ``config/session_settings_used.json`` (docs/decisions/0277; the panel
+        adds the header), or None to write no record."""
 
     def stage_label(self) -> str:
         """The training stage this task records (docs/decisions/0079)."""
@@ -138,7 +146,8 @@ class SessionTask(Protocol):
 TASK_METHODS = (
     "is_armed", "armed_animal", "armed_registry", "start_checks",
     "set_session_context", "on_stop", "after_stop", "stream_paths",
-    "manifest_provenance", "config_copy", "config_files", "stage_label",
+    "manifest_provenance", "config_copy", "config_files", "settings_used",
+    "stage_label",
     "current_trial_index", "limit_reached", "pre_start_rewards",
     "summary_inputs", "set_intervention_sink")
 
@@ -180,11 +189,14 @@ class NoTask:
     def manifest_provenance(self) -> Dict[str, Any]:
         return {}
 
-    def config_copy(self) -> Optional[Tuple[str, dict]]:
+    def config_copy(self) -> Optional[Tuple[str, Any]]:
         return None
 
     def config_files(self) -> Dict[str, str]:
         return {}
+
+    def settings_used(self) -> Optional[Dict[str, Any]]:
+        return None
 
     def stage_label(self) -> str:
         # A Rules session still names its stage; a Phase 3 one with no tab

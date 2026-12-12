@@ -93,6 +93,14 @@ def _atomic_json(path: str, obj: Any) -> None:
     os.replace(tmp, path)
 
 
+def _atomic_bytes(path: str, data: bytes) -> None:
+    """Write ``data`` to ``path`` unchanged, atomically (temp + os.replace)."""
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, path)
+
+
 def write_config_snapshot(dest_dir: str, *, session_id: str = "",
                           extra_sources: Optional[Mapping[str, str]] = None,
                           runtime_params: Optional[Mapping[str, Any]] = None,
@@ -112,20 +120,25 @@ def write_config_snapshot(dest_dir: str, *, session_id: str = "",
     the dict it is handed; the caller assembles it from the live cores. Creates
     ``dest_dir``. Returns a summary dict (``config_dir``, ``snapshot_path``,
     ``runtime_params_path``, ``format_path``, ``present``, ``missing``).
-    ``json_overrides`` maps a filename to the JSON object to write INSTEAD of
-    copying its source (e.g. ``phase3.json`` carrying the reward pulse the
-    session actually used; docs/decisions/0223); its index entry keeps the
-    source path, hashes the written file, and is marked ``rewritten: true``.
+    ``json_overrides`` maps a filename to what to write INSTEAD of copying its
+    source: a JSON object, or the file's exact ``bytes`` (e.g. ``phase3.json``
+    as the Phase 3 tab loaded it; docs/decisions/0277). A name with no source
+    is a file made for the session (e.g. ``session_settings_used.json``),
+    indexed with ``source: null``. Its index entry keeps the source path,
+    hashes the written file, and is marked ``rewritten: true``.
     Best-effort per file: a missing/unreadable source is recorded ``present:
     false`` and never raises.
     """
     os.makedirs(dest_dir, exist_ok=True)
 
-    sources: Dict[str, str] = dict(host_config_sources(host_dir))
+    sources: Dict[str, Optional[str]] = dict(host_config_sources(host_dir))
     if extra_sources:
         for name, path in extra_sources.items():
             if name and path:
                 sources[name] = path
+    for name in (json_overrides or {}):
+        if name:
+            sources.setdefault(name, None)
 
     entries: List[Dict[str, Any]] = []
     for name in sorted(sources):
@@ -139,7 +152,10 @@ def write_config_snapshot(dest_dir: str, *, session_id: str = "",
         override = (json_overrides or {}).get(name)
         if override is not None:
             try:
-                _atomic_json(dest, override)
+                if isinstance(override, (bytes, bytearray)):
+                    _atomic_bytes(dest, bytes(override))
+                else:
+                    _atomic_json(dest, override)
                 entry["rewritten"] = True
                 written = True
             except (OSError, TypeError, ValueError):

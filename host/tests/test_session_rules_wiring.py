@@ -202,8 +202,14 @@ class _LeftoverPhase3:
     def resolved_reward_policy(self):
         return self._used("resolved_reward_policy", {"stale": True})
 
-    def archived_config(self):
-        return self._used("archived_config", {"stale": True})
+    def loaded_config(self):
+        return self._used("loaded_config", b'{"stale": true}')
+
+    def settings_used(self):
+        return self._used("settings_used", {
+            "settings_from": "files",
+            "settings": [{"setting": "stale", "value": True,
+                          "source": "tab"}]})
 
     def published_state(self):
         return self._used("published_state")
@@ -250,7 +256,7 @@ class _LeftoverPhase3:
                 "reward_policy": self.resolved_reward_policy()}
 
     def config_copy(self):
-        return ("phase3.json", self.archived_config())
+        return ("phase3.json", self.loaded_config())
 
     def config_files(self):
         return {}
@@ -831,6 +837,9 @@ class SessionRulesWiringTest(unittest.TestCase):
         expected["active_profile"] = "phase1"          # the profile that ran
         self.assertEqual(kept, expected)
         self.assertIs(self._snapshot_entry("rules.json").get("rewritten"), True)
+        # Shaping sessions write no settings record yet (docs/decisions/0277).
+        self.assertFalse(os.path.exists(os.path.join(
+            self.session._session_dir, "config", "session_settings_used.json")))
         # The file on disk was only read, never written by the session.
         with open(self.rules_path, encoding="utf-8") as fh:
             self.assertEqual(json.load(fh), on_disk)
@@ -1159,8 +1168,11 @@ class SessionRulesWiringTest(unittest.TestCase):
         # Phase 3's own settings are recorded, as they were before.
         for call in ("set_session_context", "resolved_cue_mapping",
                      "resolved_session_cap", "resolved_reward_policy",
-                     "archived_config"):
+                     "loaded_config", "settings_used"):
             self.assertIn(call, self.phase3.calls, msg=call)
+        self.assertEqual(
+            self._read_json("config", "session_settings_used.json")["stage"],
+            "Phase 3")
         self.session._stop_session()
         self.assertTrue(self.rules.is_armed())         # Stop left it ticked
         self.assertNotIn("rules disarmed", self.session._status_var.get())

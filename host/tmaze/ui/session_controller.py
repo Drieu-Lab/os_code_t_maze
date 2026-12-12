@@ -128,6 +128,7 @@ from tmaze.core.session import session_meta
 from tmaze.core.session import session_notes
 from tmaze.core.session import session_start
 from tmaze.core.session import session_summary
+from tmaze.core.session import settings_used
 from tmaze.core.session import task_interface
 from tmaze.core.session import task_summary
 from tmaze.core import provenance
@@ -413,6 +414,9 @@ class SessionControlView:
         self._reward_type_var = tk.StringVar(value=meta_defaults.reward_type)
         self._stage_var = tk.StringVar(value=self._derive_stage())
         self._stage_override_var = tk.StringVar(value="")
+        # The stage written into this session's session_meta.json, repeated in
+        # its session_settings_used.json (docs/decisions/0277).
+        self._session_stage = ""
         # Read-only readout of the session mode (docs/decisions/0245); it and
         # the stage follow the Task tab's selector on the fast poll below.
         self._mode_var = tk.StringVar(value="")
@@ -1809,6 +1813,7 @@ class SessionControlView:
             auto_stage=self._derive_stage(self._mode),
             stage_override=self._stage_override_var.get(),
             tags=self._session_tags)
+        self._session_stage = meta.stage
         path = os.path.join(config_dir, SESSION_META_FILENAME)
         try:
             self._atomic_write(path, meta.render())
@@ -2066,8 +2071,9 @@ class SessionControlView:
 
         # Snapshot the definitions/config that shaped this run into config/ so it
         # stays reproducible after the live host/*.json are re-drawn (ADR-0072).
-        # The bundle's phase3.json is built from the Phase 3 tab's live values;
-        # host/phase3.json itself is no longer written on Start (ADR-0243).
+        # The bundle's phase3.json is the file as the Phase 3 tab loaded it, with
+        # the settings used beside it (docs/decisions/0277); host/phase3.json
+        # itself is not written on Start (ADR-0243).
         if not self._write_config_snapshot(config_dir):
             notes.append("config snapshot incomplete")
 
@@ -2396,11 +2402,11 @@ class SessionControlView:
 
         The host-local files (zones/ROI/landmarks/scale, phase3.json, rules.json)
         are found by session_config itself, except that the bundle's
-        ``phase3.json`` is replaced by the Phase 3 tab's live values (with the
-        resolved reward pulse and cue mapping) so it matches this run without
-        rewriting the tracked host file (ADR-0223, ADR-0243); in a Rules Shaping
-        session it is ``rules.json`` that is replaced, by the settings the Rules
-        tab loaded and is running (ADR-0245). The injected
+        ``phase3.json`` is the file as the Phase 3 tab loaded it, and the
+        settings the run uses, each with its source, are written beside it as
+        ``session_settings_used.json`` (docs/decisions/0277); in a Rules
+        Shaping session it is ``rules.json`` that is replaced, by the settings
+        the Rules tab loaded and is running (ADR-0245). The injected
         ``config_inputs`` provider supplies the
         extras that aren't plain host files (the lens calibration JSON, the active
         rat and blocker models, a loaded .pfs, head_net.json) and the live scalars
@@ -2418,18 +2424,26 @@ class SessionControlView:
                 runtime_params = inputs.get("params") or None
             except Exception:
                 pass
-        # The archived phase3.json is the tab's live config plus the reward pulse
-        # and cue mapping the run actually uses (a per-animal value overrides the
-        # tab / file; docs/decisions/0223, 0243). A Rules Shaping session did not
-        # run Phase 3, so its bundle keeps the plain host phase3.json; what it
-        # replaces instead is rules.json, with what the Rules tab loaded and is
-        # running (and the profile in use) - the file on disk may have been
-        # edited since, or name a different profile (ADR-0245). Each mode
-        # leaves the other mode's file as the plain copy.
+        # The archived phase3.json is the file as the Phase 3 tab loaded it, and
+        # what the run uses - the tab's values, the per-animal reward and cue
+        # side, a cued preset, the probe tick - is listed with each value's
+        # source in session_settings_used.json (docs/decisions/0277). A Rules
+        # Shaping session did not run Phase 3, so its bundle keeps the plain
+        # host phase3.json; what it replaces instead is rules.json, with what
+        # the Rules tab loaded and is running (and the profile in use) - the
+        # file on disk may have been edited since, or name a different profile
+        # (ADR-0245). Each mode leaves the other mode's file as the plain copy.
         task = self._session_task()
         archived = self._ask(task, task.config_copy, None)
-        json_overrides = (None if archived is None
+        json_overrides = ({} if archived is None
                           else {archived[0]: archived[1]})
+        used = self._ask(task, task.settings_used, None)
+        if used:
+            json_overrides[settings_used.FILE_NAME] = settings_used.build_record(
+                session_id=self._session_id, session_mode=self._mode,
+                stage=self._session_stage,
+                settings_from=used["settings_from"],
+                settings=used["settings"])
         # Extra settings files the task ran on, e.g. the cued presets file of
         # a rat with a preset (docs/decisions/0275).
         task_files = self._ask(task, task.config_files, {}) or {}
@@ -2442,7 +2456,7 @@ class SessionControlView:
                 extra_sources=extra_sources, runtime_params=runtime_params,
                 format_manifest=bundle_format.format_manifest(
                     firmware_proto=self._firmware_proto),
-                json_overrides=json_overrides)
+                json_overrides=json_overrides or None)
         except Exception:
             return False
         self._format_path = result["format_path"]

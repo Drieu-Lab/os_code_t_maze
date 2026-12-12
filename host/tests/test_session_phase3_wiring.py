@@ -781,15 +781,30 @@ class SessionPhase3WiringTest(unittest.TestCase):
                   encoding="utf-8") as fh:
             return json.load(fh)
 
+    def _bundle_settings_used(self, session_dir):
+        """The bundle's session_settings_used.json (docs/decisions/0277)."""
+        with open(os.path.join(session_dir, "config",
+                               "session_settings_used.json"),
+                  encoding="utf-8") as fh:
+            return json.load(fh)
+
+    @staticmethod
+    def _by_setting(settings):
+        """``{setting: (value, source)}`` of a settings list."""
+        return {r["setting"]: (r["value"], r["source"]) for r in settings}
+
     def _auto_notes(self, tag):
         self.session._drain_interventions()
         return [e for e in self.session._notelog.entries() if e.tag == tag]
 
-    def test_start_archives_live_values_without_writing_host_files(self):
-        """Start no longer writes host/phase3.json or host/session_meta.json
-        (both are git-tracked): the bundle's phase3.json is built from the
-        tab's live, un-Saved values plus the resolved cue mapping, and the
+    def test_start_records_live_values_without_writing_host_files(self):
+        """Start does not write host/phase3.json or host/session_meta.json
+        (both are git-tracked): the bundle's phase3.json is the file as the
+        tab loaded it, the tab's live, un-Saved values are listed with source
+        ``tab`` in session_settings_used.json (docs/decisions/0277), and the
         sticky trainer / reward type go to the git-ignored rig_prefs.json."""
+        with open(self.phase3._config_path, "rb") as fh:
+            loaded = fh.read()
         live_pulse = self.phase3._current_pulse_ms() + 123
         self.phase3._pulse_var.set(str(live_pulse))
         self.session._trainer_var.set("RJ")
@@ -801,14 +816,85 @@ class SessionPhase3WiringTest(unittest.TestCase):
             os.path.join(self.recordings, "session_meta_test.json")))
         with open(self.prefs_file, encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["trainer"], "RJ")
-        archived = self._bundle_phase3(session_dir)
-        self.assertEqual(archived["reward"]["pulse_ms"], live_pulse)
-        self.assertEqual(archived["reward"]["pulse_ms_source"], "config")
-        self.assertIn("max_trials", archived["sequence"])
-        self.assertEqual(archived["sequence"]["high_tone_is_left_source"], "config")
+        with open(os.path.join(session_dir, "config", "phase3.json"),
+                  "rb") as fh:
+            self.assertEqual(fh.read(), loaded)
+        record = self._bundle_settings_used(session_dir)
         self.assertEqual(
-            archived["sequence"]["high_tone_is_left"],
-            self.session._manifest.provenance["cue_mapping"]["high_tone_is_left"])
+            {k: v for k, v in record.items() if k != "settings"},
+            {"schema_version": 1, "session_id": self.session._session_id,
+             "session_mode": "phase3", "stage": "Phase 3",
+             "task_label": "cued task", "settings_from": "files"})
+        used = self._by_setting(record["settings"])
+        self.assertEqual(used["reward.pulse_ms"], (live_pulse, "tab"))
+        self.assertIn("sequence.max_trials", used)
+        self.assertNotIn("sequence.seed", used)
+        self.assertEqual(
+            used["sequence.high_tone_is_left"],
+            (self.session._manifest.provenance["cue_mapping"]
+             ["high_tone_is_left"], "phase3.json"))
+        with open(os.path.join(session_dir, "config", "config_snapshot.json"),
+                  encoding="utf-8") as fh:
+            names = [e["name"] for e in json.load(fh)["files"] if e["present"]]
+        self.assertIn("session_settings_used.json", names)
+
+    def test_the_bundle_copy_is_the_file_as_loaded(self):
+        """Owner, docs/decisions/0277: phase3.json edited on disk after the
+        tab loaded it (no Reload) does not reach the bundle; the copy is
+        what the run uses."""
+        with open(self.phase3._config_path, "rb") as fh:
+            loaded = fh.read()
+        edited = json.loads(loaded)
+        edited.setdefault("reward", {})["max_topups"] = 9
+        with open(self.phase3._config_path, "w", encoding="utf-8") as fh:
+            json.dump(edited, fh)
+        self._open_gate()
+        session_dir = self._start_session()
+        with open(os.path.join(session_dir, "config", "phase3.json"),
+                  "rb") as fh:
+            self.assertEqual(fh.read(), loaded)
+        used = self._by_setting(
+            self._bundle_settings_used(session_dir)["settings"])
+        self.assertNotEqual(used["reward.max_topups"][0], 9)
+
+    def test_after_a_save_the_bundle_copy_is_the_saved_file(self):
+        """Owner, docs/decisions/0277: the copy is the file as last loaded
+        or as written by the last Save."""
+        self.phase3._pulse_var.set("333")
+        self.phase3._save_settings()
+        with open(self.phase3._config_path, "rb") as fh:
+            saved = fh.read()
+        self.assertEqual(json.loads(saved)["reward"]["pulse_ms"], 333)
+        self._open_gate()
+        session_dir = self._start_session()
+        with open(os.path.join(session_dir, "config", "phase3.json"),
+                  "rb") as fh:
+            self.assertEqual(fh.read(), saved)
+
+    def test_tab_keys_list_every_value_the_tab_folds_in(self):
+        """settings_rows labels the keys in TAB_KEYS ``tab``; a tab control
+        left off that list would quietly be labelled phase3.json
+        (docs/decisions/0277). Every loaded value is marked, the tab's values
+        folded in, and the keys no longer marked must be exactly the list
+        (the probe tick is applied separately, at arm)."""
+        from tmaze.core.phase3.phase3_config import TAB_KEYS
+        marker = "<not from the tab>"
+
+        def mark(node):
+            return {k: mark(v) if isinstance(v, dict) else marker
+                    for k, v in node.items()}
+        self.phase3._config = mark(self.phase3._config)
+        folded = set()
+
+        def walk(node, prefix):
+            for k, v in node.items():
+                if isinstance(v, dict):
+                    walk(v, f"{prefix}{k}.")
+                elif v != marker:
+                    folded.add(f"{prefix}{k}")
+        walk(self.phase3._collect_live_config(), "")
+        self.assertEqual(folded,
+                         set(TAB_KEYS) - {"sequence.probe_blocks.enabled"})
 
     def test_start_writes_session_labels_to_manifest_and_meta(self):
         """docs/decisions/0244: both files carry the same five labels; today
@@ -831,18 +917,20 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(meta["schema_version"], 2)
 
     def test_bundle_carries_live_cue_generator_and_debias_values(self):
-        """Every GUI-editable section reaches the bundle, not just the pulse."""
+        """Every GUI-editable section reaches the bundle's settings record,
+        not just the pulse (docs/decisions/0277)."""
         from tmaze.core.phase3.trial_sequence import GEN_DEBIAS_BLOCKS
         self.phase3._return_var.set(False)
         self.phase3._up_stem_var.set(False)
         self.phase3._gen_var.set(GEN_DEBIAS_BLOCKS)
         self.phase3._db_window_var.set("12")
         self._open_gate()
-        archived = self._bundle_phase3(self._start_session())
-        self.assertIs(archived["cue"]["return_enabled"], False)
-        self.assertIs(archived["cue"]["require_up_stem"], False)
-        self.assertEqual(archived["sequence"]["generator"], GEN_DEBIAS_BLOCKS)
-        self.assertEqual(archived["sequence"]["debias_blocks"]["window"], 12)
+        used = self._by_setting(self._bundle_settings_used(
+            self._start_session())["settings"])
+        self.assertEqual(used["cue.return_enabled"], (False, "tab"))
+        self.assertEqual(used["cue.require_up_stem"], (False, "tab"))
+        self.assertEqual(used["sequence.generator"], (GEN_DEBIAS_BLOCKS, "tab"))
+        self.assertEqual(used["sequence.debias_blocks.window"], (12, "tab"))
 
     def test_start_leaves_an_existing_host_file_byte_for_byte(self):
         """With a real phase3.json on disk and an un-Saved tab edit, Start
@@ -860,8 +948,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self.assertEqual(fh.read(), before)
 
     def test_an_archived_copy_dropped_in_as_the_host_file_loads(self):
-        """A bundle's config/phase3.json (with its archive-only keys) copied
-        back over host/phase3.json passes the strict check and arms."""
+        """A bundle's config/phase3.json copied back over host/phase3.json
+        passes the strict check and arms (older copies with archive-only keys:
+        test_phase3_config)."""
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "high_tone_is_left": False, "reward_ul": 70.0}])
         self._arm()
@@ -895,7 +984,11 @@ class SessionPhase3WiringTest(unittest.TestCase):
         notes = self._auto_notes(AUTO_CONFIG_EDIT)
         self.assertTrue(any("Reload failed" in n.text for n in notes))
         self.assertEqual(
-            self.phase3.archived_config()["reward"]["pulse_ms_field"], 420)
+            self._by_setting(self.phase3.settings_used()["settings"])
+            ["reward.pulse_ms"], (420, "tab"))
+        # The bundle copy is the last good file, not the broken one (0277).
+        self.assertEqual(self.phase3.config_copy(),
+                         ("phase3.json", b'{"reward": {"pulse_ms": 420}}'))
         self.phase3._refresh_arm_warnings()
         self.assertIn("will not arm again", self.phase3._arm_warn_var.get())
         # A second bad Reload still keeps the good settings.
@@ -945,27 +1038,34 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_bundle_records_a_per_animal_cue_mapping(self):
         """A per-animal cue mapping (animals.json) overrides phase3.json for the
-        run, so the bundle's copy records it and its source, beside the file's
-        own value."""
+        run, so the bundle's settings record lists it with its source, and its
+        phase3.json keeps the file's own value (docs/decisions/0277)."""
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "high_tone_is_left": False}])
         self._arm()
-        seq = self._bundle_phase3(self._start_session())["sequence"]
-        self.assertIs(seq["high_tone_is_left"], False)
-        self.assertEqual(seq["high_tone_is_left_source"], "animals.json")
-        self.assertIs(seq["high_tone_is_left_field"], True)
+        session_dir = self._start_session()
+        used = self._by_setting(
+            self._bundle_settings_used(session_dir)["settings"])
+        self.assertEqual(used["sequence.high_tone_is_left"],
+                         (False, "animals.json"))
+        self.assertIs(
+            self._bundle_phase3(session_dir)["sequence"]["high_tone_is_left"],
+            True)
 
     def test_invalid_live_edit_archives_the_file_values_with_a_note(self):
-        """An invalid tab value (min_errors > window) is not archived: the
-        bundle keeps the loaded values and an auto:config_edit note says so."""
+        """An invalid tab value (min_errors > window) is not recorded: the
+        settings record lists the loaded file's values, with phase3.json as
+        their source, and an auto:config_edit note says so."""
         from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
         self.phase3._db_window_var.set("2")
         self.phase3._db_min_errors_var.set("9")     # > window -> invalid
         self._open_gate()
         session_dir = self._start_session()
-        archived = self._bundle_phase3(session_dir)["sequence"]
-        self.assertNotEqual(
-            archived.get("debias_blocks", {}).get("window"), 2)
+        used = self._by_setting(
+            self._bundle_settings_used(session_dir)["settings"])
+        window, source = used["sequence.debias_blocks.window"]
+        self.assertNotEqual(window, 2)
+        self.assertEqual(source, "phase3.json")
         notes = self._auto_notes(AUTO_CONFIG_EDIT)
         self.assertEqual(len(notes), 1)
         self.assertIn("invalid value", notes[0].text)
@@ -1150,21 +1250,23 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_bundle_config_records_the_reward_pulse_actually_used(self):
         """docs/decisions/0223: with a per-animal reward the tab's Pulse field is
-        ignored, so the bundle's config/phase3.json (and the summary that reads
-        it) carry the pulse the run used - matching the trial-CSV header and the
-        manifest - and host/phase3.json is not written (ADR-0243)."""
+        ignored, so the bundle's record of the settings used (and the summary
+        that reads it) carry the pulse the run used - matching the trial-CSV
+        header and the manifest - and host/phase3.json is not written
+        (ADR-0243, docs/decisions/0277)."""
         self.phase3._pulse_var.set("470")
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "daily_water_ml": 8.0, "reward_ul": 70.0}])
         self._arm()
         session_dir = self._start_session()
 
-        with open(os.path.join(session_dir, "config", "phase3.json"),
-                  encoding="utf-8") as fh:
-            reward = json.load(fh)["reward"]
-        self.assertEqual(reward["pulse_ms"], 365)
-        self.assertEqual(reward["pulse_ms_source"], "animals.json:reward_ul")
-        self.assertEqual(reward["pulse_ms_field"], 470)
+        used = self._by_setting(
+            self._bundle_settings_used(session_dir)["settings"])
+        self.assertEqual(used["reward.pulse_ms"], (365, "animals.json"))
+        self.assertEqual(used["animals.reward_ul"], (70.0, "animals.json"))
+        self.assertEqual(used["animals.daily_water_ml"], (8.0, "animals.json"))
+        self.assertNotIn("pulse_ms_source", self._bundle_phase3(session_dir)
+                         ["reward"])
         self.assertEqual(
             self.session._manifest.provenance["reward_policy"]["pulse_ms"], 365)
         self.assertIn("reward_pulse_ms=365", self.phase3._log.render_csv())
@@ -2503,12 +2605,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.session._manifest.provenance["reward_policy"],
                          {"pulse_ms": 365, "source": "animals.json:reward_ul",
                           "daily_water_ml": 8.0, "reward_ul": 70.0})
-        with open(os.path.join(session_dir, "config", "phase3.json"),
-                  encoding="utf-8") as fh:
-            reward = json.load(fh)["reward"]
-        self.assertEqual((reward["pulse_ms"], reward["pulse_ms_source"],
-                          reward["pulse_ms_field"]),
-                         (365, "animals.json:reward_ul", 470))
+        used = self._by_setting(
+            self._bundle_settings_used(session_dir)["settings"])
+        self.assertEqual(used["reward.pulse_ms"], (365, "animals.json"))
 
     def test_a_roster_volume_with_no_measured_curve_refuses_the_arm(self):
         """docs/decisions/0270 (FW-0103): with no measured curve for the
@@ -2580,8 +2679,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.session._manifest.provenance["reward_policy"],
                          {"pulse_ms": 365, "source": "animals.json:reward_ul",
                           "daily_water_ml": None, "reward_ul": 70.0})
-        self.assertEqual(self.phase3.archived_config()["reward"]["pulse_ms"],
-                         365)
+        self.assertEqual(
+            self._by_setting(self.phase3.settings_used()["settings"])
+            ["reward.pulse_ms"], (365, "animals.json"))
         # The next tick sizes again: water is refused, sucrose takes 60 uL.
         self.phase3._enable_var.set(False)
         self.phase3._enable_var.set(True)
@@ -3534,7 +3634,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
             "reward_policy": self.phase3.resolved_reward_policy()})
         name, archived = self.phase3.config_copy()
         self.assertEqual(name, "phase3.json")
-        self.assertIn("sequence", archived)
+        with open(self.phase3._config_path, "rb") as fh:
+            self.assertEqual(archived, fh.read())
+        self.assertEqual(self.phase3.settings_used()["settings_from"], "files")
         self.assertEqual(self.phase3.stage_label(), "Phase 3")
         self.assertEqual(self.phase3.current_trial_index(),
                          self.phase3.published_state().current_index)

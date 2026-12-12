@@ -19,13 +19,12 @@ import unittest
 from tmaze.core.cue_command import STIM_AM_NOISE, STIM_TONE, CueStimulus
 from tmaze.core.cue_gate import CueParams
 from tmaze.core.phase3.phase3_config import (
-    DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, PRESET_KEYS, PROBE_TICK_SOURCE,
-    check_unknown_keys, config_changes,
-    default_config, load_phase3_config, resolve_seed, reward_max_topups,
-    reward_min_interval_ms, save_phase3_config, to_cue_params, to_cue_stimulus,
-    to_phase3_config, to_session_cap_config, to_trial_config,
-    validate_phase3_config, with_cue_mapping_used, with_preset_used,
-    with_probe_tick_used, with_reward_pulse_used)
+    DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, PRESET_KEYS, ROSTER_DAILY_WATER_ML,
+    ROSTER_REWARD_UL, TAB_KEYS, check_unknown_keys, config_changes,
+    config_from_bytes, default_config, load_phase3_config, resolve_seed,
+    reward_max_topups, reward_min_interval_ms, save_phase3_config,
+    settings_rows, to_cue_params, to_cue_stimulus, to_phase3_config,
+    to_session_cap_config, to_trial_config, validate_phase3_config)
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
 from tmaze.core.phase3.session_cap import SessionCapConfig
 from tmaze.core.phase3.phase3_task import Phase3Config
@@ -119,20 +118,15 @@ class TestLoadMerge(unittest.TestCase):
         self.assertEqual(again["reward"]["pulse_ms"], 333)
         self.assertIn("_schema", again)          # doc block survived the write
 
-    def test_with_reward_pulse_used(self):
-        """docs/decisions/0223: the bundle copy records the pulse used, keeps the
-        ignored field value beside it, still validates, and leaves the input
-        alone."""
-        cfg = default_config()
-        cfg["reward"]["pulse_ms"] = 470
-        out = with_reward_pulse_used(cfg, 365, "animals.json:reward_ul")
-        self.assertEqual(out["reward"]["pulse_ms"], 365)
-        self.assertEqual(out["reward"]["pulse_ms_field"], 470)
-        self.assertEqual(out["reward"]["pulse_ms_source"], "animals.json:reward_ul")
-        self.assertEqual(cfg["reward"]["pulse_ms"], 470)
-        self.assertNotIn("pulse_ms_source", cfg["reward"])
-        validate_phase3_config(out)
-        self.assertEqual(to_phase3_config(out).reward_pulse_ms, 365)
+    def test_config_from_bytes_matches_the_file_loader(self):
+        """docs/decisions/0277: the tab keeps the bytes it parsed, so both
+        readings of one file must agree."""
+        path = self._write({"reward": {"pulse_ms": 250}, "_schema": {"n": 1}})
+        with open(path, "rb") as fh:
+            data = fh.read()
+        self.assertEqual(config_from_bytes(data), load_phase3_config(path))
+        with self.assertRaises(ValueError):
+            config_from_bytes(b"[1, 2]")
 
 
 class TestSeedPolicy(unittest.TestCase):
@@ -262,65 +256,26 @@ class TestStrictKeys(unittest.TestCase):
                 json.dump({"reward": {"pulse_msx": 300}}, fh)
             self.assertEqual(load_phase3_config(path)["reward"]["pulse_msx"], 300)
 
-    def test_archive_only_keys_pass(self):
-        # A bundle's own copy carries the resolved values and their sources.
-        cfg = with_reward_pulse_used(default_config(), 365, "animals.json:reward_ul")
-        cfg = with_cue_mapping_used(cfg, False, "animals.json")
-        validate_phase3_config(cfg, strict_keys=True)
-        self.assertIs(cfg["sequence"]["high_tone_is_left"], False)
-        self.assertEqual(cfg["sequence"]["high_tone_is_left_source"],
-                         "animals.json")
-        self.assertIs(cfg["sequence"]["high_tone_is_left_field"],
-                      default_config()["sequence"]["high_tone_is_left"])
-
-    def test_preset_record_keys_pass(self):
-        # docs/decisions/0275: each value a cued preset set, with what
-        # phase3.json held and where the value came from.
-        before = default_config()
-        cfg = with_preset_used(before, "c2", {
-            "cue.stimulus": STIM_AM_NOISE,
-            "sequence.probe_blocks.windows": [[20, 60]],
-            "session_cap.max_trials": 100})
-        validate_phase3_config(cfg, strict_keys=True)
-        self.assertEqual(
-            (cfg["cue"]["stimulus"], cfg["cue"]["stimulus_field"],
-             cfg["cue"]["stimulus_source"]),
-            (STIM_AM_NOISE, before["cue"]["stimulus"], "preset:c2"))
-        probe = cfg["sequence"]["probe_blocks"]
-        self.assertEqual(probe["windows"], [[20, 60]])
-        self.assertEqual(probe["windows_field"],
-                         before["sequence"]["probe_blocks"]["windows"])
-        self.assertEqual(cfg["session_cap"]["max_trials_source"], "preset:c2")
-        self.assertNotIn("max_minutes_source", cfg["session_cap"])
-        self.assertEqual(before, default_config())      # input not modified
-
-    def test_probe_tick_record_keys_pass(self):
-        # docs/decisions/0276: the probe tick as armed, with phase3.json's
-        # own value kept beside it.
-        before = default_config()
-        before["sequence"]["probe_blocks"]["enabled"] = True
-        cfg = with_probe_tick_used(before, False)
-        validate_phase3_config(cfg, strict_keys=True)
-        pb = cfg["sequence"]["probe_blocks"]
-        self.assertEqual((pb["enabled"], pb["enabled_field"],
-                          pb["enabled_source"]),
-                         (False, True, PROBE_TICK_SOURCE))
-        self.assertTrue(before["sequence"]["probe_blocks"]["enabled"])
-        self.assertNotIn("enabled_source", before["sequence"]["probe_blocks"])
-        self.assertIsNone(to_trial_config(cfg).probe)
-        self.assertTrue(to_trial_config(
-            with_probe_tick_used(before, True)).probe.enabled)
-
-    def test_every_preset_key_can_be_recorded(self):
-        before = default_config()
-        values = {}
+    def test_archive_only_keys_of_older_bundles_pass(self):
+        """A bundle made before docs/decisions/0277 carries, beside each
+        value the roster, a preset or the probe tick decided, ``<key>_field``
+        and ``<key>_source``; such a copy may still be dropped back in as
+        host/phase3.json."""
+        cfg = default_config()
+        cfg["reward"].update(pulse_ms_field=470,
+                             pulse_ms_source="animals.json:reward_ul")
+        cfg["sequence"].update(high_tone_is_left_field=True,
+                               high_tone_is_left_source="animals.json")
+        cfg["sequence"]["probe_blocks"].update(
+            enabled_field=True, enabled_source="tab:probe_this_session")
         for key in PRESET_KEYS:
-            node = before
-            for part in key.split("."):
-                node = node.get(part, {}) if isinstance(node, dict) else {}
-            values[key] = node if node != {} else 1
-        validate_phase3_config(with_preset_used(before, "all", values),
-                               strict_keys=True)
+            *parents, leaf = key.split(".")
+            node = cfg
+            for part in parents:
+                node = node[part]
+            node[leaf + "_field"] = node.get(leaf)
+            node[leaf + "_source"] = "preset:c2"
+        validate_phase3_config(cfg, strict_keys=True)
 
     def test_check_unknown_keys_names_every_typo(self):
         cfg = default_config()
@@ -378,6 +333,83 @@ class TestCueStimulus(unittest.TestCase):
         st = to_cue_stimulus(cfg)
         self.assertTrue(st.is_am)
         self.assertEqual((st.am_fast_hz, st.am_slow_hz), (32.5, 2.125))
+
+
+class TestSettingsRows(unittest.TestCase):
+    """docs/decisions/0277: the rows of session_settings_used.json."""
+
+    def _rows(self, used=None, **kw):
+        args = dict(pulse_source="config", cue_source="config")
+        args.update(kw)
+        rows = settings_rows(used or default_config(), **args)
+        return {r["setting"]: (r["value"], r["source"]) for r in rows}, rows
+
+    def test_one_row_per_setting_in_file_order_without_the_seed(self):
+        cfg = default_config()
+        cfg["sequence"]["seed"] = 7
+        by_key, rows = self._rows(cfg)
+        self.assertNotIn("sequence.seed", by_key)
+        self.assertFalse(any(k.startswith("_") for k in by_key))
+        self.assertEqual(rows[0]["setting"], "reward.port")
+        self.assertEqual([r["setting"] for r in rows[-2:]],
+                         [ROSTER_REWARD_UL, ROSTER_DAILY_WATER_ML])
+        flat = []
+
+        def walk(block, prefix):
+            for k, v in block.items():
+                if isinstance(v, dict):
+                    walk(v, f"{prefix}{k}.")
+                else:
+                    flat.append(f"{prefix}{k}")
+        for sec in ("reward", "cue", "sequence", "session_cap"):
+            walk(cfg[sec], f"{sec}.")
+        flat.remove("sequence.seed")
+        self.assertEqual([r["setting"] for r in rows[:-2]], flat)
+        self.assertEqual(by_key["sequence.probe_blocks.windows"][0],
+                         cfg["sequence"]["probe_blocks"]["windows"])
+
+    def test_tab_keys_are_tab_and_the_rest_phase3_json(self):
+        """Owner (2026-12-11): every value the tab holds is ``tab``, whether
+        or not it equals the file."""
+        by_key, _ = self._rows()
+        for key, (_value, source) in by_key.items():
+            if key.startswith("animals."):
+                self.assertEqual(source, "animals.json")
+            elif key in TAB_KEYS:
+                self.assertEqual(source, "tab", key)
+            else:
+                self.assertEqual(source, "phase3.json", key)
+        self.assertEqual(by_key["sequence.high_tone_hz"][1], "phase3.json")
+        self.assertEqual(by_key["sequence.debias_blocks.signal"][1],
+                         "phase3.json")
+
+    def test_roster_reward_and_side(self):
+        by_key, _ = self._rows(pulse_source="animals.json:reward_ul",
+                               cue_source="animals.json", reward_ul=70.0,
+                               daily_water_ml=None)
+        self.assertEqual(by_key["reward.pulse_ms"][1], "animals.json")
+        self.assertEqual(by_key["sequence.high_tone_is_left"][1],
+                         "animals.json")
+        self.assertEqual(by_key[ROSTER_REWARD_UL], (70.0, "animals.json"))
+        self.assertEqual(by_key[ROSTER_DAILY_WATER_ML], (None, "animals.json"))
+
+    def test_preset_keys_win(self):
+        by_key, _ = self._rows(preset_name="c2", preset_keys=[
+            "cue.stimulus", "session_cap.max_trials"])
+        self.assertEqual(by_key["cue.stimulus"][1], "preset:c2")
+        self.assertEqual(by_key["session_cap.max_trials"][1], "preset:c2")
+        self.assertEqual(by_key["session_cap.max_minutes"][1], "phase3.json")
+
+    def test_invalid_tab_value_records_the_file_except_the_probe_tick(self):
+        by_key, _ = self._rows(tab_values=False)
+        self.assertEqual(by_key["reward.max_topups"][1], "phase3.json")
+        self.assertEqual(by_key["sequence.probe_blocks.enabled"][1], "tab")
+
+    def test_archive_only_keys_get_no_row(self):
+        cfg = default_config()
+        cfg["reward"]["pulse_ms_source"] = "config"
+        by_key, _ = self._rows(cfg)
+        self.assertNotIn("reward.pulse_ms_source", by_key)
 
 
 if __name__ == "__main__":

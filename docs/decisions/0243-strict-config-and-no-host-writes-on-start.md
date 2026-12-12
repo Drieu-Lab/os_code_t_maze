@@ -1,6 +1,7 @@
 # ADR 0243: Strict Phase 3 config, a warning for every unreadable settings file, and no tracked-file writes on Start
 
-- **Status:** Accepted
+- **Status:** Accepted (the bundle copy rebuilt from the tab is superseded by
+  ADR-0277)
 - **Date:** 2026-12-05
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/core/phase3/phase3_config.py` (unknown-key check,
@@ -18,7 +19,7 @@
   ADR-0079 (session metadata), ADR-0186 (per-animal cue mapping), ADR-0210
   (which Phase 3 fields apply live and which at arm), ADR-0223 (the bundle
   records the reward pulse used) and ADR-0248 (re-read at arm, red warning
-  line).
+  line). Partly superseded by ADR-0277 (the bundle copy).
 - **Refs:** handover review findings [B-05], [B-06], [B-18] and the cue-mapping
   part of [A-19]; work package WP-1E.
 

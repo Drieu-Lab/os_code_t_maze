@@ -569,6 +569,10 @@ class RulesControlView(VisionActuator):
     def config_files(self) -> dict:
         return {}
 
+    def settings_used(self):
+        # Shaping sessions write no settings record yet (docs/decisions/0277).
+        return None
+
     def stage_label(self) -> str:
         """"Phase 1" / "Phase 2a" / "Phase 2b" from the active profile's
         label (``session_start.rules_stage``; docs/decisions/0079, 0245)."""

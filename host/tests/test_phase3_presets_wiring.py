@@ -8,9 +8,13 @@ temp phase3.json), so it needs a Tk display and skips itself without one.
 
 The first test pins what a rat WITHOUT a preset arms and saves - the armed
 schedule, cue and limit, the trial-file header, the manifest provenance and
-the bundle's ``config/phase3.json`` - against
+the bundle's settings record - against
 ``fixtures/phase3_no_preset_golden.json``, captured from the code before
-presets were wired in. A Cohort 1 session must stay exactly as it was.
+presets were wired in. A Cohort 1 session must stay exactly as it was. Since
+docs/decisions/0277 the bundle records the settings used in
+``config/session_settings_used.json`` and keeps phase3.json as loaded; the
+fixture keeps the old rebuilt copy as ``bundle_phase3_before_wp4m8a`` so a
+test can show the values did not change.
 
 Run from host/:  python -m unittest tests.test_phase3_presets_wiring
 """
@@ -26,8 +30,8 @@ import unittest
 
 import tests.test_session_phase3_wiring as wiring
 from tmaze.core.phase3 import session_cap
-from tmaze.core.phase3.phase3_config import PROBE_TICK_SOURCE
 from tmaze.core.records.animals import AnimalRegistry
+from tmaze.core.session import settings_used
 from tmaze.core.reward.reward_volume import format_volume, width_for_volume
 
 GOLDEN = os.path.join(os.path.dirname(__file__), "fixtures",
@@ -49,8 +53,21 @@ class _Harness(unittest.TestCase):
     _rearm = _W._rearm
     _liquid_in_the_line = _W._liquid_in_the_line
     _bundle_phase3 = _W._bundle_phase3
+    _bundle_settings_used = _W._bundle_settings_used
+    _by_setting = staticmethod(_W._by_setting)
     _assert_files_changed_refusal = _W._assert_files_changed_refusal
     _roster_file = _W._roster_file
+
+    def _used(self, session_dir) -> dict:
+        """``{setting: (value, source)}`` the bundle records as used
+        (docs/decisions/0277)."""
+        return self._by_setting(
+            self._bundle_settings_used(session_dir)["settings"])
+
+    def _used_nested(self, session_dir) -> dict:
+        """The settings used, in phase3.json's layout."""
+        return settings_used.rows_to_nested(
+            self._bundle_settings_used(session_dir)["settings"])
 
     def _use_config(self, cfg: dict) -> None:
         """Write ``cfg`` as the tab's phase3.json and Reload it."""
@@ -93,6 +110,7 @@ class _Harness(unittest.TestCase):
             "provenance": {k: prov.get(k) for k in
                            ("cue_mapping", "session_cap", "reward_policy")},
             "bundle_phase3": self._bundle_phase3(session_dir),
+            "settings_used": self._bundle_settings_used(session_dir)["settings"],
             "presets_copied": os.path.exists(os.path.join(
                 session_dir, "config", "phase3_presets.json")),
         }
@@ -163,13 +181,46 @@ class NoPresetUnchangedTest(_Harness):
 
         Since docs/decisions/0276 the probe runs only with the "Probe this
         session" tick, so the golden run (probe on in phase3.json) is matched
-        with the tick on; the only difference is the two keys recording it."""
+        with the tick on. Since docs/decisions/0277 the bundle's phase3.json
+        is the file as loaded and the settings used are listed beside it (the
+        fixture was updated on purpose; the next test shows the values are
+        the old ones)."""
         golden = self._golden()
-        want = json.loads(json.dumps(golden["outputs"]))
-        want["bundle_phase3"]["sequence"]["probe_blocks"].update(
-            enabled_field=True, enabled_source=PROBE_TICK_SOURCE)
+        want = golden["outputs"]
         self.maxDiff = None
-        self.assertEqual(self._no_preset_outputs(golden, probe=True), want)
+        got = self._no_preset_outputs(golden, probe=True)
+        self.assertEqual(got, want)
+        self.assertEqual(got["bundle_phase3"], golden["input_phase3"])
+
+    def test_the_settings_used_hold_the_values_of_the_old_copy(self):
+        """docs/decisions/0277: every value in the new list equals the value
+        the old rebuilt config/phase3.json held at that key, and every value
+        of the old copy has its row, except the dropped ``<key>_field`` /
+        ``<key>_source`` keys and the seed (trial-file header only)."""
+        golden = self._golden()
+        old = golden["bundle_phase3_before_wp4m8a"]
+        rows = {r["setting"]: r for r in golden["outputs"]["settings_used"]}
+        old_leaves = {}
+
+        def walk(block, prefix):
+            for key, val in block.items():
+                if key.startswith("_") or key.endswith(("_field", "_source")):
+                    continue
+                if isinstance(val, dict):
+                    walk(val, f"{prefix}{key}.")
+                else:
+                    old_leaves[f"{prefix}{key}"] = val
+        for sec in ("reward", "cue", "sequence", "session_cap"):
+            walk(old[sec], f"{sec}.")
+        del old_leaves["sequence.seed"]
+        self.assertEqual(
+            {k: rows[k]["value"] for k in rows if not k.startswith("animals.")},
+            old_leaves)
+        self.assertEqual(
+            (rows["reward.pulse_ms"]["source"],
+             rows["sequence.high_tone_is_left"]["source"],
+             rows["animals.reward_ul"]["value"]),
+            ("animals.json", "animals.json", 70.0))
 
     def test_without_the_tick_the_same_rat_runs_no_probe(self):
         """docs/decisions/0276 (owner, 2026-12-11): a Cohort 1 rat with the
@@ -179,18 +230,21 @@ class NoPresetUnchangedTest(_Harness):
         got = self._no_preset_outputs(golden, probe=False)
         self.assertIn("probe=None", got["trial_config"])
         self.assertFalse(any("probe_blocks" in line for line in got["header"]))
-        pb = got["bundle_phase3"]["sequence"]["probe_blocks"]
+        used = self._by_setting(got["settings_used"])
         self.assertEqual(
-            (pb["enabled"], pb["enabled_field"], pb["enabled_source"],
-             pb["block_len"], pb["windows"]),
-            (False, True, PROBE_TICK_SOURCE, 10, [[40, 100]]))
+            (used["sequence.probe_blocks.enabled"],
+             used["sequence.probe_blocks.block_len"][0],
+             used["sequence.probe_blocks.windows"][0]),
+            ((False, "tab"), 10, [[40, 100]]))
         want = golden["outputs"]
         for key in ("stimulus", "session_cap", "reward", "provenance",
-                    "presets_copied"):
+                    "presets_copied", "bundle_phase3"):
             self.assertEqual(got[key], want[key], key)
         self.assertEqual(
-            {k: v for k, v in got["bundle_phase3"].items() if k != "sequence"},
-            {k: v for k, v in want["bundle_phase3"].items() if k != "sequence"})
+            [r for r in got["settings_used"]
+             if r["setting"] != "sequence.probe_blocks.enabled"],
+            [r for r in want["settings_used"]
+             if r["setting"] != "sequence.probe_blocks.enabled"])
 
 
 class PresetAppliedAtArmTest(_Harness):
@@ -413,15 +467,15 @@ class PresetDuringARecordingTest(_Harness):
             with open(os.path.join(session_dir, f"session_{sid}.json"),
                       encoding="utf-8") as fh:
                 prov = json.load(fh)["provenance"]
-            cue = self._bundle_phase3(session_dir)["cue"]
+            stimulus, source = self._used(session_dir)["cue.stimulus"]
             got.append(((prov.get("cued_preset") or {}).get("name"),
-                        cue["stimulus"], cue.get("stimulus_source"),
+                        stimulus, source,
                         os.path.exists(os.path.join(
                             session_dir, "config", "phase3_presets.json"))))
         self.assertEqual(got, [
             ("c2_tone", "tone", "preset:c2_tone", True),
             ("c2_noise", "am_noise", "preset:c2_noise", True),
-            (None, "am_noise", None, False)])
+            (None, "am_noise", "tab", False)])
 
     def test_the_trial_header_and_the_bundle_agree(self):
         p3 = self.phase3
@@ -432,7 +486,7 @@ class PresetDuringARecordingTest(_Harness):
         header = dict(re.findall(r"(\w+)=(\S+)", "\n".join(
             line for line in p3._log.render_csv().splitlines()
             if line.startswith("#"))))
-        cfg = self._bundle_phase3(session_dir)
+        cfg = self._used_nested(session_dir)
         seq, cap = cfg["sequence"], cfg["session_cap"]
         probe = seq["probe_blocks"]
         self.assertEqual(header["cue_stimulus"], cfg["cue"]["stimulus"])
@@ -472,19 +526,18 @@ class PresetRecordedTest(_Harness):
         self._cohort()
         self._arm()
         session_dir = self._start_session()
+        used = self._used(session_dir)
+        self.assertEqual(used["cue.stimulus"], ("tone", "preset:c2_tone"))
+        self.assertEqual(used["session_cap.max_trials"],
+                         (100, "preset:c2_tone"))
+        self.assertEqual(used["sequence.probe_blocks.windows"],
+                         ([[20, 60]], "preset:c2_tone"))
+        self.assertEqual(used["cue.am_fast_hz"][1], "phase3.json")  # not in c2_tone
+        # The file as loaded still holds what the preset replaced.
         cfg = self._bundle_phase3(session_dir)
-        self.assertEqual(
-            (cfg["cue"]["stimulus"], cfg["cue"]["stimulus_field"],
-             cfg["cue"]["stimulus_source"]),
-            ("tone", "am_noise", "preset:c2_tone"))
-        cap = cfg["session_cap"]
-        self.assertEqual((cap["max_trials"], cap["max_trials_field"],
-                          cap["max_trials_source"]),
-                         (100, 120, "preset:c2_tone"))
-        probe = cfg["sequence"]["probe_blocks"]
-        self.assertEqual((probe["windows"], probe["windows_field"]),
-                         ([[20, 60]], [[40, 100]]))
-        self.assertNotIn("am_fast_hz_source", cfg["cue"])   # not in c2_tone
+        self.assertEqual((cfg["session_cap"]["max_trials"],
+                          cfg["sequence"]["probe_blocks"]["windows"]),
+                         (120, [[40, 100]]))
         copied = os.path.join(session_dir, "config", "phase3_presets.json")
         with open(copied, "rb") as fh:
             digest = hashlib.sha256(fh.read()).hexdigest()
@@ -500,8 +553,7 @@ class PresetRecordedTest(_Harness):
         self.assertNotIn("cued_preset", self.session._manifest.provenance)
         self.assertFalse(os.path.exists(
             os.path.join(session_dir, "config", "phase3_presets.json")))
-        self.assertNotIn("stimulus_source",
-                         self._bundle_phase3(session_dir)["cue"])
+        self.assertEqual(self._used(session_dir)["cue.stimulus"][1], "tab")
 
 
 class PresetShownTest(_Harness):
@@ -615,11 +667,11 @@ class ProbeTickTest(_Harness):
         self.assertEqual((probe.enabled, probe.block_len, probe.windows),
                          (True, 8, ((20, 60),)))
         session_dir = self._start_session()
-        pb = self._bundle_phase3(session_dir)["sequence"]["probe_blocks"]
+        used = self._used(session_dir)
         self.assertEqual(
-            (pb["enabled"], pb["enabled_field"], pb["enabled_source"],
-             pb["windows"], pb["windows_source"]),
-            (True, True, PROBE_TICK_SOURCE, [[20, 60]], "preset:c2_tone"))
+            (used["sequence.probe_blocks.enabled"],
+             used["sequence.probe_blocks.windows"]),
+            ((True, "tab"), ([[20, 60]], "preset:c2_tone")))
 
     def test_the_preview_follows_the_tick(self):
         p3 = self.phase3
@@ -664,7 +716,7 @@ class ProbeTickTest(_Harness):
         self.assertIsNone(p3._current_trial_config().probe)
 
     def _bundle_probe(self, session_dir) -> dict:
-        return self._bundle_phase3(session_dir)["sequence"]["probe_blocks"]
+        return self._used_nested(session_dir)["sequence"]["probe_blocks"]
 
     def test_rat_a_ticked_then_rat_b_records_no_probe(self):
         """End to end: rat A on a probe day, Stop, the next rat re-armed

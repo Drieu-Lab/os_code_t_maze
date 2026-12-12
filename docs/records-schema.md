@@ -23,6 +23,7 @@ provenance-labelled channels**, never summed (see the registry below).
 | `rig_log.jsonl` | resources · `records/rig/` | Records Manager GUI (Rig log tab) or Experiment Control's **Rig note...** button (core `rig_log.py`) | 1 (first line) | 0235 |
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
 | `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 2 | 0079, 0244 |
+| `session_settings_used.json` | code · per-bundle `config/` (Phase 3 sessions) | `session_controller` at Start (core `settings_used.py`, rows from `phase3_config.settings_rows`) | 1 | 0277 |
 | `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 6 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244 |
 | `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 6 (comment line; tracks the registry's number) | 0081, 0157 |
 
@@ -252,11 +253,14 @@ Recorded when the armed rat's `task_preset` cell names a
 [cued preset](glossary.md#preset-cued). A session without one has none of
 these, and no version number changes.
 
-- `config/phase3.json` — each setting the preset set holds the value used,
-  plus `<key>_field` (what `phase3.json` held; for `cue.stimulus`, the Phase 3
-  tab's own Tone / AM noise choice) and `<key>_source` (`preset:<name>`), e.g.
-  `session_cap.max_trials: 100`, `max_trials_field: 120`,
-  `max_trials_source: "preset:700"`.
+- `config/session_settings_used.json` — each setting the preset set has the
+  value used and the source `preset:<name>`, e.g.
+  `{"setting": "session_cap.max_trials", "value": 100, "source":
+  "preset:700"}`; what `phase3.json` held is in the bundle's
+  `config/phase3.json` (ADR-0277). Bundles made before WP-4M8a record this in
+  their `config/phase3.json` instead: the value used, plus `<key>_field` (what
+  `phase3.json` held; for `cue.stimulus`, the tab's own Tone / AM noise
+  choice) and `<key>_source` (`preset:<name>`).
 - `config/phase3_presets.json` — a copy of the presets file as it was at
   Start (listed in `config_snapshot.json` like the other copies).
 - Manifest `provenance.cued_preset` — `{name, file, sha256}`: the preset's
@@ -293,7 +297,8 @@ Session Start. It differs from a Phase 3 bundle in these places:
   `config_snapshot.json` is marked `rewritten: true`. It is not a copy of the
   file on disk, which may have been edited since it was loaded or name another
   profile. (If nothing was loaded, it is the plain file copy. A Phase 3
-  bundle's `rules.json` is always the plain copy.)
+  bundle's `rules.json` is always the plain copy.) There is no
+  `config/session_settings_used.json` yet (WP-4M8d; ADR-0277).
 - Notes: an `auto:rules_pre_start` entry when the rules had already given
   reward between being armed and Start. It gives the number of pulses and the
   estimated volume; that water is in no session's `estimated_water`.
@@ -342,6 +347,47 @@ schema 11; only its `schema_version` reads 12.
 Schema 13 adds `session_limit` to a Rules Shaping summary (above; ADR-0273).
 A Phase 3 summary has no `session_limit` key and the same contents as in
 schema 12; only its `schema_version` reads 13.
+
+## `session_settings_used.json` (v1)
+
+The settings a Phase 3 session ran on, one row per setting, frozen into the
+bundle's `config/` at Start beside `config/phase3.json` (ADR-0277). Listed in
+`config_snapshot.json` with `source: null` and `rewritten: true`, since it is
+made for the session, not copied.
+
+`schema_version, session_id, session_mode, stage, task_label, settings_from`,
+then `settings`: a list of `{setting, value, source}`.
+
+- `session_mode` and `stage` are the values in `session_meta.json`;
+  `task_label` is `cued task` for `phase3` (`shaping` for `rules`, when
+  WP-4M8d adds it).
+- `settings_from` — `files` for now; `tab` arrives with the Phase 3 tab's
+  "Settings from" switch (WP-4M8c).
+- `setting` — the dotted path in `phase3.json` (`reward.pulse_ms`,
+  `sequence.debias_blocks.window`, ...), in the file's order, plus two roster
+  rows `animals.reward_ul` and `animals.daily_water_ml` (the rat's cells,
+  `null` when blank). `sequence.seed` has no row (the drawn seed is in the
+  trial-file header) and neither do the `_schema` notes.
+- `source` — where the value came from:
+  - `tab`: a value the Phase 3 tab holds (Pulse ms, top-ups, reward on a wrong
+    choice, the cue ticks, min confidence, Tone / AM noise, the generator, the
+    bias and alternation block boxes, the probe tick), whether saved or not;
+  - `animals.json`: the rat's reward (`reward.pulse_ms` when the roster sized
+    it), its cue side (`sequence.high_tone_is_left` when set) and the two
+    roster rows;
+  - `preset:<name>`: a value the rat's cued preset set (ADR-0275);
+  - `phase3.json`: everything else, read from the file as loaded.
+
+If a tab value was invalid at Start, the tab's settings are not recorded:
+those rows hold the loaded file's values with source `phase3.json` (the probe
+tick keeps `tab`), and an `auto:config_edit` note says so.
+
+`config/phase3.json` is now the file as the Phase 3 tab last loaded it
+(launch, Reload or Save), byte for byte. **Older bundles** (before WP-4M8a)
+have no `session_settings_used.json`; their `config/phase3.json` was rebuilt
+from the tab's values and may hold `<key>_field` / `<key>_source` keys. The
+summary code reads the new file and falls back to the old copy
+(`task_summary.task_params_from_bundle`).
 
 ## `session_registry.csv` (v6)
 

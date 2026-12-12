@@ -51,7 +51,8 @@ so the session records the settings it ran with.
 2. **Which side the high tone means:** the rat's `high_tone_is_left` in
    `animals.json` when it is `true` or `false`; when it is `null`,
    `phase3.json` `sequence.high_tone_is_left`. Read at arm. The bundle's
-   `config/phase3.json` records the value used and where it came from.
+   `config/session_settings_used.json` records the value used and where it
+   came from (ADR-0277).
 3. **The sound sent to the speaker:** the tone frequencies or AM rates in
    `phase3.json`, then `cue_calibration.json` (the frequency actually commanded
    and the volume per tone), then the firmware's limits in `rig_config.h`
@@ -99,20 +100,21 @@ cues, trial sequence, session cap.
   `am_slow_hz`, tone frequencies, `sequence.*` limits, `high_tone_is_left`,
   `seed`, `probe_blocks`, `session_cap`) by hand, then **Reload phase3.json** and
   arm again.
-- Strict: unknown keys are refused (they are usually typos). The bundle copy may
-  also hold `reward.pulse_ms_field` / `pulse_ms_source` and
-  `sequence.high_tone_is_left_field` / `_source`, and for a rat with a cued
-  preset `<key>_field` / `<key>_source` beside each setting the preset set
-  (ADR-0275), which record the value used and its source; they are allowed
-  only there.
+- Strict: unknown keys are refused (they are usually typos). Bundles made
+  before WP-4M8a may hold extra `<key>_field` / `<key>_source` keys in their
+  copy (ADR-0223 / 0275 / 0276); they are allowed only there.
 - `sequence.probe_blocks.enabled` no longer decides whether the probe runs:
   the Phase 3 tab's **Probe this session** tick does, for every rat, and it
-  starts unticked (owner, ADR-0276). The file's value is kept in the bundle
-  copy as `probe_blocks.enabled_field`, beside the tick as armed (`enabled`)
-  and `enabled_source: "tab:probe_this_session"`. The probe's window and
-  length still come from this file or the rat's preset.
-- Start never rewrites this file. The bundle copy is built from the tab's live
-  values. A tab change during a session is logged as an `auto:config_edit` note.
+  starts unticked (owner, ADR-0276). The probe's window and length still come
+  from this file or the rat's preset.
+- Start never rewrites this file. The bundle's `config/phase3.json` is this
+  file as the Phase 3 tab last loaded it (at launch, **Reload** or **Save
+  settings**), byte for byte, so a hand edit not yet reloaded is not in it.
+  What the session actually ran on - the tab's values (unsaved ones
+  included), the rat's reward and cue side from `animals.json`, a cued preset,
+  the probe tick - is listed setting by setting, each with its source, in
+  `config/session_settings_used.json` (ADR-0277). A tab change during a
+  session is logged as an `auto:config_edit` note.
 - `reward.port` other than center is untested: the lick top-ups only watch the
   center port.
 

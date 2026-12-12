@@ -61,6 +61,7 @@ class NoTaskTest(unittest.TestCase):
         self.assertEqual(task.stream_paths(), {})
         self.assertEqual(task.manifest_provenance(), {})
         self.assertIsNone(task.config_copy())
+        self.assertIsNone(task.settings_used())
         self.assertIsNone(task.current_trial_index())
         self.assertIsNone(task.limit_reached())
         self.assertEqual(task.pre_start_rewards(), [])
@@ -192,6 +193,52 @@ class TaskSummaryTest(unittest.TestCase):
         params = task_summary.task_params_from_bundle(self.tmp)
         self.assertEqual(params["block_size"], 10)
         self.assertEqual(params["reward_pulse_ms"], 365)
+
+    def _bundle(self, name: str) -> str:
+        config = os.path.join(self.tmp, name, "config")
+        os.makedirs(config)
+        return config
+
+    def test_the_settings_record_gives_the_same_params_as_the_old_copy(self):
+        """docs/decisions/0277: one session's settings, recorded the old way
+        (a rebuilt phase3.json with _field / _source keys) and the new way
+        (the file as loaded + session_settings_used.json), summarise alike."""
+        from tmaze.core.phase3 import phase3_config
+        from tmaze.core.session import settings_used
+        used = phase3_config.default_config()
+        used["reward"]["pulse_ms"] = 365
+        used["sequence"].update(block_size=10, generator="debias_blocks")
+        used["session_cap"]["max_trials"] = 120
+        old_copy = json.loads(json.dumps(used))
+        old_copy["reward"].update(pulse_ms_field=500,
+                                  pulse_ms_source="animals.json:reward_ul")
+        old = self._bundle("old")
+        with open(os.path.join(old, "phase3.json"), "w", encoding="utf-8") as fh:
+            json.dump(old_copy, fh)
+        new = self._bundle("new")
+        with open(os.path.join(new, "phase3.json"), "w", encoding="utf-8") as fh:
+            json.dump(phase3_config.default_config(), fh)   # file as loaded
+        rows = phase3_config.settings_rows(
+            used, pulse_source="animals.json:reward_ul", cue_source="config")
+        with open(os.path.join(new, settings_used.FILE_NAME), "w",
+                  encoding="utf-8") as fh:
+            json.dump(settings_used.build_record(
+                session_id="new", session_mode="phase3", stage="Phase 3",
+                settings_from="files", settings=rows), fh)
+        got_old = task_summary.task_params_from_bundle(os.path.dirname(old))
+        got_new = task_summary.task_params_from_bundle(os.path.dirname(new))
+        self.assertEqual(got_new, got_old)
+        self.assertEqual(got_new["reward_pulse_ms"], 365)
+        self.assertEqual(got_new["block_size"], 10)
+
+    def test_a_broken_settings_record_omits_the_section(self):
+        from tmaze.core.session import settings_used
+        config = self._bundle("broken")
+        with open(os.path.join(config, settings_used.FILE_NAME), "w",
+                  encoding="utf-8") as fh:
+            fh.write("{broken")
+        self.assertEqual(task_summary.task_params_from_bundle(
+            os.path.dirname(config)), {})
 
 
 if __name__ == "__main__":

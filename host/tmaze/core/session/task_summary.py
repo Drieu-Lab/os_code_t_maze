@@ -11,7 +11,8 @@ functions turn them into ``build_summary``'s keyword arguments, so the tab
 holds no summary logic and the panel no longer branches on the mode
 (docs/decisions/0265). Moved unchanged from the panel.
 
-Pure: reads only the bundle's own config/phase3.json copy; headless tests:
+Pure: reads only the bundle's own record of the settings used (or, for an
+older bundle, its config/phase3.json copy); headless tests:
 python -m unittest tests.test_task_interface
 """
 
@@ -23,13 +24,15 @@ from typing import Any, Dict, List, Optional
 from tmaze.core.phase3 import phase3_config
 from tmaze.core.phase3 import phase3_stats
 from tmaze.core.session import session_summary
+from tmaze.core.session import settings_used
 from tmaze.core.session.session_meta import MODE_RULES
 
 # The reward well's firmware port index, whose curve the water figures use
 # when the task names no port (docs/decisions/0007, 0238).
 CENTER_PORT = 2
 # The bundle's config folder and its Phase 3 settings copy (ADR-0072); the
-# Session panel writes the folder and the Phase 3 tab names the copy.
+# Session panel writes the folder and the Phase 3 tab names the copy. The
+# copy is the file as the tab loaded it (docs/decisions/0277).
 CONFIG_SUBDIR = "config"
 PHASE3_COPY = "phase3.json"
 
@@ -63,18 +66,33 @@ def pre_start_trial_count(snap, t0_iso: Optional[str]) -> Optional[int]:
     return session_summary.count_trials_started_before(starts, t0_iso)
 
 
+def _settings_used_by(session_dir: str) -> Optional[dict]:
+    """The settings the session ran with, in phase3.json's layout: from
+    ``config/session_settings_used.json`` (docs/decisions/0277), else - for a
+    bundle made before it - from ``config/phase3.json``, which was then built
+    from the tab's values at Start (ADR-0243); a missing copy gives the
+    built-in defaults, as ``load_phase3_config`` does. None when the file
+    that applies cannot be read."""
+    config_dir = os.path.join(session_dir, CONFIG_SUBDIR)
+    try:
+        record = settings_used.read_record(config_dir)
+        if record is not None:
+            return settings_used.rows_to_nested(record["settings"])
+        return phase3_config.load_phase3_config(
+            os.path.join(config_dir, PHASE3_COPY))
+    except Exception:
+        return None
+
+
 def task_params_from_bundle(session_dir: Optional[str]) -> dict:
-    """The Phase 3 shaping params for the summary, read from the session's own
-    ``config/phase3.json`` copy (docs/decisions/0072, 0073), which was built
-    from the tab's values at Start (ADR-0243). ``{}`` with no session folder
-    or an unreadable copy, so the summary omits the section; a missing copy
-    gives the built-in defaults, as ``load_phase3_config`` does."""
+    """The Phase 3 shaping params for the summary, read from the session's
+    own record of the settings it used (docs/decisions/0072, 0073, 0277).
+    ``{}`` with no session folder or an unreadable record, so the summary
+    omits the section."""
     if session_dir is None:
         return {}
-    path = os.path.join(session_dir, CONFIG_SUBDIR, PHASE3_COPY)
-    try:
-        cfg = phase3_config.load_phase3_config(path)
-    except Exception:
+    cfg = _settings_used_by(session_dir)
+    if cfg is None:
         return {}
     seq = cfg.get("sequence", {})
     reward = cfg.get("reward", {})

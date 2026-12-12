@@ -46,7 +46,7 @@ Pure and stdlib-only (json). Headless tests: python -m unittest test_phase3_conf
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Optional
+from typing import Optional
 
 from tmaze.core.cue_command import CueStimulus, make_stimulus
 from tmaze.core.cue_gate import CueParams
@@ -54,7 +54,7 @@ from tmaze.core.phase3.alternation import AlternationBlockConfig
 from tmaze.core.phase3.debias import DebiasBlockConfig
 from tmaze.core.phase3.probe_blocks import ProbeBlockConfig
 from tmaze.core.phase3.phase3_task import Phase3Config
-from tmaze.core.phase3.session_cap import SessionCapConfig
+from tmaze.core.phase3.session_cap import SOURCE_CONFIG, SessionCapConfig
 from tmaze.core.phase3.trial_sequence import (
     GEN_BALANCED, GEN_DEBIAS_BLOCKS, GEN_INTERVENTION_BLOCKS, TrialConfig,
 )
@@ -91,10 +91,11 @@ PRESET_KEYS = frozenset({
 _FIELD_SUFFIX, _SOURCE_SUFFIX = "_field", "_source"
 
 # Keys the strict check accepts although default_config() has no such key:
-# documentation blocks anywhere, and the keys only the bundle's archived copy
-# carries (the resolved reward pulse, ADR-0223; the resolved cue mapping,
-# ADR-0243; each value a cued preset replaced, docs/decisions/0275), so an
-# archived config can be dropped back in as host/phase3.json.
+# documentation blocks anywhere, and the keys the bundle's archived copy
+# carried before docs/decisions/0277 (the resolved reward pulse, ADR-0223; the
+# resolved cue mapping, ADR-0243; each value a cued preset replaced, 0275; the
+# probe tick, 0276), so such an archived config can still be dropped back in
+# as host/phase3.json.
 _DOC_KEYS = frozenset({"_schema", "_note"})
 _ARCHIVE_ONLY_KEYS = frozenset({
     "reward.pulse_ms_field", "reward.pulse_ms_source",
@@ -260,12 +261,20 @@ def load_phase3_config(path: str) -> dict:
     propagates as ``json.JSONDecodeError`` for the caller to surface. This does
     NOT validate values - call :func:`validate_phase3_config` for that.
     """
-    cfg = default_config()
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            raw = json.load(f)
+        with open(path, "rb") as f:
+            data = f.read()
     except FileNotFoundError:
-        return cfg
+        return default_config()
+    return config_from_bytes(data)
+
+
+def config_from_bytes(data: bytes) -> dict:
+    """:func:`load_phase3_config` for a file's content already read, so a
+    caller can keep the exact bytes it loaded (the bundle's copy,
+    docs/decisions/0277)."""
+    cfg = default_config()
+    raw = json.loads(data.decode("utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("phase3.json must be a JSON object")
     for sec in _SECTIONS:
@@ -288,102 +297,100 @@ def save_phase3_config(path: str, config: dict) -> None:
         f.write("\n")
 
 
-def with_reward_pulse_used(config: dict, pulse_ms: int, source: str) -> dict:
-    """A copy of ``config`` whose ``reward.pulse_ms`` is the pulse the session
-    actually armed with, for the bundle's ``config/phase3.json``.
+# Where a setting in the bundle's session_settings_used.json came from
+# (docs/decisions/0277); a cued preset's value is ``preset:<name>``.
+SOURCE_FILE = "phase3.json"
+SOURCE_ROSTER = "animals.json"
+SOURCE_TAB = "tab"
 
-    A per-animal reward in animals.json (docs/decisions/0191) overrides the tab's
-    Pulse field, so the field value alone would contradict the trial-CSV header
-    and the manifest. The ignored field value is kept as ``pulse_ms_field`` and
-    the deciding rule as ``pulse_ms_source`` ("config" when the field was used).
-    The input is not modified. See docs/decisions/0223."""
-    out = json.loads(json.dumps(config))
-    reward = out.get("reward")
-    if not isinstance(reward, dict):
-        reward = {}
-        out["reward"] = reward
-    reward["pulse_ms_field"] = reward.get("pulse_ms")
-    reward["pulse_ms"] = int(pulse_ms)
-    reward["pulse_ms_source"] = str(source)
-    return out
+# The settings the Phase 3 tab holds, as dotted paths: the keys
+# ``_collect_live_config`` folds in, plus the "Probe this session" tick.
+TAB_KEYS = frozenset({
+    "reward.pulse_ms", "reward.max_topups", "reward.reward_incorrect",
+    "cue.choice_enabled", "cue.return_enabled", "cue.require_up_stem",
+    "cue.min_confidence", "cue.stimulus",
+    "sequence.generator", "sequence.probe_blocks.enabled",
+    "sequence.debias_blocks.enabled", "sequence.debias_blocks.window",
+    "sequence.debias_blocks.min_errors", "sequence.debias_blocks.trigger_bias",
+    "sequence.debias_blocks.exit_consecutive",
+    "sequence.debias_blocks.max_block_len",
+    "sequence.debias_blocks.alt_veto_rate",
+    "sequence.alternation_blocks.enabled", "sequence.alternation_blocks.window",
+    "sequence.alternation_blocks.min_samples",
+    "sequence.alternation_blocks.trigger_rate",
+    "sequence.alternation_blocks.exit_repeats_per_side",
+    "sequence.alternation_blocks.max_block_len",
+})
+
+# Settings with no row: the seed is in the trial-file header only.
+_NO_ROW_KEYS = frozenset({"sequence.seed"})
+
+# The roster's two reward cells, recorded beside the phase3.json settings.
+ROSTER_REWARD_UL = "animals.reward_ul"
+ROSTER_DAILY_WATER_ML = "animals.daily_water_ml"
 
 
 def preset_source(preset_name: str) -> str:
-    """The ``<key>_source`` text of a value a cued preset set."""
+    """The source text of a value a cued preset set."""
     return f"preset:{preset_name}"
 
 
-def with_preset_used(config: dict, preset_name: str,
-                     values: Dict[str, Any]) -> dict:
-    """A copy of ``config`` with the values a cued preset set, for the bundle's
-    ``config/phase3.json`` (docs/decisions/0275).
+def settings_rows(used: dict, *, pulse_source: str, cue_source: str,
+                  preset_name: Optional[str] = None,
+                  preset_keys=(), tab_values: bool = True,
+                  reward_ul: Optional[float] = None,
+                  daily_water_ml: Optional[float] = None) -> list:
+    """The ``settings`` rows of session_settings_used.json: one
+    ``{setting, value, source}`` per phase3.json setting the session used,
+    then the roster's two reward cells (docs/decisions/0277).
 
-    ``values`` maps each dotted key the preset set to the value the session
-    used. As for the reward pulse (:func:`with_reward_pulse_used`), the value
-    it replaced - phase3.json's, or the tab's for the cue type - is kept as
-    ``<key>_field`` and the deciding rule as ``<key>_source``
-    (``preset:<name>``). An empty ``values`` returns an unchanged copy. The
-    input is not modified."""
-    out = json.loads(json.dumps(config))
-    for path, value in sorted(values.items()):
-        *parents, leaf = path.split(".")
-        node = out
-        for part in parents:
-            if not isinstance(node.get(part), dict):
-                node[part] = {}
-            node = node[part]
-        node[leaf + _FIELD_SUFFIX] = node.get(leaf)
-        node[leaf] = json.loads(json.dumps(value))
-        node[leaf + _SOURCE_SUFFIX] = preset_source(preset_name)
-    return out
+    ``used`` is the config the session ran with (the tab's values, the
+    resolved reward pulse and cue side, the preset and the probe tick laid
+    in). A source, in order of precedence: ``preset:<name>`` for
+    ``preset_keys``; for ``reward.pulse_ms``, ``animals.json`` unless
+    ``pulse_source`` is "config" (the Pulse box); for
+    ``sequence.high_tone_is_left``, ``animals.json`` when ``cue_source``
+    says so; ``tab`` for :data:`TAB_KEYS` (owner: always, whether or not the
+    box equals the file); else ``phase3.json``. ``tab_values`` False means
+    the tab held an invalid value and ``used`` holds the file's values
+    instead, so only the probe tick stays ``tab``. Documentation keys, the
+    seed and archive-only keys get no row. A blank roster cell is None."""
+    preset_keys = frozenset(preset_keys)
+    rows: list = []
 
+    def source_of(path: str) -> str:
+        if path in preset_keys:
+            return preset_source(str(preset_name))
+        if path == "reward.pulse_ms" and pulse_source != SOURCE_CONFIG:
+            return SOURCE_ROSTER
+        if path == "sequence.high_tone_is_left" and cue_source == SOURCE_ROSTER:
+            return SOURCE_ROSTER
+        if path in TAB_KEYS and (
+                tab_values or path == "sequence.probe_blocks.enabled"):
+            return SOURCE_TAB
+        return SOURCE_FILE
 
-# The ``probe_blocks.enabled_source`` of every session since the Phase 3 tab's
-# "Probe this session" tick decides the probe (docs/decisions/0276).
-PROBE_TICK_SOURCE = "tab:probe_this_session"
+    def walk(block: dict, prefix: str) -> None:
+        for key, val in block.items():
+            path = f"{prefix}{key}"
+            if (key in _DOC_KEYS or path in _ARCHIVE_ONLY_KEYS
+                    or path in _NO_ROW_KEYS):
+                continue
+            if isinstance(val, dict):
+                walk(val, f"{path}.")
+            else:
+                rows.append({"setting": path,
+                             "value": json.loads(json.dumps(val)),
+                             "source": source_of(path)})
 
-
-def with_probe_tick_used(config: dict, probe_on: bool) -> dict:
-    """A copy of ``config`` whose ``sequence.probe_blocks.enabled`` is the
-    Phase 3 tab's "Probe this session" tick as armed, for the bundle's
-    ``config/phase3.json`` (docs/decisions/0276). phase3.json's own value is
-    kept as ``enabled_field`` and :data:`PROBE_TICK_SOURCE` as
-    ``enabled_source``, as for the reward pulse. The input is not modified."""
-    out = json.loads(json.dumps(config))
-    seq = out.get("sequence")
-    if not isinstance(seq, dict):
-        seq = {}
-        out["sequence"] = seq
-    pb = seq.get("probe_blocks")
-    if not isinstance(pb, dict):
-        pb = {}
-        seq["probe_blocks"] = pb
-    pb["enabled_field"] = pb.get("enabled")
-    pb["enabled"] = bool(probe_on)
-    pb["enabled_source"] = PROBE_TICK_SOURCE
-    return out
-
-
-def with_cue_mapping_used(config: dict, high_tone_is_left: bool,
-                          source: str) -> dict:
-    """A copy of ``config`` whose ``sequence.high_tone_is_left`` is the cue->side
-    mapping the session actually ran with, for the bundle's
-    ``config/phase3.json``.
-
-    A per-animal value in animals.json (docs/decisions/0186) overrides the
-    file's default, so - like the reward pulse (:func:`with_reward_pulse_used`)
-    - the overridden value is kept as ``high_tone_is_left_field`` and the
-    deciding rule as ``high_tone_is_left_source``. The input is not modified.
-    See docs/decisions/0243."""
-    out = json.loads(json.dumps(config))
-    seq = out.get("sequence")
-    if not isinstance(seq, dict):
-        seq = {}
-        out["sequence"] = seq
-    seq["high_tone_is_left_field"] = seq.get("high_tone_is_left")
-    seq["high_tone_is_left"] = bool(high_tone_is_left)
-    seq["high_tone_is_left_source"] = str(source)
-    return out
+    for sec in _SECTIONS:
+        if isinstance(used.get(sec), dict):
+            walk(used[sec], f"{sec}.")
+    rows.append({"setting": ROSTER_REWARD_UL, "value": reward_ul,
+                 "source": SOURCE_ROSTER})
+    rows.append({"setting": ROSTER_DAILY_WATER_ML, "value": daily_water_ml,
+                 "source": SOURCE_ROSTER})
+    return rows
 
 
 def check_unknown_keys(config: dict) -> None:

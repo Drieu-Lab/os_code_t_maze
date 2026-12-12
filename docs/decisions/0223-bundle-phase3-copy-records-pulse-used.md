@@ -1,6 +1,7 @@
 # ADR 0223: The bundle's copy of phase3.json records the reward pulse actually used
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0277 (the pulse used is now a row in
+  `config/session_settings_used.json`)
 - **Date:** 2026-10-20
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/core/phase3/phase3_config.py` (new
@@ -10,7 +11,8 @@
   `host/tmaze/ui/session_controller.py` (`_write_config_snapshot` passes it);
   tests `test_phase3_config`, `test_session_config`, `test_session_phase3_wiring`
 - **Supersedes / Superseded by:** refines ADR-0167 (save-on-arm) and ADR-0072
-  (config snapshot); follows ADR-0191 (per-animal reward)
+  (config snapshot); follows ADR-0191 (per-animal reward). Superseded by
+  ADR-0277.
 
 ## Context
 

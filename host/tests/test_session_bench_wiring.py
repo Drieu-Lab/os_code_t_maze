@@ -16,6 +16,7 @@ Run from host/:  python -m unittest tests.test_session_bench_wiring
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import shutil
@@ -47,6 +48,11 @@ def _tk_root():
 class SessionBenchWiringTest(unittest.TestCase):
 
     def setUp(self):
+        # Free earlier suites' Tk variables now, on the main thread: left to a
+        # garbage collection on a session's worker thread they abort the whole
+        # run ("Tcl_AsyncDelete: ... wrong thread"), as test_tracker_view_options
+        # found.
+        gc.collect()
         self.root = _tk_root()
         self.addCleanup(self.root.destroy)
         for name in ("showwarning", "showerror", "showinfo"):

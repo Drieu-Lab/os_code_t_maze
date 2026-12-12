@@ -1,13 +1,15 @@
 # ADR 0276: A "Probe this session" tick decides the probe for every rat
 
-- **Status:** Accepted
+- **Status:** Accepted (the bundle `phase3.json`'s `enabled_field` /
+  `enabled_source` record is superseded by ADR-0277)
 - **Date:** 2026-12-11
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/ui/phase3_controller.py`,
   `host/tmaze/core/phase3/phase3_config.py` (`with_probe_tick_used`,
   `PROBE_TICK_SOURCE`, two archive-only keys), `host/tmaze/ui/tooltip_text.py`
 - **Supersedes / Superseded by:** — (amends ADR-0275's "a session without a
-  preset writes exactly what it did before" for the probe only)
+  preset writes exactly what it did before" for the probe only); partly
+  superseded by ADR-0277 (the bundle record)
 
 ## Context
 

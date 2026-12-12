@@ -1,6 +1,7 @@
 # ADR 0275: Cued presets are applied at Arm, shown on the Phase 3 tab and recorded in the bundle
 
-- **Status:** Accepted
+- **Status:** Accepted (the bundle `phase3.json`'s `<key>_field` /
+  `<key>_source` record is superseded by ADR-0277)
 - **Date:** 2026-12-11
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/ui/phase3_controller.py`,
@@ -12,7 +13,8 @@
   `host/tmaze/ui/session_controller.py`, `host/tmaze/ui/rules_view.py`,
   `host/tmaze/ui/records_manager.py` and `host/tmaze/core/records/animals.py`
   (the Roster tab's preset column)
-- **Supersedes / Superseded by:** —
+- **Supersedes / Superseded by:** partly superseded by ADR-0277 (the bundle
+  record)
 
 ## Context
 

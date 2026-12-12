@@ -74,11 +74,10 @@ from tmaze.core.phase3.debias import DebiasBlockConfig
 from tmaze.core import config_problems
 from tmaze.core import runtime_errors
 from tmaze.core.phase3.phase3_config import (
-    DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, config_changes, default_config,
-    load_phase3_config, resolve_seed, reward_min_interval_ms,
-    save_phase3_config, to_cue_stimulus, to_session_cap_config, to_trial_config,
-    validate_phase3_config, with_cue_mapping_used, with_preset_used,
-    with_probe_tick_used, with_reward_pulse_used)
+    DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, config_changes, config_from_bytes,
+    default_config, resolve_seed, reward_min_interval_ms,
+    save_phase3_config, settings_rows, to_cue_stimulus, to_session_cap_config,
+    to_trial_config, validate_phase3_config)
 from tmaze.core.phase3 import cued_presets
 from tmaze.core.reward import reward_dispatcher
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
@@ -92,6 +91,7 @@ from tmaze.core.phase3.excursion_log import (
 from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
 from tmaze.core.session import task_summary
 from tmaze.core.session import session_start
+from tmaze.core.session import settings_used as settings_used_record
 from tmaze.core.session.session_meta import MODE_PHASE3
 from tmaze.core.session.task_interface import StartChecks, collect_parts
 from tmaze.core.session.session_notes import (
@@ -548,6 +548,9 @@ class Phase3ControlView(VisionActuator):
         # True while a bad Reload during an arm left the last good config in
         # place (docs/decisions/0243).
         self._config_kept = False
+        # phase3.json's bytes as last loaded or saved: the bundle's copy
+        # (docs/decisions/0277). None while no good file is loaded.
+        self._config_bytes: Optional[bytes] = None
         # Mid-session edit watcher (docs/decisions/0243): the tab's config as it
         # was at Start (None outside a session), and the change waiting to settle.
         self._edit_baseline: Optional[dict] = None
@@ -2392,7 +2395,8 @@ class Phase3ControlView(VisionActuator):
 
     def _probe_tick_locked(self) -> bool:
         """The tick is fixed while Phase 3 is armed and while a recording runs:
-        the bundle's phase3.json is written at Start (docs/decisions/0276)."""
+        the bundle's record of the settings used is written at Start
+        (docs/decisions/0276, 0277)."""
         return bool(self._enable_var.get()) or bool(self._session_id)
 
     def _sync_probe_tick(self) -> None:
@@ -2574,13 +2578,15 @@ class Phase3ControlView(VisionActuator):
         (see :meth:`_apply_config_to_vars`)."""
         name = os.path.basename(self._config_path)
         try:
-            # load_phase3_config gives defaults for a missing file (archived
-            # bundles rely on that); arming on them unseen is refused here.
-            if not os.path.exists(self._config_path):
-                raise FileNotFoundError(self._config_path)
-            cfg = load_phase3_config(self._config_path)
+            # A missing file is refused here (load_phase3_config would give
+            # defaults, which archived bundles rely on). The bytes read are kept
+            # for the bundle's copy (docs/decisions/0277).
+            with open(self._config_path, "rb") as fh:
+                data = fh.read()
+            cfg = config_from_bytes(data)
             validate_phase3_config(cfg, strict_keys=True)
             self._config = cfg
+            self._config_bytes = data
             self._config_error = ""
             self._config_kept = False
             config_problems.resolve(name)
@@ -2590,6 +2596,7 @@ class Phase3ControlView(VisionActuator):
                 not self._config_error or self._config_kept)
             if not self._config_kept:
                 self._config = default_config()
+                self._config_bytes = None
             self._config_error = (
                 f"{type(e).__name__}: {e}" if os.path.exists(self._config_path)
                 else config_problems.missing_file_text(name))
@@ -2643,7 +2650,8 @@ class Phase3ControlView(VisionActuator):
     def _collect_live_config(self) -> dict:
         """A copy of the loaded config with the tab's live GUI-editable fields
         folded in - the single source of truth for the Save button, the bundle's
-        archived copy (:meth:`archived_config`) and the mid-session edit watcher.
+        record of the settings used (:meth:`settings_used`) and the mid-session
+        edit watcher.
 
         Sets only the operator-editable keys (reward + cue + the debias
         generator / intervention-block carve-out of ``sequence``; ADR-0070), so the
@@ -2700,6 +2708,11 @@ class Phase3ControlView(VisionActuator):
             messagebox.showerror("Save Phase 3 settings", f"{type(e).__name__}: {e}")
             return
         self._config = cfg
+        try:
+            with open(self._config_path, "rb") as fh:
+                self._config_bytes = fh.read()
+        except OSError:
+            self._config_bytes = None       # the bundle then copies the disk file
         self._refresh_seq_info()
         messagebox.showinfo(
             "Save Phase 3 settings",
@@ -3727,9 +3740,14 @@ class Phase3ControlView(VisionActuator):
                 "sha256": p.sha256}
 
     def config_copy(self):
-        archived = self.archived_config()
-        return (None if archived is None
-                else (task_summary.PHASE3_COPY, archived))
+        """phase3.json's bytes as the tab loaded (or last saved) them, so an
+        edit on disk without Reload cannot make the bundle's copy disagree
+        with the run (owner, docs/decisions/0277). None when no good file is
+        loaded: the snapshot then copies the file on disk, so the bundle
+        shows what was wrong."""
+        if self._config_unusable() or self._config_bytes is None:
+            return None
+        return (task_summary.PHASE3_COPY, self._config_bytes)
 
     def config_files(self) -> dict:
         """The presets file, copied into the bundle only when the run has a
@@ -3932,47 +3950,55 @@ class Phase3ControlView(VisionActuator):
                 "daily_water_ml": daily,
                 "reward_ul": self._reward_sizing().reward_ul}
 
-    def archived_config(self) -> Optional[dict]:
-        """The phase3.json content for this session's ``config/`` copy: the tab's
-        live values (:meth:`_collect_live_config`), with ``reward.pulse_ms`` and
-        ``sequence.high_tone_is_left`` replaced by what the run actually uses -
-        the same values the manifest's ``reward_policy`` / ``cue_mapping``
-        record - plus their sources, so the bundle never contradicts itself
-        (docs/decisions/0223, 0243). Each value a cued preset set is replaced
-        the same way, with ``<key>_field`` / ``<key>_source``
-        (docs/decisions/0275). host/phase3.json itself is not written.
+    def settings_used(self) -> Optional[dict]:
+        """The settings this session runs with, each with its source, for the
+        bundle's ``config/session_settings_used.json`` (docs/decisions/0277):
+        the tab's live values (:meth:`_collect_live_config`), with the reward
+        pulse and cue side the run actually uses - the values the manifest's
+        ``reward_policy`` / ``cue_mapping`` record - the run's cued preset
+        (0275) and the probe tick (0276) laid in, plus the rat's roster
+        reward cells. host/phase3.json itself is not written.
 
         If a live field holds an invalid value (e.g. a blank Pulse box) the
-        loaded file's values are archived instead and an ``auto:config_edit``
-        note says so. None when phase3.json could not be used at all; the
-        snapshot then copies the file verbatim, so the bundle shows what was
-        wrong. After a bad Reload while armed, the kept settings the run is
-        using are archived. Read on the Tk thread at Start, after the session
-        context is set (so the note lands in this session's log)."""
+        loaded file's values are recorded instead and an ``auto:config_edit``
+        note says so. None when phase3.json could not be used at all. After a
+        bad Reload while armed, the kept settings the run is using are
+        recorded. Read on the Tk thread at Start, after the session context
+        is set (so the note lands in this session's log)."""
         if self._config_unusable():
             return None
+        tab_values = True
         try:
             cfg = self._collect_live_config()
             validate_phase3_config(cfg, strict_keys=True)
         except Exception as e:
             cfg = copy.deepcopy(self._config)
+            tab_values = False
             self._emit_intervention(
                 AUTO_CONFIG_EDIT,
                 f"Phase 3 tab holds an invalid value ({type(e).__name__}: {e}); "
-                "the bundle's phase3.json records the file's values instead",
+                "the bundle's session_settings_used.json records the file's "
+                "values instead",
                 self._intervention_trial_index(), _now_iso())
-        policy = self.resolved_reward_policy()
-        cfg = with_reward_pulse_used(cfg, policy["pulse_ms"], policy["source"])
+        sizing = self._reward_sizing()
+        pulse_ms, pulse_source, daily = self._resolve_reward_pulse()
+        cfg["reward"]["pulse_ms"] = int(pulse_ms)
         cue_value, cue_source, _overrides = self._resolve_cue_mapping()
-        cfg = with_cue_mapping_used(cfg, cue_value, cue_source)
+        cfg["sequence"]["high_tone_is_left"] = bool(cue_value)
+        preset_name, preset_keys = None, []
         p = self._armed_preset
         if p is not None:
-            # Each value the preset set, with the one it replaced (docs/
-            # decisions/0275). The live copy holds the tab's own cue type.
-            cfg = with_preset_used(cfg, p.name,
-                                   cued_presets.preset_values(p.preset))
+            cfg, preset_keys = cued_presets.apply_preset(cfg, p.preset)
+            preset_name = p.name
         # The probe tick decides for every rat (owner, docs/decisions/0276).
-        return with_probe_tick_used(cfg, self._probe_on())
+        cfg = _with_probe_on(cfg, self._probe_on())
+        rows = settings_rows(
+            cfg, pulse_source=pulse_source, cue_source=cue_source,
+            preset_name=preset_name, preset_keys=preset_keys,
+            tab_values=tab_values, reward_ul=sizing.reward_ul,
+            daily_water_ml=daily)
+        return {"settings_from": settings_used_record.SETTINGS_FROM_FILES,
+                "settings": rows}
 
     def _intervention_trial_index(self) -> int:
         """The current trial index for a note raised on the Tk thread (from the
