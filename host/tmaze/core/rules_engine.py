@@ -66,6 +66,7 @@ from tmaze.core.reward.first_reward import (  # noqa: F401  (re-export)
     REASON_FIRST_REWARD, FirstReward)
 from tmaze.core.reward.reward_calibration import (
     liquid_label, normalize_liquid, normalize_port)
+from tmaze.core.rules_defaults import builtin_pulse_ms
 
 # Tracker state string that means "confirmed lock" (kept local so this core does
 # not import tracker.py / opencv). Must match tracker.STATE_TRACKING.
@@ -573,6 +574,8 @@ TEMPLATES = {
 def build_rule(params: dict, defaults: EngineDefaults):
     """Construct a rule from its declarative params (picks a template).
 
+    The constructors keep their own defaults, which the tables in
+    rules_defaults.py list (a test holds them equal; docs/decisions/0282).
     A rule that gives ``reward_ul`` is built with a width of 0 ms, never the
     template's default: its real width is set when the rules are armed
     (:func:`resolve_rule_rewards`; docs/decisions/0263)."""
@@ -603,14 +606,6 @@ REWARD_SOURCE_ROSTER = "roster"
 REWARD_SOURCE_PROFILE_UL = "profile_ul"
 REWARD_SOURCE_PROFILE_MS = "profile_ms"
 
-# The width each template fires when its rule gives neither a volume nor a
-# pulse_ms (the constructors' defaults).
-_TEMPLATE_DEFAULT_PULSE_MS = {
-    PrimeAndLickTopupRule.TEMPLATE: 150,
-    WellRewardWithExcursionRule.TEMPLATE: 300,
-}
-
-
 class RewardSizeError(ValueError):
     """A rule's reward cannot be sized; the message is for the operator."""
 
@@ -619,7 +614,9 @@ class RewardSizeError(ValueError):
 class ResolvedReward:
     """One rule's reward as armed: the width it fires and where it came from.
     ``reward_ul`` is the volume it was sized from (None for a typed
-    ``pulse_ms``); ``ignored_pulse_ms`` is a typed width a volume overrode."""
+    ``pulse_ms``); ``ignored_pulse_ms`` is a typed width a volume overrode,
+    None when that width is the rule type's built-in one (a completed rule
+    always holds a ``pulse_ms``; docs/decisions/0282)."""
     rule_id: str
     port: int
     pulse_ms: int
@@ -682,17 +679,19 @@ def resolve_rule_rewards(rules: List[dict], *, liquid: str,
             raise RewardSizeError(f"rules.json: {e}.") from None
         typed = params.get("pulse_ms")
         typed_ms = int(typed) if typed is not None else None
+        builtin_ms = builtin_pulse_ms(params.get("template"))
         if roster_ul is not None:
             ul, source = float(roster_ul), REWARD_SOURCE_ROSTER
         elif profile_ul is not None:
             ul, source = profile_ul, REWARD_SOURCE_PROFILE_UL
         else:
-            ms = typed_ms if typed_ms is not None else \
-                _TEMPLATE_DEFAULT_PULSE_MS.get(params.get("template"), 300)
+            ms = typed_ms if typed_ms is not None else builtin_ms
             out.append(ResolvedReward(rule_id, port, int(ms),
                                       REWARD_SOURCE_PROFILE_MS, None,
                                       liquid, animal))
             continue
+        if typed_ms == builtin_ms:
+            typed_ms = None
         if ul <= 0:
             raise RewardSizeError(
                 f"animals.json: the reward_ul of rat {animal} must be above "
@@ -959,18 +958,24 @@ def set_rule_debias(rule: dict, mode: Optional[str],
                     n: int = 3, lo: int = 3, hi: int = 5) -> None:
     """Set or clear the ``debias`` sub-config on a well_reward rule dict.
 
-    ``mode`` of None or "none" removes the key entirely (no cap); "fixed" writes
-    ``{mode, n}``; "uniform" writes ``{mode, min, max}``.
+    ``mode`` of None or "none" sets it to ``None`` (no cap; a complete rule
+    keeps the key, docs/decisions/0282); "fixed" sets ``mode`` and ``n``,
+    "uniform" ``mode``, ``min`` and ``max``. The block's other keys (its
+    ``seed``, the other mode's numbers) are kept.
     """
     if not mode or mode == "none":
-        rule.pop("debias", None)
+        rule["debias"] = None
         return
-    if mode == "fixed":
-        rule["debias"] = {"mode": "fixed", "n": int(n)}
-    elif mode == "uniform":
-        rule["debias"] = {"mode": "uniform", "min": int(lo), "max": int(hi)}
-    else:
+    if mode not in ("fixed", "uniform"):
         raise ValueError(f"unknown debias mode {mode!r}")
+    old = rule.get("debias")
+    block = dict(old) if isinstance(old, dict) else {}
+    block["mode"] = mode
+    if mode == "fixed":
+        block["n"] = int(n)
+    else:
+        block["min"], block["max"] = int(lo), int(hi)
+    rule["debias"] = block
 
 
 def validate_profile_rules(rules: List[dict], defaults: Optional[dict]) -> None:

@@ -153,8 +153,10 @@ class RewardTrigger:
         self._debias_min = int(db.get("min", 3))
         self._debias_max = int(db.get("max", 5))
         # One seeded RNG for both the fade roll and the debias cap draw, so a
-        # session is reproducible from ``seed`` (falls back to the debias seed).
-        self._rng = random.Random(params.get("seed", db.get("seed")))
+        # session is reproducible from ``seed`` (falls back to the debias seed;
+        # a completed rule holds ``seed: null`` when it sets none, 0282).
+        seed = params.get("seed")
+        self._rng = random.Random(seed if seed is not None else db.get("seed"))
         self._cap = self._draw_cap()
 
         self.armed = False

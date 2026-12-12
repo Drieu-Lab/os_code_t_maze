@@ -157,6 +157,7 @@ criteria).
 | [FW-0107](#fw-0107-one-shared-roster-with-a-snapshot-per-task-tab) | One shared roster with a snapshot per task tab, instead of three copies of `animals.json` in the window | `core/reward/arm_inputs.py`, `ui/phase3_controller.py`, `ui/rules_view.py`, `ui/session_controller.py` | Proposed |
 | [FW-0108](#fw-0108-the-analysis-repo-reads-the-cue-settings-from-session_settings_usedjson) | The analysis repo reads `cue.min_confidence` / `require_up_stem` from `session_settings_used.json`, not the bundle's `phase3.json` copy | `drieu_lab_analysis` `cue_latency.py` | Proposed |
 | [FW-0109](#fw-0109-draw-a-new-sequence-seed-when-the-animal-id-changes) | Draw a new sequence seed when the Animal ID changes, as the switch and the probe tick already reset | `host/tmaze/ui/phase3_controller.py` | Proposed |
+| [FW-0110](#fw-0110-a-settings-file-for-the-zone-trackers-tuning) | A settings file for the zone tracker's tuning (`MazeStateParams`: built-in, changed only by the Tracking tab, reset at each launch) | `core/maze_state.py`, `ui/experiment_control.py`, `ui/maze_state_view.py` | Proposed |
 
 ## Entries
 
@@ -4858,6 +4859,48 @@ New" step can then go.
 deliberate repeat of a sequence across rats would change.
 
 **ADR needed?** Yes, short (it changes the operator procedure).
+
+### FW-0110: A settings file for the zone tracker's tuning
+
+- **Status:** Proposed
+- **Date added:** 2026-12-12
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/core/maze_state.py` (`MazeStateParams`),
+  `host/tmaze/ui/experiment_control.py` (builds the pipeline with
+  `MazeStateParams()`), `host/tmaze/ui/maze_state_view.py` (Tracking-tab
+  confidence slider and dwell box), `host/tmaze/ui/rules_view.py` (the fast
+  dwell box)
+- **Related ADRs:** [ADR-0042](decisions/0042-fast-actuation-maze-state-view.md),
+  [ADR-0072](decisions/0072-per-session-config-snapshot.md),
+  [ADR-0282](decisions/0282-rules-defaults-table.md)
+
+**Motivation / context.** Found in WP-4M8d1b, when the owner asked which
+file sets the confidence the zone estimator uses: none does. The estimator's
+tuning (`min_confidence` 0.5, `min_dwell_ticks` 3, `direction_deadband`,
+`direction_window`, `history_len`, `off_track_after_s`) is the dataclass's
+built-in values; the Tracking tab's slider and dwell box change it for the
+running window only, and every launch starts from the built-in values again.
+A session records what it ran with only in the bundle's
+`config/runtime_params.json` (`maze_state`, `maze_state_fast`), not in
+`session_settings_used.json`. So a tuning change is easy to lose and hard to
+see. (The `min_confidence` in `rules.json` is a different gate: the landmark
+rule's own.)
+
+**Sketch of approach.** A small tracked file (e.g. `host/maze_state.json`)
+read at launch into `MazeStateParams` (display and fast views), strict like
+`rules.json`; a Save button beside the Tracking-tab controls; rows in
+`session_settings_used.json` (`maze_state.*`, source the file or `tab`) once
+the contract allows it.
+
+**Evaluation / acceptance.** A missing file gives today's values exactly;
+a saved slider value survives a relaunch; the record lists the values the
+session ran with.
+
+**Effort / risk.** Medium. Changes what decides the rewards' position input,
+so it needs a dry run with animal `000` and review.
+
+**ADR needed?** Yes - a new settings file and its place in "which setting
+wins".
 
 ## Completed
 

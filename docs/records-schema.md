@@ -292,12 +292,15 @@ Session Start. It differs from a Phase 3 bundle in these places:
   reward is one `suppressed` row with `detail` `{"reason": "session_limit",
   "intended": <event>, "port": <port>}`, and then the rules stop, so the file
   has no more rule rows for that recording.
-- `config/rules.json` — the rules the Rules tab had loaded and was running at
-  Start, with `active_profile` set to the profile in use; its entry in
-  `config_snapshot.json` is marked `rewritten: true`. It is not a copy of the
-  file on disk, which may have been edited since it was loaded or name another
-  profile. (If nothing was loaded, it is the plain file copy. A Phase 3
-  bundle's `rules.json` is always the plain copy.)
+- `config/rules.json` — from ADR-0282, the file byte for byte as the Rules tab
+  last loaded or saved it; its entry in `config_snapshot.json` is marked
+  `rewritten: true`. It is not a copy of the file on disk, which may have
+  been edited since. Its `active_profile` is the file's own; the profile that
+  ran is the `rules.active_profile` row of `session_settings_used.json`.
+  Bundles made before ADR-0282 hold the loaded rules re-written as JSON with
+  `active_profile` set to the profile in use. (If nothing was loaded, it is
+  the plain file copy. A Phase 3 bundle's `rules.json` is always the plain
+  copy.)
 - `config/session_settings_used.json` — the shaping settings the session ran
   with, each with its source (ADR-0280; layout below). Written only when the
   rules were armed at Start and `rules.json` had loaded.
@@ -313,7 +316,8 @@ Session Start. It differs from a Phase 3 bundle in these places:
   ignored_pulse_ms}`: `source` is `roster` (the rat's `reward_ul`),
   `profile_ul` (the rule's `reward_ul`) or `profile_ms` (the rule's typed
   `pulse_ms`; `reward_ul` is then `null`), and `ignored_pulse_ms` a typed width
-  a volume overrode. Bundles from before WP-4M2 have no `rewards`. From
+  a volume overrode (from ADR-0282, `null` when the width is the rule type's
+  own, 300 ms for a well rule and 150 ms for a landmark rule). Bundles from before WP-4M2 have no `rewards`. From
   WP-4M4, `session_limit` is the limit in force for the recording,
   `{max_rewards, max_minutes}` (either may be `null`), or `null` for a profile
   without one (ADR-0273). The rules
@@ -404,15 +408,21 @@ no file.
 
 - `rules.active_profile` — the profile picked in the Phase dropdown, source
   `tab` (no row for a flat `rules.json` without profiles).
-- `defaults.<key>` — the defaults block the profile ran with (its own, else
-  the file's top-level one), source `rules.json`.
+- `defaults.<key>` — the defaults block the profile ran with, source
+  `rules.json`. From ADR-0282 that is the table's defaults, then the file's
+  top-level block, then the profile's own block, key by key (before, a
+  profile's own block replaced the top-level one).
 - `session_limit.max_rewards` / `.max_minutes` — the limit in force for the
   recording (ADR-0273), source `rules.json`; no rows for a profile without a
   limit.
-- `rules.<rule_id>.<field>` — each rule of the profile in use as written in
-  `rules.json`, nested fields flattened (`rules.p2b_well_stem_bias.debias.min`),
-  source `rules.json`. A field the profile leaves out (the code then uses its
-  own default) has no row. For an enabled rule, `reward_ul` and `pulse_ms` are
+- `rules.<rule_id>.<field>` — each rule of the profile in use, every field
+  of its rule type, nested fields flattened
+  (`rules.p2b_well_stem_bias.debias.min`), source `rules.json`. From
+  ADR-0282 a field the profile leaves out is filled from the rule type's
+  table of defaults when the file is loaded, so it has a row with that value,
+  also labelled `rules.json`; `debias` is `null` for a rule with no cap.
+  Records made before ADR-0282 have no row for a left-out field. For an
+  enabled rule, `reward_ul` and `pulse_ms` are
   the reward sized at Arm (ADR-0263): source `animals.json` when the rat's
   roster volume sized it, else `rules.json`; `reward_ul` is `null` for a
   typed width. A rule whose id is missing, contains a dot or is shared with

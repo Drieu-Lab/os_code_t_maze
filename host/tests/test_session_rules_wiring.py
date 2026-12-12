@@ -32,7 +32,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tmaze.core import protocol
-from tmaze.core import runtime_errors, task_gate
+from tmaze.core import rules_defaults, runtime_errors, task_gate
 from tmaze.core.records.animals import AnimalRegistry
 from tmaze.core.reward import reward_volume, shaping_limit
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
@@ -50,7 +50,7 @@ from tmaze.ui.task_view import TaskControlView
 # the live "non-stem reward probability"; 2a's and 2b's do not.
 _RULE = {"template": "well_reward_with_excursion", "enabled": True,
          "port": 2, "pulse_ms": 300, "max_topups": 1, "lick_debounce_ms": 150,
-         "topup_cooldown_ms": 500, "min_confidence": 0.5}
+         "topup_cooldown_ms": 500}
 _RULES_JSON = {
     "version": 2,
     "active_profile": "phase2a",
@@ -531,7 +531,8 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(self._armed_widths(), [365])
         line = self.rules._reward_var.get()
         self.assertIn("Reward 70 uL = 365 ms (roster, rat 600", line)
-        self.assertIn("pulse_ms 300 ignored", line)    # the rule's own width
+        # 300 ms is the rule type's own width, not typed (docs/decisions/0282).
+        self.assertNotIn("ignored", line)
         self.assertEqual(str(self.rules._reward_lbl.cget("foreground")), "")
         self.session._start_session()
         self.assertTrue(self.session.is_active())
@@ -822,8 +823,12 @@ class SessionRulesWiringTest(unittest.TestCase):
                     if (f.get("filename") or f.get("name")) == filename)
 
     def test_bundle_keeps_the_rules_that_ran_not_the_file_on_disk(self):
-        """The bundle's rules.json is what the Rules tab loaded, with the
-        profile in use - and never the rig's own host/rules.json."""
+        """The bundle's rules.json is the file byte for byte as the Rules tab
+        loaded it (owner, docs/decisions/0282) - not the file edited on disk
+        since, and never the rig's own host/rules.json. The profile that ran
+        is in the settings record."""
+        with open(self.rules_path, "rb") as fh:
+            loaded = fh.read()
         self._pick_profile(self._PHASE1_LABEL)
         # Someone edits the file on disk after the tab loaded it (no Reload).
         on_disk = json.loads(json.dumps(_RULES_JSON))
@@ -835,10 +840,11 @@ class SessionRulesWiringTest(unittest.TestCase):
         self._rule_reward()
         self.session._stop_session()
 
-        kept = self._read_json("config", "rules.json")
-        expected = json.loads(json.dumps(_RULES_JSON))
-        expected["active_profile"] = "phase1"          # the profile that ran
-        self.assertEqual(kept, expected)
+        with open(os.path.join(self.session._session_dir, "config",
+                               "rules.json"), "rb") as fh:
+            self.assertEqual(fh.read(), loaded)
+        self.assertEqual(self._used_rows()["rules.active_profile"]["value"],
+                         "phase1")
         self.assertIs(self._snapshot_entry("rules.json").get("rewritten"), True)
         # The file on disk was only read, never written by the session.
         with open(self.rules_path, encoding="utf-8") as fh:
@@ -911,8 +917,74 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(rows["rules.p2a_well_stem.pulse_ms"]["source"],
                          "rules.json")
         self.assertIsNone(rows["rules.p2a_well_stem.reward_ul"]["value"])
-        self.assertNotIn("rules.p2a_well_stem.nonstem_reward_prob", rows)
         self.assertFalse(any(n.startswith("session_limit.") for n in rows))
+
+    def test_the_record_lists_every_field_of_the_rule(self):
+        """Fields the profile leaves out get a row with the table's value,
+        source rules.json (owner, docs/decisions/0282)."""
+        self._ready()                                  # phase2a
+        self.session._start_session()
+        rows = self._used_rows()
+
+        def row(name):
+            return rows[name]["value"], rows[name]["source"]
+
+        self.assertEqual(row("rules.p2a_well_stem.nonstem_reward_prob"),
+                         (1.0, "rules.json"))
+        self.assertEqual(row("rules.p2a_well_stem.debias"),
+                         (None, "rules.json"))
+        self.assertEqual(row("rules.p2a_well_stem.first_reward_max_topups"),
+                         (0, "rules.json"))
+        listed = {n.split(".", 2)[2] for n in rows
+                  if n.startswith("rules.p2a_well_stem.")}
+        self.assertEqual(listed, {"template"} | set(
+            rules_defaults.RULE_TABLES[rules_defaults.WELL_TEMPLATE]))
+
+    def test_a_rule_with_no_width_records_the_built_in_width(self):
+        """The case deferred from WP-4M8d1's review: a rule with neither a
+        volume nor a width fires the rule type's width, which the table puts
+        in the rule as loaded, so its rules.json row is true."""
+        config = json.loads(json.dumps(_RULES_JSON))
+        del config["profiles"]["phase2a"]["rules"][0]["pulse_ms"]
+        self._write_rules(config)
+        self._ready()
+        self.assertEqual(self._armed_widths(), [300])
+        self.session._start_session()
+        row = self._used_rows()["rules.p2a_well_stem.pulse_ms"]
+        self.assertEqual((row["value"], row["source"]), (300, "rules.json"))
+
+    def test_an_unknown_key_refuses_the_file_and_arming(self):
+        config = json.loads(json.dumps(_RULES_JSON))
+        config["profiles"]["phase2a"]["rules"][0]["max_topup"] = 1
+        self._write_rules(config)
+        self.assertIn("profiles.phase2a.rules.p2a_well_stem.max_topup",
+                      self.rules._load_error)
+        self.assertIsNone(self.rules.config_copy())
+        self._ready()
+        self.assertFalse(self.rules.is_armed())
+
+    def test_a_profile_defaults_block_overrides_only_its_own_keys(self):
+        config = json.loads(json.dumps(_RULES_JSON))
+        config["defaults"] = {"topup_cooldown_ms": 700,
+                              "global_min_interval_ms": 600}
+        config["profiles"]["phase2a"]["defaults"] = {
+            "global_min_interval_ms": 800}
+        del config["profiles"]["phase2a"]["rules"][0]["topup_cooldown_ms"]
+        self._write_rules(config)
+        engine = self.rules._engine
+        self.assertEqual((engine.defaults.global_min_interval_ms,
+                          engine.defaults.topup_cooldown_ms), (800, 700))
+        self.assertEqual(self._editor_vars()["topup_cooldown_ms"].get(),
+                         "700")
+
+    def test_a_mistyped_debias_refuses_arming(self):
+        """A typo in the anti-bias cap must not silently turn it off."""
+        config = json.loads(json.dumps(_RULES_JSON))
+        config["profiles"]["phase2a"]["rules"][0]["debias"] = "uniform"
+        self._write_rules(config)
+        self.assertIn("debias must be a block", self.rules._load_error)
+        self._ready()
+        self.assertFalse(self.rules.is_armed())
 
     def test_bundle_gets_a_plain_copy_when_the_rules_did_not_load(self):
         with open(self.rules_path, "w", encoding="utf-8") as fh:
@@ -1946,8 +2018,8 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(self.rules.manifest_provenance(),
                          {"rules": self.rules.resolved_settings()})
         name, archived = self.rules.config_copy()
-        self.assertEqual((name, archived["active_profile"]),
-                         ("rules.json", "phase2a"))
+        with open(self.rules_path, "rb") as fh:
+            self.assertEqual((name, archived), ("rules.json", fh.read()))
         self.assertEqual(self.rules.stage_label(), "Phase 2a")
         self.assertEqual(self.rules.summary_inputs(None), {
             "reward_port": 2, "session_mode": session_meta.MODE_RULES,
@@ -2325,12 +2397,58 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(self._summary()["estimated_water"]
                          ["first_reward_pulses"], 0)
 
-    def test_save_adds_no_first_reward_fields_to_a_rule_without_them(self):
+    def _editor_vars(self):
+        [row] = self.rules._editor_rows
+        return row["vars"]
+
+    def test_the_editor_shows_the_values_that_run(self):
+        """No display guesses: a field the file leaves out shows its table
+        value (docs/decisions/0282)."""
+        config = json.loads(json.dumps(_RULES_JSON))
+        rule = config["profiles"]["phase2a"]["rules"][0]
+        del rule["pulse_ms"], rule["max_topups"]
+        self._write_rules(config)
+        v = self._editor_vars()
+        self.assertEqual((v["pulse_ms"].get(), v["max_topups"].get(),
+                          v["nonstem_reward_prob"].get(),
+                          v["first_reward_max_topups"].get(),
+                          v["reward_ul"].get()),
+                         ("300", "3", "1.0", "0", ""))
+
+    def test_save_writes_complete_rules(self):
         self.rules._save_rules()                       # Phase 2a, box off
         with open(self.rules_path, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        [rule] = saved["profiles"]["phase2a"]["rules"]
+        self.assertEqual(list(rule), ["id", "template"] + list(
+            rules_defaults.RULE_TABLES[rules_defaults.WELL_TEMPLATE]))
+        self.assertIs(rule["first_reward"], False)
+        self.assertIsNone(rule["reward_ul"])
+        rules_defaults.check_unknown_keys(saved)
+        self.assertEqual(rules_defaults.complete_rules_config(saved), saved)
+        # The bundle's copy follows the save.
+        with open(self.rules_path, "rb") as fh:
+            self.assertEqual(self.rules.config_copy()[1], fh.read())
+
+    def test_an_emptied_volume_box_saves_no_volume(self):
+        self._set_profile_reward_ul(70.0)
+        self.rules._save_rules()
+        self._editor_vars()["reward_ul"].set("")
+        self.rules._save_rules()
+        with open(self.rules_path, encoding="utf-8") as fh:
             [rule] = json.load(fh)["profiles"]["phase2a"]["rules"]
-        self.assertFalse({"first_reward", "first_reward_on",
-                          "first_reward_max_topups"} & set(rule))
+        self.assertIsNone(rule["reward_ul"])
+
+    def test_an_emptied_number_box_is_refused(self):
+        with open(self.rules_path, "rb") as fh:
+            before = fh.read()
+        self._editor_vars()["max_topups"].set("")
+        self.showerror.reset_mock()
+        self.rules._save_rules()
+        self.assertIn("max_topups is empty",
+                      self.showerror.call_args[0][1])
+        with open(self.rules_path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
 
     # ------------------------------- shaping session limit (ADR-0273)
     def _use_limit(self, profile="phase2a", **block):

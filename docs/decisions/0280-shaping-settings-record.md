@@ -1,6 +1,8 @@
 # ADR 0280: Shaping bundles list the settings used in `session_settings_used.json`
 
-- **Status:** Accepted
+- **Status:** Accepted (a left-out field having no row, and the bundle
+  `rules.json` re-written with the profile in use, are superseded by
+  ADR-0282: every field now has a row and the copy is the file byte for byte)
 - **Date:** 2026-12-12
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/core/rules_settings.py` (new),

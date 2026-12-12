@@ -93,7 +93,8 @@ silently:
 - Experiment Control lists it at start-up ("Experiment Control - settings
   files"), with what the rig does instead.
 - A broken or mistyped `host/phase3.json` (an unknown key is a typo) stops
-  Phase 3 from arming and saving. The Phase 3 tab says why.
+  Phase 3 from arming and saving. The Phase 3 tab says why. The same holds
+  for `host/rules.json` and the Rules tab (ADR-0282).
 - The red line on the Phase 3 tab names an unreadable `animals.json` (the rig
   keeps the roster it had) or `reward_calibration.csv`, and any skipped rows.
 - A file that is simply missing usually means "use the defaults" (noted in each
@@ -175,13 +176,30 @@ Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.
   the limit in force, each rule's fields as written and the reward sized at
   Arm, plus the rat's roster cells - is listed setting by setting, each with
   its source, in the bundle's `config/session_settings_used.json` (ADR-0280).
-  A field the profile leaves out has no row; a session started without Arm
-  has no such file.
+  A session started without Arm has no such file. The bundle's
+  `config/rules.json` is this file byte for byte as the Rules tab last loaded
+  or saved it (ADR-0282).
+- Each rule type has one table of defaults in
+  `host/tmaze/core/rules_defaults.py` (ADR-0282). At load, a field a rule
+  leaves out is filled from it (some from the profile's `defaults` block,
+  which is laid key by key over the top-level one), so the editor and the
+  settings record show the values that run. **Save to rules.json** writes
+  every field into every rule; the shipped file is already in that complete
+  form.
+- Strict: an unknown key is refused (it is usually a typo); the tab has no
+  profiles, **Arm rules** is refused, and the start-up list names the file.
+  The old names `cooldown_ms` and `prime_on_arrival` are refused too, with the
+  new key to use. `min_confidence` belongs only in a landmark rule and in
+  `defaults`. Keys starting with `_` are notes and are allowed. A `debias`
+  or `defaults` that is not a block `{...}` (e.g. `"debias": "uniform"`) is
+  refused; an empty or `null` one means no cap / the file's defaults.
 - A rule's reward is `reward_ul` (uL, used when the rat has no roster volume)
   or `pulse_ms` (ms, used only when neither the roster nor the rule gives a
   volume). With both, `reward_ul` wins and the line under **Arm rules** says
-  the `pulse_ms` was ignored. A `reward_ul` that is not above 0 is refused on
-  save (ADR-0263).
+  a typed `pulse_ms` was ignored (not the rule type's own width: 300 ms for a
+  well rule, 150 ms for a landmark rule). A `reward_ul` that is not above 0
+  is refused on save (ADR-0263); an emptied `reward_ul` box saves `null`,
+  any other emptied number box is refused.
 - `first_reward` on a well rule gives one reward per recording without an
   earned credit, on `first_reward_on` (`well_arrival` or `well_lick`), plus up
   to `first_reward_max_topups` lick top-ups (default 0). Shipped on for

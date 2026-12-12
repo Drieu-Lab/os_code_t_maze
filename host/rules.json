@@ -1,6 +1,6 @@
 {
   "_schema": {
-    "about": "Declarative position-based task rules for the T-maze rig. Edit this file to add/tune rules without touching Python. Loaded by host/rules_view.py; evaluated by host/rules_engine.py. See docs/decisions/0023 and 0026. Distances (radius_cm) are in CENTIMETERS and converted to pixels via host/rig_scale.json (Rules tab 'Measure scale'). Zone/loop templates instead use the maze zone map host/zones.json (Tracking tab) via the maze-state estimator - no cm scale needed.",
+    "about": "Declarative position-based task rules for the T-maze rig. Edit this file to add/tune rules without touching Python. Loaded by host/rules_view.py; evaluated by host/rules_engine.py. See docs/decisions/0023 and 0026. Distances (radius_cm) are in CENTIMETERS and converted to pixels via host/rig_scale.json (Rules tab 'Measure scale'). Zone/loop templates instead use the maze zone map host/zones.json (Tracking tab) via the maze-state estimator - no cm scale needed. Every rule is read over its rule type's table of defaults (host/tmaze/core/rules_defaults.py) and the Rules editor saves complete rules; a key the code does not read refuses the file (docs/decisions/0282).",
     "layout": {
       "flat": "A top-level 'rules' list (legacy): one active rule set.",
       "profiles": "A 'profiles' map of named phases; 'active_profile' selects the default; the Rules tab exposes a Phase dropdown to switch. Each profile has a 'label', an optional 'defaults' override, an optional 'session_limit', and its own 'rules' list."
@@ -24,7 +24,7 @@
       "max_topups": "max lick-triggered top-ups per visit (after the prime)",
       "lick_debounce_ms": "ignore lick edges closer together than this (ms) - anti-chatter only",
       "topup_cooldown_ms": "override the default within-visit top-up cooldown (ms)",
-      "min_confidence": "override the default min track confidence",
+      "min_confidence": "prime_and_lick_topup only: override the default min track confidence (the well rule uses the Tracking tab's maze-state confidence instead)",
       "landmark": "prime_and_lick_topup: {kind, index} of the annotated point (well 0=left,1=right,2=center)",
       "radius_cm": "prime_and_lick_topup: proximity RADIUS in cm around the landmark",
       "rearm_refractory_ms": "prime_and_lick_topup: between-visit anti-camp refractory (ms)",
@@ -36,7 +36,7 @@
       "first_reward": "well_reward_with_excursion: true = one free reward the first time the rat reaches the well in a recorded session (after Start), before it has earned one; same volume as the rule's reward. Once per recording, even after a re-arm, Save, Reload or Phase switch. A rat already in the hub at Start must leave the hub and come back first. An earned reward that reaches the rat first uses it up (logged first_reward_skipped); a blocked one (backstop, failed send) is offered again at the next arrival. Logged as first_reward; counted in the session's water and shown apart in the Stop summary. See docs/decisions/0272.",
       "first_reward_on": "well_reward_with_excursion: where the first reward fires - 'well_arrival' (entering the well area; default) or 'well_lick' (first lick at the well).",
       "first_reward_max_topups": "well_reward_with_excursion: lick top-ups after the first reward in the same visit (default 0), spaced by topup_cooldown_ms; logged as first_reward_topup.",
-      "debias": "well_reward_with_excursion (clean_loop or choice_via_stem): anti-bias cap on the same-side run - {mode:'fixed', n:3} or {mode:'uniform', min:3, max:5, seed:optional}. clean_loop caps consecutive same-side loops; choice_via_stem caps consecutive same-side stem-gated choice entries. A run beyond the cap is logged (debias_withhold) but WITHHELD, nudging the animal to the other side. Omit for no cap."
+      "debias": "well_reward_with_excursion (clean_loop or choice_via_stem): anti-bias cap on the same-side run - {mode:'fixed', n:3} or {mode:'uniform', min:3, max:5, seed:optional}. clean_loop caps consecutive same-side loops; choice_via_stem caps consecutive same-side stem-gated choice entries. A run beyond the cap is logged (debias_withhold) but WITHHELD, nudging the animal to the other side. null (or omitted) for no cap."
     },
     "templates": {
       "prime_and_lick_topup": "On entering the zone (confident track within radius_cm of landmark): dispense once (prime), then each subsequent lick tops up up to max_topups. Re-prime requires leaving the zone AND waiting rearm_refractory_ms.",
@@ -68,10 +68,12 @@
           "prime_on": "well_arrival",
           "port": 2,
           "reward_ul": 70,
+          "pulse_ms": 300,
           "max_topups": 3,
           "lick_debounce_ms": 150,
           "topup_cooldown_ms": 500,
-          "min_confidence": 0.5,
+          "seed": null,
+          "debias": null,
           "first_reward": true,
           "first_reward_on": "well_arrival",
           "first_reward_max_topups": 0
@@ -90,13 +92,19 @@
           "template": "well_reward_with_excursion",
           "enabled": true,
           "credential": "choice_via_stem",
+          "nonstem_reward_prob": 1.0,
           "prime_on": "credential",
           "port": 2,
           "reward_ul": 70,
+          "pulse_ms": 300,
           "max_topups": 1,
           "lick_debounce_ms": 150,
           "topup_cooldown_ms": 500,
-          "min_confidence": 0.5
+          "seed": null,
+          "debias": null,
+          "first_reward": false,
+          "first_reward_on": "well_arrival",
+          "first_reward_max_topups": 0
         }
       ]
     },
@@ -112,18 +120,25 @@
           "template": "well_reward_with_excursion",
           "enabled": true,
           "credential": "choice_via_stem",
+          "nonstem_reward_prob": 1.0,
           "prime_on": "credential",
           "port": 2,
           "reward_ul": 70,
+          "pulse_ms": 300,
           "max_topups": 0,
           "lick_debounce_ms": 150,
           "topup_cooldown_ms": 500,
-          "min_confidence": 0.5,
+          "seed": null,
           "debias": {
             "mode": "uniform",
+            "n": 3,
             "min": 3,
-            "max": 5
-          }
+            "max": 5,
+            "seed": null
+          },
+          "first_reward": false,
+          "first_reward_on": "well_arrival",
+          "first_reward_max_topups": 0
         }
       ]
     }

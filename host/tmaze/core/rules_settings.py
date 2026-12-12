@@ -15,10 +15,13 @@ reward. The rows, in order:
     the file's top-level one), source ``rules.json``.
   - ``session_limit.max_rewards`` / ``.max_minutes``: the limit in force for
     the recording (ADR-0273), source ``rules.json``. No rows without a limit.
-  - ``rules.<rule_id>.<field>``: each rule of the profile as written, nested
-    fields flattened (``rules.p2b.debias.min``), source ``rules.json``. A
-    field the profile leaves out (the code then uses its own default) has no
-    row (owner). The reward of an enabled rule carries what ran instead:
+  - ``rules.<rule_id>.<field>``: each rule of the profile as loaded, nested
+    fields flattened (``rules.p2b.debias.min``), source ``rules.json``. The
+    Rules tab lays every rule over its table of defaults when it loads the
+    file (rules_defaults.py, docs/decisions/0282), so every field the code
+    reads has a row, also labelled ``rules.json`` (owner, as Phase 3 labels
+    its filled-in values ``phase3.json``); ``debias`` is null for no cap.
+    The reward of an enabled rule carries what ran instead:
     ``reward_ul`` / ``pulse_ms`` are the reward sized at Arm (ADR-0263),
     source ``animals.json`` when the rat's roster volume sized it, else
     ``rules.json``; ``reward_ul`` is null for a typed width. (The non-stem
@@ -117,7 +120,8 @@ def files_settings(built_config: Optional[Mapping[str, Any]], *,
     (see the module docstring), or None when ``built_config`` is None
     (rules.json did not load).
 
-    ``built_config`` is what the running engine was built from, with
+    ``built_config`` is what the running engine was built from (completed),
+    with
     ``active_profile`` set (``RulesView.archived_config``); ``rewards`` the
     rewards sized at Arm; ``limit`` the limit in force (``{max_rewards, max_minutes}``) or None;
     ``roster_reward_ul`` / ``roster_daily_water_ml`` the rat's two roster

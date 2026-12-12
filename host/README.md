@@ -89,6 +89,7 @@ and Tk. Each module's docstring has the details.
 | `cue_gate.py` | When the vision-triggered cue turns on and off (ADR-0045). |
 | `task_gate.py` | The gate checks the Rules and Phase 3 tabs share (zone map, tracking, Free Roam) and the one `gated: <reason>` wording (ADR-0264). |
 | `cue_command.py`, `cue_calibration.py` | Which cue stimulus plays, its firmware command, and per-cue volume/frequency calibration. |
+| `rules_defaults.py` | One table of defaults per shaping rule type; fills a loaded `rules.json` to its complete form and refuses unknown keys (ADR-0282). |
 | `rules_engine.py` | Position-based reward rules for the shaping phases (ADR-0023, 0026). |
 | `rules_settings.py` | The shaping settings an armed Rules session ran with, each with its source (`rules.json`, `tab`, `animals.json`), as rows for `session_settings_used.json` (ADR-0280). |
 | `behavior_stats.py` | Live Phase 2a training readout. |

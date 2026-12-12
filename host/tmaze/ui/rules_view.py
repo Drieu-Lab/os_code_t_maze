@@ -83,11 +83,11 @@ from tmaze.core.rules_engine import (
     RULE_EDIT_FIELDS,
     RULE_FIELD_CHOICES, EngineDefaults, FireReward, LogEvent, RewardSizeError,
     RulesEngine, Scale, apply_rule_rewards, coerce_rule_field,
-    describe_rule_rewards, load_rules_config, resolve_landmark,
+    describe_rule_rewards, resolve_landmark,
     resolve_rule_rewards, save_rules_config, set_rule_debias,
     validate_profile_rules,
 )
-from tmaze.core import rules_settings
+from tmaze.core import rules_defaults, rules_settings
 from tmaze.core.records import animals, changed_since
 from tmaze.core.reward import arm_inputs, reward_volume, shaping_limit
 from tmaze.core.session import session_start, task_summary
@@ -263,11 +263,15 @@ class RulesControlView(VisionActuator):
         # actuation thread may call it.
         self._send_fails = 0
         self._on_intervention = None
-        # A copy of the rules.json contents the running engine was built from,
-        # with the live profile selected (None after a failed load). Session
-        # Start archives this, not the file on disk, which may have been edited
-        # since it was loaded (docs/decisions/0245).
+        # A copy of the completed rules the running engine was built from, with
+        # the live profile selected (None after a failed load); the session's
+        # settings record is built from it (docs/decisions/0280, 0282).
         self._built_config: Optional[dict] = None
+        # rules.json's bytes as last loaded or saved: the bundle's copy, so an
+        # edit on disk without Reload cannot make it disagree with the run
+        # (owner, docs/decisions/0282, as 0277 for phase3.json). None while no
+        # good file is loaded.
+        self._config_bytes: Optional[bytes] = None
         # Plain mirror of the log-status text: the actuation thread sets this (it
         # must NOT touch the Tk StringVar); the Tk poll copies it into _log_status.
         self._log_status_text = "log: off"
@@ -450,10 +454,9 @@ class RulesControlView(VisionActuator):
             return list(self._pre_session_pulses)
 
     def archived_config(self) -> Optional[dict]:
-        """The rules.json contents the running engine was built from, with
-        ``active_profile`` set to the profile in use - what a session's bundle
-        should keep as its ``rules.json``. None when nothing was loaded (the
-        bundle then gets a plain copy of the file)."""
+        """The completed rules the running engine was built from, with
+        ``active_profile`` set to the profile in use (what the settings record
+        lists). None when nothing was loaded."""
         return copy.deepcopy(self._built_config)
 
     def active_profile(self) -> tuple:
@@ -564,8 +567,13 @@ class RulesControlView(VisionActuator):
         return {"rules": self.resolved_settings()}
 
     def config_copy(self):
-        archived = self.archived_config()
-        return None if archived is None else ("rules.json", archived)
+        """rules.json's bytes as the tab last loaded or saved them (owner,
+        docs/decisions/0282, as 0277 for phase3.json); what ran, with the
+        profile, is in the settings record and the manifest. None when no
+        good file is loaded: the snapshot then copies the file on disk."""
+        if self._built_config is None or self._config_bytes is None:
+            return None
+        return ("rules.json", self._config_bytes)
 
     def config_files(self) -> dict:
         return {}
@@ -698,10 +706,20 @@ class RulesControlView(VisionActuator):
     def _load_rules(self) -> None:
         """Load rules.json. Supports either a flat top-level ``rules`` list or a
         ``profiles`` map (reward-shaping phases); the active profile builds the
-        engine. See ADR-0026.
+        engine. See ADR-0026. A key the code does not read refuses the file;
+        every rule is then laid over its table of defaults, so the engine,
+        the editor, Save and the settings record see complete rules
+        (docs/decisions/0282).
         """
         try:
-            self._config = load_rules_config(RULES_PATH)
+            with open(RULES_PATH, "rb") as fh:
+                data = fh.read()
+            raw = json.loads(data.decode("utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("rules.json must be a JSON object")
+            rules_defaults.check_unknown_keys(raw)
+            self._config = rules_defaults.complete_rules_config(raw)
+            self._config_bytes = data
             self._defaults = EngineDefaults.from_dict(self._config.get("defaults"))
             self._profiles = dict(self._config.get("profiles") or {})
             # A limit block the rig cannot read refuses arming like any
@@ -725,6 +743,7 @@ class RulesControlView(VisionActuator):
             self._profiles = {}
             self._active_profile = ""
             self._built_config = None
+            self._config_bytes = None
             # A missing file is listed too, in plain words (docs/decisions/0271).
             self._load_error = (
                 f"{type(e).__name__}: {e}" if os.path.exists(RULES_PATH)
@@ -742,8 +761,8 @@ class RulesControlView(VisionActuator):
         if self._profiles:
             prof = self._profiles.get(self._active_profile, {})
             rules = prof.get("rules", [])
-            defaults = EngineDefaults.from_dict(
-                prof.get("defaults") or self._config.get("defaults"))
+            defaults = EngineDefaults.from_dict(rules_defaults.profile_defaults(
+                self._config, self._active_profile))
         else:
             rules = self._config.get("rules", [])
             defaults = EngineDefaults.from_dict(self._config.get("defaults"))
@@ -751,8 +770,8 @@ class RulesControlView(VisionActuator):
                "enabled": False, "defaults": defaults.__dict__, "rules": rules}
         self._engine = RulesEngine.from_config(cfg)
         self._engine.enabled = False
-        # Keep a copy of what this engine was built from, for the session
-        # bundle (see archived_config). Taken here, at every build, so a later
+        # Keep a copy of what this engine was built from, for the settings
+        # record (see archived_config). Taken here, at every build, so a later
         # edit that fails validation or a change to the file on disk is not
         # mistaken for what is running.
         built = copy.deepcopy(self._config)
@@ -897,24 +916,25 @@ class RulesControlView(VisionActuator):
             row["kinds"][key] = kind
             ttk.Label(grid, text=key + ":").grid(
                 row=r, column=0, sticky="w", padx=(2, 4), pady=1)
+            # The rule is complete (rules_defaults, docs/decisions/0282): each
+            # box shows the value that runs; a null volume is an empty box.
+            value = rule.get(key)
             if kind == "bool":
-                var: tk.Variable = tk.BooleanVar(
-                    value=bool(rule.get(key, key != "first_reward")))
+                var: tk.Variable = tk.BooleanVar(value=bool(value))
                 w: tk.Widget = ttk.Checkbutton(grid, variable=var)
                 if key == "first_reward":
                     w.configure(
                         command=lambda rw=row: self._sync_editor_enable(rw))
             elif key in RULE_FIELD_CHOICES:
                 choices = RULE_FIELD_CHOICES[key]
-                var = tk.StringVar(value=str(rule.get(key, choices[0])))
+                var = tk.StringVar(value=str(value))
                 w = ttk.Combobox(grid, width=16, state="readonly",
                                  values=choices, textvariable=var)
                 if key == "credential":
                     w.bind("<<ComboboxSelected>>",
                            lambda _e, rw=row: self._sync_editor_enable(rw))
             else:
-                default = rule.get(key, "")
-                var = tk.StringVar(value=("" if default == "" else str(default)))
+                var = tk.StringVar(value=("" if value is None else str(value)))
                 w = ttk.Entry(grid, width=10, textvariable=var)
             w.grid(row=r, column=1, sticky="w", padx=2, pady=1)
             tip(w, f"rules.editor.field.{key}")
@@ -942,10 +962,10 @@ class RulesControlView(VisionActuator):
                   lambda _e, rw=row: self._sync_editor_enable(rw))
         widgets = {"mode": mcmb}
         variables = {"mode": mvar}
-        for label, key, default in (("n", "n", 3), ("min", "min", 3),
-                                    ("max", "max", 5)):
-            ttk.Label(frame, text=f"{label}:").pack(side=tk.LEFT)
-            v = tk.StringVar(value=str(db.get(key, default)))
+        for key in ("n", "min", "max"):
+            ttk.Label(frame, text=f"{key}:").pack(side=tk.LEFT)
+            v = tk.StringVar(value=str(
+                db.get(key, rules_defaults.DEBIAS_TABLE[key])))
             e = ttk.Entry(frame, width=4, textvariable=v)
             e.pack(side=tk.LEFT, padx=2)
             widgets[key] = e
@@ -988,29 +1008,29 @@ class RulesControlView(VisionActuator):
         if not rows:
             messagebox.showinfo("Save rules", "No editable rules in this phase.")
             return
+        debias_default = rules_defaults.DEBIAS_TABLE
         try:
             for row in rows:
                 rule = row["rule"]
-                first_var = row["vars"].get("first_reward")
-                first_on = bool(first_var.get()) if first_var is not None \
-                    else False
                 for key, var in row["vars"].items():
                     kind = row["kinds"][key]
                     raw = var.get()
                     if kind in ("int", "float") and str(raw).strip() == "":
-                        continue      # leave a blank optional numeric unset
-                    if not first_on and key not in rule and (
-                            key == "first_reward"
-                            or key in FIRST_REWARD_SUBFIELDS):
-                        continue      # a profile without it stays without it
+                        # Rules are saved complete (docs/decisions/0282): an
+                        # empty volume box means no volume; any other number
+                        # must be filled in.
+                        if key != "reward_ul":
+                            raise ValueError(f"{key} is empty")
+                        rule[key] = None
+                        continue
                     rule[key] = coerce_rule_field(kind, raw)
                 db = row.get("debias")
                 if db is not None:
                     set_rule_debias(
                         rule, db["vars"]["mode"].get(),
-                        n=(db["vars"]["n"].get() or 3),
-                        lo=(db["vars"]["min"].get() or 3),
-                        hi=(db["vars"]["max"].get() or 5))
+                        n=(db["vars"]["n"].get() or debias_default["n"]),
+                        lo=(db["vars"]["min"].get() or debias_default["min"]),
+                        hi=(db["vars"]["max"].get() or debias_default["max"]))
             limit_vars = getattr(self, "_limit_vars", None)
             if limit_vars and self._profiles:
                 shaping_limit.set_session_limit(
@@ -1021,11 +1041,8 @@ class RulesControlView(VisionActuator):
             messagebox.showerror("Save rules", f"Invalid field value: {e}")
             return
         rules = self._active_rule_dicts()
-        if self._profiles:
-            defaults = (self._profiles.get(self._active_profile, {}).get("defaults")
-                        or self._config.get("defaults"))
-        else:
-            defaults = self._config.get("defaults")
+        defaults = rules_defaults.profile_defaults(
+            self._config, self._active_profile or None)
         try:
             validate_profile_rules(rules, defaults)
         except Exception as e:
@@ -1041,6 +1058,11 @@ class RulesControlView(VisionActuator):
         except Exception as e:
             messagebox.showerror("Save rules", f"{type(e).__name__}: {e}")
             return
+        try:
+            with open(RULES_PATH, "rb") as fh:
+                self._config_bytes = fh.read()
+        except OSError:
+            self._config_bytes = None     # the bundle then copies the disk file
         # Rebuild from the saved config and disarm (re-arm deliberately).
         self._enable_var.set(False)
         self._build_engine_for_active()

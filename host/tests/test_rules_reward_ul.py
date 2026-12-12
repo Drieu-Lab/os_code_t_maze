@@ -98,11 +98,11 @@ class ResolveRuleRewardsTest(_CalibrationCase):
 
     def test_the_roster_volume_wins_over_a_typed_width_too(self):
         [reward] = re_.resolve_rule_rewards(
-            [_well(pulse_ms=300)], liquid=SUCROSE, roster_ul=70.0,
+            [_well(pulse_ms=250)], liquid=SUCROSE, roster_ul=70.0,
             animal="600")
         self.assertEqual((reward.source, reward.pulse_ms,
                           reward.ignored_pulse_ms),
-                         (re_.REWARD_SOURCE_ROSTER, 365, 300))
+                         (re_.REWARD_SOURCE_ROSTER, 365, 250))
 
     def test_no_roster_volume_uses_the_profile_volume(self):
         [reward] = re_.resolve_rule_rewards(
@@ -120,10 +120,20 @@ class ResolveRuleRewardsTest(_CalibrationCase):
 
     def test_a_volume_wins_over_a_width_in_the_same_rule(self):
         [reward] = re_.resolve_rule_rewards(
-            [_well(reward_ul=70, pulse_ms=300)], liquid=SUCROSE)
-        self.assertEqual((reward.pulse_ms, reward.ignored_pulse_ms), (365, 300))
+            [_well(reward_ul=70, pulse_ms=250)], liquid=SUCROSE)
+        self.assertEqual((reward.pulse_ms, reward.ignored_pulse_ms), (365, 250))
         text, _ = re_.describe_rule_rewards([reward])
-        self.assertIn("pulse_ms 300 ignored", text)
+        self.assertIn("pulse_ms 250 ignored", text)
+
+    def test_the_built_in_width_beside_a_volume_is_not_called_ignored(self):
+        # A complete rule always holds pulse_ms; the template's own width is
+        # not something the operator typed (docs/decisions/0282).
+        [reward] = re_.resolve_rule_rewards(
+            [_well(reward_ul=70, pulse_ms=300)], liquid=SUCROSE)
+        self.assertEqual((reward.pulse_ms, reward.ignored_pulse_ms),
+                         (365, None))
+        text, _ = re_.describe_rule_rewards([reward])
+        self.assertNotIn("ignored", text)
 
     def test_disabled_rules_are_left_out(self):
         rewards = re_.resolve_rule_rewards(
@@ -263,12 +273,15 @@ class ShippedFilesTest(unittest.TestCase):
         for name, profile in config["profiles"].items():
             with self.subTest(profile=name):
                 rules = profile["rules"]
-                self.assertNotIn("pulse_ms", json.dumps(rules))
+                # The complete file holds the built-in width, which a volume
+                # overrides with no "ignored" note (docs/decisions/0282).
+                self.assertEqual({r["pulse_ms"] for r in rules}, {300})
                 rewards = re_.resolve_rule_rewards(rules, liquid=SUCROSE)
                 self.assertTrue(rewards)
-                self.assertEqual({(r.source, r.reward_ul, r.pulse_ms)
-                                  for r in rewards},
-                                 {(re_.REWARD_SOURCE_PROFILE_UL, 70.0, 365)})
+                self.assertEqual({(r.source, r.reward_ul, r.pulse_ms,
+                                   r.ignored_pulse_ms) for r in rewards},
+                                 {(re_.REWARD_SOURCE_PROFILE_UL, 70.0, 365,
+                                   None)})
 
 
 class StartRefusalTest(unittest.TestCase):

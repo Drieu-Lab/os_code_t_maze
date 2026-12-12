@@ -10,7 +10,7 @@ from __future__ import annotations
 import copy
 import unittest
 
-from tmaze.core import rules_settings
+from tmaze.core import rules_defaults, rules_settings
 from tmaze.core.rules_engine import (
     REWARD_SOURCE_PROFILE_MS, REWARD_SOURCE_PROFILE_UL, REWARD_SOURCE_ROSTER,
     ResolvedReward)
@@ -145,13 +145,27 @@ class FilesSettingsTest(unittest.TestCase):
                          {"setting": "rules.p1_well_choice.nonstem_reward_prob",
                           "value": 1.0, "source": "rules.json"})
 
-    def test_a_field_the_profile_leaves_out_has_no_row(self):
+    def test_a_completed_file_gives_a_row_for_every_field(self):
+        """The Rules tab hands the core the file as completed from the tables
+        (docs/decisions/0282), so a left-out field has a rules.json row; a
+        rule with no volume and no width records the rule type's width."""
         cfg = copy.deepcopy(CONFIG)
-        del cfg["profiles"]["phase1"]["rules"][0]["nonstem_reward_prob"]
+        rule = cfg["profiles"]["phase1"]["rules"][0]
+        del rule["nonstem_reward_prob"], rule["reward_ul"]
+        cfg = rules_defaults.complete_rules_config(cfg)
         rows = by_setting(rules_settings.files_settings(
-            cfg, rewards=[reward("p1_well_choice", REWARD_SOURCE_ROSTER)]))
-        self.assertNotIn("rules.p1_well_choice.nonstem_reward_prob", rows)
-        self.assertNotIn("rules.p1_well_choice.first_reward", rows)
+            cfg, rewards=[reward("p1_well_choice", REWARD_SOURCE_PROFILE_MS,
+                                 300)]))
+        table = rules_defaults.RULE_TABLES[rules_defaults.WELL_TEMPLATE]
+        for field in table:
+            self.assertEqual(rows[f"rules.p1_well_choice.{field}"]["source"],
+                             "rules.json", msg=field)
+        self.assertEqual(
+            rows["rules.p1_well_choice.nonstem_reward_prob"]["value"], 1.0)
+        self.assertEqual(rows["rules.p1_well_choice.pulse_ms"]["value"], 300)
+        self.assertIsNone(rows["rules.p1_well_choice.debias"]["value"])
+        self.assertIs(rows["rules.p1_well_choice.first_reward"]["value"],
+                      False)
 
     def test_flat_file_has_no_profile_row(self):
         cfg = {"version": 1, "defaults": {"min_confidence": 0.6},

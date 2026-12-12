@@ -31,20 +31,30 @@ class TestCoerce(unittest.TestCase):
 
 
 class TestDebias(unittest.TestCase):
-    def test_none_removes_key(self):
+    def test_none_sets_no_cap(self):
+        # A complete rule keeps the key, null = no cap (docs/decisions/0282).
         rule = {"debias": {"mode": "fixed", "n": 3}}
         set_rule_debias(rule, "none")
-        self.assertNotIn("debias", rule)
-        # Removing an absent key is a no-op, not an error.
+        self.assertIsNone(rule["debias"])
         set_rule_debias(rule, None)
-        self.assertNotIn("debias", rule)
+        self.assertIsNone(rule["debias"])
 
     def test_fixed_and_uniform(self):
         rule: dict = {}
         set_rule_debias(rule, "fixed", n=4)
         self.assertEqual(rule["debias"], {"mode": "fixed", "n": 4})
         set_rule_debias(rule, "uniform", lo=2, hi=6)
-        self.assertEqual(rule["debias"], {"mode": "uniform", "min": 2, "max": 6})
+        self.assertEqual(rule["debias"],
+                         {"mode": "uniform", "n": 4, "min": 2, "max": 6})
+
+    def test_the_block_seed_survives_a_save(self):
+        rule = {"debias": {"mode": "uniform", "n": 3, "min": 3, "max": 5,
+                           "seed": 7}}
+        set_rule_debias(rule, "uniform", lo=4, hi=6)
+        self.assertEqual(rule["debias"], {"mode": "uniform", "n": 3, "min": 4,
+                                          "max": 6, "seed": 7})
+        set_rule_debias(rule, "fixed", n=2)
+        self.assertEqual(rule["debias"]["seed"], 7)
 
     def test_bad_mode_raises(self):
         with self.assertRaises(ValueError):
@@ -125,7 +135,7 @@ class TestRoundTrip(unittest.TestCase):
             path = os.path.join(d, "rules.json")
             save_rules_config(path, config)
             back = load_rules_config(path)
-        self.assertNotIn("debias", back["profiles"]["phase2b"]["rules"][0])
+        self.assertIsNone(back["profiles"]["phase2b"]["rules"][0]["debias"])
 
     def test_saved_file_is_valid_json_with_trailing_newline(self):
         config = self._config()
