@@ -21,6 +21,7 @@ Run from host/:  python -m unittest tests.test_phase3_presets_wiring
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -672,6 +673,26 @@ class ProbeTickTest(_Harness):
             (used["sequence.probe_blocks.enabled"],
              used["sequence.probe_blocks.windows"]),
             ((True, "tab"), ([[20, 60]], "preset:c2_tone")))
+
+    def test_a_preset_with_probe_on_still_follows_the_tick(self):
+        """docs/decisions/0278: probe on/off may sit in a preset, but the
+        tick decides; the bundle records the tick, with source ``tab``."""
+        p3 = self.phase3
+        self._cohort()
+        presets = copy.deepcopy(PRESETS)
+        presets["c2_tone"]["sequence"]["probe_blocks"]["enabled"] = True
+        self._presets(presets)
+        self._poll()
+        self.assertFalse(p3._probe_tick_var.get())
+        self._arm()
+        self.assertTrue(p3.is_armed())
+        self.assertIsNone(p3._current_trial_config().probe)
+        session_dir = self._start_session()
+        used = self._used(session_dir)
+        self.assertEqual(
+            (used["sequence.probe_blocks.enabled"],
+             used["sequence.probe_blocks.windows"]),
+            ((False, "tab"), ([[20, 60]], "preset:c2_tone")))
 
     def test_the_preview_follows_the_tick(self):
         p3 = self.phase3

@@ -47,7 +47,7 @@
       "signal": "cue_aware"
     },
     "probe_blocks": {
-      "enabled": true,
+      "enabled": false,
       "block_len": 10,
       "windows": [
         [

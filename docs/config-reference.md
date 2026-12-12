@@ -103,9 +103,11 @@ cues, trial sequence, session cap.
 - Strict: unknown keys are refused (they are usually typos). Bundles made
   before WP-4M8a may hold extra `<key>_field` / `<key>_source` keys in their
   copy (ADR-0223 / 0275 / 0276); they are allowed only there.
-- `sequence.probe_blocks.enabled` no longer decides whether the probe runs:
-  the Phase 3 tab's **Probe this session** tick does, for every rat, and it
-  starts unticked (owner, ADR-0276). The probe's window and length still come
+- `sequence.probe_blocks.enabled` does not decide whether the probe runs:
+  the Phase 3 tab's **Probe this session** tick does, for every rat (owner,
+  ADR-0276). It is `false` here, the tick's default for a rat without a
+  preset; a preset may set its own (ADR-0278). Until WP-4M8c the tick still
+  starts unticked for every rat. The probe's window and length still come
   from this file or the rat's preset.
 - Start never rewrites this file. The bundle's `config/phase3.json` is this
   file as the Phase 3 tab last loaded it (at launch, **Reload** or **Save
@@ -124,13 +126,15 @@ a preset). Named
 cell names one, its values replace the matching `phase3.json` values for that
 rat's sessions only. A preset may hold only `cue.stimulus`, `cue.am_fast_hz` /
 `am_slow_hz`, `sequence.high_tone_hz` / `low_tone_hz`,
-`sequence.probe_blocks.windows` / `block_len` and `session_cap.enabled` /
-`max_trials` / `max_minutes`; anything else is refused. Ships two templates,
+`sequence.probe_blocks.windows` / `block_len` / `enabled` and
+`session_cap.enabled` / `max_trials` / `max_minutes`; anything else is refused.
+`probe_blocks.enabled` (true / false) is only where the **Probe this session**
+tick starts for that rat; the tick decides (ADR-0278). Ships two templates,
 `template_tones` (8000 / 4000 Hz) and `template_am_noise` (32 / 2 Hz), both with
-probe 40-100 / 10 trials and limit 120 trials / 45 min, and one preset each
-for rats `600` and `601` (AM noise 32 / 2 Hz, probe 40-100 / 10 trials, limit
-120 trials / 60 min: their settings of 2026-12-04 to 12-09), used once their
-roster cells name them.
+probe on, 40-100 / 10 trials and limit 120 trials / 45 min, and one preset each
+for rats `600` and `601` (AM noise 32 / 2 Hz, probe on, 40-100 / 10 trials,
+limit 120 trials / 60 min: their settings of 2026-12-04 to 12-09), used once
+their roster cells name them.
 - Edit: by hand. Copy a template, rename it (e.g. after the rat), change its
   values, and dry-run it with animal `000`.
 - Read at every Phase 3 arm, with the roster, and checked for the rat in the

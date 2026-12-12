@@ -109,6 +109,15 @@ class TestApplyPreset(_Base):
         self.assertEqual(keys, ["sequence.probe_blocks.block_len",
                                 "sequence.probe_blocks.windows"])
 
+    def test_a_preset_may_set_probe_on_off(self):
+        # docs/decisions/0278: probe on/off joined the keys a preset may hold.
+        preset = {"sequence": {"probe_blocks": {"enabled": True}}}
+        self.assertEqual(disallowed_keys(preset), [])
+        self.assertEqual(self.problem(presets=_file({"p": preset})), "")
+        merged, keys = apply_preset(self.config, preset)
+        self.assertIs(merged["sequence"]["probe_blocks"]["enabled"], True)
+        self.assertEqual(keys, ["sequence.probe_blocks.enabled"])
+
 
 class TestDescribeSettings(unittest.TestCase):
     """The preset line on the Phase 3 tab (docs/decisions/0275)."""
@@ -218,7 +227,11 @@ class TestRefusals(_Base):
                          ({"sequence": {"probe_blocks": {"windows": [40, 100]}}},
                           "sequence.probe_blocks.windows"),
                          ({"sequence": {"probe_blocks": {"block_len": 10.0}}},
-                          "sequence.probe_blocks.block_len")):
+                          "sequence.probe_blocks.block_len"),
+                         ({"sequence": {"probe_blocks": {"enabled": "true"}}},
+                          "sequence.probe_blocks.enabled"),
+                         ({"sequence": {"probe_blocks": {"enabled": 1}}},
+                          "sequence.probe_blocks.enabled")):
             msg = self.problem(presets=_file({"p": bad}))
             self.assertIn("wrong type", msg, msg=repr(bad))
             self.assertIn(key, msg, msg=repr(bad))
@@ -347,6 +360,16 @@ class TestShippedFile(unittest.TestCase):
                  cap.enabled, cap.max_trials, cap.max_minutes),
                 (STIM_AM_NOISE, 32.0, 2.0, 10, [[40, 100]], True, 120, 60.0),
                 msg=name)
+
+    def test_every_shipped_preset_has_probe_on_and_phase3_json_off(self):
+        # Owner, 2026-12-11 (docs/decisions/0278): the probe on/off a preset
+        # holds is the default of the "Probe this session" tick; phase3.json's
+        # is the default for a rat without a preset.
+        for name, preset in self.presets.presets.items():
+            self.assertIs(
+                preset["sequence"]["probe_blocks"]["enabled"], True, msg=name)
+        self.assertIs(
+            self.config["sequence"]["probe_blocks"]["enabled"], False)
 
     def test_allowed_keys_are_real_phase3_keys(self):
         # Every allowed key exists in phase3.json's layout, so an overlay can

@@ -10,7 +10,9 @@ for that session only; phase3.json itself is never edited. A rat with a blank
 cell runs on phase3.json exactly as before (docs/decisions/0274).
 
 A preset uses phase3.json's own nested layout and may hold only the keys in
-:data:`PRESET_KEYS`. Reward size and the cue->side mapping stay per rat in
+:data:`PRESET_KEYS`. Its probe on/off is only the default of the Phase 3 tab's
+"Probe this session" tick, which decides (docs/decisions/0276, 0278). Reward
+size and the cue->side mapping stay per rat in
 ``animals.json``; any other key is refused. The experimenter names presets
 freely (e.g. one per rat); the file ships with two templates to copy.
 
@@ -56,6 +58,7 @@ _KEY_TYPES = {
     "sequence.high_tone_hz": _WHOLE, "sequence.low_tone_hz": _WHOLE,
     "sequence.probe_blocks.windows": _WINDOWS,
     "sequence.probe_blocks.block_len": _WHOLE,
+    "sequence.probe_blocks.enabled": _BOOL,
     "session_cap.enabled": _BOOL, "session_cap.max_trials": _WHOLE,
     "session_cap.max_minutes": _NUMBER,
 }

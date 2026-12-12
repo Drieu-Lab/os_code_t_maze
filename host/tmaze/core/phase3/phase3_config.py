@@ -80,12 +80,19 @@ _SECTIONS = ("reward", "cue", "sequence", "session_cap")
 # Sub-sections of ``sequence`` whose keys are checked too (docs/decisions/0243).
 _NESTED_BLOCKS = ("debias_blocks", "alternation_blocks", "probe_blocks")
 
+# Probe on/off. The "Probe this session" tick decides it for every session
+# (docs/decisions/0276); a preset's value, or else phase3.json's, is only the
+# tick's default (docs/decisions/0278).
+PROBE_ENABLED_KEY = "sequence.probe_blocks.enabled"
+
 # The settings a per-rat cued preset may replace, as dotted paths
-# (docs/decisions/0274). Adding one is a package of its own.
+# (docs/decisions/0274; probe on/off since 0278). Adding one is a package of
+# its own.
 PRESET_KEYS = frozenset({
     "cue.stimulus", "cue.am_fast_hz", "cue.am_slow_hz",
     "sequence.high_tone_hz", "sequence.low_tone_hz",
     "sequence.probe_blocks.windows", "sequence.probe_blocks.block_len",
+    PROBE_ENABLED_KEY,
     "session_cap.enabled", "session_cap.max_trials", "session_cap.max_minutes",
 })
 _FIELD_SUFFIX, _SOURCE_SUFFIX = "_field", "_source"
@@ -231,7 +238,8 @@ def default_config() -> dict:
             # generator (orthogonal to the intervention stack). Derived from the
             # dataclass default (enabled False, no windows) so default_config mirrors
             # a bare TrialConfig (no drift; test_phase3_config). The live
-            # host/phase3.json turns it on and sets the windows.
+            # host/phase3.json sets the windows; whether a session runs a probe
+            # is the Phase 3 tab's tick (docs/decisions/0276, 0278).
             "probe_blocks": {
                 "enabled": pb.enabled,
                 "block_len": pb.block_len,
@@ -335,6 +343,31 @@ def preset_source(preset_name: str) -> str:
     return f"preset:{preset_name}"
 
 
+def config_rows(used: dict, source_of) -> list:
+    """One ``{setting, value, source}`` per leaf of ``used``'s four sections,
+    in file order, with ``source_of(dotted_path)`` as the source.
+    Documentation keys, the seed and archive-only keys get no row."""
+    rows: list = []
+
+    def walk(block: dict, prefix: str) -> None:
+        for key, val in block.items():
+            path = f"{prefix}{key}"
+            if (key in _DOC_KEYS or path in _ARCHIVE_ONLY_KEYS
+                    or path in _NO_ROW_KEYS):
+                continue
+            if isinstance(val, dict):
+                walk(val, f"{path}.")
+            else:
+                rows.append({"setting": path,
+                             "value": json.loads(json.dumps(val)),
+                             "source": source_of(path)})
+
+    for sec in _SECTIONS:
+        if isinstance(used.get(sec), dict):
+            walk(used[sec], f"{sec}.")
+    return rows
+
+
 def settings_rows(used: dict, *, pulse_source: str, cue_source: str,
                   preset_name: Optional[str] = None,
                   preset_keys=(), tab_values: bool = True,
@@ -354,38 +387,27 @@ def settings_rows(used: dict, *, pulse_source: str, cue_source: str,
     box equals the file); else ``phase3.json``. ``tab_values`` False means
     the tab held an invalid value and ``used`` holds the file's values
     instead, so only the probe tick stays ``tab``. Documentation keys, the
-    seed and archive-only keys get no row. A blank roster cell is None."""
+    seed and archive-only keys get no row. A blank roster cell is None.
+
+    The probe row is always ``tab``: the tick decides it, even when the
+    preset sets probe on/off (that is only the tick's default;
+    docs/decisions/0278)."""
     preset_keys = frozenset(preset_keys)
-    rows: list = []
 
     def source_of(path: str) -> str:
+        if path == PROBE_ENABLED_KEY:
+            return SOURCE_TAB
         if path in preset_keys:
             return preset_source(str(preset_name))
         if path == "reward.pulse_ms" and pulse_source != SOURCE_CONFIG:
             return SOURCE_ROSTER
         if path == "sequence.high_tone_is_left" and cue_source == SOURCE_ROSTER:
             return SOURCE_ROSTER
-        if path in TAB_KEYS and (
-                tab_values or path == "sequence.probe_blocks.enabled"):
+        if path in TAB_KEYS and tab_values:
             return SOURCE_TAB
         return SOURCE_FILE
 
-    def walk(block: dict, prefix: str) -> None:
-        for key, val in block.items():
-            path = f"{prefix}{key}"
-            if (key in _DOC_KEYS or path in _ARCHIVE_ONLY_KEYS
-                    or path in _NO_ROW_KEYS):
-                continue
-            if isinstance(val, dict):
-                walk(val, f"{path}.")
-            else:
-                rows.append({"setting": path,
-                             "value": json.loads(json.dumps(val)),
-                             "source": source_of(path)})
-
-    for sec in _SECTIONS:
-        if isinstance(used.get(sec), dict):
-            walk(used[sec], f"{sec}.")
+    rows = config_rows(used, source_of)
     rows.append({"setting": ROSTER_REWARD_UL, "value": reward_ul,
                  "source": SOURCE_ROSTER})
     rows.append({"setting": ROSTER_DAILY_WATER_ML, "value": daily_water_ml,

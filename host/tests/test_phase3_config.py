@@ -400,6 +400,19 @@ class TestSettingsRows(unittest.TestCase):
         self.assertEqual(by_key["session_cap.max_trials"][1], "preset:c2")
         self.assertEqual(by_key["session_cap.max_minutes"][1], "phase3.json")
 
+    def test_probe_row_is_the_tick_even_when_the_preset_sets_probe(self):
+        """docs/decisions/0278: a preset's probe on/off is only the tick's
+        default, so the row records the tick (``tab``)."""
+        self.assertIn("sequence.probe_blocks.enabled", PRESET_KEYS)
+        for tab_values in (True, False):
+            by_key, _ = self._rows(
+                preset_name="600", tab_values=tab_values,
+                preset_keys=["sequence.probe_blocks.enabled",
+                             "sequence.probe_blocks.windows"])
+            self.assertEqual(by_key["sequence.probe_blocks.enabled"][1], "tab")
+            self.assertEqual(by_key["sequence.probe_blocks.windows"][1],
+                             "preset:600")
+
     def test_invalid_tab_value_records_the_file_except_the_probe_tick(self):
         by_key, _ = self._rows(tab_values=False)
         self.assertEqual(by_key["reward.max_topups"][1], "phase3.json")

@@ -107,6 +107,7 @@ and Tk. Each module's docstring has the details.
 | `phase3_task.py` | The Phase 3 trial state machine: scoring, reward, advancing (ADR-0046). |
 | `phase3_config.py` | Reads and checks `host/phase3.json`. |
 | `cued_presets.py` | Per-rat cued presets from `host/phase3_presets.json`: reads them, lays one over `phase3.json` in memory, says why one cannot be armed (ADR-0274), and words the Phase 3 tab's preset line (ADR-0275). |
+| `settings_source.py` | Every Phase 3 setting with its source for "Settings from: Files" (`phase3.json` + preset + roster) or "Tab" (the tab's boxes), as rows for `session_settings_used.json`, plus the "Tab" Arm refusals (ADR-0278). |
 | `phase3_log.py`, `phase3_log_reader.py` | The per-session trial table, and rebuilding it from a recorded CSV (ADR-0047, 0117). |
 | `excursion_log.py` | One row per outbound trip, stem and non-stem (ADR-0109). |
 | `debias.py`, `alternation.py`, `probe_blocks.py`, `intervention_stack.py` | Closed-loop side-bias and alternation corrections, unrewarded probe blocks, and how they combine (ADR-0115, 0134). |

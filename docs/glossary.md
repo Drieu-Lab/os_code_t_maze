@@ -820,6 +820,18 @@ bundle's already-captured files and writes `session_registry.csv` (+ the
 It is the analysis entry point; see [docs/records-schema.md](records-schema.md)
 for the columns and ADR-0081.
 
+### Settings from (Files / Tab)
+The two positions of a switch on the task tab that say where a session's
+settings come from, a clean either/or. **Files** (the default): the settings
+files - `host/phase3.json`, with the rat's [cued preset](#preset-cued) laid
+over it and the rat's reward and side from the roster (`animals.json`).
+**Tab**: the boxes on the tab, a complete set chosen by hand; the preset and
+the roster's reward and side are not used. The bundle's
+`config/session_settings_used.json` records which position was used and,
+for each setting, where its value came from. See
+[ADR-0278](decisions/0278-settings-core-files-or-tab.md) (the switch reaches
+the screen in WP-4M8c).
+
 ### Tidy (long) format
 A table shaped so each row is one observation with its labels, rather than
 spreading values across many columns ("wide"). The tag tallies ship in a tidy

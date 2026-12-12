@@ -1,0 +1,214 @@
+"""
+settings_source.py - every Phase 3 setting a session will use, with where its
+value comes from, for "Settings from: Files" or "Settings from: Tab" (pure
+core; docs/decisions/0278).
+
+The Phase 3 tab gets a two-position switch (WP-4M8c), a clean either/or:
+
+  - **Files** (the default): ``host/phase3.json``, with the rat's cued preset
+    laid over it and the rat's roster reward and side. On the tab only the
+    seed and the "Probe this session" tick stay editable, so every other value
+    is recorded with the file it came from (``phase3.json``, ``preset:<name>``,
+    ``animals.json``).
+  - **Tab**: a complete set of boxes on the tab. The preset and the roster's
+    reward and side are not used. A setting the tab has a box for is recorded
+    ``tab``; a setting with no box (reward port, minimum reward gap, schedule
+    length, ...) still comes from ``phase3.json`` and says so. A "Tab" record
+    has no roster rows, and records a microlitre reward typed on the tab as
+    ``reward.reward_ul`` (null when the ms box was chosen).
+
+In both positions the probe row is ``tab``: the tick decides, and a preset's
+or phase3.json's probe on/off is only the tick's default.
+
+"Tab" values are not checked by the preset checker, so :func:`tab_arm_problem`
+gives the refusals Arm shows for them. The caller (the Phase 3 tab) still
+sizes a roster or typed volume through the reward calibration, since that
+reads a file; this core takes the result.
+
+The rows feed the bundle's ``config/session_settings_used.json``
+(docs/decisions/0277). Pure and stdlib-only. Headless tests:
+python -m unittest tests.test_settings_source
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass
+from typing import Dict, List, Mapping, Optional
+
+from tmaze.core.cue_calibration import uncalibrated_tones
+from tmaze.core.cue_command import arm_block_reason
+from tmaze.core.phase3.cued_presets import apply_preset
+from tmaze.core.phase3.phase3_config import (
+    PRESET_KEYS, PROBE_ENABLED_KEY, SOURCE_FILE, SOURCE_ROSTER, SOURCE_TAB,
+    TAB_KEYS, config_rows, settings_rows, to_cue_stimulus,
+    to_session_cap_config, to_trial_config, validate_phase3_config)
+from tmaze.core.phase3.session_cap import SOURCE_CONFIG
+from tmaze.core.reward.reward_volume import VolumeWidth, cannot_size_text
+from tmaze.core.session.settings_used import (
+    SETTINGS_FROM_FILES, SETTINGS_FROM_TAB)
+
+SIDE_KEY = "sequence.high_tone_is_left"
+# The tab's microlitre reward, recorded beside the valve time it became
+# (owner, docs/decisions/0278). Null when the ms box was chosen.
+REWARD_UL_KEY = "reward.reward_ul"
+
+# The boxes a "Tab" session is built from, as dotted phase3.json paths: what
+# the tab holds today (TAB_KEYS) plus the boxes WP-4M8c adds (everything a
+# preset may hold, and the side buttons). The probe tick and the microlitre
+# box are passed on their own.
+TAB_BOX_KEYS = frozenset(
+    (TAB_KEYS | PRESET_KEYS | {SIDE_KEY}) - {PROBE_ENABLED_KEY})
+_TAB_RECORDED_KEYS = TAB_BOX_KEYS | {PROBE_ENABLED_KEY, REWARD_UL_KEY}
+
+
+@dataclass(frozen=True)
+class UsedSettings:
+    """What one switch position gives: ``settings_from`` ("files" / "tab"),
+    the nested ``config`` the session runs with (phase3.json's layout) and
+    the ``rows`` for session_settings_used.json."""
+    settings_from: str
+    config: dict
+    rows: List[dict]
+
+
+def _set_path(config: dict, path: str, value) -> None:
+    *parents, leaf = path.split(".")
+    node = config
+    for part in parents:
+        if not isinstance(node.get(part), dict):
+            node[part] = {}
+        node = node[part]
+    node[leaf] = copy.deepcopy(value)
+
+
+def _with_probe(config: dict, probe_on: bool) -> dict:
+    out = copy.deepcopy(config)
+    _set_path(out, PROBE_ENABLED_KEY, bool(probe_on))
+    return out
+
+
+def files_settings(config: dict, *, probe_on: bool, preset_name: str = "",
+                   preset: Optional[dict] = None,
+                   pulse_ms: Optional[int] = None,
+                   pulse_source: str = SOURCE_CONFIG,
+                   roster_high_tone_is_left: Optional[bool] = None,
+                   reward_ul: Optional[float] = None,
+                   daily_water_ml: Optional[float] = None) -> UsedSettings:
+    """The settings under "Files": ``config`` (phase3.json as loaded), with
+    the rat's preset laid over it, its roster reward and side, and the probe
+    tick. ``config`` is not modified.
+
+    ``pulse_ms`` / ``pulse_source`` are the reward the tab sized from the
+    roster (source ``animals.json:reward_ul`` / ``:daily_water_ml``); with
+    the default source "config" phase3.json's ``reward.pulse_ms`` is used.
+    ``roster_high_tone_is_left`` None (a blank cell) keeps phase3.json's
+    side (ADR-0186). Check the preset first (``preset_arm_problem``); this
+    does not. ``reward_ul`` / ``daily_water_ml`` are the rat's two roster
+    cells, recorded as they are (None when blank)."""
+    if pulse_source != SOURCE_CONFIG and pulse_ms is None:
+        raise ValueError(f"a reward sized from {pulse_source} needs pulse_ms")
+    if preset_name and preset is None:
+        raise ValueError(f"preset '{preset_name}' was named but not given")
+    used = copy.deepcopy(config)
+    if pulse_source != SOURCE_CONFIG:
+        _set_path(used, "reward.pulse_ms", int(pulse_ms))
+    cue_source = SOURCE_CONFIG
+    if roster_high_tone_is_left is not None:
+        _set_path(used, SIDE_KEY, bool(roster_high_tone_is_left))
+        cue_source = SOURCE_ROSTER
+    preset_keys: list = []
+    if preset_name:
+        used, preset_keys = apply_preset(used, preset)
+    used = _with_probe(used, probe_on)
+    rows = settings_rows(
+        used, pulse_source=pulse_source, cue_source=cue_source,
+        preset_name=preset_name or None, preset_keys=preset_keys,
+        tab_values=False, reward_ul=reward_ul, daily_water_ml=daily_water_ml)
+    return UsedSettings(SETTINGS_FROM_FILES, used, rows)
+
+
+def tab_settings(config: dict, *, tab_values: Mapping[str, object],
+                 probe_on: bool,
+                 reward_ul: Optional[float] = None) -> UsedSettings:
+    """The settings under "Tab": ``config`` (phase3.json as loaded) with
+    every box in ``tab_values`` laid over it, plus the probe tick and the
+    microlitre box (``reward_ul``, None when the ms box was chosen; the
+    caller turns a volume into ``reward.pulse_ms`` before calling).
+
+    ``tab_values`` maps each key of :data:`TAB_BOX_KEYS` to the box's value
+    and must hold all of them (the tab is a complete set); a missing or
+    extra key raises ``ValueError``. Box rows say ``tab``, the settings with
+    no box ``phase3.json``; there are no roster rows (owner,
+    docs/decisions/0278). Values are not checked here: see
+    :func:`tab_arm_problem`."""
+    missing = sorted(TAB_BOX_KEYS - set(tab_values))
+    extra = sorted(set(tab_values) - TAB_BOX_KEYS)
+    if missing or extra:
+        raise ValueError("tab values must be exactly the tab's boxes"
+                         + (f"; missing: {', '.join(missing)}" if missing else "")
+                         + (f"; not boxes: {', '.join(extra)}" if extra else ""))
+    used = copy.deepcopy(config)
+    for path, value in tab_values.items():
+        _set_path(used, path, value)
+    _set_path(used, REWARD_UL_KEY,
+              None if reward_ul is None else float(reward_ul))
+    used = _with_probe(used, probe_on)
+    rows = config_rows(used, lambda path: (
+        SOURCE_TAB if path in _TAB_RECORDED_KEYS else SOURCE_FILE))
+    return UsedSettings(SETTINGS_FROM_TAB, used, rows)
+
+
+def tab_arm_problem(used: dict, *, tone_gains: Dict[int, int],
+                    firmware_proto: Optional[int],
+                    reward_width: Optional[VolumeWidth] = None,
+                    port=None, liquid: str = "") -> str:
+    """Why Phase 3 must not arm with the "Tab" settings ``used`` (from
+    :func:`tab_settings`), or "" when it may (owner, docs/decisions/0278).
+
+    One plain message for the first of: a value the rig cannot use (the same
+    checks as phase3.json, which include noise rates within 1-128 Hz and the
+    fast rate above the slow one); a tone pitch with no volume entry in
+    ``tone_gains`` when the sound is tones; AM noise when the board reports a
+    protocol below 11 or has not reported yet; a session limit, when on,
+    beyond the schedule length; a microlitre reward that is not above 0 or
+    that ``reward_width`` (``width_for_volume`` for ``port`` / ``liquid``)
+    cannot size from a measured curve."""
+    fix = "Correct it on the Phase 3 tab, or switch Settings from back to Files."
+    try:
+        validate_phase3_config(used)
+        stimulus = to_cue_stimulus(used)
+        trials = to_trial_config(used)
+        cap = to_session_cap_config(used)
+    except (TypeError, ValueError) as exc:
+        return f"The Phase 3 tab holds a value the rig cannot use: {exc}. {fix}"
+    if not stimulus.is_am:
+        missing = uncalibrated_tones([trials.high_tone_hz, trials.low_tone_hz],
+                                     tone_gains)
+        if missing:
+            hz = ", ".join(f"{f} Hz" for f in missing)
+            return (f"The Phase 3 tab plays tone(s) {hz} with no volume entry "
+                    "in cue_calibration.json, so they would play at full "
+                    "volume. Calibrate them (Setup tab, Cue calibration) or "
+                    "change the tone pitch.")
+    block = arm_block_reason(stimulus, firmware_proto)
+    if block:
+        wait = (" If the rig is connected, wait a few seconds for the board to "
+                "report its protocol, then tick Arm again."
+                if firmware_proto is None else "")
+        return f"{block}.{wait}"
+    if cap.enabled and cap.max_trials > trials.max_trials:
+        return (f"The Phase 3 tab sets a trial limit of {cap.max_trials}, "
+                f"beyond the schedule length of {trials.max_trials} trials "
+                f"(sequence.max_trials in phase3.json). {fix}")
+    reward_ul = (used.get("reward") or {}).get("reward_ul")
+    if reward_ul is not None:
+        if float(reward_ul) <= 0.0:
+            return f"The Phase 3 tab's reward must be above 0 uL. {fix}"
+        if reward_width is None:
+            raise ValueError("a microlitre reward needs its reward_width")
+        refusal = cannot_size_text(reward_width, float(reward_ul), port,
+                                   liquid, "reward typed on the Phase 3 tab")
+        if refusal:
+            return refusal
+    return ""
