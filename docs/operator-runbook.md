@@ -71,38 +71,64 @@ appear on screen.
 2. **Controller:** pick the kind of session:
    - **Phase 3 Cued**: the cued left/right task.
    - **Rules Shaping**: the Phase 1 / 2a / 2b shaping rules.
-3. **Phase 3 Cued:** before ticking, read the blue preset line under the cue
-   row. "Next arm: no preset (phase3.json)" is the normal Cohort 1 case. A rat
-   with a cued preset shows its name, sound, probe and limit; the Tone /
-   AM noise buttons are then greyed with "will be set by preset ...". A line
-   starting "⚠ Next arm will be refused" says what to fix (the roster cell or
-   `host/phase3_presets.json`). On a probe day for this rat, tick **Probe this
-   session** (under the preset line) after typing the Animal ID. Then tick
-   **Arm Phase 3**.
-   - **Probe this session** is unticked for every rat, Cohort 1 included:
-     unticked means no unrewarded probe block (ADR-0276). It is read at Arm
-     and greyed out while armed or recording. It goes back to unticked when
-     the Animal ID changes or a session stops, so tick it again for each
-     probe session. The probe-start line says "Probe: off (Probe this session
-     is not ticked)" or shows the drawn start trial.
-   - Forgot the tick? Before Start: untick Arm, tick the probe, tick Arm.
-     After Start the probe cannot be added to that recording (re-ticking Arm
-     resumes the same run, and Restart keeps the first Arm's choice); Stop,
-     tick the probe, re-arm and start a new session if needed.
+3. **Phase 3 Cued:** check **Settings from** (next to Arm). It is on
+   **Files** for every new rat, the normal case: the boxes then show, greyed,
+   what the rat will get from `phase3.json`, its cued preset and its roster
+   reward and side (labels say `from animals.json` / `from phase3.json`).
+   Only the seed and **Probe this session** can be changed. To run this rat
+   on other values, click **Tab**: the boxes start from what Files showed and
+   can be edited, and the preset and the roster's reward and side are not used
+   (no daily water target either). Under Tab a side button (FAST/HIGH = LEFT
+   or RIGHT) must be selected; a rat with no side in the roster starts with
+   none. The switch goes back to Files when the Animal ID changes and after
+   each Stop (ADR-0279), and the Tab edits are lost: **type the Animal ID
+   first, then flip to Tab.**
+
+   Then read the blue preset line under the cue row. "Next arm: no preset
+   (phase3.json)" is the normal Cohort 1 case. A rat with a cued preset shows
+   its name, sound, probe and limit, and the Tone / AM noise badge says "will
+   be set by preset ...". Under Tab it says the preset is not used. A line
+   starting "⚠ Next arm will be refused" (or "⚠ Arm would be refused" in the
+   sequence line) says what to fix. Then tick **Arm Phase 3**.
+   - **Everything is fixed for the recording.** While armed or recording,
+     every box, the switch, the seed, **Save to phase3 defaults** and
+     **Reload** are greyed out, and the values taken at Arm hold until the
+     recording ends: re-ticking Arm or a Restart inside the recording keeps
+     them. To change a value: before Start, untick Arm, change it, tick Arm;
+     after Start, Stop, untick, change it and start a new session.
+   - **Probe this session** starts at the rat's default: its preset's probe
+     on/off if the preset sets one, else `phase3.json`'s
+     (`sequence.probe_blocks.enabled`). Ticked means an unrewarded probe
+     block (ADR-0276). It is read at Arm, greyed out while armed or
+     recording, and goes back to the default when the Animal ID changes or a
+     session stops (a Reload leaves it). The probe-start line says
+     "Probe: off (Probe this session is not ticked)" or shows the drawn start
+     trial.
+   - Wrong tick? Before Start: untick Arm, change the tick, tick Arm. After
+     Start it cannot change for that recording; Stop, change it, re-arm and
+     start a new session if needed.
    - Once armed, the line says "Preset 'name' (applied at arm): ..." or
      "Preset: none (phase3.json)". If the preset is wrong, untick, fix the
      roster cell or the presets file, and tick again.
    - Unticking during a recording pauses the run; the line then says the
      preset is "kept for this recording". Re-ticking checks the preset again;
-     if it is refused (for example after a `phase3.json` Reload), the task
+     if it is refused (for example after `phase3.json` was edited), the task
      stays off until you fix what the message names.
    - Read the red line under the controls, if there is one. It names any file
      that could not be read (`phase3.json`, `animals.json`,
      `reward_calibration.csv`) or a tone with no speaker calibration. Fix it
      before the rat goes in.
-   - If the **Pulse (ms)** box is greyed with `set by animals.json (...)`, the
-     reward size comes from the rat's roster entry. That is expected.
+   - The reward box says where the reward comes from: `from animals.json`
+     (the rat's roster entry) or `from phase3.json`, with the volume and
+     valve time on the line beside it. Under Tab, pick **uL** or **Pulse
+     (ms)**; only the chosen box is used.
    - Check the cap readout (`cap N normal trials / M min`).
+   - **Save to phase3 defaults** (unarmed only) writes every box as shown,
+     the reward (uL or ms) and the side to `host/phase3.json`, the defaults
+     for every rat without a preset or roster value. It lists what will
+     change and asks first. Under Files that list can include this rat's
+     roster reward or preset values; cancel if you did not mean to make them
+     everyone's default. A save changes a tracked file: tell the developer.
 4. **Rules Shaping:** pick the **Phase:** profile, then tick **Arm rules**.
    - The line under **Arm rules** gives the reward, e.g. `Reward 70 uL =
      365 ms (roster, rat 600; ...)`. The volume is the rat's **reward (uL)** in
@@ -169,8 +195,10 @@ appear on screen.
 - **Phase 3 Cued: arm again for every rat.** On the Task tab, untick **Arm
   Phase 3**, click **New** beside **Sequence seed**, then tick **Arm Phase 3**
   again. This gives the rat its own trial sequence, reward size, cue side and
-  session cap. Check the red line, the **Pulse (ms)** box and the cap readout
-  as in step 4.
+  session cap. **Settings from** is back on Files and **Probe this session**
+  back at the new rat's default; flip to Tab or change the tick again if this
+  rat needs it. Check the red line, the reward box and the cap readout as in
+  step 4.
 - Never start a new rat on the previous rat's arm: it would continue that
   rat's trial sequence and session cap. Start refuses it ("Session - re-arm
   Phase 3 for this rat").

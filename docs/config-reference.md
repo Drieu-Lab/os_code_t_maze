@@ -23,19 +23,29 @@ so the session records the settings it ran with.
 
 ## Which setting wins
 
+0. **Files or Tab (Phase 3):** the Phase 3 tab's **Settings from** switch
+   decides, for the whole run, whether the values below come from the files
+   (**Files**, the default for every new rat) or from the tab's boxes
+   (**Tab**: no preset, no roster reward or side, no daily water target).
+   Every value is taken at a fresh Arm outside a recording and kept for the
+   whole recording; only `reward.min_interval_ms` is read at once (ADR-0279).
+   The rest of this list describes Files.
 1. **Reward size (pulse width, ms)**, decided when Phase 3 is armed:
    1. the rat's `reward_ul` in `animals.json`, converted to a pulse width with
       the calibration curve;
-   2. else the rat's `daily_water_ml`, spread over the session cap
+   2. else `phase3.json` `reward.reward_ul` (the default volume; `null` = not
+      set), converted the same way (ADR-0279);
+   3. else the rat's `daily_water_ml`, spread over the session cap
       (ADR-0191);
-   3. else the Phase 3 tab's **Pulse (ms)** box (saved as
-      `phase3.json` `reward.pulse_ms`).
+   4. else `phase3.json` `reward.pulse_ms`.
 
-   The curve used is the one for `phase3.json` `reward.port` and the Session
-   panel's **Reward** liquid, falling back to the same port with water.
-   `animals.json` and `reward_calibration.csv` are re-read at every arm, and
-   **Start session** is refused if either changed since (ADR-0248). When the
-   roster sets the reward, the Pulse box is greyed with `set by animals.json`.
+   Under Tab: the tab's **uL** box (converted the same way) or its **Pulse
+   (ms)** box, whichever the toggle picks. The curve used is the one for
+   `phase3.json` `reward.port` and the Session panel's **Reward** liquid; a
+   volume with no measured curve refuses the arm (ADR-0270). `animals.json`
+   and `reward_calibration.csv` are re-read at every arm, and **Start
+   session** is refused if either changed since (ADR-0248). The reward box
+   says which file the reward came from.
 
    **Rules Shaping**, decided for each enabled rule when **Arm rules** is
    ticked (ADR-0263):
@@ -50,7 +60,8 @@ so the session records the settings it ran with.
    since, or if the Animal ID is not the rat the rules were armed for.
 2. **Which side the high tone means:** the rat's `high_tone_is_left` in
    `animals.json` when it is `true` or `false`; when it is `null`,
-   `phase3.json` `sequence.high_tone_is_left`. Read at arm. The bundle's
+   `phase3.json` `sequence.high_tone_is_left`; under Tab, the tab's side
+   buttons (Arm is refused with neither selected). Read at arm. The bundle's
    `config/session_settings_used.json` records the value used and where it
    came from (ADR-0277).
 3. **The sound sent to the speaker:** the tone frequencies or AM rates in
@@ -94,29 +105,35 @@ silently:
 
 **`host/phase3.json`** (tracked; in the bundle). The Phase 3 cued task: reward,
 cues, trial sequence, session cap.
-- Edit: the Phase 3 tab's controls and **Save settings** for the reward pulse,
-  top-ups, reward-incorrect, cue switches, cue type and sequence generator.
-  Everything else (`reward.port`, `reward.min_interval_ms`, `cue.am_fast_hz` /
-  `am_slow_hz`, tone frequencies, `sequence.*` limits, `high_tone_is_left`,
-  `seed`, `probe_blocks`, `session_cap`) by hand, then **Reload phase3.json** and
-  arm again.
+- Edit: on the Phase 3 tab, **Save to phase3 defaults** (unarmed only) writes
+  every box as shown - reward (uL into `reward.reward_ul`, or ms into
+  `reward.pulse_ms` with `reward_ul` set to `null`), top-ups,
+  reward-incorrect, cue switches, cue type, AM rates, tone pitches, side
+  (`high_tone_is_left`), generator and block settings, probe windows and
+  length, session limit - after listing the changes and asking (ADR-0279).
+  The rest (`reward.port`, `reward.min_interval_ms`, `sequence.*` limits,
+  `seed`, `probe_blocks.enabled`) by hand, then **Reload phase3.json** and arm
+  again.
 - Strict: unknown keys are refused (they are usually typos). Bundles made
   before WP-4M8a may hold extra `<key>_field` / `<key>_source` keys in their
   copy (ADR-0223 / 0275 / 0276); they are allowed only there.
 - `sequence.probe_blocks.enabled` does not decide whether the probe runs:
   the Phase 3 tab's **Probe this session** tick does, for every rat (owner,
-  ADR-0276). It is `false` here, the tick's default for a rat without a
-  preset; a preset may set its own (ADR-0278). Until WP-4M8c the tick still
-  starts unticked for every rat. The probe's window and length still come
-  from this file or the rat's preset.
+  ADR-0276). It is the tick's default for a rat whose preset does not set
+  one (ADR-0278, 0279). The probe's window and length still come from this
+  file or the rat's preset (or the boxes, under Tab).
 - Start never rewrites this file. The bundle's `config/phase3.json` is this
-  file as the Phase 3 tab last loaded it (at launch, **Reload** or **Save
-  settings**), byte for byte, so a hand edit not yet reloaded is not in it.
-  What the session actually ran on - the tab's values (unsaved ones
-  included), the rat's reward and cue side from `animals.json`, a cued preset,
-  the probe tick - is listed setting by setting, each with its source, in
-  `config/session_settings_used.json` (ADR-0277). A tab change during a
-  session is logged as an `auto:config_edit` note.
+  file as the Phase 3 tab last loaded it (at launch, **Reload** or **Save to
+  phase3 defaults**), byte for byte, so a hand edit not yet reloaded is not in
+  it. What the session actually ran on - under Files this file, the rat's
+  reward and cue side from `animals.json` and its cued preset; under Tab the
+  boxes (unsaved ones included); and the probe tick - is listed setting by
+  setting, each with its source, in `config/session_settings_used.json`
+  (ADR-0277), with `settings_from` saying which (ADR-0279). A change of this
+  file during a session is logged as an `auto:config_edit` note saying it
+  applies only at the next Arm outside a recording.
+- `reward.reward_ul` (uL, or `null`): the default reward volume for a rat
+  whose roster has no `reward_ul` (ADR-0279); `null` uses `reward.pulse_ms`.
 - `reward.port` other than center is untested: the lick top-ups only watch the
   center port.
 
@@ -139,11 +156,13 @@ their roster cells name them.
   values, and dry-run it with animal `000`.
 - Read at every Phase 3 arm, with the roster, and checked for the rat in the
   Animal ID box; a problem undoes the tick (refusals: ADR-0274). The preset
-  then holds for the run, also through a Reload of `phase3.json`. Its sound
-  wins over the tab's Tone / AM noise buttons, which keep their own value for
-  Save and the next rat (ADR-0275).
-- An edit after Arm blocks Start until Phase 3 is re-armed, for a rat with a
-  preset only. The tab's preset line previews the next arm and re-reads the
+  then holds for the run, also through a Reload of `phase3.json`. Under
+  Files its values show, greyed, in the tab's boxes; under Tab it is not used
+  (the manifest's `cued_preset` says `"used": false`, and the file is still
+  copied into the bundle; an edit after Arm then does not block Start;
+  ADR-0279).
+- An edit after Arm blocks Start until Phase 3 is re-armed, only for a rat
+  whose preset is used (Settings from: Files). The tab's preset line previews the next arm and re-reads the
   file when it changes.
 - A rat with a blank cell never depends on this file, so a missing or broken
   file cannot stop a Cohort 1 session.

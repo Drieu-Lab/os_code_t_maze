@@ -135,6 +135,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
             _p = mock.patch(f"tkinter.messagebox.{_name}")
             _p.start()
             self.addCleanup(_p.stop)
+        # "Save to phase3 defaults" asks OK / Cancel first (docs/decisions/0279).
+        _p = mock.patch("tkinter.messagebox.askokcancel", return_value=True)
+        self.askokcancel = _p.start()
+        self.addCleanup(_p.stop)
         self.recordings = tempfile.mkdtemp(prefix="test_session_wiring_")
         self.addCleanup(shutil.rmtree, self.recordings, ignore_errors=True)
         self.camera = _FakeCamera()
@@ -281,6 +285,15 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def _rearm(self):
         self.phase3._enable_var.set(False)
         self.phase3._enable_var.set(True)
+
+    def _use_tab(self, side: str = "left"):
+        """Flip "Settings from" to Tab as a click does (the boxes start from
+        the Files values; docs/decisions/0279) and pick a side, since the
+        test roster has none. Edit the boxes after this, not before."""
+        self.phase3._settings_from_var.set("tab")
+        self.phase3._on_settings_from_changed()
+        if side:
+            self.phase3._side_var.set(side)
 
     def test_arm_rereads_the_roster(self):
         self._roster_file([{"id": "600", "reward_ul": 70.0}])
@@ -497,15 +510,27 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.session._manifest.animal, "600")
         self.assertIn("600 is marked retired", self.session._status_var.get())
 
-    def test_pulse_box_is_locked_while_animals_json_sets_the_width(self):
-        self.phase3._refresh_reward_readout()
-        self.assertEqual(str(self.phase3._pulse_spin.cget("state")), "normal")
-        self.assertEqual(self.phase3._pulse_badge_var.get(), "")
-        self.phase3._animal_registry = AnimalRegistry(
-            [{"id": "600", "reward_ul": 70.0}])
-        self.phase3._refresh_reward_readout()
-        self.assertEqual(str(self.phase3._pulse_spin.cget("state")), "disabled")
-        self.assertIn("animals.json", self.phase3._pulse_badge_var.get())
+    def test_reward_box_shows_where_the_files_reward_comes_from(self):
+        """docs/decisions/0279: under Files the reward boxes only show the
+        reward (greyed), labelled with the file it came from; under Tab the
+        unit picked can be typed in."""
+        p3 = self.phase3
+        p3._refresh_reward_readout()
+        p3._sync_settings_locks()
+        self.assertEqual(str(p3._pulse_spin.cget("state")), "disabled")
+        self.assertEqual(p3._pulse_badge_var.get(), "from phase3.json")
+        p3._animal_registry = AnimalRegistry([{"id": "600", "reward_ul": 70.0}])
+        p3._show_in_boxes(p3._next_values())
+        p3._refresh_reward_readout()
+        self.assertEqual(p3._pulse_badge_var.get(), "from animals.json")
+        self.assertEqual((p3._reward_by_var.get(), p3._reward_ul_var.get()),
+                         ("ul", "70"))
+        self._use_tab()
+        p3._sync_settings_locks()
+        p3._refresh_reward_readout()
+        self.assertEqual(str(p3._reward_ul_entry.cget("state")), "normal")
+        self.assertEqual(str(p3._pulse_spin.cget("state")), "disabled")
+        self.assertEqual(p3._pulse_badge_var.get(), "")
 
     def test_arm_warns_on_a_tone_with_no_volume_calibration(self):
         from tmaze.core import cue_calibration as cc
@@ -801,10 +826,12 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """Start does not write host/phase3.json or host/session_meta.json
         (both are git-tracked): the bundle's phase3.json is the file as the
         tab loaded it, the tab's live, un-Saved values are listed with source
-        ``tab`` in session_settings_used.json (docs/decisions/0277), and the
-        sticky trainer / reward type go to the git-ignored rig_prefs.json."""
+        ``tab`` in session_settings_used.json (docs/decisions/0277, under
+        Settings from: Tab since 0279), and the sticky trainer / reward type
+        go to the git-ignored rig_prefs.json."""
         with open(self.phase3._config_path, "rb") as fh:
             loaded = fh.read()
+        self._use_tab()
         live_pulse = self.phase3._current_pulse_ms() + 123
         self.phase3._pulse_var.set(str(live_pulse))
         self.session._trainer_var.set("RJ")
@@ -824,15 +851,17 @@ class SessionPhase3WiringTest(unittest.TestCase):
             {k: v for k, v in record.items() if k != "settings"},
             {"schema_version": 1, "session_id": self.session._session_id,
              "session_mode": "phase3", "stage": "Phase 3",
-             "task_label": "cued task", "settings_from": "files"})
+             "task_label": "cued task", "settings_from": "tab"})
         used = self._by_setting(record["settings"])
         self.assertEqual(used["reward.pulse_ms"], (live_pulse, "tab"))
-        self.assertIn("sequence.max_trials", used)
+        self.assertEqual(used["sequence.max_trials"][1], "phase3.json")
         self.assertNotIn("sequence.seed", used)
         self.assertEqual(
             used["sequence.high_tone_is_left"],
             (self.session._manifest.provenance["cue_mapping"]
-             ["high_tone_is_left"], "phase3.json"))
+             ["high_tone_is_left"], "tab"))
+        self.assertEqual(self.session._manifest.provenance["cue_mapping"],
+                         {"high_tone_is_left": True, "source": "tab"})
         with open(os.path.join(session_dir, "config", "config_snapshot.json"),
                   encoding="utf-8") as fh:
             names = [e["name"] for e in json.load(fh)["files"] if e["present"]]
@@ -918,8 +947,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_bundle_carries_live_cue_generator_and_debias_values(self):
         """Every GUI-editable section reaches the bundle's settings record,
-        not just the pulse (docs/decisions/0277)."""
+        not just the pulse (docs/decisions/0277), under Settings from: Tab
+        (docs/decisions/0279)."""
         from tmaze.core.phase3.trial_sequence import GEN_DEBIAS_BLOCKS
+        self._use_tab()
         self.phase3._return_var.set(False)
         self.phase3._up_stem_var.set(False)
         self.phase3._gen_var.set(GEN_DEBIAS_BLOCKS)
@@ -985,7 +1016,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertTrue(any("Reload failed" in n.text for n in notes))
         self.assertEqual(
             self._by_setting(self.phase3.settings_used()["settings"])
-            ["reward.pulse_ms"], (420, "tab"))
+            ["reward.pulse_ms"], (420, "phase3.json"))
         # The bundle copy is the last good file, not the broken one (0277).
         self.assertEqual(self.phase3.config_copy(),
                          ("phase3.json", b'{"reward": {"pulse_ms": 420}}'))
@@ -1017,7 +1048,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertFalse(self.phase3._config_kept)
         self.assertNotEqual(self.phase3._config["reward"]["pulse_ms"], 420)
 
-    def test_mid_session_reload_of_a_cap_limit_is_noted_as_applied_now(self):
+    def test_mid_session_reload_of_a_cap_limit_waits_for_the_next_arm(self):
+        """docs/decisions/0279 (owner; the limit applied at once under
+        0190/0243): a Reload during a recording does not change the run's
+        session limit, and the note says it applies at the next Arm."""
         import unittest.mock as mock
         from tmaze.core.phase3.phase3_config import (default_config,
                                                      save_phase3_config)
@@ -1034,7 +1068,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
         notes = [n.text for n in self._auto_notes(AUTO_CONFIG_EDIT)
                  if "session_cap.max_minutes" in n.text]
         self.assertEqual(len(notes), 1)
-        self.assertIn("applied now", notes[0])
+        self.assertIn("applies only at the next Arm outside a recording",
+                      notes[0])
+        self.assertEqual(self.phase3.resolved_session_cap()["max_minutes"],
+                         default_config()["session_cap"]["max_minutes"])
 
     def test_bundle_records_a_per_animal_cue_mapping(self):
         """A per-animal cue mapping (animals.json) overrides phase3.json for the
@@ -1052,23 +1089,29 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self._bundle_phase3(session_dir)["sequence"]["high_tone_is_left"],
             True)
 
-    def test_invalid_live_edit_archives_the_file_values_with_a_note(self):
-        """An invalid tab value (min_errors > window) is not recorded: the
-        settings record lists the loaded file's values, with phase3.json as
-        their source, and an auto:config_edit note says so."""
-        from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
+    def test_an_invalid_tab_value_refuses_arm(self):
+        """docs/decisions/0278/0279: under Tab an invalid value (min_errors >
+        window) refuses Arm with the reason, so no run is recorded on it."""
+        self._use_tab()
         self.phase3._db_window_var.set("2")
         self.phase3._db_min_errors_var.set("9")     # > window -> invalid
         self._open_gate()
-        session_dir = self._start_session()
-        used = self._by_setting(
-            self._bundle_settings_used(session_dir)["settings"])
-        window, source = used["sequence.debias_blocks.window"]
-        self.assertNotEqual(window, 2)
-        self.assertEqual(source, "phase3.json")
-        notes = self._auto_notes(AUTO_CONFIG_EDIT)
-        self.assertEqual(len(notes), 1)
-        self.assertIn("invalid value", notes[0].text)
+        self.assertFalse(self.phase3.is_armed())
+        self.assertIn("The Phase 3 tab holds a value the rig cannot use",
+                      self._last_error())
+
+    def test_an_unreadable_tab_box_records_the_files_values(self):
+        """Unarmed with a Tab box the rig cannot read (a blank Pulse box),
+        the settings record lists the Files values, with phase3.json as
+        their source (docs/decisions/0277, 0279)."""
+        self._use_tab()
+        self.phase3._pulse_var.set("")
+        record = self.phase3.settings_used()
+        self.assertEqual(record["settings_from"], "files")
+        used = self._by_setting(record["settings"])
+        self.assertEqual(used["reward.pulse_ms"],
+                         (self.phase3._config["reward"]["pulse_ms"],
+                          "phase3.json"))
 
     def test_mistyped_phase3_json_blocks_arming_until_fixed(self):
         """An unknown key (a typo) in phase3.json is not silently ignored: the
@@ -1182,9 +1225,11 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_mid_session_edits_leave_one_note_each(self):
         """A tab change during a session is noted once it settles, saying
-        whether it applies now (cue gating) or only at the next arm (pulse)."""
+        it applies only at the next Arm outside a recording (every value but
+        the minimum reward gap; docs/decisions/0279)."""
         import unittest.mock as mock
         from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
+        self._use_tab()
         self._open_gate()
         self._start_session()
         with mock.patch("tmaze.ui.phase3_controller.CONFIG_EDIT_SETTLE_S", 0.0):
@@ -1197,9 +1242,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
         texts = sorted(n.text for n in self._auto_notes(AUTO_CONFIG_EDIT))
         self.assertEqual(len(texts), 2)
         self.assertIn("cue.min_confidence", texts[0])
-        self.assertIn("applied now", texts[0])
         self.assertIn("reward.pulse_ms", texts[1])
-        self.assertIn("next arm", texts[1])
+        for text in texts:
+            self.assertIn("applies only at the next Arm outside a recording",
+                          text)
 
     def test_no_edit_notes_outside_a_session(self):
         import unittest.mock as mock
@@ -1484,6 +1530,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """The reported bug: untick Arm, new seed + return cue off, re-tick - with
         no recording this must build a NEW run from the new seed, and the ribbon
         must stop showing return cues."""
+        self._use_tab()
         self.phase3._return_var.set(True)
         self.phase3._current_seed = lambda: 111
         self._open_gate()
@@ -1549,16 +1596,22 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._operator_rearm()
         self.assertFalse(self.phase3._unapplied_settings)
 
-    def test_ribbon_return_flag_follows_the_checkbox_mid_run(self):
-        """The cue gate reads the Return-cue box live, so the published flag the
-        ribbon uses must follow it without a re-arm."""
+    def test_return_cue_is_fixed_for_the_run(self):
+        """docs/decisions/0279 (owner; the box applied live before): the
+        Return-cue box is greyed while armed and the published flag the
+        ribbon uses keeps the value the run was armed with."""
+        self._use_tab()
         self.phase3._return_var.set(True)
         self._open_gate()
         self._run_a_trial()
         self.assertTrue(self.phase3.published_state().return_enabled)
+        self.phase3._sync_settings_locks()
+        box = next(w for w in self.phase3._tab_widgets
+                   if str(w.cget("variable")) == str(self.phase3._return_var))
+        self.assertIn("disabled", box.state())
         self.phase3._return_var.set(False)
         self._run_a_trial()
-        self.assertFalse(self.phase3.published_state().return_enabled)
+        self.assertTrue(self.phase3.published_state().return_enabled)
 
     def test_disk_write_failure_is_surfaced_and_clears_on_recovery(self):
         """ADR-0121: a failed atomic write of the trial CSV is no longer swallowed
@@ -1906,7 +1959,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         board reports protocol 11+, the choice is greyed while armed, and once
         armed the cue goes out as CUE_ON,<kind>,<rate>,<gain>,AM with HIGH = fast."""
         sends = self._record_sends()
-        self.phase3._stimulus_var.set("am_noise")
+        self.phase3._config["cue"]["stimulus"] = "am_noise"
         self._open_gate()
         self.assertFalse(self.phase3._gate_open())          # protocol unknown
         self.assertIn("reflash", self.phase3._gate_reason())
@@ -2548,11 +2601,11 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def test_explicit_reward_ul_wins_and_config_is_the_last_resort(self):
         """An explicit per-animal ``reward_ul`` overrides the derived volume (the
         operator pinning one magnitude for every rat, ADR-0191) while the daily
-        target still feeds the water-target readout; with neither set the field
-        / phase3.json value is used."""
+        target still feeds the water-target readout; with neither set
+        phase3.json's pulse_ms is used."""
         from tmaze.core.reward import reward_volume as rv
         self._cap(enabled=True, max_trials=120, max_minutes=45.0)
-        self.phase3._pulse_var.set("470")
+        self.phase3._config["reward"]["pulse_ms"] = 470
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "daily_water_ml": 8.0, "reward_ul": 70.0}])
         pulse_ms, source, daily = self.phase3._resolve_reward_pulse()
@@ -2642,25 +2695,27 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertFalse(self.phase3.is_armed())
         self.assertIn("no measured curve for water", self._last_error())
 
-    def test_no_roster_volume_on_water_arms_on_the_pulse_field(self):
-        """A typed valve time is not a volume: with no roster volume, Phase 3
-        arms on the Pulse field whatever the liquid, and the field is still
-        read live while armed, as before (docs/decisions/0270)."""
-        self.phase3._pulse_var.set("470")
+    def test_no_roster_volume_on_water_arms_on_phase3_json_pulse(self):
+        """A valve time is not a volume: with no roster volume, Phase 3 arms
+        on phase3.json's pulse_ms whatever the liquid (docs/decisions/0270),
+        fixed for the run (docs/decisions/0279)."""
+        self.phase3._config["reward"]["pulse_ms"] = 470
         self.phase3._animal_registry = AnimalRegistry([{"id": "600"}])
         self._liquid_in_the_line("water")
         self._open_gate()
         self.assertTrue(self.phase3.is_armed())
         self.assertEqual(self.phase3._resolve_reward_pulse(),
                          (470, "config", None))
+        self.phase3._config["reward"]["pulse_ms"] = 480
         self.phase3._pulse_var.set("480")
         self.assertEqual(self.phase3._resolve_reward_pulse(),
-                         (480, "config", None))
+                         (470, "config", None))
 
     def test_the_reward_sized_at_arm_is_kept_until_the_next_arm(self):
         """docs/decisions/0270: a roster-sized width is worked out at the tick
         and kept, so Start saves the width the run uses; a Reward field changed
-        afterwards is warned about, and the next tick sizes again."""
+        afterwards is warned about, a re-tick inside the recording keeps it
+        and the next tick outside one sizes again (docs/decisions/0279)."""
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "reward_ul": 70.0}])
         self._liquid_in_the_line("10% sucrose")
@@ -2682,7 +2737,14 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(
             self._by_setting(self.phase3.settings_used()["settings"])
             ["reward.pulse_ms"], (365, "animals.json"))
-        # The next tick sizes again: water is refused, sucrose takes 60 uL.
+        # A re-tick inside the recording keeps it (docs/decisions/0279).
+        self.phase3._enable_var.set(False)
+        self.phase3._enable_var.set(True)
+        self.assertEqual(self.phase3._resolve_reward_pulse(),
+                         (365, "animals.json:reward_ul", None))
+        # The next tick after Stop sizes again: water is refused, sucrose
+        # takes 60 uL.
+        self.session._stop_session()
         self.phase3._enable_var.set(False)
         self.phase3._enable_var.set(True)
         self.assertFalse(self.phase3.is_armed())
@@ -2730,10 +2792,11 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3._resolve_reward_pulse(),
                          (70, "animals.json:reward_ul", None))
 
-    def test_a_re_tick_during_a_recording_sizes_the_reward_again(self):
-        """docs/decisions/0270: inside a recording the files are not re-read
-        (ADR-0248), but each tick still sizes the reward for the liquid in
-        the line, and refuses one with no measured curve."""
+    def test_a_re_tick_during_a_recording_keeps_the_reward(self):
+        """docs/decisions/0279 (owner; was a re-size at each tick under
+        0270): inside a recording a re-tick resumes the run on the values it
+        was armed with, the reward included, even after the liquid in the
+        line changed. The reward line says so."""
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "reward_ul": 70.0}])
         self._arm()
@@ -2741,13 +2804,12 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._enable_var.set(False)
         self._liquid_in_the_line("water")
         self.phase3._enable_var.set(True)
-        self.assertFalse(self.phase3.is_armed())
-        self.assertIn("no measured curve for water", self._last_error())
-        self._liquid_in_the_line("10% sucrose")
-        self.phase3._enable_var.set(True)
         self.assertTrue(self.phase3.is_armed())
         self.assertEqual(self.phase3._resolve_reward_pulse(),
                          (365, "animals.json:reward_ul", None))
+        self.phase3._refresh_reward_readout()
+        self.assertIn("sized at arm for 10% sucrose",
+                      self.phase3._reward_vol_var.get())
 
     def test_cap_note_carries_the_water_target(self):
         self._cap(enabled=True, max_trials=1, max_minutes=45.0)
@@ -2819,8 +2881,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
         no score, no reward, the trial index does NOT advance (the planned trial
         re-runs), and the uncued attempt is preserved + counted (docs/decisions/
         0171)."""
-        self._open_gate()
+        self._use_tab()
         self.phase3._choice_var.set(False)      # choice cue OFF -> no cue this trip
+        self._open_gate()
         self._run_full_trial("left")
 
         self.assertEqual(self.phase3._uncued, 1)
@@ -3346,6 +3409,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """Choice cue switched off: the real task scores the trip UNCUED, and
         the excursion row says so, linked to the trial that re-runs."""
         from tmaze.core.phase3.excursion_log import OUTCOME_UNCUED, parse_csv
+        self._use_tab()
         self.phase3._choice_var.set(False)
         self._arm()
         self._start_session()
@@ -3492,6 +3556,13 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._publish_status(self.phase3._act_snapshot)
         self.assertEqual(self.phase3._status_text, f"gated: {reason}")
 
+    def _run_plays_am_noise(self):
+        """Pin the armed run's cue sound to AM noise (the run's values are
+        fixed at Arm; docs/decisions/0279)."""
+        from tmaze.core.phase3.phase3_config import to_cue_stimulus
+        am = to_cue_stimulus({"cue": {"stimulus": "am_noise"}})
+        self.phase3._current_stimulus = lambda: am
+
     def test_gate_reasons_and_their_order(self):
         """Each reason's exact text, and which one wins when several things
         are wrong at once: conditions are broken one at a time, starting with
@@ -3509,7 +3580,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._assert_gated("tracking is not running")
         p3._pipeline.zones_valid = lambda: False
         self._assert_gated("no maze zone map (zones.json)")
-        p3._stimulus_var.set("am_noise")             # board protocol unknown
+        self._run_plays_am_noise()                   # board protocol unknown
         self._assert_gated(
             "AM noise needs firmware protocol 11+ (board reports unknown): "
             "reflash the Due or choose Tone")
@@ -3753,7 +3824,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
             ("open", lambda: None),
             ("not Free Roam", lambda: p3.apply(
                 protocol.classify("0,MODE,FULLTASK"))),
-            ("AM on an unknown board", lambda: p3._stimulus_var.set("am_noise")),
+            ("AM on an unknown board", self._run_plays_am_noise),
             ("unticked", lambda: p3._enable_var.set(False)))
         for label, change in steps:
             change()

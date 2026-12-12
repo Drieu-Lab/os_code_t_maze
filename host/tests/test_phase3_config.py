@@ -317,12 +317,12 @@ class TestConfigChanges(unittest.TestCase):
         self.assertEqual(config_changes(before, default_config()), [])
 
     def test_live_applied_keys(self):
-        # Read every frame / every reward: cue gating, reward gap, cap limits.
-        for key in ("cue.min_confidence", "reward.min_interval_ms",
-                    "session_cap.max_minutes"):
-            self.assertIn(key, LIVE_APPLIED_KEYS)
-        # Fixed at arm (ADR-0210): stimulus, pulse, reward sizing.
-        for key in ("cue.stimulus", "reward.pulse_ms",
+        # Only the reward gap is read at every reward; every other value is
+        # fixed at a fresh Arm for the whole recording (docs/decisions/0279).
+        self.assertEqual(LIVE_APPLIED_KEYS, {"reward.min_interval_ms"})
+        for key in ("cue.min_confidence", "cue.choice_enabled",
+                    "session_cap.max_minutes", "session_cap.max_trials",
+                    "cue.stimulus", "reward.pulse_ms",
                     "session_cap.water_at_chance_fraction"):
             self.assertNotIn(key, LIVE_APPLIED_KEYS)
         flat = set()

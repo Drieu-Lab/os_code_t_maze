@@ -58,6 +58,7 @@ class _Harness(unittest.TestCase):
     _by_setting = staticmethod(_W._by_setting)
     _assert_files_changed_refusal = _W._assert_files_changed_refusal
     _roster_file = _W._roster_file
+    _use_tab = _W._use_tab
 
     def _used(self, session_dir) -> dict:
         """``{setting: (value, source)}`` the bundle records as used
@@ -150,6 +151,7 @@ class _Harness(unittest.TestCase):
         self.box = "600"
         self.phase3._animal_id = lambda: self.box
         self.session._animal_id = lambda: self.box
+        self.phase3._probe_tick_animal = None    # next poll: rat's default
 
     def _untick(self) -> None:
         self.phase3._enable_var.set(False)
@@ -268,7 +270,8 @@ class PresetAppliedAtArmTest(_Harness):
         p3._publish_snapshot()
         self.assertFalse(p3._act_snapshot.stimulus.is_am)
         self.assertEqual(p3._act_snapshot.session_cap.max_trials, 100)
-        self.assertEqual(p3._stimulus_var.get(), "am_noise")  # tab untouched
+        p3._show_in_boxes(p3._shown_values())
+        self.assertEqual(p3._stimulus_var.get(), "tone")  # boxes show the run
 
         self._untick()
         self.assertIsNone(p3._armed_preset)
@@ -360,16 +363,19 @@ class PresetAppliedAtArmTest(_Harness):
         p3._reload_settings()
         self.assertEqual(p3._current_session_cap().max_trials, 100)
 
-    def test_save_keeps_the_tabs_own_cue_type(self):
+    def test_save_is_greyed_and_refused_while_a_preset_is_armed(self):
+        """docs/decisions/0279: nothing can be saved while armed, so the
+        armed preset's values never reach phase3.json from a running run."""
         p3 = self.phase3
         self._cohort()
         self._arm()                                      # tone preset armed
+        with open(p3._config_path, "rb") as fh:
+            before = fh.read()
+        p3._sync_settings_locks()
+        self.assertIn("disabled", p3._save_btn.state())
         p3._save_settings()
-        with open(p3._config_path, encoding="utf-8") as fh:
-            saved = json.load(fh)
-        self.assertEqual(saved["cue"]["stimulus"], "am_noise")
-        self.assertEqual(saved["session_cap"]["max_trials"], 120)
-        self.assertNotIn("stimulus_source", saved["cue"])
+        with open(p3._config_path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
 
     def test_an_untick_during_a_recording_keeps_the_preset_until_stop(self):
         p3 = self.phase3
@@ -390,7 +396,8 @@ class PresetAppliedAtArmTest(_Harness):
 class PresetDuringARecordingTest(_Harness):
     def test_a_reload_during_a_preset_recording_is_noted_as_not_used(self):
         """The edit note must not say "applied now" for a value the preset
-        decides; the bundle and its notes then agree."""
+        decides; the bundle and its notes then agree. A value the preset
+        leaves waits for the next Arm (docs/decisions/0279)."""
         import unittest.mock as mock
         from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
         p3 = self.phase3
@@ -410,7 +417,8 @@ class PresetDuringARecordingTest(_Harness):
                  self.session._notelog.entries() if n.tag == AUTO_CONFIG_EDIT}
         self.assertIn("not used: preset 'c2_tone' sets it to 40",
                       texts["Phase 3 session_cap.max_minutes"])
-        self.assertIn("applied now", texts["Phase 3 cue.min_confidence"])
+        self.assertIn("applies only at the next Arm outside a recording",
+                      texts["Phase 3 cue.min_confidence"])
         self.assertEqual(p3._current_session_cap().max_minutes, 40.0)
 
     def test_the_paused_line_shows_the_kept_preset_not_an_edited_file(self):
@@ -479,7 +487,7 @@ class PresetDuringARecordingTest(_Harness):
         self.assertEqual(got, [
             ("c2_tone", "tone", "preset:c2_tone", True),
             ("c2_noise", "am_noise", "preset:c2_noise", True),
-            (None, "am_noise", "tab", False)])
+            (None, "am_noise", "phase3.json", False)])
 
     def test_the_trial_header_and_the_bundle_agree(self):
         p3 = self.phase3
@@ -557,11 +565,13 @@ class PresetRecordedTest(_Harness):
         self.assertNotIn("cued_preset", self.session._manifest.provenance)
         self.assertFalse(os.path.exists(
             os.path.join(session_dir, "config", "phase3_presets.json")))
-        self.assertEqual(self._used(session_dir)["cue.stimulus"][1], "tab")
+        self.assertEqual(self._used(session_dir)["cue.stimulus"][1],
+                         "phase3.json")
 
 
 class PresetShownTest(_Harness):
     def _poll(self) -> None:
+        self.phase3._sync_probe_tick()
         self.phase3._refresh_preset_line()
         self.phase3._sync_stimulus_lock()
 
@@ -582,7 +592,8 @@ class PresetShownTest(_Harness):
         self.assertEqual(p3._preset_var.get(),
                          "Next arm: no preset (phase3.json)")
         self.assertEqual(p3._stimulus_badge_var.get(), "")
-        self.assertEqual(self._radio_states(), {"normal"})
+        # Under Files the boxes only show values (docs/decisions/0279).
+        self.assertEqual(self._radio_states(), {"disabled"})
         self._arm()
         self._poll()
         self.assertEqual(p3._preset_var.get(), "Preset: none (phase3.json)")
@@ -593,8 +604,8 @@ class PresetShownTest(_Harness):
         self.assertEqual(
             p3._preset_var.get(),
             "Preset 'c2_noise' (applied at arm): AM noise 40/4 Hz, "
-            "FAST = RIGHT \u00b7 probe off \u00b7 "
-            "limit 120 trials / 60 min")          # not ticked (ADR-0276)
+            "FAST = RIGHT \u00b7 probe 10 trials, start in 40-100 \u00b7 "
+            "limit 120 trials / 60 min")   # tick default on (ADR-0279)
         self.assertEqual(p3._stimulus_badge_var.get(),
                          "set by preset 'c2_noise': AM noise")
         self.assertIn("AM noise 40/4 Hz", p3._seq_info_var.get())
@@ -661,7 +672,7 @@ class ProbeTickTest(_Harness):
         p3 = self.phase3
         self._cohort()                           # 600: c2_tone, probe 8 in 20-60
         self._poll()
-        self.assertFalse(p3._probe_tick_var.get())
+        self._tick_probe(False)                  # default on (phase3.json)
         self._arm()
         self.assertIsNone(p3._current_trial_config().probe)
         self._untick()
@@ -686,7 +697,8 @@ class ProbeTickTest(_Harness):
         presets["c2_tone"]["sequence"]["probe_blocks"]["enabled"] = True
         self._presets(presets)
         self._poll()
-        self.assertFalse(p3._probe_tick_var.get())
+        self.assertTrue(p3._probe_tick_var.get())   # the preset's default
+        self._tick_probe(False)
         self._arm()
         self.assertTrue(p3.is_armed())
         self.assertIsNone(p3._current_trial_config().probe)
@@ -701,6 +713,7 @@ class ProbeTickTest(_Harness):
         p3 = self.phase3
         self._cohort()
         self._poll()
+        self._tick_probe(False)
         p3._refresh_preset_line()
         self.assertIn("probe off", p3._preset_var.get())
         self._tick_probe()
@@ -710,46 +723,62 @@ class ProbeTickTest(_Harness):
         self.assertIn("Probe start:", p3._probe_start_var.get())
 
     def test_the_tick_resets_when_the_animal_id_changes(self):
+        """docs/decisions/0279: back to the rat's default, which here is
+        phase3.json's probe on (c2_noise does not set it)."""
         p3 = self.phase3
         self._cohort()
         self._poll()
-        self._tick_probe()
+        self.assertTrue(p3._probe_tick_var.get())        # phase3.json: on
+        self._tick_probe(False)
         self._poll()
-        self.assertTrue(p3._probe_tick_var.get())        # same rat: kept
+        self.assertFalse(p3._probe_tick_var.get())       # same rat: kept
         self.box = "601"
         self._poll()
-        self.assertFalse(p3._probe_tick_var.get())
+        self.assertTrue(p3._probe_tick_var.get())
+
+    def test_the_tick_default_comes_from_the_preset_when_it_sets_one(self):
+        p3 = self.phase3
+        self._cohort()
+        presets = copy.deepcopy(PRESETS)
+        presets["c2_noise"]["sequence"] = {"probe_blocks": {"enabled": False}}
+        self._presets(presets)
+        self._poll()
+        self.assertTrue(p3._probe_tick_var.get())        # 600: phase3.json
+        self.box = "601"
+        self._poll()
+        self.assertFalse(p3._probe_tick_var.get())       # 601: its preset
 
     def test_the_tick_resets_after_stop_once_arm_is_unticked(self):
         p3 = self.phase3
         self._cohort()
         self._poll()
-        self._tick_probe()
+        self._tick_probe(False)
         self._arm()
         self._start_session()
         self.session._stop_session()
         self._settle()
         self._poll()                    # still armed across Stop (ADR-0060)
-        self.assertTrue(p3._probe_tick_var.get())
-        self.assertIsNotNone(p3._current_trial_config().probe)
+        self.assertFalse(p3._probe_tick_var.get())
+        self.assertIsNone(p3._current_trial_config().probe)
         self._untick()
         self._poll()
-        self.assertFalse(p3._probe_tick_var.get())
+        self.assertTrue(p3._probe_tick_var.get())        # the rat's default
         self.assertIsNone(p3._armed_probe_on)
         self._arm()
-        self.assertIsNone(p3._current_trial_config().probe)
+        self.assertIsNotNone(p3._current_trial_config().probe)
 
     def _bundle_probe(self, session_dir) -> dict:
         return self._used_nested(session_dir)["sequence"]["probe_blocks"]
 
-    def test_rat_a_ticked_then_rat_b_records_no_probe(self):
-        """End to end: rat A on a probe day, Stop, the next rat re-armed
-        without touching the tick; B's bundle says the probe was off."""
+    def test_rat_a_unticked_then_rat_b_records_its_default(self):
+        """End to end: rat A's probe unticked by hand, Stop, the next rat
+        re-armed without touching the tick; B's bundle has the probe its
+        default gives (on in this phase3.json; docs/decisions/0279)."""
         p3 = self.phase3
         self._cohort()
         self.box = "602"
         self._poll()
-        self._tick_probe()
+        self._tick_probe(False)
         self._arm()
         d_a = self._start_session()
         self.session._stop_session()
@@ -761,8 +790,8 @@ class ProbeTickTest(_Harness):
         d_b = self._start_session()
         self.assertEqual(
             (self._bundle_probe(d_a)["enabled"],
-             self._bundle_probe(d_b)["enabled"]), (True, False))
-        self.assertIsNone(p3._seq.cfg.probe)
+             self._bundle_probe(d_b)["enabled"]), (False, True))
+        self.assertIsNotNone(p3._seq.cfg.probe)
 
     def test_a_start_after_stop_without_rearm_keeps_the_runs_probe(self):
         """Owner, 2026-12-11 (review): Start after Stop with Arm still ticked

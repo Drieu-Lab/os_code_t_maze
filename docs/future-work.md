@@ -156,6 +156,7 @@ criteria).
 | [FW-0106](#fw-0106-one-water-target-sentence-for-the-summary-and-the-cap-banner) | One water-target sentence for the session summary and the cap banner (the summary keeps its own copy of `format_water_target`'s words) | `core/session/session_summary.py`, `core/phase3/session_cap.py` | Proposed |
 | [FW-0107](#fw-0107-one-shared-roster-with-a-snapshot-per-task-tab) | One shared roster with a snapshot per task tab, instead of three copies of `animals.json` in the window | `core/reward/arm_inputs.py`, `ui/phase3_controller.py`, `ui/rules_view.py`, `ui/session_controller.py` | Proposed |
 | [FW-0108](#fw-0108-the-analysis-repo-reads-the-cue-settings-from-session_settings_usedjson) | The analysis repo reads `cue.min_confidence` / `require_up_stem` from `session_settings_used.json`, not the bundle's `phase3.json` copy | `drieu_lab_analysis` `cue_latency.py` | Proposed |
+| [FW-0109](#fw-0109-draw-a-new-sequence-seed-when-the-animal-id-changes) | Draw a new sequence seed when the Animal ID changes, as the switch and the probe tick already reset | `host/tmaze/ui/phase3_controller.py` | Proposed |
 
 ## Entries
 
@@ -4827,6 +4828,36 @@ record's values; an older bundle without the record gives the copy's values.
 
 **ADR needed?** No - follows ADR-0277; the analysis repo may log it in its own
 decisions.
+
+### FW-0109: Draw a new sequence seed when the Animal ID changes
+
+- **Status:** Proposed
+- **Date added:** 2026-12-11
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/phase3_controller.py`
+  (`_sync_probe_tick`, the seed box)
+- **Related ADRs:** [ADR-0279](decisions/0279-phase3-tab-settings-switch.md),
+  [ADR-0276](decisions/0276-probe-this-session-tick.md)
+
+**Motivation / context.** Since ADR-0279 a new Animal ID puts the
+"Settings from" switch back to Files and the probe tick back to the rat's
+default, so nothing carries over to the next rat - except the seed, which
+stays until the operator clicks **New** (the runbook says to). Forgetting it
+gives two rats the same trial sequence. Left out of WP-4M8c to keep that
+change to its agreed scope.
+
+**Sketch of approach.** In the same reset that runs when the Animal ID
+changes (and after a Stop), draw a fresh random seed unless `phase3.json`
+pins one (`sequence.seed` not null), using the same rule as Reload.
+
+**Evaluation / acceptance.** A wiring test: type rat A, note the seed, type
+rat B, the seed differs; with a pinned seed it stays. The runbook's "click
+New" step can then go.
+
+**Effort / risk.** Small. Ask the owner first: a pinned-seed habit or a
+deliberate repeat of a sequence across rats would change.
+
+**ADR needed?** Yes, short (it changes the operator procedure).
 
 ## Completed
 

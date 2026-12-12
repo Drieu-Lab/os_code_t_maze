@@ -114,15 +114,12 @@ _ARCHIVE_ONLY_KEYS = frozenset({
 }) | frozenset(key + suffix for key in PRESET_KEYS
                for suffix in (_FIELD_SUFFIX, _SOURCE_SUFFIX))
 
-# The settings the running task reads every frame or every reward, so a
-# mid-session change applies at once: the cue-gate fields (tab), the reward gap
-# and the session cap limits (file-only, so changed by a mid-session Reload).
-# Everything else applies only at the next arm (docs/decisions/0210, 0243).
-LIVE_APPLIED_KEYS = frozenset({
-    "cue.choice_enabled", "cue.return_enabled", "cue.require_up_stem",
-    "cue.min_confidence", "reward.min_interval_ms",
-    "session_cap.enabled", "session_cap.max_trials", "session_cap.max_minutes",
-})
+# The settings a mid-session change applies to at once: only the reward gap,
+# read from the loaded file at every reward. Every other value is fixed at a
+# fresh Arm outside a recording and kept for the whole recording (owner,
+# docs/decisions/0279; was the cue-gate fields and the session cap too under
+# 0210, 0243).
+LIVE_APPLIED_KEYS = frozenset({"reward.min_interval_ms"})
 
 # A short, self-describing block written into a fresh phase3.json so the file
 # explains itself (mirrors rules.json's ``_schema``). Preserved on round-trip.

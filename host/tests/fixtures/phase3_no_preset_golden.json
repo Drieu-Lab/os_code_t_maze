@@ -1,5 +1,5 @@
 {
-  "_note": "Captured from the code before WP-4M5b (docs/decisions/0275): what rat 600 without a preset arms and saves on a Cohort 1 phase3.json. Do not regenerate to make a failing test pass. Updated on purpose by WP-4M8a (docs/decisions/0277): outputs.bundle_phase3 is now the file as loaded, outputs.settings_used lists the settings used, and the old rebuilt copy is kept as bundle_phase3_before_wp4m8a; a test checks the values did not change. Updated on purpose by",
+  "_note": "Captured from the code before WP-4M5b (docs/decisions/0275): what rat 600 without a preset arms and saves on a Cohort 1 phase3.json. Do not regenerate to make a failing test pass. Updated on purpose by WP-4M8a (docs/decisions/0277): outputs.bundle_phase3 is now the file as loaded, outputs.settings_used lists the settings used, and the old rebuilt copy is kept as bundle_phase3_before_wp4m8a; a test checks the values did not change. Updated on purpose by WP-4M8c (docs/decisions/0279): outputs.settings_used gains the row reward.reward_ul (null, phase3.json), phase3.json's new default-volume key. WP-4M8c (docs/decisions/0279): under Settings from: Files the tab's boxes only show the values, so the rows that said \"tab\" now say \"phase3.json\"; every value is unchanged.",
   "input_phase3": {
     "_schema": {
       "note": "Host-owned Phase 3 config (FW-0024, ADR-0070). Do not delete this file: Phase 3 will not arm without it (docs/decisions/0271). 'reward' + 'cue' + the sequence 'generator'/'debias_blocks'/'alternation_blocks' are editable from the Phase 3 tab (Save settings); the rest of 'sequence' holds scientific schedule params - hand-edit here only. seed: null = fresh random each launch, an integer pins the schedule. generator: 'balanced' (counterbalanced, default), 'debias_blocks' (counterbalanced + closed-loop side-bias corrective blocks; params in 'debias_blocks'), or 'intervention_blocks' (counterbalanced + the 'enabled' interventions in 'debias_blocks' and/or 'alternation_blocks' run concurrently, one active at a time). 'session_cap' ends cueing/reward after max_trials SCORED trials or max_minutes since Session Start, whichever comes first (soft stop: the operator still clicks Stop; ADR-0190); water_at_chance_fraction sizes the per-animal reward from animals.json daily_water_ml (ADR-0191). Hand-edit here only."
@@ -198,12 +198,12 @@
       {
         "setting": "reward.max_topups",
         "value": 0,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "reward.reward_incorrect",
         "value": false,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "reward.min_interval_ms",
@@ -218,27 +218,27 @@
       {
         "setting": "cue.choice_enabled",
         "value": true,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "cue.return_enabled",
         "value": false,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "cue.require_up_stem",
         "value": false,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "cue.min_confidence",
         "value": 0.0,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "cue.stimulus",
         "value": "am_noise",
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "cue.am_fast_hz",
@@ -288,37 +288,37 @@
       {
         "setting": "sequence.generator",
         "value": "intervention_blocks",
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.debias_blocks.enabled",
         "value": false,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.debias_blocks.window",
         "value": 20,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.debias_blocks.min_errors",
         "value": 8,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.debias_blocks.trigger_bias",
         "value": 0.6,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.debias_blocks.exit_consecutive",
         "value": 3,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.debias_blocks.max_block_len",
         "value": 15,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.debias_blocks.signal",
@@ -328,37 +328,37 @@
       {
         "setting": "sequence.debias_blocks.alt_veto_rate",
         "value": 0.5,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.alternation_blocks.enabled",
         "value": false,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.alternation_blocks.window",
         "value": 30,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.alternation_blocks.min_samples",
         "value": 8,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.alternation_blocks.trigger_rate",
         "value": 0.6,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.alternation_blocks.exit_repeats_per_side",
         "value": 2,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.alternation_blocks.max_block_len",
         "value": 15,
-        "source": "tab"
+        "source": "phase3.json"
       },
       {
         "setting": "sequence.alternation_blocks.signal",
