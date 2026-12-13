@@ -3,7 +3,8 @@ task_interface.py - what the Session panel asks of a task tab (pure core).
 
 The Session panel (``ui/session_controller``) records a session; the task it
 records is run by a task tab - today the Phase 3 Cued tab or the Rules
-Shaping tab. :class:`SessionTask` is the one written list of what the panel
+Shaping tab; a Free Recording runs no task and :class:`FreeTask` answers for
+it (docs/decisions/0284). :class:`SessionTask` is the one written list of what the panel
 asks a task, so both tabs answer the same questions and the panel no longer
 checks "does this tab have a method of that name?" before each call
 (docs/decisions/0265). A tab with nothing to say gives an empty answer (None,
@@ -32,11 +33,13 @@ from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
 from tmaze.core import runtime_errors
 from tmaze.core.session import task_summary
-from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
-from tmaze.core.session.session_start import RULES_STAGE_FALLBACK
+from tmaze.core.session import settings_used as settings_used_record
+from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
+from tmaze.core.session.session_start import FREE_STAGE, RULES_STAGE_FALLBACK
 
 # The badge source each tab's errors are counted under (runtime_errors).
-TASK_ERROR_SOURCE = {MODE_PHASE3: "phase3_task", MODE_RULES: "rules_task"}
+TASK_ERROR_SOURCE = {MODE_PHASE3: "phase3_task", MODE_RULES: "rules_task",
+                     MODE_FREE: "free_task"}
 
 
 @dataclass(frozen=True)
@@ -67,7 +70,7 @@ class SessionTask(Protocol):
     """The questions the Session panel asks a task tab (docs/decisions/0265).
 
     Called on the Tk thread. ``mode`` is the session mode the task records
-    (``session_meta.MODE_PHASE3`` / ``MODE_RULES``)."""
+    (``session_meta.MODE_PHASE3`` / ``MODE_RULES`` / ``MODE_FREE``)."""
 
     mode: str
 
@@ -201,6 +204,8 @@ class NoTask:
     def stage_label(self) -> str:
         # A Rules session still names its stage; a Phase 3 one with no tab
         # leaves it for the operator's override (docs/decisions/0079).
+        if self.mode == MODE_FREE:
+            return FREE_STAGE
         return RULES_STAGE_FALLBACK if self.mode == MODE_RULES else ""
 
     def current_trial_index(self) -> Optional[int]:
@@ -213,6 +218,8 @@ class NoTask:
         return []
 
     def summary_inputs(self, ctx: SummaryContext) -> Dict[str, Any]:
+        if self.mode == MODE_FREE:
+            return task_summary.free_summary_kwargs()
         if self.mode == MODE_RULES:
             return task_summary.rules_summary_kwargs([])
         return task_summary.phase3_summary_kwargs(
@@ -223,9 +230,24 @@ class NoTask:
         return None
 
 
+class FreeTask(NoTask):
+    """The answers for a Free Recording (docs/decisions/0284): no task runs,
+    so nothing is armed, tied to the recording or counted as task reward.
+    Unlike a missing tab it writes the settings record, with no rows (no
+    setting was used); the stage ("Free") and the summary (only the mode and
+    the hand-given water) are :class:`NoTask`'s answers for this mode."""
+
+    def __init__(self):
+        super().__init__(MODE_FREE)
+
+    def settings_used(self) -> Optional[Dict[str, Any]]:
+        return {"settings_from": settings_used_record.SETTINGS_FROM_FILES,
+                "settings": []}
+
+
 def is_no_task(task) -> bool:
-    """True for the :class:`NoTask` stand-in."""
-    return isinstance(task, NoTask)
+    """True for the :class:`NoTask` stand-in (not a :class:`FreeTask`)."""
+    return isinstance(task, NoTask) and not isinstance(task, FreeTask)
 
 
 def collect_parts(mode: str, parts: List[Tuple[str, Callable[[], Any]]], *,

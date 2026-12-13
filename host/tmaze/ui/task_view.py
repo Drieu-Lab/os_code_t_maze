@@ -21,7 +21,8 @@ Why this exists:
   - The selector is also the SESSION MODE (docs/decisions/0245): "Phase 3
     Cued" or "Rules Shaping" is what Session Start records. It cannot be
     changed while a session is recording, so a bundle is one kind of session
-    from Start to Stop.
+    from Start to Stop. A third entry, "Free Recording", is a recording with
+    no task: picking it disarms both controllers (docs/decisions/0284).
 
 This module holds no task logic; it composes the two child controllers (built
 by dependency injection - the class objects are passed in by experiment_control,
@@ -33,8 +34,9 @@ keeping a single guarded-import site there) and forwards the module contract:
 
 It also exposes:
     animal_id() -> str         the current shared animal-id text (callers slug it)
-    session_mode() -> str      "phase3" or "rules": the selected controller as
-                               the session label Start writes (ADR-0245)
+    session_mode() -> str      "phase3", "rules" or "free": the selected entry
+                               as the session label Start writes (ADR-0245,
+                               ADR-0284)
     .phase3                    the Phase 3 controller instance (or None), so the
                                Session panel + behavior readout can reach it as
                                before (docs/decisions/0048, 0050).
@@ -48,13 +50,42 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, List, Optional, Tuple
 
-from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
+from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 from tmaze.core.session.session_start import session_mode_label
 
 try:
     from tmaze.ui.tooltips import tip
 except Exception:  # pragma: no cover
     def tip(*_a, **_k):  # type: ignore
+        return None
+
+FREE_RECORDING_TEXT = (
+    "Free Recording: no cue and no automatic reward.\n\n"
+    "Start records the camera, the rig's messages and the settings files, "
+    "with no rules and no Phase 3. The only water is what you give with the "
+    "Solenoid test button (Rig view); each press is counted in the bundle.\n\n"
+    "Start needs the rig in Free Roam. Pick Phase 3 Cued or Rules Shaping "
+    "for a task session.")
+
+
+class FreeRecordingPanel:
+    """The Task tab's panel for a Free Recording (docs/decisions/0284): a
+    plain explanation, no controls. It runs nothing, so it has nothing to
+    disarm."""
+
+    def __init__(self, parent: tk.Misc):
+        self.frame = ttk.Frame(parent)
+        ttk.Label(self.frame, text=FREE_RECORDING_TEXT, padding=24,
+                  justify="left", wraplength=520).pack(
+            side=tk.TOP, anchor="nw", fill=tk.X)
+
+    def widget(self) -> tk.Widget:
+        return self.frame
+
+    def apply(self, info) -> None:
+        return None
+
+    def close(self) -> None:
         return None
 
 
@@ -107,6 +138,10 @@ class TaskControlView:
                 self._body, tracker=tracker, camera=camera, pipeline=pipeline,
                 send=send, dispatcher=dispatcher, animal_id=self.animal_id)
             self._add_panel(MODE_RULES, self.rules)
+        # A Free Recording needs no controller, so it is always offered; picking
+        # it disarms both tabs above (docs/decisions/0284).
+        self.free = FreeRecordingPanel(self._body)
+        self._add_panel(MODE_FREE, self.free)
 
         # Controller selector (only when there is a real choice to make).
         if len(self._panels) > 1:
@@ -120,17 +155,12 @@ class TaskControlView:
             selector.bind("<<ComboboxSelected>>", self._on_select)
             tip(selector, "task.controller")
 
-        if self._panels:
-            # Default to the first controller (Phase 3 when present).
-            first = self._panels[0][0]
-            if len(self._panels) > 1:
-                self._selector_var.set(first)
-            self._show(first)
-        else:
-            ttk.Label(self.frame, padding=24, anchor="center",
-                      justify="center",
-                      text="Task tab unavailable - no task controllers loaded.").pack(
-                fill=tk.BOTH, expand=True)
+        # Default to the first controller (Phase 3 when present; Free Recording
+        # alone when no task controller loaded).
+        first = self._panels[0][0]
+        if len(self._panels) > 1:
+            self._selector_var.set(first)
+        self._show(first)
 
     # ------------------------------------------------------------ module API
     def widget(self) -> tk.Widget:
@@ -180,8 +210,9 @@ class TaskControlView:
         self._mode_by_label[label] = mode
 
     def session_mode(self) -> str:
-        """The selected controller as a session label: ``"phase3"`` or
-        ``"rules"`` (docs/decisions/0245). Phase 3 when nothing is selectable."""
+        """The selected controller as a session label: ``"phase3"``,
+        ``"rules"`` (docs/decisions/0245) or ``"free"`` (docs/decisions/0284).
+        Phase 3 when nothing is selectable."""
         return self._mode_by_label.get(self._current_label, MODE_PHASE3)
 
     def _session_is_active(self) -> bool:
@@ -202,7 +233,8 @@ class TaskControlView:
                 "Controller",
                 "Stop the session first.\n\nThe controller can't be changed "
                 "while a session is recording: the session is saved as one "
-                "kind (Phase 3 Cued or Rules Shaping) from Start to Stop.")
+                "kind (Phase 3 Cued, Rules Shaping or Free Recording) from "
+                "Start to Stop.")
             return
         self._show(label)
 

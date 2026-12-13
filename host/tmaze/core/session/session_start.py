@@ -1,7 +1,8 @@
 """
 session_start.py - what Session Start needs in each session mode (pure core).
 
-The Session panel records two kinds of task session (docs/decisions/0245):
+The Session panel records two kinds of task session (docs/decisions/0245) and
+a recording with no task (docs/decisions/0284):
 
 - **Phase 3 Cued** (``session_mode="phase3"``): the cued task. Start is refused
   until Phase 3 is armed, so a recording never starts without the task running
@@ -10,6 +11,9 @@ The Session panel records two kinds of task session (docs/decisions/0245):
   rules. Phase 3 is not needed. The rules only give reward while the firmware
   is in Free Roam, so Start is refused in any other mode - and when the mode is
   not known yet, because the window only learns it from a ``MODE`` line.
+- **Free Recording** (``session_mode="free"``): camera, serial and settings,
+  no rules and no Phase 3; water only by hand. Also refused outside Free Roam:
+  the firmware's own Full task would give reward no session file counts.
 
 A Phase 3 session is also refused when the Phase 3 run it would take over was
 armed for another rat than the one in the Animal ID box (docs/decisions/0261),
@@ -32,7 +36,7 @@ from __future__ import annotations
 from typing import Callable, List, NamedTuple, Optional
 
 from tmaze.core.protocol import sanitize_animal_id
-from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
+from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 
 # The firmware MODE tokens that mean Free Roam. This is the one list: Session
 # Start reads it here, and the Rules and Phase 3 tabs ask it through
@@ -43,8 +47,12 @@ FREEROAM_TOKENS = ("FREEROAM", "FREE")
 
 # The stage of a Rules session whose rules.json has no profiles to name it.
 RULES_STAGE_FALLBACK = "rules"
+# The stage a Free Recording records (docs/decisions/0284).
+FREE_STAGE = "Free"
 # A profile label reads "<stage> - <what it does>"; the stage is the front part.
 _LABEL_SEPARATOR = " - "
+# The modes the Phase 3 checks leave alone; any other mode is checked as Phase 3.
+_NOT_PHASE3 = (MODE_RULES, MODE_FREE)
 
 
 class Refusal(NamedTuple):
@@ -70,19 +78,26 @@ def start_refusal(mode: str, *, phase3_armed: Optional[bool],
     refuses. ``firmware_mode`` is the last ``MODE`` token seen on the serial
     stream, or None / blank when none was seen yet.
 
-    Any mode other than Rules is checked as a Phase 3 session."""
-    if mode == MODE_RULES:
+    A Free Recording needs Free Roam too and nothing armed
+    (docs/decisions/0284). Any other mode is checked as a Phase 3 session."""
+    if mode in (MODE_RULES, MODE_FREE):
         if is_free_roam(firmware_mode):
             return None
         seen = str(firmware_mode or "").strip()
         state = (f"The rig reports mode {seen}." if seen
                  else "The rig has not reported its mode yet.")
+        why = ("Rules Shaping only gives reward while the rig is in Free Roam."
+               if mode == MODE_RULES else
+               "A Free Recording runs with the rig in Free Roam: in any other "
+               "mode the rig may run its own task and give reward that no "
+               "session file counts.")
+        adr = "0245" if mode == MODE_RULES else "0284"
         return Refusal(
             "blocked: switch the rig to Free Roam first (Rig view)",
             "Session - rig not in Free Roam",
-            "Rules Shaping only gives reward while the rig is in Free Roam.\n\n"
+            f"{why}\n\n"
             f"{state} Click Free Roam in the Training mode bar (Rig view), "
-            "then press Start again. See docs/decisions/0245.")
+            f"then press Start again. See docs/decisions/{adr}.")
     if phase3_armed is False:
         return Refusal(
             "blocked: arm Phase 3 first (Phase 3 tab)",
@@ -202,9 +217,10 @@ def animal_mismatch_refusal(
     Both ids are compared after ``normalize`` (the roster lookup), so an alias
     matches its rat. A task armed with a blank box ("unknown") counts as a
     different rat from any typed id: its cue side and reward were resolved
-    with no rat. Rules Shaping never refuses here (it does not use Phase 3);
-    a Bench / Test Run is checked like any other session."""
-    if mode == MODE_RULES:
+    with no rat. Rules Shaping and a Free Recording never refuse here (they
+    do not use Phase 3); a Bench / Test Run is checked like any other
+    session."""
+    if mode in _NOT_PHASE3:
         return None
     return armed_for_another_rat_refusal(
         start_animal, armed_animal, PHASE3_ARMED_FOR_ANOTHER_RAT, normalize)
@@ -221,8 +237,9 @@ def phase3_reward_animal_refusal(
     the Animal ID box when Arm is ticked; ``sized_for`` is that box, or None
     when not armed. The run itself takes its rat later, when it begins, so
     :func:`animal_mismatch_refusal` alone misses a box changed in between.
-    Ids are compared as there; Rules Shaping never refuses here."""
-    if mode == MODE_RULES:
+    Ids are compared as there; Rules Shaping and a Free Recording never
+    refuse here."""
+    if mode in _NOT_PHASE3:
         return None
     return armed_for_another_rat_refusal(
         start_animal, sized_for, PHASE3_REWARD_SIZED_FOR_ANOTHER_RAT,
@@ -251,9 +268,10 @@ def phase3_files_changed_refusal(mode: str,
                                  changed: List[str]) -> Optional[Refusal]:
     """None unless a file Phase 3 read its cue side and reward from at arm
     (animals.json, reward_calibration.csv) changed on disk since; then the
-    :class:`Refusal` (docs/decisions/0248). Rules Shaping never refuses here;
-    any other mode is checked as a Phase 3 session."""
-    if mode == MODE_RULES:
+    :class:`Refusal` (docs/decisions/0248). Rules Shaping and a Free
+    Recording never refuse here; any other mode is checked as a Phase 3
+    session."""
+    if mode in _NOT_PHASE3:
         return None
     return files_changed_refusal(changed, PHASE3_FILES_CHANGED)
 
@@ -274,8 +292,9 @@ def rearm_pending_refusal(mode: str, *, rearm_pending: bool) -> Optional[Refusal
 
     Starting then would hand the recording the previous run - its trial order,
     its trials and its session-limit state - instead of the fresh run the
-    operator asked for. Rules Shaping never refuses here."""
-    if mode == MODE_RULES or not rearm_pending:
+    operator asked for. Rules Shaping and a Free Recording never refuse
+    here."""
+    if mode in _NOT_PHASE3 or not rearm_pending:
         return None
     return Refusal(
         "blocked: Phase 3 re-arm not applied yet - see the Phase 3 status line",
@@ -305,7 +324,8 @@ CHECK_FAILED = Refusal(
 def tab_name(mode: str) -> str:
     """The task tab that records sessions of ``mode``, as the operator's
     messages name it ("Phase 3 unavailable", "the Rules tab ...")."""
-    return "Rules" if mode == MODE_RULES else "Phase 3"
+    return {MODE_RULES: "Rules", MODE_FREE: "Free Recording"}.get(
+        mode, "Phase 3")
 
 
 def task_data_missing_text(mode: str) -> str:
@@ -347,5 +367,5 @@ def rules_stage(profile_label: Optional[str],
 def session_mode_label(mode: str) -> str:
     """What the operator reads for a session mode (the Task tab's selector and
     the Session panel's readout use the same words)."""
-    return {MODE_PHASE3: "Phase 3 Cued", MODE_RULES: "Rules Shaping"}.get(
-        mode, str(mode))
+    return {MODE_PHASE3: "Phase 3 Cued", MODE_RULES: "Rules Shaping",
+            MODE_FREE: "Free Recording"}.get(mode, str(mode))

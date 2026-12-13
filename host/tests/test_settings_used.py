@@ -53,7 +53,16 @@ class SettingsUsedTest(unittest.TestCase):
     def test_task_label(self):
         self.assertEqual(settings_used.task_label(MODE_PHASE3), "cued task")
         self.assertEqual(settings_used.task_label(MODE_RULES), "shaping")
+        self.assertEqual(settings_used.task_label("free"), "free recording")
         self.assertEqual(settings_used.task_label("passive"), "")
+
+    def test_free_recording_record_has_an_empty_list(self):
+        # docs/decisions/0284: the header, and no settings to list.
+        rec = settings_used.build_record(
+            session_id="s", session_mode="free", stage="Free",
+            settings_from="files", settings=[])
+        self.assertEqual((rec["task_label"], rec["settings_from"],
+                          rec["settings"]), ("free recording", "files", []))
 
     def test_read_back_and_nested(self):
         self._write(settings_used.build_record(

@@ -77,7 +77,7 @@ from tmaze.core.reward import reward_volume
 from tmaze.core.reward.reward_calibration import (
     liquid_label, normalize_liquid, normalize_port)
 from tmaze.core.session import session_limit
-from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
+from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 
 if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
     from tmaze.core.behavior_stats import BehaviorSnapshot
@@ -125,13 +125,18 @@ if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
 # side, when, after how many rewards); None when the profile had no limit
 # (docs/decisions/0273). A Phase 3 summary has no such key; its contents are
 # as in v12 (only the version differs).
-SCHEMA_VERSION = 13
+# v14: ``session_mode`` may be ``free`` - a Free Recording with no task: scope
+# "Session Start to Stop", ``estimated_water`` None (no task reward), only the
+# hand-given ``manual_water`` (docs/decisions/0284). Phase 3 and Rules
+# summaries have the same contents as in v13 (only the version differs).
+SCHEMA_VERSION = 14
 
 # Both inputs are measured from the Phase 3 arm edge, not Session Start (see the
 # module docstring + docs/future-work.md FW-0028); recorded so a reader knows what
 # window the numbers cover.
 SCOPE = "since Phase 3 arm"
-# A Rules Shaping session's water is counted over the recording itself.
+# A Rules Shaping session's water is counted over the recording itself, as is
+# a Free Recording's (docs/decisions/0284).
 SCOPE_RULES = "Session Start to Stop"
 
 
@@ -254,6 +259,8 @@ class SessionSummary:
         (docs/decisions/0262)."""
         if self.session_mode == MODE_RULES:
             return self._rules_water()
+        if self.session_mode == MODE_FREE:
+            return None   # no task gives reward (docs/decisions/0284)
         run = self._run_water()
         earlier = self.restart_water
         if not earlier:
@@ -460,6 +467,13 @@ class SessionSummary:
                          f"{'s' if len(ports) > 1 else ''}")
             lines.append(f"  Water (est): {_rules_water_str(self.estimated_water)}")
             lines.append(f"  Limit:       {_limit_line(self.session_limit)}")
+        elif self.session_mode == MODE_FREE:
+            # No task: only the water given by hand (docs/decisions/0284).
+            lines.append("")
+            lines.append("Free recording (no task)")
+            lines.append("-" * 40)
+            lines.append(f"  Reward:      {liquid_label(self.reward_liquid)}, "
+                         "given by hand only")
         else:
             lines.append("")
             lines.append("Task params")
@@ -474,15 +488,16 @@ class SessionSummary:
                          f"at the {self.reward_port} port")
             lines.append(f"  Water (est): {_water_str(self.estimated_water)}")
         manual = self.manual_water
-        if manual["pulses"]:
+        if manual["pulses"] or self.session_mode == MODE_FREE:
             lines.append(f"  Water (man): {_manual_water_str(manual)}")
         if self.water_target:
             lines.append(f"  Water target: {_water_target_str(self.water_target)}")
 
-        lines.append("")
-        lines.append("Excursions / locomotion")
-        lines.append("-" * 40)
-        lines.extend(_locomotor_lines(self.locomotor))
+        if self.session_mode != MODE_FREE:
+            lines.append("")
+            lines.append("Excursions / locomotion")
+            lines.append("-" * 40)
+            lines.extend(_locomotor_lines(self.locomotor))
 
         lines.append("")
         lines.append("Notes")
@@ -528,12 +543,14 @@ def build_summary(*, session_id: str, animal: str,
     Stop" (docs/decisions/0245). ``rules_first_reward_pulses`` is how many of
     those pulses were the profile's one-off first reward and its top-ups
     (docs/decisions/0272). ``session_limit`` is the recording's shaping limit
-    block (docs/decisions/0273). The default is a Phase 3 summary, unchanged.
+    block (docs/decisions/0273). ``session_mode="free"`` is a Free Recording:
+    no task water, scope "Session Start to Stop" (docs/decisions/0284). The
+    default is a Phase 3 summary, unchanged.
     ``generated_iso`` defaults to now (the moment the summary was built)."""
     mode = str(session_mode or MODE_PHASE3)
     return SessionSummary(
         session_mode=mode,
-        scope=SCOPE_RULES if mode == MODE_RULES else SCOPE,
+        scope=SCOPE_RULES if mode in (MODE_RULES, MODE_FREE) else SCOPE,
         rules_pulses=[(normalize_port(p), float(ms))
                       for p, ms in (rules_pulses or [])],
         rules_first_reward_pulses=int(rules_first_reward_pulses or 0),

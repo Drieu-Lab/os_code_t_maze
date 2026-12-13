@@ -34,7 +34,9 @@ inputs a bundle predates (e.g. ``TXDROP`` before firmware v9) is listed in
 What a bundle must hold depends on its ``session_mode`` label (docs/decisions/
 0244): a Phase 3 session lists ``phase3_task``, a Rules Shaping session
 ``rules_task`` (its rule-fired pulses counted in the summary), a Passive
-session no task file. A bundle without the label is a Phase 3 session.
+session and a Free Recording no task file (a Free Recording's every reward
+pulse is hand-given, docs/decisions/0284). A bundle without the label is a
+Phase 3 session.
 
 Pure stdlib; headless tests: python -m unittest tests.test_bundle_audit
 """
@@ -46,8 +48,9 @@ import os
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
-from tmaze.core.session.session_meta import (MODE_PASSIVE, MODE_PHASE3,
-                                             MODE_RULES, SESSION_MODES,
+from tmaze.core.session.session_meta import (MODE_FREE, MODE_PASSIVE,
+                                             MODE_PHASE3, MODE_RULES,
+                                             SESSION_MODES,
                                              SessionTags, resolve_tags)
 
 ERROR, WARNING, NOTE = "error", "warning", "note"
@@ -82,9 +85,10 @@ RULES_TASK_STREAM = "rules_task"
 MUST_HAVE_DATA = ("phase3_task", RULES_TASK_STREAM, "serial_full", "camera_video",
                   "camera_sidecar")
 # The task file each session mode must list (docs/decisions/0244): a Passive
-# session runs no task. An unknown mode is checked like a Phase 3 one.
+# session and a Free Recording (docs/decisions/0284) run no task. An unknown
+# mode is checked like a Phase 3 one.
 TASK_STREAM_BY_MODE = {MODE_PHASE3: "phase3_task", MODE_RULES: RULES_TASK_STREAM,
-                       MODE_PASSIVE: None}
+                       MODE_PASSIVE: None, MODE_FREE: None}
 # TXDROP and the TTL/VERSION lines arrived with the v9 firmware (ADR-0193).
 TXDROP_FROM_PROTO = 9
 
@@ -384,6 +388,8 @@ def check_rewards(b: BundleInputs, sid: str, idx,
     reward_ms = sorted(ms for ms, _p in idx.get("REWARD", []))
     if b.tags.session_mode == MODE_RULES:
         return check_rules_rewards(b, sid, reward_ms)
+    if b.tags.session_mode == MODE_FREE:
+        return check_free_rewards(b, sid, reward_ms)
     carried_ids = {id(r) for r in carried}
     here = [r for r in b.trial_rows if id(r) not in carried_ids]
     for r in played(here) + [r for r in here if str(r.get("superseded", "")).strip() == "1"]:
@@ -433,6 +439,20 @@ def check_rules_rewards(b: BundleInputs, sid: str, reward_ms: Sequence[int]
         return [_issue("rewards", ERROR, sid, "serial_vs_expected",
                        f"the capture has {len(reward_ms)} reward pulses; expected "
                        f"{est} rule-fired + {manual} hand-given = {expect}")], None
+    return [], None
+
+
+def check_free_rewards(b: BundleInputs, sid: str, reward_ms: Sequence[int]
+                       ) -> Tuple[List[Issue], Optional[str]]:
+    """A Free Recording runs no task (docs/decisions/0284), so every serial
+    ``REWARD`` pulse is a hand-given one counted in the summary."""
+    manual = ((b.summary or {}).get("manual_water") or {}).get("pulses")
+    if not isinstance(manual, int):
+        return [], "no hand-given pulse count in the summary"
+    if len(reward_ms) != manual:
+        return [_issue("rewards", ERROR, sid, "serial_vs_expected",
+                       f"the capture has {len(reward_ms)} reward pulses; expected "
+                       f"{manual} hand-given (a Free Recording runs no task)")], None
     return [], None
 
 

@@ -73,10 +73,13 @@ class TestSessionLabels(unittest.TestCase):
                     {"session_mode": "passive", "epoch": "pre_sleep"}),
                 "600_20261210_093000": self._bundle(root, "600_20261210_093000",
                                                     {"session_mode": "rules"}),
+                "600_20261210_094000": self._bundle(root, "600_20261210_094000",
+                                                    {"session_mode": "free"}),
             }
             got = O.dlc_sessions(bundles)
             self.assertEqual(sorted(got), ["600_20261210_090000",
-                                           "600_20261210_093000"])
+                                           "600_20261210_093000",
+                                           "600_20261210_094000"])
 
 
 class TestChecks(unittest.TestCase):

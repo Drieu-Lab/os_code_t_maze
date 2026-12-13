@@ -90,6 +90,38 @@ class NoTaskTest(unittest.TestCase):
             "rules_first_reward_pulses": 0, "session_limit": None})
 
 
+class FreeTaskTest(unittest.TestCase):
+    """A Free Recording's task (docs/decisions/0284): nothing to arm or tie,
+    stage "Free", a settings record with no settings, no locomotion asked."""
+
+    def test_answers_every_name_and_is_not_the_stand_in(self):
+        task = task_interface.FreeTask()
+        for name in TASK_METHODS:
+            self.assertTrue(callable(getattr(task, name, None)), msg=name)
+        self.assertFalse(task_interface.is_no_task(task))
+        self.assertIsNone(task.is_armed())
+        self.assertEqual(task.start_checks(), StartChecks([], False))
+        self.assertEqual(task.stream_paths(), {})
+        self.assertEqual(task.manifest_provenance(), {})
+        self.assertIsNone(task.config_copy())
+
+    def test_stage_settings_and_summary(self):
+        task = task_interface.FreeTask()
+        self.assertEqual(task.stage_label(), "Free")
+        self.assertEqual(task.settings_used(),
+                         {"settings_from": "files", "settings": []})
+        ctx = SummaryContext(t0_iso=None, session_dir=None,
+                             locomotor=lambda: self.fail("asked"))
+        expected = {"session_mode": "free", "reward_port": 2}
+        self.assertEqual(task.summary_inputs(ctx), expected)
+        # The stand-in for a free label answers the same summary.
+        self.assertEqual(NoTask("free").summary_inputs(ctx), expected)
+        self.assertEqual(NoTask("free").stage_label(), "Free")
+
+    def test_error_source_is_named(self):
+        self.assertEqual(task_interface.TASK_ERROR_SOURCE["free"], "free_task")
+
+
 class CollectPartsTest(unittest.TestCase):
 
     def setUp(self):

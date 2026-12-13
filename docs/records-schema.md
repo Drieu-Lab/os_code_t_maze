@@ -31,7 +31,7 @@ provenance-labelled channels**, never summed (see the registry below).
 Related per-bundle streams these join (not re-defined here): the session manifest
 `session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
 the behavioural summary `summary/session_summary_<id>.json`
-(ADR-0071/0073/0078; v13, ADR-0245/0262/0272/0273), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
+(ADR-0071/0073/0078; v14, ADR-0245/0262/0272/0273/0284), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
 
 **Where the bundles are.** The folders scanned for bundles are the tracked
 `host/recordings_roots.json` (ADR-0156): `primary` (null = the rig's write folder)
@@ -232,10 +232,11 @@ typed a sub-stage), so a reader can tell a derived stage from a typed one
 Written into both `config/session_meta.json` and the manifest
 `session_<id>.json`, with the same values:
 
-- `session_mode` — `phase3` | `rules` | `passive` (see
-  [session mode](glossary.md#session-mode)).
+- `session_mode` — `phase3` | `rules` | `passive` | `free` (see
+  [session mode](glossary.md#session-mode); `free` from ADR-0284).
 - `epoch` — `pre_sleep` | `task` | `post_sleep` | `combined` | `null` (see
-  [epoch](glossary.md#epoch)). A Phase 3 or Rules Shaping session writes `task`.
+  [epoch](glossary.md#epoch)). A Phase 3, Rules Shaping or Free Recording
+  session writes `task`.
 - `session_group` — `<animal>_<YYYYMMDD>`, derived from the session id, never
   typed (see [session group](glossary.md#session-group)).
 - `test` — `true` for a bench / test run; such bundles are left out of the
@@ -337,6 +338,29 @@ Session Start. It differs from a Phase 3 bundle in these places:
   a limit (ADR-0273). `cued_task`, `locomotion`, `session_cap`, `water_target`,
   `pre_start_trials` and `seed` are `null`.
 
+### A Free Recording bundle (`session_mode: "free"`; ADR-0284)
+
+Recorded when the Task tab's Controller selector is on `Free Recording` at
+Session Start: camera, serial and settings, no rules engine and no Phase 3,
+water given only by hand. It differs from a Phase 3 bundle in these places:
+
+- `session_meta.json` `stage` — `Free`, unless the operator typed an override.
+- No task stream: `task/` holds only the manual-pulse file every bundle has
+  (ADR-0257). The bundle checker expects no task file and requires the serial
+  REWARD lines to number the summary's `manual_water.pulses` (an error
+  otherwise: the rig gave reward nobody counted).
+- `config/session_settings_used.json` — the header (`task_label`
+  `free recording`, `settings_from` `files`) and an empty `settings` list.
+- Manifest — no `rules`, `cue_mapping`, `session_cap` or `reward_policy`
+  provenance blocks.
+- Summary (from schema 14) — `session_mode: "free"`, `scope: "Session Start
+  to Stop"`, `estimated_water`, `cued_task`, `locomotion`, `session_cap`,
+  `water_target`, `pre_start_trials` and `seed` all `null`; the hand-given
+  water is in `manual_water` as for every mode. The text summary has a "Free
+  recording (no task)" section, always shows the hand-given water line, and
+  has no excursions section (the behaviour panel's counts reset only at a
+  Phase 3 arm, so they could be left over from earlier).
+
 From schema 10 every summary carries `session_mode`; a Phase 3 summary is
 otherwise unchanged.
 
@@ -355,11 +379,16 @@ Schema 13 adds `session_limit` to a Rules Shaping summary (above; ADR-0273).
 A Phase 3 summary has no `session_limit` key and the same contents as in
 schema 12; only its `schema_version` reads 13.
 
+Schema 14 adds the `free` mode (above; ADR-0284). Phase 3 and Rules Shaping
+summaries have the same contents as in schema 13; only their
+`schema_version` reads 14.
+
 ## `session_settings_used.json` (v2)
 
 The settings a session ran on, one row per setting, frozen into the bundle's
 `config/` at Start (ADR-0277): beside `config/phase3.json` for a Phase 3
-session, beside `config/rules.json` for a Rules Shaping session (ADR-0280).
+session, beside `config/rules.json` for a Rules Shaping session (ADR-0280),
+and with an empty `settings` list for a Free Recording (ADR-0284).
 Listed in `config_snapshot.json` with `source: null` and `rewritten: true`,
 since it is made for the session, not copied.
 
@@ -371,10 +400,11 @@ reason field: the cases are listed below ("Rows that had no effect"). A v1
 record was not checked, so its rows say nothing either way.
 
 - `session_mode` and `stage` are the values in `session_meta.json`;
-  `task_label` is `cued task` for `phase3` and `shaping` for `rules`.
+  `task_label` is `cued task` for `phase3`, `shaping` for `rules` and
+  `free recording` for `free`.
 - `settings_from` — the Phase 3 tab's "Settings from" switch at Arm, `files`
   or `tab` (ADR-0279); always `files` for a shaping session until the Rules
-  tab gets its switch (WP-4M8d3).
+  tab gets its switch (WP-4M8d3), and for a Free Recording.
 
 **Phase 3 rows.**
 

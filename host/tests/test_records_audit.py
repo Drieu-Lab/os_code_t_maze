@@ -246,11 +246,15 @@ class TestSessionModeLabels(unittest.TestCase):
         rows = [{"session_id": "p", "session_mode": "passive",
                  "sync_method": "failed", "date": "2026-01-01"},
                 {"session_id": "t", "session_mode": "phase3",
+                 "sync_method": "failed", "date": "2026-01-01"},
+                {"session_id": "f", "session_mode": "free",
                  "sync_method": "failed", "date": "2026-01-01"}]
-        self.assertEqual(records_audit.sessions_without_summary(rows), ["t"])
+        # A Free Recording (ADR-0284) is checked like a task session.
+        self.assertEqual(records_audit.sessions_without_summary(rows),
+                         ["t", "f"])
         import datetime as dt
         out = records_audit.unfitted_sessions(rows, now=dt.datetime(2026, 9, 1))
-        self.assertEqual([s for s, _a, _d in out], ["t"])
+        self.assertEqual([s for s, _a, _d in out], ["t", "f"])
 
     def test_epochs_of_one_day_are_not_churn(self):
         rows = [self._row("600_20261210_090000", "2026-12-10T09:00:00",

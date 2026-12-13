@@ -665,6 +665,7 @@ class TestBatchHelpers(unittest.TestCase):
             _bare_bundle(root, "600_20261210_092000", test=True)
             _bare_bundle(root, "600_20261210_093000", session_mode="passive",
                          epoch="post_sleep")
+            _bare_bundle(root, "600_20261210_094000", session_mode="free")
             calls = []
 
             def fake(bundle, **kw):
@@ -676,7 +677,9 @@ class TestBatchHelpers(unittest.TestCase):
                 code = sync_fit.run_all([root], log_path=log,
                                         ignore={"000_20261210_091000"})
             self.assertEqual(code, 0)
-            self.assertEqual(calls, ["600_20261210_090000"])
+            # A Free Recording (ADR-0284) is fitted like a task session.
+            self.assertEqual(calls, ["600_20261210_090000",
+                                     "600_20261210_094000"])
             with open(log, encoding="utf-8") as f:
                 text = f.read()
             for why in ("ignore list", "test session", "passive session"):

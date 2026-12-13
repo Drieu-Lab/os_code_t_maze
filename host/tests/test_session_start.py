@@ -398,11 +398,54 @@ class TestCheckFailed(unittest.TestCase):
         self.assertIn("RuntimeError: bad {key}", refusal.message)
 
 
+class TestFreeStart(unittest.TestCase):
+    """docs/decisions/0284: a Free Recording needs Free Roam and nothing else."""
+
+    def test_free_roam_may_start_with_nothing_armed(self):
+        for fw in ("FREEROAM", "FREE"):
+            self.assertIsNone(
+                start_refusal("free", phase3_armed=None, firmware_mode=fw))
+
+    def test_another_or_unknown_mode_is_refused(self):
+        refusal = start_refusal("free", phase3_armed=None,
+                                firmware_mode="FULLTASK")
+        self.assertIn("Free Roam", refusal.status)
+        self.assertIn("reports mode FULLTASK", refusal.message)
+        self.assertIn("A Free Recording runs with the rig in Free Roam",
+                      refusal.message)
+        self.assertIn("0284", refusal.message)
+        refusal = start_refusal("free", phase3_armed=None, firmware_mode=None)
+        self.assertIn("not reported its mode yet", refusal.message)
+
+    def test_rules_refusal_wording_is_unchanged(self):
+        self.assertNotIn("Free Recording", start_refusal(
+            "rules", phase3_armed=None, firmware_mode="FULLTASK").message)
+
+    def test_no_task_refusal_applies(self):
+        n = AnimalRegistry([{"id": "600"}, {"id": "601"}]).normalize
+        self.assertIsNone(animal_mismatch_refusal(
+            "free", start_animal="601", armed_animal="600", normalize=n))
+        self.assertIsNone(rules_animal_mismatch_refusal(
+            "free", start_animal="601", armed_animal="600", normalize=n))
+        self.assertIsNone(session_start.phase3_reward_animal_refusal(
+            "free", start_animal="601", sized_for="600", normalize=n))
+        self.assertIsNone(session_start.phase3_files_changed_refusal(
+            "free", ["animals.json"]))
+        self.assertIsNone(rules_files_changed_refusal("free", ["animals.json"]))
+        self.assertIsNone(rearm_pending_refusal("free", rearm_pending=True))
+
+
 class TestModeLabel(unittest.TestCase):
     def test_labels(self):
         self.assertEqual(session_mode_label("phase3"), "Phase 3 Cued")
         self.assertEqual(session_mode_label("rules"), "Rules Shaping")
+        self.assertEqual(session_mode_label("free"), "Free Recording")
         self.assertEqual(session_mode_label("passive"), "passive")
+
+    def test_tab_names(self):
+        self.assertEqual(session_start.tab_name("free"), "Free Recording")
+        self.assertEqual(session_start.tab_name("rules"), "Rules")
+        self.assertEqual(session_start.tab_name("phase3"), "Phase 3")
 
 
 if __name__ == "__main__":

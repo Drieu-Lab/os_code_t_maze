@@ -395,9 +395,10 @@ TIPS: Dict[str, Entry] = {
                    "auto-filled from the firmware ANIMAL handshake if you leave it "
                    "blank; blank falls back to 'unknown'.",
     "task.controller": "Which task controller is active. Only the selected one is "
-                       "shown and can actuate reward - switching disarms the other "
+                       "shown and can actuate reward - switching disarms the others "
                        "(Phase 3 Cued = the host-owned cued task; Rules Shaping = "
-                       "the position-based reward-shaping engine). It is also the "
+                       "the position-based reward-shaping engine; Free Recording = "
+                       "no task, water by hand only). It is also the "
                        "kind of session Start records, and is locked while a "
                        "session is recording.",
 

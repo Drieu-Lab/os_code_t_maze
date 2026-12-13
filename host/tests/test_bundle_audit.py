@@ -490,6 +490,27 @@ class TestSessionModes(unittest.TestCase):
         a = ba.audit_bundle(mode_bundle("passive", manual=0))
         self.assertEqual(a.issues, [])
 
+    def test_free_recording_audits_cleanly(self):
+        # docs/decisions/0284: no task file; every pulse was given by hand.
+        a = ba.audit_bundle(mode_bundle("free", manual=2, summary_pulses=None))
+        self.assertEqual(a.issues, [])
+        self.assertNotIn("rewards", a.not_checked)
+
+    def test_free_recording_pulse_nobody_pressed_is_an_error(self):
+        b = mode_bundle("free", manual=1, summary_pulses=None)
+        b.summary["manual_water"]["pulses"] = 0
+        b.manual_pulse_rows = [{"counted": "0"}]
+        a = ba.audit_bundle(b)
+        self.assertEqual({"rewards:serial_vs_expected"}, keys(a))
+        self.assertEqual(a.issues[0].severity, "error")
+
+    def test_free_recording_without_a_pulse_count_is_not_checked(self):
+        b = mode_bundle("free", manual=1, summary_pulses=None)
+        del b.summary["manual_water"]
+        a = ba.audit_bundle(b)
+        self.assertNotIn("rewards", {i.check for i in a.issues})
+        self.assertIn("rewards", a.not_checked)
+
     def test_bench_run_label_audits_like_a_real_session(self):
         # A Bench / Test Run is checked like any session (docs/decisions/0254).
         for b in (good_bundle(),

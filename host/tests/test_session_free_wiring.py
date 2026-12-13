@@ -1,0 +1,286 @@
+"""
+test_session_free_wiring.py - recording a Free Recording (ADR-0284).
+
+A Free Recording is the Task tab's third choice: camera, serial and settings
+with no rules engine and no Phase 3, water only by hand. This suite drives the
+real Session panel (with the real Rules tab and a disarmed Phase 3 stand-in
+beside it) through a free session and checks the bundle with the same checker
+and registry reader the rig uses.
+
+Needs a Tk display (skips itself without one), no camera, serial link or rat.
+
+Run from host/:  python -m unittest tests.test_session_free_wiring
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+import unittest.mock as mock
+from pathlib import Path
+
+from tmaze.core import protocol
+from tmaze.core.reward import reward_volume
+from tmaze.core.reward.reward_dispatcher import RewardDispatcher
+from tmaze.core.session import bundle_audit, session_registry, session_summary
+from tmaze.core.session.bundle_audit_inputs import load_inputs
+from tmaze.ui.rules_view import RulesControlView
+from tmaze.ui.session_controller import SessionControlView
+from tmaze.ui.task_view import TaskControlView
+
+from tests.test_session_rules_wiring import (
+    _CALIBRATION_CSV, _RULES_JSON, _FakeCamera, _FakePipeline, _FakeTracker,
+    _LeftoverPhase3, _stub_dialogs, _tk_root)
+
+
+class SessionFreeWiringTest(unittest.TestCase):
+    """Start -> hand-given water -> Stop in Free Recording mode, and what the
+    bundle then holds."""
+
+    def setUp(self):
+        self.root = _tk_root()
+        self.addCleanup(self.root.destroy)
+        _stub_dialogs(self)
+        self.recordings = tempfile.mkdtemp(prefix="test_free_wiring_rec_")
+        self.addCleanup(shutil.rmtree, self.recordings, ignore_errors=True)
+        self.tmp = tempfile.mkdtemp(prefix="test_free_wiring_cfg_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+        rules_path = os.path.join(self.tmp, "rules.json")
+        with open(rules_path, "w", encoding="utf-8") as fh:
+            json.dump(_RULES_JSON, fh)
+        from tmaze.core import config_problems
+        config_problems.clear()
+        self.addCleanup(config_problems.clear)
+        prefs = os.path.join(self.tmp, "rig_prefs_test.json")
+        for target, new in (
+                ("tmaze.ui.rules_view.RULES_PATH", rules_path),
+                ("tmaze.ui.rules_view.SCALE_PATH",
+                 os.path.join(self.tmp, "rig_scale.json")),
+                ("tmaze.paths.prefs_path", lambda: Path(prefs)),
+                ("tmaze.ui.session_controller.SESSION_META_DEFAULTS_PATH",
+                 os.path.join(self.tmp, "session_meta_test.json"))):
+            p = mock.patch(target, new)
+            p.start()
+            self.addCleanup(p.stop)
+
+        self.sent = []
+
+        def send(cmd):
+            self.sent.append(cmd)
+            return True
+
+        self.dispatcher = RewardDispatcher(send)
+        self.camera = _FakeCamera(os.path.join(self.tmp, "camera_out"))
+        self.animal = "600"
+        roster = os.path.join(self.tmp, "animals.json")
+        with open(roster, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 5, "animals": [
+                {"id": "600", "aliases": [], "reward_ul": 70.0}]}, fh)
+        cal_path = os.path.join(self.tmp, "reward_cal.csv")
+        with open(cal_path, "w", encoding="utf-8") as fh:
+            fh.write(_CALIBRATION_CSV)
+        reward_volume.reload_calibration(cal_path)
+        self.addCleanup(reward_volume.reload_calibration,
+                        reward_volume.default_calibration_path())
+        self.rules = RulesControlView(
+            self.root, tracker=_FakeTracker(), camera=self.camera,
+            pipeline=_FakePipeline(), send=send, dispatcher=self.dispatcher,
+            animal_id=lambda: self.animal, animals_path=roster)
+        self.addCleanup(self.rules.close)
+        self.phase3 = _LeftoverPhase3()
+        self.mode = "free"
+        self.weights_asked = []
+        self.asked = []
+
+        def ask_weight(animal):
+            self.weights_asked.append(animal)
+            return None
+
+        def confirm(title, message):
+            self.asked.append(message)
+            return True
+
+        self.session = SessionControlView(
+            self.root, camera=self.camera, phase3=self.phase3,
+            send=lambda _cmd: None, recordings_root=self.recordings,
+            animal_id=lambda: self.animal, ask_weight=ask_weight,
+            dispatcher=self.dispatcher, rules=self.rules,
+            session_mode=lambda: self.mode, confirm=confirm)
+        self.addCleanup(self.session.close)
+
+    # ------------------------------------------------------------- helpers
+    def _serial(self, line):
+        self.session.apply(protocol.classify(line))
+
+    def _read_json(self, *parts):
+        with open(os.path.join(self.session._session_dir, *parts),
+                  encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def _manifest(self):
+        return self._read_json(f"session_{self.session._session_id}.json")
+
+    def _summary(self):
+        return self._read_json(
+            "summary", f"session_summary_{self.session._session_id}.json")
+
+    def _summary_text(self):
+        path = os.path.join(self.session._session_dir, "summary",
+                            f"session_summary_{self.session._session_id}.txt")
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def _hand_reward(self, n=1000):
+        """One Solenoid-test press (both hooks, ADR-0257) and its echo."""
+        self.session.note_operator_reward(300, port=2)
+        self.session.note_operator_pulse(2, 1, 300, counted=True)
+        self._serial(f"{n},REWARD,2,MANUAL,300")
+
+    # -------------------------------------------------------------- Start
+    def test_starts_in_free_roam_with_nothing_armed(self):
+        self._serial("0,MODE,FREEROAM")
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.showwarning.assert_not_called()
+        self.assertEqual(self.asked, [])               # no "not armed" question
+        status = self.session._status_var.get()
+        self.assertNotIn("unavailable", status)
+        self.assertNotIn("not armed", status)
+        # Neither task tab was asked anything or tied to the recording.
+        self.assertEqual(self.phase3.calls, [])
+        self.assertIsNone(self.rules.current_log_path())
+
+    def test_refused_until_the_rig_reports_free_roam(self):
+        for line in (None, "0,MODE,FULLTASK"):         # unknown, then wrong
+            if line:
+                self._serial(line)
+            self.session._start_session()
+            self.assertFalse(self.session.is_active(), msg=line)
+            self.assertIn("Free Roam", self.session._status_var.get())
+            self.assertEqual(os.listdir(self.recordings), [])
+        self.assertIn("Free Recording", self.showwarning.call_args[0][1])
+        self._serial("0,MODE,FREEROAM")
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+
+    def test_weight_is_asked_as_in_the_other_modes(self):
+        self.animal = "999"                            # no daily-log row
+        self._serial("0,MODE,FREEROAM")
+        self.session._start_session()
+        self.assertEqual(self.weights_asked, ["999"])
+
+    # ------------------------------------------------------------- bundle
+    def test_bundle_labels_stage_and_settings_record(self):
+        self._serial("0,MODE,FREEROAM")
+        self.session._start_session()
+        self.assertEqual(self._manifest()["session_mode"], "free")
+        meta = self._read_json("config", "session_meta.json")
+        self.assertEqual((meta["session_mode"], meta["stage"]), ("free", "Free"))
+        record = self._read_json("config", "session_settings_used.json")
+        self.assertEqual(
+            (record["session_mode"], record["stage"], record["task_label"],
+             record["settings_from"], record["settings"]),
+            ("free", "Free", "free recording", "files", []))
+        provenance = self._manifest()["provenance"]
+        for key in ("rules", "cue_mapping", "session_cap", "reward_policy"):
+            self.assertNotIn(key, provenance)
+
+    def test_hand_given_water_summary_audit_and_registry(self):
+        self._serial("0,MODE,FREEROAM")
+        self.session._start_session()
+        self._hand_reward(1000)
+        self._hand_reward(2000)
+        self.session._stop_session()
+
+        # Only the manual-pulse file every bundle has (ADR-0257); no task file.
+        self.assertEqual(
+            os.listdir(os.path.join(self.session._session_dir, "task")),
+            [f"manual_pulses_{self.session._session_id}.csv"])
+        summary = self._summary()
+        self.assertEqual(summary["schema_version"], 14)
+        self.assertEqual(summary["session_mode"], "free")
+        self.assertEqual(summary["scope"], session_summary.SCOPE_RULES)
+        self.assertIsNone(summary["estimated_water"])
+        self.assertIsNone(summary["cued_task"])
+        self.assertIsNone(summary["locomotion"])
+        self.assertEqual(summary["manual_water"]["pulses"], 2)
+        self.assertNotIn("session_limit", summary)
+        text = self._summary_text()
+        self.assertIn("Free recording (no task)", text)
+        self.assertIn("[2 manual pulses]", text)
+        self.assertNotIn("Cued task", text)
+
+        audit = bundle_audit.audit_bundle(load_inputs(self.session._session_dir))
+        self.assertEqual([(i.key, i.text) for i in audit.issues], [])
+        self.assertNotIn("rewards", audit.not_checked)
+
+        row, _ = session_registry.bundle_row(self.session._session_dir)
+        self.assertEqual(row["session_mode"], "free")
+        self.assertEqual(row["stage"], "Free")
+        per_pulse = reward_volume.reward_volume_ul(
+            300, port="center", liquid=self.session._reward_type_var.get())
+        self.assertEqual(row["manual_reward_ml"],
+                         round(round(2 * per_pulse, 1) / 1000.0, 3))
+
+    def test_a_reward_pulse_nobody_pressed_fails_the_audit(self):
+        self._serial("0,MODE,FREEROAM")
+        self.session._start_session()
+        self._serial("1000,REWARD,2,MANUAL,300")       # not a counted press
+        self.session._stop_session()
+        audit = bundle_audit.audit_bundle(load_inputs(self.session._session_dir))
+        self.assertEqual([i.check for i in audit.issues], ["rewards"])
+        self.assertIn("a Free Recording runs no task", audit.issues[0].text)
+
+    def test_mode_readout_and_stage_follow_the_selector(self):
+        self.session._refresh_mode_readout()
+        self.assertEqual(self.session._mode_var.get(), "Mode: Free Recording")
+        self.assertEqual(self.session._stage_var.get(), "Free")
+
+
+class FreeSelectorTest(unittest.TestCase):
+    """The Task tab offers Free Recording as a third entry; picking it
+    disarms both task controllers (ADR-0284)."""
+
+    class _Child:
+        def __init__(self, parent, **_kw):
+            import tkinter.ttk as ttk
+            self.frame = ttk.Frame(parent)
+            self.disarmed = 0
+
+        def widget(self):
+            return self.frame
+
+        def disarm(self):
+            self.disarmed += 1
+
+    def setUp(self):
+        self.root = _tk_root()
+        self.addCleanup(self.root.destroy)
+        _stub_dialogs(self)
+
+    def test_third_entry_disarms_both_tabs(self):
+        task = TaskControlView(self.root, phase3_cls=self._Child,
+                               rules_cls=self._Child)
+        self.assertEqual([label for label, _ in task._panels],
+                         ["Phase 3 Cued", "Rules Shaping", "Free Recording"])
+        self.assertEqual(task.session_mode(), "phase3")   # default unchanged
+        before = (task.phase3.disarmed, task.rules.disarmed)
+        task._selector_var.set("Free Recording")
+        task._on_select()
+        self.assertEqual(task.session_mode(), "free")
+        self.assertEqual((task.phase3.disarmed, task.rules.disarmed),
+                         (before[0] + 1, before[1] + 1))
+
+    def test_free_recording_alone_when_no_controller_loaded(self):
+        task = TaskControlView(self.root)
+        self.assertEqual([label for label, _ in task._panels],
+                         ["Free Recording"])
+        self.assertEqual(task.session_mode(), "free")
+
+
+if __name__ == "__main__":
+    unittest.main()

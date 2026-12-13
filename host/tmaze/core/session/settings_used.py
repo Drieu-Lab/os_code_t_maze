@@ -26,7 +26,9 @@ task cores decide which rows: ``phase3/settings_source.not_in_effect`` and
 stage (an operator override) is known only there. A Rules Shaping session
 writes the same file with ``session_mode`` ``rules`` and rows from
 ``core/rules_settings.py`` (docs/decisions/0280), when the rules were armed at
-Start.
+Start. A Free Recording writes the header with ``session_mode`` ``free`` and
+an empty ``settings`` list: it ran no task, so no setting was used
+(docs/decisions/0284).
 
 Pure stdlib; headless tests: python -m unittest tests.test_settings_used
 """
@@ -37,7 +39,7 @@ import json
 import os
 from typing import Any, Dict, List, Optional
 
-from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
+from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 
 FILE_NAME = "session_settings_used.json"
 # Bump when the layout of this file changes, so an offline reader can branch.
@@ -53,11 +55,13 @@ IN_EFFECT = "in_effect"
 SETTINGS_FROM_FILES = "files"
 SETTINGS_FROM_TAB = "tab"
 
-_TASK_LABELS = {MODE_PHASE3: "cued task", MODE_RULES: "shaping"}
+_TASK_LABELS = {MODE_PHASE3: "cued task", MODE_RULES: "shaping",
+                MODE_FREE: "free recording"}
 
 
 def task_label(session_mode: str) -> str:
-    """"cued task" / "shaping" for the session mode; "" for any other."""
+    """"cued task" / "shaping" / "free recording" for the session mode; ""
+    for any other."""
     return _TASK_LABELS.get(session_mode, "")
 
 

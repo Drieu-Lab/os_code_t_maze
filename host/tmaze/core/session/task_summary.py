@@ -6,7 +6,8 @@ At Stop the Session panel builds the session summary with
 by session mode: a Phase 3 Cued session gives its trial stats, cue mapping,
 session limit, water target and task params; a Rules Shaping session gives
 the reward pulses its rules fired between Start and Stop
-(docs/decisions/0071, 0245). The task tab hands over its raw values and these
+(docs/decisions/0071, 0245); a Free Recording gives nothing but its mode
+(docs/decisions/0284). The task tab hands over its raw values and these
 functions turn them into ``build_summary``'s keyword arguments, so the tab
 holds no summary logic and the panel no longer branches on the mode
 (docs/decisions/0265). Moved unchanged from the panel.
@@ -25,7 +26,7 @@ from tmaze.core.phase3 import phase3_config
 from tmaze.core.phase3 import phase3_stats
 from tmaze.core.session import session_summary
 from tmaze.core.session import settings_used
-from tmaze.core.session.session_meta import MODE_RULES
+from tmaze.core.session.session_meta import MODE_FREE, MODE_RULES
 
 # The reward well's firmware port index, whose curve the water figures use
 # when the task names no port (docs/decisions/0007, 0238).
@@ -157,3 +158,12 @@ def rules_summary_kwargs(pulses: List[tuple],
         "rules_first_reward_pulses": int(first_reward_pulses),
         "session_limit": session_limit,
     }
+
+
+def free_summary_kwargs() -> Dict[str, Any]:
+    """A Free Recording's summary arguments: no task data, so only the mode
+    and the reward well, whose curve the hand-given water is figured on. No
+    excursion counts: the behaviour panel resets them at a Phase 3 arm only,
+    so in a free session they would be another session's
+    (docs/decisions/0284)."""
+    return {"session_mode": MODE_FREE, "reward_port": CENTER_PORT}

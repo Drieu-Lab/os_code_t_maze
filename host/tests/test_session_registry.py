@@ -583,6 +583,16 @@ class TestSessionLabels(unittest.TestCase):
             b = _row_by_id(rows, "601_20261210_090000")
             self.assertEqual(b["session_mode"], "rules")
 
+    def test_free_recording_is_kept_with_its_label(self):
+        # docs/decisions/0284: a real rat's recording, listed like any other.
+        with tempfile.TemporaryDirectory() as root:
+            _make_bundle(root, "600_20261213_090000",
+                         manifest={"session_mode": "free"},
+                         session_meta={"session_mode": "free", "stage": "Free"})
+            rows, _ = session_registry.build(root)
+            r = _row_by_id(rows, "600_20261213_090000")
+            self.assertEqual((r["session_mode"], r["stage"]), ("free", "Free"))
+
     def test_test_bundles_left_out(self):
         with tempfile.TemporaryDirectory() as root:
             _make_bundle(root, "600_20261210_090000", summary=_summary())

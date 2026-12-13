@@ -32,7 +32,7 @@ Two data shapes live here, both pure/stdlib (``json``), headlessly testable:
 
 - :class:`SessionTags` - the five session labels (docs/decisions/0244) written
   into BOTH ``config/session_meta.json`` and the manifest ``session_<id>.json``:
-  ``session_mode`` (phase3 / rules / passive), ``epoch`` (pre_sleep / task /
+  ``session_mode`` (phase3 / rules / passive / free), ``epoch`` (pre_sleep / task /
   post_sleep / combined / null), ``session_group`` (``<animal>_<YYYYMMDD>``,
   derived from the session id, never typed), ``test`` and ``ephys`` (null, or
   ``{system, recording_id, sync_channel, probe_type}``). :func:`resolve_tags`
@@ -68,7 +68,11 @@ STAGE_SOURCE_OVERRIDE = "override"  # operator typed a sub-stage
 MODE_PHASE3 = "phase3"
 MODE_RULES = "rules"
 MODE_PASSIVE = "passive"
-SESSION_MODES = (MODE_PHASE3, MODE_RULES, MODE_PASSIVE)
+# A maze recording with no rules engine and no Phase 3: camera, serial and
+# settings, water only by hand. Not ``passive`` (the sleep box), so pose
+# tracking and the sync still run on it (docs/decisions/0284).
+MODE_FREE = "free"
+SESSION_MODES = (MODE_PHASE3, MODE_RULES, MODE_PASSIVE, MODE_FREE)
 
 EPOCH_PRE_SLEEP = "pre_sleep"
 EPOCH_TASK = "task"

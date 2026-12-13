@@ -379,7 +379,7 @@ class TestRewardLiquidAndPort(unittest.TestCase):
         summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
                       reward_liquid="H2O", reward_port=2)
         data = json.loads(summ.render_json())
-        self.assertEqual(data["schema_version"], 13)
+        self.assertEqual(data["schema_version"], 14)
         self.assertEqual(data["reward_liquid"], "water")
         self.assertEqual(data["reward_port"], "center")
         self.assertIn("Reward:      water at the center port", summ.render_text())
@@ -479,7 +479,7 @@ class TestRulesSession(unittest.TestCase):
         # v12 (docs/decisions/0272): already in "pulses", listed apart.
         summ = self._rules([(2, 300), (2, 300)], rules_first_reward_pulses=1)
         data = json.loads(summ.render_json())
-        self.assertEqual(data["schema_version"], 13)
+        self.assertEqual(data["schema_version"], 14)
         self.assertEqual(data["estimated_water"]["pulses"], 2)
         self.assertEqual(data["estimated_water"]["first_reward_pulses"], 1)
         self.assertIn("[2 rule-fired pulses @ 300 ms, incl. 1 first-reward "
@@ -499,7 +499,7 @@ class TestRulesSession(unittest.TestCase):
     def test_session_limit_is_recorded_and_shown(self):
         summ = self._rules([(2, 300)], session_limit=self._LIMIT)
         data = json.loads(summ.render_json())
-        self.assertEqual(data["schema_version"], 13)
+        self.assertEqual(data["schema_version"], 14)
         self.assertEqual(data["session_limit"], self._LIMIT)
         self.assertIn("  Limit:       150 rewards / 45:00 min   REACHED on "
                       "rewards: 150 rewards in 32:10", summ.render_text())
@@ -534,6 +534,41 @@ class TestRulesSession(unittest.TestCase):
         self.assertEqual(data["session_mode"], "phase3")
         self.assertEqual(data["scope"], session_summary.SCOPE)
         self.assertIsNone(data["estimated_water"])
+
+
+class TestFreeRecording(unittest.TestCase):
+    """v14 (docs/decisions/0284): a Free Recording's summary has the times,
+    the liquid, the hand-given water and the notes, and nothing of a task."""
+
+    def _free(self, **kw):
+        return _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      session_mode="free", **kw)
+
+    def test_json(self):
+        data = json.loads(self._free(
+            manual_pulses=[("center", 300.0)] * 2,
+            rules_pulses=[(2, 300)]).render_json())
+        self.assertEqual(data["schema_version"], 14)
+        self.assertEqual(data["session_mode"], "free")
+        self.assertEqual(data["scope"], session_summary.SCOPE_RULES)
+        self.assertIsNone(data["estimated_water"])
+        self.assertIsNone(data["cued_task"])
+        self.assertIsNone(data["locomotion"])
+        self.assertEqual(data["manual_water"]["pulses"], 2)
+        self.assertAlmostEqual(data["manual_water"]["ul"], 2 * _ul(300), 1)
+        for key in ("session_limit", "first_reward"):
+            self.assertNotIn(key, data)
+
+    def test_text(self):
+        text = self._free(notes=_note_entries()).render_text()
+        self.assertIn("Free recording (no task)", text)
+        self.assertIn("given by hand only", text)
+        self.assertIn("Water (man):", text)            # shown even when none
+        self.assertIn("Duration:", text)
+        self.assertIn("dissuaded non-stem", text)
+        for absent in ("Cued task", "Task params", "Rules shaping",
+                       "Excursions", "Water (est)"):
+            self.assertNotIn(absent, text)
 
 
 def _note_entries():

@@ -107,6 +107,15 @@ class TestSessionTags(unittest.TestCase):
             session_meta.new_session_tags("s", epoch="nap")
         self.assertIsNone(session_meta.new_session_tags("s", epoch=None).epoch)
 
+    def test_free_recording_label(self):
+        # docs/decisions/0284: a recording with no task; not a passive epoch.
+        tags = session_meta.new_session_tags("s", session_mode="free")
+        self.assertEqual(tags.session_mode, session_meta.MODE_FREE)
+        self.assertFalse(tags.is_passive)
+        self.assertEqual(
+            session_meta.resolve_tags({"session_mode": "free"}).session_mode,
+            "free")
+
     def test_missing_keys_mean_cohort1(self):
         t = session_meta.resolve_tags(None, None)
         self.assertEqual(t, session_meta.SessionTags(

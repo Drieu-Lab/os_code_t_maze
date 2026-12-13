@@ -2809,7 +2809,7 @@ class TaskSelectorTest(unittest.TestCase):
 
     def test_labels_and_modes(self):
         self.assertEqual([label for label, _ in self.task._panels],
-                         ["Phase 3 Cued", "Rules Shaping"])
+                         ["Phase 3 Cued", "Rules Shaping", "Free Recording"])
         self.assertEqual(self.task.session_mode(), "phase3")
         self._pick("Rules Shaping")
         self.assertEqual(self.task.session_mode(), "rules")

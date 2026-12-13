@@ -40,7 +40,12 @@ stream ``rules_task``), and on Stop reports the rule-fired reward water in the
 summary's ``estimated_water``. Nothing of Phase 3 (stats, cap, water target, cue
 mapping) is written into such a bundle. The mode is fixed from Start to Stop.
 
-Either kind can be a **Bench / Test Run** (the yellow switch; docs/decisions/
+A third choice, **Free Recording** (docs/decisions/0284), records camera,
+serial and settings with no task: both task tabs are disarmed, Start requires
+Free Roam and nothing armed, the bundle is labelled ``session_mode: "free"``
+with stage "Free", and the summary holds only the hand-given water.
+
+Any kind can be a **Bench / Test Run** (the yellow switch; docs/decisions/
 0254): the bundle is then written under ``bench_tests/`` beside the recordings
 root (a folder no records tool scans), labelled ``test: true``, and Start asks
 no weight. With an Animal ID the roster knows, Start asks first. The switch is
@@ -257,14 +262,17 @@ class SessionControlView:
         self._phase3 = phase3
         # Rules Shaping sessions (docs/decisions/0245). ``rules`` is the Rules
         # tab (rules_view.RulesControlView); ``session_mode`` returns the kind
-        # of session Start should record ("phase3" / "rules" - the Task tab's
-        # Controller selector). Without the getter every session is a Phase 3
-        # one, as before. ``confirm`` asks a yes/no question (title, message)
-        # -> bool; it defaults to the operator dialog and a headless caller /
-        # test injects its own answer, like ``ask_weight``.
+        # of session Start should record ("phase3" / "rules" / "free" - the
+        # Task tab's Controller selector). Without the getter every session is
+        # a Phase 3 one, as before. ``confirm`` asks a yes/no question (title,
+        # message) -> bool; it defaults to the operator dialog and a headless
+        # caller / test injects its own answer, like ``ask_weight``.
         self._rules = rules
         self._session_mode_getter = session_mode
         self._confirm = confirm
+        # What a Free Recording answers in place of a task tab
+        # (docs/decisions/0284).
+        self._free_task = task_interface.FreeTask()
         # The kind of session being recorded, fixed from Start to Stop.
         self._mode = session_meta.MODE_PHASE3
         # Last firmware MODE token seen on the serial stream ("" until one is):
@@ -758,7 +766,8 @@ class SessionControlView:
         except Exception:
             return session_meta.MODE_PHASE3
         return (mode if mode in (session_meta.MODE_PHASE3,
-                                 session_meta.MODE_RULES)
+                                 session_meta.MODE_RULES,
+                                 session_meta.MODE_FREE)
                 else session_meta.MODE_PHASE3)
 
     def _display_mode(self) -> str:
@@ -850,7 +859,10 @@ class SessionControlView:
     # task_interface.SessionTask (docs/decisions/0265).
     def _task(self, mode: str):
         """The task tab that records sessions of ``mode`` - the Phase 3 or
-        the Rules tab - or the stand-in that answers for a tab not there."""
+        the Rules tab - or the stand-in that answers for a tab not there. A
+        Free Recording runs no task tab (docs/decisions/0284)."""
+        if mode == session_meta.MODE_FREE:
+            return self._free_task
         tab = self._rules if mode == session_meta.MODE_RULES else self._phase3
         return task_interface.NoTask(mode) if tab is None else tab
 
@@ -1836,6 +1848,9 @@ class SessionControlView:
         # (docs/decisions/0245). It is fixed from here until Stop.
         mode = self._selected_mode()
         rules_mode = mode == session_meta.MODE_RULES
+        # A Free Recording has no task tab to tie to the recording
+        # (docs/decisions/0284).
+        free_mode = mode == session_meta.MODE_FREE
         # The task tab that records this mode; only it is asked from here to
         # Stop, the other tab is left alone (docs/decisions/0245, 0265).
         task = self._task(mode)
@@ -1856,7 +1871,8 @@ class SessionControlView:
         #   recording never starts without the task running (ADR-0060); no
         #   tab to ask (headless / standalone) never refuses. Rules Shaping:
         #   the firmware must be in Free Roam, the only mode the rules give
-        #   reward in (ADR-0245).
+        #   reward in (ADR-0245). Free Recording: Free Roam too, nothing to
+        #   arm (ADR-0284).
         # - Phase 3: the cue mapping and reward width were read from files at
         #   arm, and a change since would make the trial header disagree with
         #   the run (ADR-0248); a re-arm whose fresh run has not begun would
@@ -1868,7 +1884,7 @@ class SessionControlView:
         #   the box at arm, out of the files as they were then (ADR-0263).
         refusal = (
             session_start.start_refusal(
-                mode, phase3_armed=None if rules_mode else armed,
+                mode, phase3_armed=None if rules_mode or free_mode else armed,
                 firmware_mode=self._firmware_mode)
             or session_start.phase3_files_changed_refusal(
                 mode, checks.files_changed)
@@ -2061,7 +2077,9 @@ class SessionControlView:
         # Phase 3 is already armed (guarded above); just hand it the session id +
         # task/ folder so its data file correlates with the video + manifest - do
         # NOT arm it here (docs/decisions/0060). The Rules tab was bound above.
-        if not rules_mode:
+        if free_mode:
+            bound = True
+        elif not rules_mode:
             bound = self._bind_task(task, task_dir,
                                     session_t0=self._manifest.t0)
         if not bound:

@@ -71,6 +71,13 @@ appear on screen.
 2. **Controller:** pick the kind of session:
    - **Phase 3 Cued**: the cued left/right task.
    - **Rules Shaping**: the Phase 1 / 2a / 2b shaping rules.
+   - **Free Recording**: the rat on the maze with no task. Camera, serial log and
+     settings are recorded; nothing is armed and the rig gives no reward on
+     its own, so give water with **Solenoid test** (each press is counted).
+     Picking it disarms Phase 3 and the rules. Start needs `Mode: Free Roam`;
+     the stage is `Free`; the summary lists the hand-given water and the
+     notes only (ADR-0284). Nothing else to set on the Task tab: go to the
+     Session panel.
 3. **Phase 3 Cued:** check **Settings from** (next to Arm). It is on
    **Files** for every new rat, the normal case: the boxes then show, greyed,
    what the rat will get from `phase3.json`, its cued preset and its roster

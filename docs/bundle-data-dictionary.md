@@ -48,6 +48,11 @@ Session-level records (weights, water, annotations, the session registry) live
 outside the bundle; see [`records-schema.md`](records-schema.md). Derived data
 (offline DeepLabCut and so on) is in [`derivatives_format.md`](derivatives_format.md).
 
+Which `task/` files a bundle has depends on its `session_mode`: Phase 3 has the
+two `phase3_*` files, Rules Shaping has `rules_<id>.csv`, and a Free Recording
+(`free`) has only the manual-pulse file
+([ADR-0284](decisions/0284-free-recording-session-mode.md)).
+
 ## Clocks
 
 - **Host wall clock** (`*_iso`, `host_unix_s`, `t0`): the PC's clock. Shared by
