@@ -172,6 +172,16 @@ about the animal's route. They all come from one place, the task-event layer
 (`host/tmaze/core/task_events.py`), so the two tones and the reward cannot disagree about
 what a trip is. See ADR-0026, ADR-0061, ADR-0067.
 
+### Cue set
+The pair of sounds a cued session played, named by a word built from the
+sound type and its two values, the HIGH cue first: `tone_8000_4000` (two
+pitches, Hz) or `am_noise_32_2` (two noise modulation rates, Hz; HIGH = the
+fast one). The same sounds always get the same word, so the session
+registry's `cue_set` column can be filtered on it; the lookup table
+`session_registry_cue_sets.csv` lists what each word means, one row per cue.
+Which side each cue meant is not part of the set (rats can hear the same set
+with the sides swapped). See ADR-0283.
+
 ### DAC
 Digital-to-Analog Converter — the hardware that turns a digital number into an
 analog voltage. Here it drives audio-tone output. "Host owns the DAC" means the
@@ -826,9 +836,10 @@ filtered at a glance — one row per session with its husbandry context (weight,
 and per-[tag](#intervention-tag) counts. Built by an [idempotent
 rebuild](#idempotent-rebuild) (`build_session_registry.py`) that reads each
 bundle's already-captured files and writes `session_registry.csv` (+ the
-[tidy](#tidy-long-format) `session_registry_tags.csv`) under the recordings root.
-It is the analysis entry point; see [docs/records-schema.md](records-schema.md)
-for the columns and ADR-0081.
+[tidy](#tidy-long-format) `session_registry_tags.csv` and the
+[cue-set](#cue-set) lookup table `session_registry_cue_sets.csv`) under the
+recordings root. It is the analysis entry point; see
+[docs/records-schema.md](records-schema.md) for the columns and ADR-0081.
 
 ### Settings from (Files / Tab)
 The two positions of a switch on the task tab that say where a session's

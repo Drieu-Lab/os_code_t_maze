@@ -117,6 +117,41 @@ class TestScanAndOutputDecoupled(unittest.TestCase):
             self.assertTrue(os.path.isdir(
                 session_registry.bundle_path(rows[0])))
 
+    def test_writes_the_cue_set_lookup_table(self):
+        # docs/decisions/0283: the registry's cue_set words are described in
+        # session_registry_cue_sets.csv, written beside it.
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            scan = os.path.join(tmp, "rig_recordings")
+            out = os.path.join(tmp, "out")
+            sid = "600_20260101_120000"
+            _make_bundle(scan, sid)
+            os.makedirs(os.path.join(scan, sid, "summary"))
+            with open(os.path.join(scan, sid, "summary",
+                                   f"session_summary_{sid}.json"), "w",
+                      encoding="utf-8") as fh:
+                json.dump({"tones": {"high_tone_is_left": True,
+                                     "high_tone_hz": 8000, "low_tone_hz": 4000,
+                                     "cue_stimulus": "am_noise",
+                                     "am_fast_hz": 32.0, "am_slow_hz": 2.0}},
+                          fh)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = bsr.main(["--root", scan, "--out-dir", out])
+            self.assertEqual(rc, 0)
+            with open(os.path.join(out, bsr.REGISTRY_FILENAME),
+                      encoding="utf-8") as fh:
+                reg = parse_commented_csv(fh.read()).rows
+            self.assertEqual(reg[0]["cue_set"], "am_noise_32_2")
+            with open(os.path.join(out, bsr.CUE_SETS_FILENAME),
+                      encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertTrue(text.startswith(
+                f"# schema_version={session_registry.SCHEMA_VERSION}\n"))
+            self.assertEqual(
+                [tuple(r.values()) for r in parse_commented_csv(text).rows],
+                [("am_noise_32_2", "HIGH", "am_noise", "rate_hz", "32"),
+                 ("am_noise_32_2", "LOW", "am_noise", "rate_hz", "2")])
+
     def test_refuses_to_shrink_unless_allowed(self):
         # ADR-0158: a rebuild that finds FEWER sessions than the current file
         # holds (archive unmounted, mistyped root) writes nothing and exits 2;

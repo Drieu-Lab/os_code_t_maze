@@ -154,9 +154,80 @@ class TestJoinPrefersBundleState(unittest.TestCase):
             self.assertEqual(r["supp_water_ml"], "2.5")
             self.assertEqual(r["supp_access_min"], "2")
             self.assertIn("supp_water_ml", session_registry.REGISTRY_COLUMNS)
-            self.assertEqual(session_registry.SCHEMA_VERSION, 6)
+            self.assertEqual(session_registry.SCHEMA_VERSION, 7)
             self.assertEqual(r["water_on"], "5:30pm")
             self.assertEqual(r["water_off"], "6pm")
+
+
+_AM = {"high_tone_is_left": True, "high_tone_hz": 8000, "low_tone_hz": 4000,
+       "cue_stimulus": "am_noise", "am_fast_hz": 32.0, "am_slow_hz": 2.0}
+_TONE = {"high_tone_is_left": False, "high_tone_hz": 8000,
+         "low_tone_hz": 4000, "cue_stimulus": "tone"}
+
+
+class TestCueSet(unittest.TestCase):
+    """docs/decisions/0283: one cue_set word per session, described once in
+    the lookup table; no column per cue type."""
+
+    def _rows(self, *tones_list):
+        with tempfile.TemporaryDirectory() as root:
+            for n, tones in enumerate(tones_list):
+                _make_bundle(root, f"600_2026080{n + 1}_120000",
+                             summary=_summary(tones=tones))
+            rows, _ = session_registry.build(root)
+        return rows
+
+    def test_columns(self):
+        cols = list(session_registry.REGISTRY_COLUMNS)
+        self.assertEqual(cols[cols.index("seed") + 1:cols.index("seed") + 3],
+                         ["cue_set", "high_tone_is_left"])
+        for gone in ("high_tone_hz", "low_tone_hz", "cue_stimulus",
+                     "am_fast_hz", "am_slow_hz"):
+            self.assertNotIn(gone, cols)
+
+    def test_words_come_from_the_values(self):
+        am, tone = self._rows(_AM, _TONE)
+        self.assertEqual(am["cue_set"], "am_noise_32_2")
+        self.assertIs(am["high_tone_is_left"], True)
+        self.assertEqual(tone["cue_set"], "tone_8000_4000")
+        self.assertIs(tone["high_tone_is_left"], False)
+        self.assertEqual(
+            session_registry.cue_set_of(dict(_AM, am_fast_hz=12.5))[0],
+            "am_noise_12.5_2")
+
+    def test_summary_before_am_noise_played_tones(self):
+        (row,) = self._rows({"high_tone_is_left": True, "high_tone_hz": 8000,
+                             "low_tone_hz": 2000})
+        self.assertEqual(row["cue_set"], "tone_8000_2000")
+
+    def test_no_cue_recorded_leaves_it_blank(self):
+        for tones in ({}, {"cue_stimulus": "am_noise", "am_fast_hz": 32.0},
+                      dict(_AM, cue_stimulus="click")):
+            self.assertIsNone(session_registry.cue_set_of(tones), msg=tones)
+        (row,) = self._rows({})
+        self.assertIsNone(row["cue_set"])
+
+    def test_lookup_table_lists_each_set_once(self):
+        rows = self._rows(_AM, _TONE, _AM)
+        self.assertEqual(session_registry.cue_set_rows(rows), [
+            ("am_noise_32_2", "HIGH", "am_noise", "rate_hz", 32.0),
+            ("am_noise_32_2", "LOW", "am_noise", "rate_hz", 2.0),
+            ("tone_8000_4000", "HIGH", "tone", "tone_hz", 8000.0),
+            ("tone_8000_4000", "LOW", "tone", "tone_hz", 4000.0)])
+        text = session_registry.render_cue_sets_csv(
+            session_registry.cue_set_rows(rows))
+        self.assertTrue(text.startswith(
+            f"# schema_version={session_registry.SCHEMA_VERSION}\n"))
+        self.assertIn("\ncue_set,cue,stimulus,parameter,value\n", text)
+        self.assertIn("\nam_noise_32_2,HIGH,am_noise,rate_hz,32\n", text)
+
+    def test_registry_csv_holds_the_word_only(self):
+        rows = self._rows(_AM)
+        text = session_registry.render_registry_csv(rows, tag_names=[])
+        body = [ln for ln in text.splitlines() if not ln.startswith("#")]
+        r = next(csv.DictReader(io.StringIO("\n".join(body))))
+        self.assertEqual(r["cue_set"], "am_noise_32_2")
+        self.assertNotIn("_cue_set", r)
 
 
 class TestRigNotes(unittest.TestCase):

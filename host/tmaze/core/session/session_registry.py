@@ -40,6 +40,11 @@ Design (docs/decisions/0081):
   columns in ``session_registry.csv`` are derived from the *current* vocabulary at
   build time (a convenience view over the tidy truth).
 
+- **Cue sets, not cue columns** (v7, docs/decisions/0283). The ``cue_set``
+  column holds a word generated from the cues' values (``am_noise_32_2``); the
+  lookup table ``session_registry_cue_sets.csv`` describes each word once, so
+  a new cue type adds rows there, not columns here.
+
 - **Degrades gracefully.** A bundle missing ``animal_state.json`` or an unmatched
   daily-table row leaves those columns blank rather than failing; the daily-table
   join is skipped entirely when the table is absent.
@@ -82,6 +87,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
+from tmaze.core.cue_command import STIM_AM_NOISE, STIM_TONE
+from tmaze.core.phase3.trial_sequence import HIGH, LOW
 from tmaze.core.records import parse_commented_csv
 from tmaze.core.records.rig_log import RigLog
 from tmaze.core.session import session_meta, session_notes
@@ -100,7 +107,10 @@ from tmaze.core.session import session_meta, session_notes
 # v6 (docs/decisions/0244): the session labels `session_mode`, `epoch`,
 # `session_group`, `test`, inserted after the rig-note columns; bundles labelled
 # `test` are left out of the registry.
-SCHEMA_VERSION = 6
+# v7 (docs/decisions/0283): `high_tone_hz` / `low_tone_hz` replaced by
+# `cue_set`, a word generated from the cues' values and described in the
+# companion lookup table session_registry_cue_sets.csv.
+SCHEMA_VERSION = 7
 
 # The fixed (non-tag) columns of session_registry.csv, in output order. The
 # per-tag wide columns (tag_<name>) are appended from the current vocabulary at
@@ -120,7 +130,10 @@ REGISTRY_COLUMNS: Tuple[str, ...] = (
     "trials_total", "completed", "correct", "incorrect",
     "accuracy_cum", "high_accuracy", "low_accuracy",
     "side_bias_left", "side_bias_right", "reward_rate", "seed",
-    "high_tone_hz", "low_tone_hz", "high_tone_is_left",
+    # the cues played (v7; docs/decisions/0283): a word such as `am_noise_32_2`,
+    # described in session_registry_cue_sets.csv; HIGH (the fast rate under
+    # AM noise) is left when high_tone_is_left is True.
+    "cue_set", "high_tone_is_left",
     # excursions / compliance (locomotion block; ADR-0080 mapping)
     "total_excursions", "stem_choices", "nonstem_choices", "stem_compliance",
     # sticky session metadata (ADR-0079)
@@ -151,6 +164,16 @@ SYNC_FAILED = "failed"
 SYNC_HOST_T0 = "host-t0"
 
 TAGS_COLUMNS: Tuple[str, ...] = ("session_id", "tag", "count")
+
+# The cue-set lookup table (docs/decisions/0283): one row per cue set, cue and
+# parameter. Cue labels are the trial file's choice_cue values.
+CUE_SET_COLUMNS: Tuple[str, ...] = ("cue_set", "cue", "stimulus", "parameter",
+                                    "value")
+# Each stimulus's parameter per cue, from the summary's `tones` block.
+_CUE_PARAMETERS = {
+    STIM_TONE: ("tone_hz", "high_tone_hz", "low_tone_hz"),
+    STIM_AM_NOISE: ("rate_hz", "am_fast_hz", "am_slow_hz"),
+}
 
 
 # --------------------------------------------------------------- build meta
@@ -492,13 +515,55 @@ def _fill_husbandry(row: Dict[str, Any], astate: Optional[Dict[str, Any]],
         row["husbandry_source"] = "none"
 
 
+def _cue_value_text(value: float) -> str:
+    """A cue value as written in a cue-set word: 32.0 -> "32", 2.5 -> "2.5"."""
+    return f"{value:g}"
+
+
+def cue_set_of(tones: Dict[str, Any]
+               ) -> Optional[Tuple[str, List[Tuple[str, str, str, float]]]]:
+    """The cue set a session played, from its summary's ``tones`` block:
+    ``(word, [(cue, stimulus, parameter, value), ...])``, the word built from
+    the values (``tone_8000_4000``, ``am_noise_32_2``) so the same sounds always get
+    the same word (docs/decisions/0283). A summary without ``cue_stimulus``
+    predates AM noise and played tones. None when no cue was recorded (a
+    shaping session) or a value is missing or not a number."""
+    if not tones:
+        return None
+    stimulus = tones.get("cue_stimulus") or STIM_TONE
+    if stimulus not in _CUE_PARAMETERS:
+        return None
+    parameter, high_key, low_key = _CUE_PARAMETERS[stimulus]
+    try:
+        high = float(tones[high_key])
+        low = float(tones[low_key])
+    except (KeyError, TypeError, ValueError):
+        return None
+    word = "_".join([stimulus, _cue_value_text(high), _cue_value_text(low)])
+    return word, [(HIGH, stimulus, parameter, high),
+                  (LOW, stimulus, parameter, low)]
+
+
+def cue_set_rows(rows: List[Dict[str, Any]]
+                 ) -> List[Tuple[str, str, str, str, float]]:
+    """The lookup table's rows: each cue set the registry ``rows`` use, once,
+    sorted by word, its cues in order."""
+    sets: Dict[str, List[Tuple[str, str, str, float]]] = {}
+    for row in rows:
+        word = row.get("cue_set")
+        if word and word not in sets:
+            sets[word] = row.get("_cue_set") or []
+    return [(word, *cue) for word in sorted(sets) for cue in sets[word]]
+
+
 def _fill_cued(row: Dict[str, Any], summary: Dict[str, Any]) -> None:
     """Cued-task columns from the summary's phase3_stats block (verbatim)."""
     cued = summary.get("cued_task")
     row["seed"] = summary.get("seed")
     tones = summary.get("tones") or {}
-    row["high_tone_hz"] = tones.get("high_tone_hz")
-    row["low_tone_hz"] = tones.get("low_tone_hz")
+    cue_set = cue_set_of(tones)
+    if cue_set is not None:
+        row["cue_set"], row["_cue_set"] = cue_set
     row["high_tone_is_left"] = tones.get("high_tone_is_left")
     if not cued:
         return
@@ -662,4 +727,19 @@ def render_tags_csv(tag_rows: List[Tuple[str, str, int]]) -> str:
     writer.writerow(list(TAGS_COLUMNS))
     for session_id, tag, count in tag_rows:
         writer.writerow([session_id, tag, int(count)])
+    return buf.getvalue()
+
+
+def render_cue_sets_csv(cue_rows: List[Tuple[str, str, str, str, float]]
+                        ) -> str:
+    """Render the lookup table ``session_registry_cue_sets.csv`` (``cue_set,
+    cue, stimulus, parameter, value``) behind a ``# schema_version`` comment
+    line (docs/decisions/0283)."""
+    buf = io.StringIO()
+    buf.write(f"# schema_version={SCHEMA_VERSION}\n")
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(list(CUE_SET_COLUMNS))
+    for word, cue, stimulus, parameter, value in cue_rows:
+        writer.writerow([word, cue, stimulus, parameter,
+                         _cue_value_text(value)])
     return buf.getvalue()

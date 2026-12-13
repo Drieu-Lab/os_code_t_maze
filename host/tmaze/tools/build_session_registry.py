@@ -1,9 +1,11 @@
 """
 build_session_registry.py - regenerate the cross-session index (thin shell).
 
-Scans the Phase 3 recordings root and rebuilds the two analysis artifacts:
-``session_registry.csv`` (one row per session; docs/decisions/0081) and the tidy
-``session_registry_tags.csv`` (``session_id, tag, count``). The joining/formatting
+Scans the Phase 3 recordings root and rebuilds the three analysis artifacts:
+``session_registry.csv`` (one row per session; docs/decisions/0081), the tidy
+``session_registry_tags.csv`` (``session_id, tag, count``) and the cue-set
+lookup table ``session_registry_cue_sets.csv`` (``cue_set, cue, stimulus,
+parameter, value``; docs/decisions/0283). The joining/formatting
 lives in the pure ``session_registry`` core; this shell only resolves the paths
 (recordings root, the sibling resources daily table, the note-tag vocabulary,
 the rig-wide notes log),
@@ -78,6 +80,7 @@ NOTE_TAGS_PATH = os.path.join(_HERE, "note_tags.json")
 
 REGISTRY_FILENAME = "session_registry.csv"
 TAGS_FILENAME = "session_registry_tags.csv"
+CUE_SETS_FILENAME = "session_registry_cue_sets.csv"
 
 
 def _atomic_write(path: str, text: str) -> None:
@@ -184,8 +187,8 @@ def run_build(roots: Optional[List[str]] = None,
               out_dir: Optional[str] = None,
               allow_shrink: bool = False) -> BuildOutcome:
     """The whole build as one call: scan ``roots`` (default: the tracked roots
-    config), compare with the registry already in ``out_dir``, and write both
-    CSVs unless the build would LOSE sessions and ``allow_shrink`` is off.
+    config), compare with the registry already in ``out_dir``, and write the
+    three CSVs unless the build would LOSE sessions and ``allow_shrink`` is off.
 
     Never raises for a data problem: failures come back as ``ok=False``."""
     # Default (no --root): the full recordings search path (primary + archives),
@@ -194,6 +197,7 @@ def run_build(roots: Optional[List[str]] = None,
     out_dir = out_dir or REGISTRY_OUTPUT_DIR
     reg_path = os.path.join(out_dir, REGISTRY_FILENAME)
     tags_path = os.path.join(out_dir, TAGS_FILENAME)
+    cue_sets_path = os.path.join(out_dir, CUE_SETS_FILENAME)
     outcome = BuildOutcome(ok=False, roots=roots, registry_path=reg_path)
     try:
         # Best-effort inputs: an absent daily table just skips the fallback
@@ -225,6 +229,8 @@ def run_build(roots: Optional[List[str]] = None,
         _atomic_write(reg_path, session_registry.render_registry_csv(
             rows, tag_names=vocab.names(), meta=build_meta(roots)))
         _atomic_write(tags_path, session_registry.render_tags_csv(tag_rows))
+        _atomic_write(cue_sets_path, session_registry.render_cue_sets_csv(
+            session_registry.cue_set_rows(rows)))
 
         # Advisory only - never fail the build (the data fixes are the
         # operator's; bug #260810/ADR-0097). A non-canonical animal id points at

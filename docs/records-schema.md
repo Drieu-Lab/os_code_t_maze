@@ -24,8 +24,9 @@ provenance-labelled channels**, never summed (see the registry below).
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
 | `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 2 | 0079, 0244 |
 | `session_settings_used.json` | code · per-bundle `config/` (Phase 3 sessions; armed Rules Shaping sessions) | `session_controller` at Start (core `settings_used.py`; rows from `phase3/settings_source.py` or `rules_settings.py`) | 2 | 0277, 0279, 0280, 0283 |
-| `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 6 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244 |
-| `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 6 (comment line; tracks the registry's number) | 0081, 0157 |
+| `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 7 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244, 0283 |
+| `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 7 (comment line; tracks the registry's number) | 0081, 0157 |
+| `session_registry_cue_sets.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 7 (comment line; tracks the registry's number) | 0283 |
 
 Related per-bundle streams these join (not re-defined here): the session manifest
 `session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
@@ -491,12 +492,12 @@ summary code reads the new file and falls back to the old copy
 (`task_summary.task_params_from_bundle`; Phase 3 sessions only). Rules
 Shaping bundles made before ADR-0280 have no `session_settings_used.json`.
 
-## `session_registry.csv` (v6)
+## `session_registry.csv` (v7)
 
 The cross-session index — one row per bundle, a full [idempotent
 rebuild](glossary.md#idempotent-rebuild) of everything under the recordings roots
 (ADR-0081, 0113). Bundles labelled `test` (ADR-0244) are left out, like the
-ignore list. The file opens with a `# schema_version=6` comment line followed
+ignore list. The file opens with a `# schema_version=7` comment line followed
 by the build's **provenance header** (ADR-0157) — `# built_at=<local ISO time>`,
 `# code_commit=<short sha, "+dirty" if uncommitted changes, or unknown>`,
 `# roots=<JSON list of the folders scanned, in scan order>`, and one
@@ -523,7 +524,15 @@ back). Then these columns:
 - **Cued task** (verbatim from the summary's `cued_task`/`phase3_stats` block,
   ADR-0052): `trials_total, completed, correct, incorrect, accuracy_cum,
   high_accuracy, low_accuracy, side_bias_left, side_bias_right, reward_rate,
-  seed, high_tone_hz, low_tone_hz, high_tone_is_left`.
+  seed`.
+- **Cues played** (v7, replacing `high_tone_hz` / `low_tone_hz`; from the
+  summary's `tones` block; ADR-0283): `cue_set`, a word built from the cue
+  type and its two values, HIGH first (`tone_8000_4000`, `am_noise_32_2`),
+  described in `session_registry_cue_sets.csv` below; and
+  `high_tone_is_left` (the HIGH cue - the fast rate under AM noise,
+  ADR-0222 - was the left side). The same sounds always give the same word;
+  a summary made before AM noise existed played tones. Blank when no cue was
+  recorded (shaping sessions).
 - **Excursions / compliance** (from the summary's `locomotion`/`behavior_stats`
   block; ADR-0080 mapping): `total_excursions` (= `total_choices`),
   `stem_choices`, `nonstem_choices`, `stem_compliance` (= `compliance_cum`).
@@ -557,11 +566,36 @@ back). Then these columns:
   vocabulary (0 when the session has none) — a convenience projection of the tidy
   file below; the column set follows the vocabulary and so is not fixed.
 
-## `session_registry_tags.csv` (v6)
+## `session_registry_tags.csv` (v7)
 
 The [tidy](glossary.md#tidy-long-format), churn-proof form of the tag tallies —
-stable across vocabulary edits. Leading `# schema_version=6` comment line (the
+stable across vocabulary edits. Leading `# schema_version=7` comment line (the
 number tracks the registry's; the columns are unchanged since v1), then:
 
 `session_id, tag, count` — one row per `(session, tag)`, `count` summing that
 tag's presses in the session (a counter tag reads as its running total; ADR-0074).
+
+## `session_registry_cue_sets.csv` (v7)
+
+The lookup table for the registry's `cue_set` words (ADR-0283), written by the
+same build. Leading `# schema_version=7` comment line (tracks the registry's
+number), then:
+
+`cue_set, cue, stimulus, parameter, value` — one row per cue set, cue and
+parameter, sorted by word, each set listed once however many sessions used it.
+`cue` is the trial file's `choice_cue` label (`HIGH`, `LOW`), so a trial joins
+to its sound through its session's `cue_set`. `parameter` depends on the
+stimulus: `tone_hz` (the pitch) for `tone`, `rate_hz` (the modulation rate) for
+`am_noise`. Example:
+
+```
+cue_set,cue,stimulus,parameter,value
+am_noise_32_2,HIGH,am_noise,rate_hz,32
+am_noise_32_2,LOW,am_noise,rate_hz,2
+tone_8000_4000,HIGH,tone,tone_hz,8000
+tone_8000_4000,LOW,tone,tone_hz,4000
+```
+
+A new cue type, or a set with more cues, adds rows here, not registry columns.
+Which side a cue meant is per session (`high_tone_is_left` in the registry),
+not part of the set.
