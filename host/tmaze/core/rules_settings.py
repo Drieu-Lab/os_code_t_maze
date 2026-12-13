@@ -32,6 +32,12 @@ reward. The rows, in order:
   - ``animals.reward_ul`` / ``animals.daily_water_ml``: the armed rat's roster
     cells, source ``animals.json`` (null when blank), as in a Phase 3 record.
 
+A row whose setting had no effect carries ``in_effect: false``
+(:func:`not_in_effect_fields`; docs/decisions/0283): the three ``defaults``
+keys each rule holds its own copy of, ``animals.daily_water_ml`` (no shaping
+reward or readout uses it), and the rule fields another field of the same
+rule switches off.
+
 Pure and stdlib-only. Headless tests: python -m unittest tests.test_rules_settings
 """
 
@@ -43,13 +49,29 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from tmaze.core.phase3.phase3_config import (
     ROSTER_DAILY_WATER_ML, ROSTER_REWARD_UL, SOURCE_ROSTER, SOURCE_TAB)
-from tmaze.core.rules_engine import REWARD_SOURCE_ROSTER, ResolvedReward
-from tmaze.core.session.settings_used import SETTINGS_FROM_FILES
+from tmaze.core.rules_defaults import DEBIAS_KEY, PRIME_TEMPLATE, WELL_TEMPLATE
+from tmaze.core.rules_engine import (
+    FIRST_REWARD_SUBFIELDS, REWARD_SOURCE_ROSTER, ResolvedReward)
+from tmaze.core.session.settings_used import (
+    SETTINGS_FROM_FILES, mark_not_in_effect)
 
 # Where a shaping value came from: rules.json as the Rules tab loaded it.
 SOURCE_RULES = "rules.json"
 
 ACTIVE_PROFILE_SETTING = "rules.active_profile"
+
+# The defaults keys every rule holds its own copy of once the file is loaded
+# (rules_defaults.complete_rules_config), so the engine reads the rule's
+# copy; global_min_interval_ms is read from the block itself (owner,
+# docs/decisions/0283).
+DEFAULTS_COPIED_INTO_RULES = ("min_confidence", "topup_cooldown_ms",
+                              "rearm_refractory_ms")
+
+# The credential whose non-stem trips are rolled against
+# nonstem_reward_prob; the debias cap is ignored under it
+# (reward_dispenser.RewardTrigger).
+_CHOICE = "choice"
+_FIXED = "fixed"
 
 
 def _plain(value):
@@ -110,6 +132,68 @@ def _armed_rewards_by_position(rules, rewards) -> Dict[int, ResolvedReward]:
     return out
 
 
+def not_in_effect_fields(rule: Mapping[str, Any]) -> set:
+    """The flattened fields of one completed rule (``"seed"``,
+    ``"debias.min"``, ...) that have no effect, because another field of the
+    rule switches them off (owner, docs/decisions/0283). Each case follows
+    the code that reads the field (``reward_dispenser``, ``first_reward``,
+    ``rules_engine``):
+
+      - a disabled rule: every field but ``enabled``;
+      - a well rule: ``nonstem_reward_prob`` unless the credential is
+        ``choice``; the ``debias`` block under ``choice``; in an active
+        debias, ``min`` / ``max`` in "fixed" mode and ``n`` in any other
+        ("uniform"); ``seed`` and ``debias.seed`` when nothing random is
+        drawn (only the non-stem roll under ``choice`` below 1 and a
+        "uniform" cap draw are), and ``debias.seed`` when the rule's own
+        ``seed`` is set (a drawn roll with no rule seed uses ``debias.seed``,
+        even under ``choice``); ``first_reward_on`` / ``first_reward_max_topups``
+        with ``first_reward`` off;
+      - a prime rule: ``rearm_refractory_ms`` with ``rearm_on_exit`` off.
+
+    A field whose own value means "off" (``max_topups`` 0, ...) is not
+    listed."""
+    fields = set(_flatten({k: v for k, v in rule.items() if k != "id"}, ""))
+    if not rule.get("enabled", True):
+        return fields - {"enabled"}
+    off: set = set()
+    template = rule.get("template")
+    if template == WELL_TEMPLATE:
+        credential = str(rule.get("credential", _CHOICE))
+        try:
+            prob = float(rule.get("nonstem_reward_prob", 1.0))
+        except (TypeError, ValueError):
+            prob = 1.0
+        debias = rule.get(DEBIAS_KEY) or {}
+        if not isinstance(debias, dict):
+            debias = {}
+        debias_rows = {f for f in fields
+                       if f == DEBIAS_KEY or f.startswith(f"{DEBIAS_KEY}.")}
+        debias_on = bool(debias) and credential != _CHOICE
+        if credential != _CHOICE:
+            off.add("nonstem_reward_prob")
+        else:
+            off |= debias_rows
+        uniform = debias_on and str(debias.get("mode", _FIXED)) != _FIXED
+        if debias_on:
+            off |= ({f"{DEBIAS_KEY}.n"} if uniform
+                    else {f"{DEBIAS_KEY}.min", f"{DEBIAS_KEY}.max"})
+        drawn = (credential == _CHOICE and prob < 1.0) or uniform
+        if not drawn:
+            off |= {"seed", f"{DEBIAS_KEY}.seed"}
+        elif rule.get("seed") is not None:
+            off.add(f"{DEBIAS_KEY}.seed")
+        else:
+            # The generator falls back to the debias seed even with the cap off.
+            off.discard(f"{DEBIAS_KEY}.seed")
+        if not rule.get("first_reward", False):
+            off |= set(FIRST_REWARD_SUBFIELDS)
+    elif template == PRIME_TEMPLATE:
+        if not rule.get("rearm_on_exit", True):
+            off.add("rearm_refractory_ms")
+    return off & fields
+
+
 def files_settings(built_config: Optional[Mapping[str, Any]], *,
                    rewards: Sequence[ResolvedReward],
                    limit: Optional[Mapping[str, Any]] = None,
@@ -130,6 +214,8 @@ def files_settings(built_config: Optional[Mapping[str, Any]], *,
         return None
     active, defaults, rules = _profile_parts(built_config)
     rows: List[Dict[str, Any]] = []
+    off = {f"defaults.{k}" for k in DEFAULTS_COPIED_INTO_RULES}
+    off.add(ROSTER_DAILY_WATER_ML)
 
     def add(setting: str, value, source: str) -> None:
         rows.append({"setting": setting, "value": _plain(value),
@@ -155,7 +241,9 @@ def files_settings(built_config: Optional[Mapping[str, Any]], *,
             fields["pulse_ms"] = (reward.pulse_ms, src)
         for field, (val, src) in fields.items():
             add(f"rules.{key}.{field}", val, src)
+        off |= {f"rules.{key}.{f}" for f in not_in_effect_fields(rule)}
 
     add(ROSTER_REWARD_UL, roster_reward_ul, SOURCE_ROSTER)
     add(ROSTER_DAILY_WATER_ML, roster_daily_water_ml, SOURCE_ROSTER)
-    return {"settings_from": SETTINGS_FROM_FILES, "settings": rows}
+    return {"settings_from": SETTINGS_FROM_FILES,
+            "settings": mark_not_in_effect(rows, off)}

@@ -9,12 +9,19 @@ written beside each. Now ``config/phase3.json`` is the file as the tab loaded
 it, and what the session used is listed here, in
 ``config/session_settings_used.json``::
 
-    {"schema_version": 1, "session_id": "...", "session_mode": "phase3",
+    {"schema_version": 2, "session_id": "...", "session_mode": "phase3",
      "stage": "Phase 3", "task_label": "cued task", "settings_from": "files",
      "settings": [{"setting": "reward.pulse_ms", "value": 365,
-                   "source": "animals.json"}, ...]}
+                   "source": "animals.json"},
+                  {"setting": "sequence.high_tone_hz", "value": 8000,
+                   "source": "phase3.json", "in_effect": false}, ...]}
 
-One row per setting, each with where its value came from. The task tab gives
+One row per setting, each with where its value came from. A row whose setting
+had no effect that session (another setting the code reads switched it off)
+also carries ``"in_effect": false``; a row with an effect carries no such
+field (schema 2, docs/decisions/0283; a schema-1 record was not checked). The
+task cores decide which rows: ``phase3/settings_source.not_in_effect`` and
+``rules_settings``. The task tab gives
 ``settings_from`` and the rows; the Session panel adds the header, because the
 stage (an operator override) is known only there. A Rules Shaping session
 writes the same file with ``session_mode`` ``rules`` and rows from
@@ -34,7 +41,12 @@ from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
 
 FILE_NAME = "session_settings_used.json"
 # Bump when the layout of this file changes, so an offline reader can branch.
-SCHEMA_VERSION = 1
+# 2: rows that had no effect carry IN_EFFECT False (docs/decisions/0283).
+SCHEMA_VERSION = 2
+
+# The row field marking a setting that had no effect that session; absent
+# means in effect (owner: no reason field, docs/decisions/0283).
+IN_EFFECT = "in_effect"
 
 # "Settings from:" (docs/decisions/0277): the roster + preset + phase3.json,
 # or the tab's boxes (from WP-4M8c).
@@ -62,6 +74,21 @@ def build_record(*, session_id: str, session_mode: str, stage: str,
         "settings_from": settings_from,
         "settings": [dict(r) for r in settings],
     }
+
+
+def mark_not_in_effect(rows: List[Dict[str, Any]],
+                       settings) -> List[Dict[str, Any]]:
+    """Copies of ``rows`` with ``in_effect: False`` on each row whose
+    ``setting`` is in ``settings``; the other rows get no field."""
+    off = frozenset(settings)
+    out = []
+    for row in rows:
+        row = dict(row)
+        row.pop(IN_EFFECT, None)
+        if row.get("setting") in off:
+            row[IN_EFFECT] = False
+        out.append(row)
+    return out
 
 
 def read_record(config_dir: str) -> Optional[Dict[str, Any]]:

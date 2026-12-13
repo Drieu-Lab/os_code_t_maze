@@ -879,7 +879,7 @@ class SessionRulesWiringTest(unittest.TestCase):
             {k: record[k] for k in ("schema_version", "session_id",
                                     "session_mode", "stage", "task_label",
                                     "settings_from")},
-            {"schema_version": 1, "session_id": self.session._session_id,
+            {"schema_version": 2, "session_id": self.session._session_id,
              "session_mode": "rules", "stage": "Phase 1",
              "task_label": "shaping", "settings_from": "files"})
         rows = self._used_rows()
@@ -902,6 +902,18 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(row("session_limit.max_minutes"), (45, "rules.json"))
         self.assertEqual(row("animals.reward_ul"), (70.0, "animals.json"))
         self.assertEqual(row("animals.daily_water_ml"), (None, "animals.json"))
+        # The no-effect marks reach the bundle (docs/decisions/0283).
+        marked = {n for n, r in rows.items() if r.get("in_effect") is False}
+        self.assertLessEqual({"defaults.min_confidence",
+                              "defaults.topup_cooldown_ms",
+                              "defaults.rearm_refractory_ms",
+                              "animals.daily_water_ml",
+                              "rules.p1_well_choice.first_reward_on"}, marked)
+        self.assertFalse({"defaults.global_min_interval_ms",
+                          "rules.p1_well_choice.nonstem_reward_prob",
+                          "rules.p1_well_choice.reward_ul"} & marked)
+        self.assertTrue(all("in_effect" not in r for n, r in rows.items()
+                            if n not in marked))
         # The record agrees with the manifest's block of what was armed.
         armed = self._manifest()["provenance"]["rules"]["rewards"][0]
         self.assertEqual((armed["reward_ul"], armed["pulse_ms"]), (70.0, 365))

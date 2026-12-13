@@ -38,6 +38,15 @@ from tmaze.core.reward.reward_volume import format_volume, width_for_volume
 GOLDEN = os.path.join(os.path.dirname(__file__), "fixtures",
                       "phase3_no_preset_golden.json")
 _W = wiring.SessionPhase3WiringTest
+
+
+def _marked(rows) -> set:
+    """The settings marked as having had no effect (docs/decisions/0283)."""
+    return {r["setting"] for r in rows if r.get("in_effect", True) is False}
+
+
+def _unmarked(row) -> dict:
+    return {k: v for k, v in row.items() if k != "in_effect"}
 # Header values that are clock readings, masked before comparing.
 _CLOCK = re.compile(r"\b(session_t0_iso|session_t0_wall|session_t0_mono|"
                     r"session_start_iso)=\S+")
@@ -247,10 +256,43 @@ class NoPresetUnchangedTest(_Harness):
                     "presets_copied", "bundle_phase3"):
             self.assertEqual(got[key], want[key], key)
         self.assertEqual(
-            [r for r in got["settings_used"]
+            [_unmarked(r) for r in got["settings_used"]
              if r["setting"] != "sequence.probe_blocks.enabled"],
-            [r for r in want["settings_used"]
+            [_unmarked(r) for r in want["settings_used"]
              if r["setting"] != "sequence.probe_blocks.enabled"])
+        # docs/decisions/0283: with the tick off the probe's length and
+        # windows had no effect; no other mark changes.
+        self.assertEqual(
+            _marked(got["settings_used"]),
+            _marked(want["settings_used"])
+            | {"sequence.probe_blocks.block_len",
+               "sequence.probe_blocks.windows"})
+
+    def test_the_in_effect_marks_are_the_only_addition(self):
+        """docs/decisions/0283 (fixture updated on purpose): the golden
+        record marks exactly the 17 settings that had no effect (both bias
+        blocks off, AM noise so no tone pitch, the reward sized from the
+        roster's reward_ul), with in_effect False and nothing else added;
+        values and sources are the ones the previous test checks against the
+        pre-WP-4M8a copy."""
+        rows = self._golden()["outputs"]["settings_used"]
+        debias = {f"sequence.debias_blocks.{k}" for k in (
+            "window", "min_errors", "trigger_bias", "exit_consecutive",
+            "max_block_len", "signal", "alt_veto_rate")}
+        alternation = {f"sequence.alternation_blocks.{k}" for k in (
+            "window", "min_samples", "trigger_rate", "exit_repeats_per_side",
+            "max_block_len", "signal")}
+        self.assertEqual(
+            _marked(rows),
+            debias | alternation
+            | {"sequence.high_tone_hz", "sequence.low_tone_hz",
+               "session_cap.water_at_chance_fraction", "reward.reward_ul"})
+        for row in rows:
+            extra = set(row) - {"setting", "value", "source"}
+            self.assertEqual(
+                {k: row[k] for k in extra},
+                {"in_effect": False} if row["setting"] in _marked(rows)
+                else {}, row["setting"])
 
 
 class PresetAppliedAtArmTest(_Harness):

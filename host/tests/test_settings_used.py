@@ -44,7 +44,7 @@ class SettingsUsedTest(unittest.TestCase):
             settings=ROWS)
         self.assertEqual(
             {k: v for k, v in rec.items() if k != "settings"},
-            {"schema_version": 1, "session_id": "600_20261212_101500",
+            {"schema_version": 2, "session_id": "600_20261212_101500",
              "session_mode": "phase3", "stage": "Phase 3",
              "task_label": "cued task", "settings_from": "files"})
         self.assertEqual(rec["settings"], ROWS)
@@ -65,6 +65,32 @@ class SettingsUsedTest(unittest.TestCase):
         self.assertEqual(nested["sequence"]["probe_blocks"],
                          {"windows": [[40, 100]], "enabled": True})
         self.assertEqual(nested["animals"], {"daily_water_ml": None})
+
+    def test_mark_not_in_effect_marks_only_the_named_rows(self):
+        """docs/decisions/0283: a row with no effect gets in_effect False,
+        every other row no field; the input is not modified."""
+        marked = settings_used.mark_not_in_effect(
+            ROWS, {"sequence.probe_blocks.windows", "not.a.row"})
+        self.assertEqual(
+            [r.get(settings_used.IN_EFFECT, "absent") for r in marked],
+            ["absent", False, "absent", "absent"])
+        self.assertEqual(
+            [{k: v for k, v in r.items() if k != settings_used.IN_EFFECT}
+             for r in marked], ROWS)
+        self.assertNotIn(settings_used.IN_EFFECT, ROWS[1])
+        again = settings_used.mark_not_in_effect(marked, set())
+        self.assertEqual(again, ROWS)
+
+    def test_a_marked_record_reads_back_with_the_same_values(self):
+        marked = settings_used.mark_not_in_effect(
+            ROWS, {"sequence.probe_blocks.windows"})
+        self._write(settings_used.build_record(
+            session_id="s", session_mode=MODE_PHASE3, stage="",
+            settings_from="files", settings=marked))
+        rec = settings_used.read_record(self.dir)
+        self.assertEqual(rec["schema_version"], 2)
+        self.assertEqual(settings_used.rows_to_nested(rec["settings"]),
+                         settings_used.rows_to_nested(ROWS))
 
     def test_absent_file_is_none_and_a_broken_one_raises(self):
         self.assertIsNone(settings_used.read_record(self.dir))

@@ -23,7 +23,7 @@ provenance-labelled channels**, never summed (see the registry below).
 | `rig_log.jsonl` | resources · `records/rig/` | Records Manager GUI (Rig log tab) or Experiment Control's **Rig note...** button (core `rig_log.py`) | 1 (first line) | 0235 |
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
 | `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 2 | 0079, 0244 |
-| `session_settings_used.json` | code · per-bundle `config/` (Phase 3 sessions; armed Rules Shaping sessions) | `session_controller` at Start (core `settings_used.py`; rows from `phase3/settings_source.py` or `rules_settings.py`) | 1 | 0277, 0279, 0280 |
+| `session_settings_used.json` | code · per-bundle `config/` (Phase 3 sessions; armed Rules Shaping sessions) | `session_controller` at Start (core `settings_used.py`; rows from `phase3/settings_source.py` or `rules_settings.py`) | 2 | 0277, 0279, 0280, 0283 |
 | `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 6 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244 |
 | `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 6 (comment line; tracks the registry's number) | 0081, 0157 |
 
@@ -354,7 +354,7 @@ Schema 13 adds `session_limit` to a Rules Shaping summary (above; ADR-0273).
 A Phase 3 summary has no `session_limit` key and the same contents as in
 schema 12; only its `schema_version` reads 13.
 
-## `session_settings_used.json` (v1)
+## `session_settings_used.json` (v2)
 
 The settings a session ran on, one row per setting, frozen into the bundle's
 `config/` at Start (ADR-0277): beside `config/phase3.json` for a Phase 3
@@ -363,7 +363,11 @@ Listed in `config_snapshot.json` with `source: null` and `rewritten: true`,
 since it is made for the session, not copied.
 
 `schema_version, session_id, session_mode, stage, task_label, settings_from`,
-then `settings`: a list of `{setting, value, source}`.
+then `settings`: a list of `{setting, value, source}`. From v2 (ADR-0283) a
+row whose setting had no effect that session also carries
+`"in_effect": false`; a row with an effect has no such field. There is no
+reason field: the cases are listed below ("Rows that had no effect"). A v1
+record was not checked, so its rows say nothing either way.
 
 - `session_mode` and `stage` are the values in `session_meta.json`;
   `task_label` is `cued task` for `phase3` and `shaping` for `rules`.
@@ -434,6 +438,50 @@ no file.
 The record is taken at Start. A re-arm, Save, Reload or Phase switch later in
 the same recording is not in it (until WP-4M8d3 freezes the shaping values);
 those leave rows in `task/rules_<id>.csv`.
+
+**Rows that had no effect** (v2, ADR-0283). A row gets `"in_effect": false`
+when another setting the code reads switched it off that session. Each case
+follows the code; a setting whose own value means "off" (`max_topups` 0,
+`alt_veto_rate` 0, `max_same_run` 0) is not marked, nor what it makes
+pointless.
+
+- *Phase 3* (both "Settings from" positions):
+  - generator `balanced`: every `sequence.debias_blocks.*` and
+    `sequence.alternation_blocks.*` row;
+  - generator `debias_blocks`: every `alternation_blocks.*` row, plus
+    `debias_blocks.enabled` (this generator always runs the debias blocks)
+    and `debias_blocks.alt_veto_rate`;
+  - generator `intervention_blocks`: a block's rows other than its
+    `enabled` when that block is off, and `debias_blocks.alt_veto_rate`
+    unless both blocks run;
+  - cue AM noise: `sequence.high_tone_hz` / `low_tone_hz`; cue tones:
+    `cue.am_fast_hz` / `am_slow_hz`;
+  - "Probe this session" off: `sequence.probe_blocks.block_len` /
+    `windows`;
+  - session limit off: `session_cap.max_minutes`, and
+    `session_cap.max_trials` unless the reward was sized from the daily
+    water;
+  - `session_cap.water_at_chance_fraction`, unless the reward was sized from
+    the daily water;
+  - `reward.reward_ul` under Files, when the roster's `reward_ul` sized the
+    reward.
+  The roster rows are never marked.
+- *Rules Shaping*:
+  - `defaults.min_confidence`, `defaults.topup_cooldown_ms`,
+    `defaults.rearm_refractory_ms` (each rule holds its own copy from load;
+    `defaults.global_min_interval_ms` stays in effect);
+  - `animals.daily_water_ml` (shaping does not use it);
+  - a disabled rule: every row of it but `enabled`;
+  - well rule: `nonstem_reward_prob` unless the credential is `choice`;
+    `debias` (or `debias.*`) under `choice`; in a cap that runs, `debias.min`
+    / `.max` in "fixed" mode and `debias.n` in "uniform" mode; `seed` and
+    `debias.seed` when nothing random is drawn (only a non-stem probability
+    below 1 under `choice` and a "uniform" cap draw), and `debias.seed` when
+    the rule's own `seed` is set (a roll drawn with no rule seed uses
+    `debias.seed`, so it stays in effect even under `choice`);
+    `first_reward_on` /
+    `first_reward_max_topups` with `first_reward` false;
+  - landmark rule: `rearm_refractory_ms` with `rearm_on_exit` false.
 
 `config/phase3.json` is now the file as the Phase 3 tab last loaded it
 (launch, Reload or Save), byte for byte. **Older bundles** (before WP-4M8a)

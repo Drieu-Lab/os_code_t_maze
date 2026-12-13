@@ -849,9 +849,18 @@ class SessionPhase3WiringTest(unittest.TestCase):
         record = self._bundle_settings_used(session_dir)
         self.assertEqual(
             {k: v for k, v in record.items() if k != "settings"},
-            {"schema_version": 1, "session_id": self.session._session_id,
+            {"schema_version": 2, "session_id": self.session._session_id,
              "session_mode": "phase3", "stage": "Phase 3",
              "task_label": "cued task", "settings_from": "tab"})
+        # The no-effect marks reach a "Tab" bundle, as the core computes them
+        # from the record's own values (docs/decisions/0283).
+        from tmaze.core.phase3 import settings_source
+        from tmaze.core.session import settings_used
+        marked = {r["setting"] for r in record["settings"]
+                  if r.get("in_effect") is False}
+        self.assertTrue(marked)
+        self.assertEqual(marked, settings_source.not_in_effect(
+            settings_used.rows_to_nested(record["settings"])))
         used = self._by_setting(record["settings"])
         self.assertEqual(used["reward.pulse_ms"], (live_pulse, "tab"))
         self.assertEqual(used["sequence.max_trials"][1], "phase3.json")

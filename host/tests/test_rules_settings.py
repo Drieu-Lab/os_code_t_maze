@@ -211,5 +211,155 @@ class FilesSettingsTest(unittest.TestCase):
         self.assertEqual(nested["rules"]["p1_well_choice"]["pulse_ms"], 365)
 
 
+def marked(record) -> set:
+    """The settings marked as having had no effect (docs/decisions/0283)."""
+    return {r["setting"] for r in record["settings"]
+            if r.get("in_effect", True) is False}
+
+
+def well(**fields) -> dict:
+    """A completed well rule ``w`` with ``fields`` laid over it."""
+    rule = {"id": "w", "template": rules_defaults.WELL_TEMPLATE}
+    rule.update(fields)
+    return rules_defaults.complete_rule(rule, rules_defaults.DEFAULTS_BLOCK)
+
+
+ALWAYS_OFF = {"defaults.min_confidence", "defaults.topup_cooldown_ms",
+              "defaults.rearm_refractory_ms", "animals.daily_water_ml"}
+
+
+class InEffectTest(unittest.TestCase):
+    """docs/decisions/0283: a row whose setting had no effect carries
+    in_effect False, a row with an effect no field."""
+
+    def test_shipped_profiles_mark_exactly_these_rows(self):
+        import json
+        import os
+        from tmaze.paths import host_dir
+        with open(os.path.join(str(host_dir()), "rules.json"),
+                  encoding="utf-8") as fh:
+            cfg = rules_defaults.complete_rules_config(json.load(fh))
+        want = {
+            "phase1": {"rules.p1_well_choice.debias",
+                       "rules.p1_well_choice.seed"},
+            "phase2a": {f"rules.p2a_well_stem.{f}" for f in (
+                "nonstem_reward_prob", "seed", "first_reward_on",
+                "first_reward_max_topups")},
+            "phase2b": {f"rules.p2b_well_stem_bias.{f}" for f in (
+                "nonstem_reward_prob", "debias.n", "first_reward_on",
+                "first_reward_max_topups")},
+        }
+        for profile, rows in want.items():
+            cfg["active_profile"] = profile
+            rec = rules_settings.files_settings(
+                cfg, rewards=[], roster_reward_ul=70.0,
+                roster_daily_water_ml=8.0)
+            self.assertEqual(marked(rec), rows | ALWAYS_OFF, msg=profile)
+            for row in rec["settings"]:
+                self.assertEqual(set(row) - {"setting", "value", "source"},
+                                 {"in_effect"} if row["setting"] in
+                                 marked(rec) else set(), msg=row)
+
+    def test_global_interval_and_roster_volume_stay_in_effect(self):
+        rec = rules_settings.files_settings(
+            CONFIG, rewards=[reward("p1_well_choice", REWARD_SOURCE_ROSTER)],
+            roster_reward_ul=70.0, roster_daily_water_ml=8.0)
+        self.assertNotIn("defaults.global_min_interval_ms", marked(rec))
+        self.assertNotIn("animals.reward_ul", marked(rec))
+        self.assertNotIn("rules.p1_well_choice.pulse_ms", marked(rec))
+
+    def test_a_disabled_rule_marks_everything_but_enabled(self):
+        rule = well(enabled=False)
+        off = rules_settings.not_in_effect_fields(rule)
+        self.assertNotIn("enabled", off)
+        self.assertLessEqual({"credential", "port", "pulse_ms", "template",
+                              "max_topups", "debias"}, off)
+
+    def test_nonstem_only_under_choice(self):
+        self.assertNotIn("nonstem_reward_prob",
+                         rules_settings.not_in_effect_fields(well()))
+        for cred in ("choice_via_stem", "clean_loop"):
+            self.assertIn("nonstem_reward_prob",
+                          rules_settings.not_in_effect_fields(
+                              well(credential=cred)), msg=cred)
+
+    def test_debias_is_ignored_under_choice_and_by_mode(self):
+        block = {"mode": "fixed", "n": 4, "min": 3, "max": 5}
+        off = rules_settings.not_in_effect_fields(well(debias=block))
+        self.assertLessEqual({"debias.mode", "debias.n", "debias.min",
+                              "debias.max", "debias.seed"}, off)
+        off = rules_settings.not_in_effect_fields(
+            well(credential="choice_via_stem", debias=block))
+        self.assertEqual(off & {"debias.mode", "debias.n", "debias.min",
+                                "debias.max"},
+                         {"debias.min", "debias.max"})
+        off = rules_settings.not_in_effect_fields(
+            well(credential="clean_loop", debias=dict(block, mode="uniform")))
+        self.assertEqual(off & {"debias.mode", "debias.n", "debias.min",
+                                "debias.max"}, {"debias.n"})
+        # No cap under a credential that reads it: "debias: null" counts.
+        self.assertNotIn("debias", rules_settings.not_in_effect_fields(
+            well(credential="choice_via_stem")))
+
+    def test_seeds_count_only_when_something_random_is_drawn(self):
+        self.assertLessEqual({"seed"}, rules_settings.not_in_effect_fields(
+            well(seed=7)))
+        self.assertNotIn("seed", rules_settings.not_in_effect_fields(
+            well(nonstem_reward_prob=0.5, seed=7)))
+        uniform = {"mode": "uniform", "seed": 3}
+        off = rules_settings.not_in_effect_fields(
+            well(credential="choice_via_stem", debias=uniform))
+        self.assertFalse({"seed", "debias.seed"} & off)
+        off = rules_settings.not_in_effect_fields(
+            well(credential="choice_via_stem", debias=uniform, seed=7))
+        self.assertIn("debias.seed", off)
+        self.assertNotIn("seed", off)
+        off = rules_settings.not_in_effect_fields(
+            well(credential="choice_via_stem",
+                 debias={"mode": "fixed", "seed": 3}))
+        self.assertLessEqual({"seed", "debias.seed"}, off)
+
+    def test_choice_roll_without_rule_seed_uses_the_debias_seed(self):
+        # The reward trigger seeds its generator from debias.seed when the
+        # rule has none, even though the cap is off under choice.
+        off = rules_settings.not_in_effect_fields(
+            well(nonstem_reward_prob=0.5, debias={"mode": "fixed", "seed": 3}))
+        self.assertNotIn("debias.seed", off)
+        self.assertNotIn("seed", off)
+        self.assertLessEqual({"debias.mode", "debias.n", "debias.min",
+                              "debias.max"}, off)
+        off = rules_settings.not_in_effect_fields(
+            well(nonstem_reward_prob=0.5, seed=7,
+                 debias={"mode": "fixed", "seed": 3}))
+        self.assertIn("debias.seed", off)
+        off = rules_settings.not_in_effect_fields(
+            well(debias={"mode": "fixed", "seed": 3}))
+        self.assertLessEqual({"seed", "debias.seed"}, off)
+
+    def test_first_reward_subfields_only_with_first_reward(self):
+        subs = {"first_reward_on", "first_reward_max_topups"}
+        self.assertLessEqual(subs, rules_settings.not_in_effect_fields(
+            well()))
+        self.assertFalse(subs & rules_settings.not_in_effect_fields(
+            well(first_reward=True)))
+
+    def test_a_prime_rule_without_rearm_on_exit(self):
+        rule = rules_defaults.complete_rule(
+            {"id": "p", "template": rules_defaults.PRIME_TEMPLATE,
+             "landmark": {"kind": "well", "index": 2}, "radius_cm": 5,
+             "port": 2}, rules_defaults.DEFAULTS_BLOCK)
+        self.assertEqual(rules_settings.not_in_effect_fields(rule), set())
+        rule["rearm_on_exit"] = False
+        self.assertEqual(rules_settings.not_in_effect_fields(rule),
+                         {"rearm_refractory_ms"})
+
+    def test_a_value_that_means_off_is_not_marked(self):
+        """Owner: max_topups 0 leaves the top-up cooldown unmarked."""
+        off = rules_settings.not_in_effect_fields(
+            well(max_topups=0, first_reward_max_topups=0))
+        self.assertFalse({"max_topups", "topup_cooldown_ms",
+                          "lick_debounce_ms"} & off)
+
+
 if __name__ == "__main__":
     unittest.main()

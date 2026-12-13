@@ -20,6 +20,11 @@ The Phase 3 tab gets a two-position switch (WP-4M8c), a clean either/or:
 In both positions the probe row is ``tab``: the tick decides, and a preset's
 or phase3.json's probe on/off is only the tick's default.
 
+In both positions a row whose setting had no effect, because another setting
+the code reads switched it off (e.g. the debias-block numbers when no debias
+block runs), carries ``in_effect: false`` (:func:`not_in_effect`;
+docs/decisions/0283).
+
 "Tab" values are not checked by the preset checker, so :func:`tab_arm_problem`
 gives the refusals Arm shows for them. The caller (the Phase 3 tab) still
 sizes a roster or typed volume through the reward calibration, since that
@@ -37,16 +42,19 @@ from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional
 
 from tmaze.core.cue_calibration import uncalibrated_tones
-from tmaze.core.cue_command import arm_block_reason
+from tmaze.core.cue_command import STIM_AM_NOISE, CueStimulus, arm_block_reason
 from tmaze.core.phase3.cued_presets import apply_preset
 from tmaze.core.phase3.phase3_config import (
     PRESET_KEYS, PROBE_ENABLED_KEY, SOURCE_FILE, SOURCE_ROSTER, SOURCE_TAB,
     TAB_KEYS, config_rows, settings_rows, to_cue_stimulus,
     to_session_cap_config, to_trial_config, validate_phase3_config)
-from tmaze.core.phase3.session_cap import SOURCE_CONFIG
+from tmaze.core.phase3.session_cap import (
+    SOURCE_CONFIG, SOURCE_DAILY_WATER, SOURCE_REWARD_UL, SessionCapConfig)
+from tmaze.core.phase3.trial_sequence import (
+    GEN_BALANCED, GEN_DEBIAS_BLOCKS, GEN_INTERVENTION_BLOCKS)
 from tmaze.core.reward.reward_volume import VolumeWidth, cannot_size_text
 from tmaze.core.session.settings_used import (
-    SETTINGS_FROM_FILES, SETTINGS_FROM_TAB)
+    SETTINGS_FROM_FILES, SETTINGS_FROM_TAB, mark_not_in_effect)
 
 SIDE_KEY = "sequence.high_tone_is_left"
 # The tab's microlitre reward, recorded beside the valve time it became
@@ -88,6 +96,90 @@ def _with_probe(config: dict, probe_on: bool) -> dict:
     return out
 
 
+_DEBIAS = "sequence.debias_blocks"
+_ALTERNATION = "sequence.alternation_blocks"
+_PROBE = "sequence.probe_blocks"
+
+
+def _block(used: dict, path: str) -> dict:
+    node = used
+    for part in path.split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+    return node if isinstance(node, dict) else {}
+
+
+def _leaves(used: dict, path: str, *, but=()) -> set:
+    """The dotted paths of the settings in the block at ``path``, except the
+    keys in ``but``."""
+    return {f"{path}.{k}" for k in _block(used, path) if k not in but}
+
+
+def not_in_effect(used: dict, *, pulse_source: str = SOURCE_CONFIG) -> set:
+    """The settings of ``used`` (the config a session runs with, preset and
+    probe tick laid in) that have no effect that session, because another
+    setting the code reads switches them off (owner, docs/decisions/0283).
+    ``pulse_source`` is where the reward came from (``session_cap``'s
+    ``SOURCE_*``). A setting whose own value means "off" (``max_topups`` 0,
+    ``alt_veto_rate`` 0, ...) is not listed. Each case follows the code that
+    reads the setting, with its defaults for a missing key:
+
+      - the generator (``phase3_config.to_trial_config``): ``balanced`` runs
+        neither block; ``debias_blocks`` runs the debias blocks whatever
+        their ``enabled`` says and never the alternation blocks;
+        ``intervention_blocks`` runs each block whose ``enabled`` is on.
+        ``alt_veto_rate`` acts only with both blocks running
+        (``intervention_stack``);
+      - the sound: AM noise plays no tone pitch, tones no AM rate;
+      - the probe tick off: the probe's length and windows;
+      - the session limit off: its minutes, and its trial number unless the
+        reward was sized from the daily water (which divides by it);
+      - the water share at chance, unless the reward was sized from the
+        daily water;
+      - phase3.json's default ``reward.reward_ul``, when the roster's
+        ``reward_ul`` sized the reward.
+    """
+    off: set = set()
+    seq = _block(used, "sequence")
+    generator = str(seq.get("generator", GEN_BALANCED))
+    debias_on = alternation_on = False
+    if generator == GEN_DEBIAS_BLOCKS:
+        debias_on = True
+        off.add(f"{_DEBIAS}.enabled")
+    elif generator == GEN_INTERVENTION_BLOCKS:
+        debias_on = bool(_block(used, _DEBIAS).get("enabled", True))
+        alternation_on = bool(_block(used, _ALTERNATION).get("enabled", True))
+    if not debias_on:
+        off |= _leaves(used, _DEBIAS, but=(
+            ("enabled",) if generator == GEN_INTERVENTION_BLOCKS else ()))
+    if not alternation_on:
+        off |= _leaves(used, _ALTERNATION, but=(
+            ("enabled",) if generator == GEN_INTERVENTION_BLOCKS else ()))
+    if not (debias_on and alternation_on):
+        off.add(f"{_DEBIAS}.alt_veto_rate")
+
+    stimulus = str(_block(used, "cue").get("stimulus", CueStimulus().kind))
+    if stimulus == STIM_AM_NOISE:
+        off |= {"sequence.high_tone_hz", "sequence.low_tone_hz"}
+    else:
+        off |= {"cue.am_fast_hz", "cue.am_slow_hz"}
+
+    if not bool(_block(used, _PROBE).get("enabled", False)):
+        off |= _leaves(used, _PROBE, but=("enabled",))
+
+    from_daily_water = pulse_source == SOURCE_DAILY_WATER
+    if not bool(_block(used, "session_cap").get(
+            "enabled", SessionCapConfig().enabled)):
+        off.add("session_cap.max_minutes")
+        if not from_daily_water:
+            off.add("session_cap.max_trials")
+    if not from_daily_water:
+        off.add("session_cap.water_at_chance_fraction")
+    if pulse_source == SOURCE_REWARD_UL:
+        off.add("reward.reward_ul")
+    present = {r["setting"] for r in config_rows(used, lambda _p: "")}
+    return off & present
+
+
 def files_settings(config: dict, *, probe_on: bool, preset_name: str = "",
                    preset: Optional[dict] = None,
                    pulse_ms: Optional[int] = None,
@@ -125,6 +217,7 @@ def files_settings(config: dict, *, probe_on: bool, preset_name: str = "",
         used, pulse_source=pulse_source, cue_source=cue_source,
         preset_name=preset_name or None, preset_keys=preset_keys,
         tab_values=False, reward_ul=reward_ul, daily_water_ml=daily_water_ml)
+    rows = mark_not_in_effect(rows, not_in_effect(used, pulse_source=pulse_source))
     return UsedSettings(SETTINGS_FROM_FILES, used, rows)
 
 
@@ -156,6 +249,7 @@ def tab_settings(config: dict, *, tab_values: Mapping[str, object],
     used = _with_probe(used, probe_on)
     rows = config_rows(used, lambda path: (
         SOURCE_TAB if path in _TAB_RECORDED_KEYS else SOURCE_FILE))
+    rows = mark_not_in_effect(rows, not_in_effect(used))
     return UsedSettings(SETTINGS_FROM_TAB, used, rows)
 
 

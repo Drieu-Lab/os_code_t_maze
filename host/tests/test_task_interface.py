@@ -231,6 +231,30 @@ class TaskSummaryTest(unittest.TestCase):
         self.assertEqual(got_new["reward_pulse_ms"], 365)
         self.assertEqual(got_new["block_size"], 10)
 
+    def test_a_marked_record_summarises_like_an_unmarked_one(self):
+        """docs/decisions/0283: the in_effect marks of a schema-2 record do
+        not change what the summary reads."""
+        from tmaze.core.phase3 import phase3_config
+        from tmaze.core.phase3.settings_source import not_in_effect
+        from tmaze.core.session import settings_used
+        used = phase3_config.default_config()
+        rows = phase3_config.settings_rows(
+            used, pulse_source="config", cue_source="config")
+        marked = settings_used.mark_not_in_effect(rows, not_in_effect(used))
+        self.assertTrue(any("in_effect" in r for r in marked))
+        got = []
+        for name, settings in (("plain", rows), ("marked", marked)):
+            config = self._bundle(name)
+            with open(os.path.join(config, settings_used.FILE_NAME), "w",
+                      encoding="utf-8") as fh:
+                json.dump(settings_used.build_record(
+                    session_id=name, session_mode="phase3", stage="Phase 3",
+                    settings_from="files", settings=settings), fh)
+            got.append(task_summary.task_params_from_bundle(
+                os.path.dirname(config)))
+        self.assertEqual(got[0], got[1])
+        self.assertTrue(got[1])
+
     def test_a_broken_settings_record_omits_the_section(self):
         from tmaze.core.session import settings_used
         config = self._bundle("broken")

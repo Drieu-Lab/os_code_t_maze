@@ -55,6 +55,15 @@ def _by_setting(rows) -> dict:
     return {r["setting"]: (r["value"], r["source"]) for r in rows}
 
 
+def _marked(rows) -> set:
+    """The settings marked as having had no effect (docs/decisions/0283)."""
+    return {r["setting"] for r in rows if r.get("in_effect", True) is False}
+
+
+def _unmarked(row) -> dict:
+    return {k: v for k, v in row.items() if k != "in_effect"}
+
+
 def _files_for_rat_600(config: dict, *, probe_on: bool = True, **kw):
     """Rat 600 of the golden roster: reward 70 uL -> 365 ms, daily water
     8 mL, HIGH = LEFT, no preset."""
@@ -116,14 +125,166 @@ class FilesNoPresetIsTodayTest(unittest.TestCase):
         self.assertEqual(_by_setting(off.rows)[PROBE_ENABLED_KEY],
                          (False, "tab"))
         self.assertEqual(
-            [r for r in on.rows if r["setting"] != PROBE_ENABLED_KEY],
-            [r for r in off.rows if r["setting"] != PROBE_ENABLED_KEY])
+            [_unmarked(r) for r in on.rows
+             if r["setting"] != PROBE_ENABLED_KEY],
+            [_unmarked(r) for r in off.rows
+             if r["setting"] != PROBE_ENABLED_KEY])
+        # docs/decisions/0283: only the probe's length and windows change
+        # their mark.
+        self.assertEqual(_marked(off.rows) - _marked(on.rows),
+                         {"sequence.probe_blocks.block_len",
+                          "sequence.probe_blocks.windows"})
+        self.assertEqual(_marked(on.rows) - _marked(off.rows), set())
 
     def test_the_input_config_is_not_modified(self):
         before = copy.deepcopy(self.config)
         _files_for_rat_600(self.config, preset_name="p",
                            preset={"cue": {"stimulus": "tone"}})
         self.assertEqual(self.config, before)
+
+
+_DEBIAS_NUMBERS = {
+    f"sequence.debias_blocks.{k}" for k in (
+        "window", "min_errors", "trigger_bias", "exit_consecutive",
+        "max_block_len", "signal", "alt_veto_rate")}
+_ALTERNATION_NUMBERS = {
+    f"sequence.alternation_blocks.{k}" for k in (
+        "window", "min_samples", "trigger_rate", "exit_repeats_per_side",
+        "max_block_len", "signal")}
+_TONES = {"sequence.high_tone_hz", "sequence.low_tone_hz"}
+_AM_RATES = {"cue.am_fast_hz", "cue.am_slow_hz"}
+
+
+def _with(config: dict, **changes) -> dict:
+    """A copy of ``config`` with dotted keys (written ``__``) set."""
+    out = copy.deepcopy(config)
+    for key, value in changes.items():
+        *parents, leaf = key.split("__")
+        node = out
+        for part in parents:
+            node = node[part]
+        node[leaf] = value
+    return out
+
+
+class InEffectTest(unittest.TestCase):
+    """docs/decisions/0283: a row whose setting had no effect carries
+    in_effect False, a row with an effect no field; values and sources do
+    not change."""
+
+    def setUp(self):
+        self.config = _golden()["input_phase3"]
+
+    def test_the_golden_session_marks_exactly_these_rows(self):
+        """The golden (Cohort 1-style) session: intervention_blocks with both
+        blocks off, AM noise, probe ticked, limit on, reward from the roster's
+        reward_ul."""
+        got = _files_for_rat_600(self.config)
+        self.assertEqual(
+            _marked(got.rows),
+            _DEBIAS_NUMBERS | _ALTERNATION_NUMBERS | _TONES
+            | {"session_cap.water_at_chance_fraction", "reward.reward_ul"})
+        for row in got.rows:
+            self.assertIn(row.get("in_effect", "absent"), ("absent", False))
+
+    def test_the_live_file_marks_the_same_rows_plus_the_unticked_probe(self):
+        config = load_phase3_config(os.path.join(str(host_dir()),
+                                                 "phase3.json"))
+        got = _files_for_rat_600(config, probe_on=False)
+        self.assertEqual(
+            _marked(got.rows),
+            _DEBIAS_NUMBERS | _ALTERNATION_NUMBERS | _TONES
+            | {"session_cap.water_at_chance_fraction", "reward.reward_ul",
+               "sequence.probe_blocks.block_len",
+               "sequence.probe_blocks.windows"})
+
+    def test_marks_change_no_value_or_source(self):
+        golden = _golden()
+        got = _files_for_rat_600(self.config)
+        self.assertEqual(
+            [(r["setting"], r["value"]) for r in got.rows],
+            [(r["setting"], r["value"])
+             for r in golden["outputs"]["settings_used"]])
+        self.assertEqual(
+            {k for r in got.rows for k in r},
+            {"setting", "value", "source", "in_effect"})
+
+    def test_balanced_runs_no_block(self):
+        cfg = _with(self.config, sequence__generator="balanced",
+                    sequence__debias_blocks__enabled=True,
+                    sequence__alternation_blocks__enabled=True)
+        marked = _marked(_files_for_rat_600(cfg).rows)
+        self.assertLessEqual(
+            _DEBIAS_NUMBERS | _ALTERNATION_NUMBERS
+            | {"sequence.debias_blocks.enabled",
+               "sequence.alternation_blocks.enabled"}, marked)
+
+    def test_the_debias_generator_ignores_enabled_and_runs_no_alternation(self):
+        cfg = _with(self.config, sequence__generator="debias_blocks")
+        marked = _marked(_files_for_rat_600(cfg).rows)
+        self.assertIn("sequence.debias_blocks.enabled", marked)
+        self.assertIn("sequence.debias_blocks.alt_veto_rate", marked)
+        self.assertFalse(
+            (_DEBIAS_NUMBERS - {"sequence.debias_blocks.alt_veto_rate"})
+            & marked)
+        self.assertLessEqual(_ALTERNATION_NUMBERS
+                             | {"sequence.alternation_blocks.enabled"},
+                             marked)
+
+    def test_intervention_blocks_follow_their_enabled_boxes(self):
+        both = _with(self.config, sequence__debias_blocks__enabled=True,
+                     sequence__alternation_blocks__enabled=True)
+        marked = _marked(_files_for_rat_600(both).rows)
+        self.assertFalse((_DEBIAS_NUMBERS | _ALTERNATION_NUMBERS) & marked)
+        debias_only = _with(self.config,
+                            sequence__debias_blocks__enabled=True)
+        marked = _marked(_files_for_rat_600(debias_only).rows)
+        self.assertEqual(
+            (_DEBIAS_NUMBERS | _ALTERNATION_NUMBERS) & marked,
+            _ALTERNATION_NUMBERS | {"sequence.debias_blocks.alt_veto_rate"})
+        self.assertFalse({"sequence.debias_blocks.enabled",
+                          "sequence.alternation_blocks.enabled"} & marked)
+
+    def test_tones_mark_the_am_rates_instead_of_the_pitches(self):
+        cfg = _with(self.config, cue__stimulus="tone")
+        marked = _marked(_files_for_rat_600(cfg).rows)
+        self.assertLessEqual(_AM_RATES, marked)
+        self.assertFalse(_TONES & marked)
+
+    def test_limit_off_marks_its_minutes_and_trials(self):
+        cfg = _with(self.config, session_cap__enabled=False)
+        marked = _marked(_files_for_rat_600(cfg).rows)
+        self.assertLessEqual({"session_cap.max_minutes",
+                              "session_cap.max_trials"}, marked)
+        self.assertNotIn("session_cap.enabled", marked)
+
+    def test_a_daily_water_reward_keeps_the_trials_and_the_share(self):
+        """The daily-water reward divides by the trial number, so with the
+        limit off its trial number and the share at chance still count."""
+        cfg = _with(self.config, session_cap__enabled=False)
+        got = _files_for_rat_600(cfg, pulse_source="animals.json:daily_water_ml",
+                                 reward_ul=None)
+        marked = _marked(got.rows)
+        self.assertIn("session_cap.max_minutes", marked)
+        self.assertNotIn("session_cap.max_trials", marked)
+        self.assertNotIn("session_cap.water_at_chance_fraction", marked)
+        self.assertNotIn("reward.reward_ul", marked)
+
+    def test_the_default_volume_counts_when_it_sized_the_reward(self):
+        cfg = _with(self.config, reward__reward_ul=60.0)
+        got = files_settings(cfg, probe_on=True, pulse_ms=320,
+                             pulse_source="phase3.json:reward_ul")
+        self.assertNotIn("reward.reward_ul", _marked(got.rows))
+
+    def test_tab_marks_the_same_way(self):
+        cfg = _with(self.config, sequence__high_tone_is_left=True)
+        got = tab_settings(cfg, tab_values=_tab_values(cfg), probe_on=False)
+        self.assertEqual(
+            _marked(got.rows),
+            _DEBIAS_NUMBERS | _ALTERNATION_NUMBERS | _TONES
+            | {"session_cap.water_at_chance_fraction",
+               "sequence.probe_blocks.block_len",
+               "sequence.probe_blocks.windows"})
 
 
 class LiveFileProbeTest(unittest.TestCase):
