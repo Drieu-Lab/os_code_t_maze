@@ -122,6 +122,7 @@ and Tk. Each module's docstring has the details.
 | `session_log.py` | The session manifest `session_<id>.json` (ADR-0048). |
 | `session_config.py`, `session_meta.py` | The per-session config snapshot and sticky metadata (ADR-0079; trainer / reward type remembered in `rig_prefs.json`, ADR-0243). |
 | `session_start.py` | What Session Start checks in each session mode (Phase 3 armed, or Free Roam for Rules Shaping), and the stage name of a Rules session (ADR-0245). |
+| `settings_used.py`, `settings_switch.py` | The bundle's `session_settings_used.json` record; and the "Settings from: Files / Tab" rules both task tabs share: when the switch locks and resets, when Arm takes and drops the run's values, and Save's change list (rules matched by `id`) (ADR-0277, 0279; WP-4M8d2). |
 | `session_limit.py` | The task-neutral session-limit check (a count or minutes, either may be blank), the `m:ss` clock text and the countdown token (ADR-0190, 0264). |
 | `task_interface.py`, `task_summary.py` | The one list of what the Session panel asks a task tab, the "no task" stand-in, and each task's summary inputs (ADR-0265). |
 | `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |
@@ -187,6 +188,7 @@ and Tk. Each module's docstring has the details.
 | `session_controller.py`, `rig_note_dialog.py` | The Session panel (start/stop the bundle) and the Rig note... popup. |
 | `tracker_view.py`, `maze_state_view.py`, `cue_calibration_view.py` | Setup sub-tabs. |
 | `task_view.py`, `rules_view.py`, `phase3_controller.py`, `trial_ribbon_view.py` | Task tab: the controller selector, the Rules and Phase 3 controllers, the trial ribbon. |
+| `settings_switch_view.py` | The "Settings from: Files / Tab" radio buttons a task tab packs into its Arm row (rules in `core/session/settings_switch.py`). |
 | `phase3_traces_view.py`, `phase3_choice_raster_view.py`, `metrics_style.py` | Metrics tab. |
 | `records_manager.py`, `rig_log_tab.py` | Records Manager and its Rig log tab. |
 | `offline_workbench.py` | Offline tracker workbench window. |

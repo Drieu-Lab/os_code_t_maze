@@ -97,6 +97,7 @@ from tmaze.core.phase3.excursion_log import (
 from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
 from tmaze.core.session import task_summary
 from tmaze.core.session import session_start
+from tmaze.core.session import settings_switch
 from tmaze.core.session import settings_used as settings_used_record
 from tmaze.core.session.session_meta import MODE_PHASE3
 from tmaze.core.session.task_interface import StartChecks, collect_parts
@@ -117,6 +118,7 @@ from tmaze.core.reward.reward_volume import (
     width_for_volume)
 from tmaze.core.rig_config import load_rig_config
 from tmaze.paths import host_dir
+from tmaze.ui import settings_switch_view
 from tmaze.ui.trial_ribbon_view import (
     _ARM_SHORT, _CELL_CURRENT_BG, _UNSET, TrialRibbonView,
     progress_signature)
@@ -437,11 +439,11 @@ class Phase3ControlView(VisionActuator):
         # The "Probe this session" tick decides the probe for every rat
         # (owner, docs/decisions/0276). Its value is taken at a fresh arm and
         # kept for the run (a resume or a Restart in the recording keeps it);
-        # None while no run holds one. The tick goes back to unticked when the
-        # Animal ID changes or a session stops, once nothing locks it.
+        # None while no run holds one. The tick goes back to the rat's default,
+        # and the switch to Files, when the Animal ID changes or a session
+        # stops, once nothing locks them.
         self._armed_probe_on: Optional[bool] = None
-        self._probe_reset_pending = False
-        self._probe_tick_animal: Optional[str] = None
+        self._switch_reset = settings_switch.SwitchReset()
         # Set at arm when animals.json / reward_calibration.csv is unreadable.
         self._roster_error = ""
         self._calib_error = ""
@@ -2438,12 +2440,8 @@ class Phase3ControlView(VisionActuator):
     # ------------------------------------------ "Settings from" + run values
     def _settings_from(self) -> str:
         """The switch as it stands: "files" or "tab" (docs/decisions/0279)."""
-        var = getattr(self, "_settings_from_var", None)
-        try:
-            return FROM_TAB if var is not None and var.get() == FROM_TAB \
-                else FROM_FILES
-        except tk.TclError:
-            return FROM_FILES
+        return settings_switch_view.read_position(
+            getattr(self, "_settings_from_var", None))
 
     def _shown_settings_from(self) -> str:
         """The position the run was armed under while a run holds its
@@ -2641,8 +2639,9 @@ class Phase3ControlView(VisionActuator):
     def _boxes_editable(self) -> bool:
         """The boxes can be typed in only under Tab, and never while Phase 3
         is armed or a recording runs (owner, docs/decisions/0279)."""
-        return self._settings_from() == FROM_TAB \
-            and not self._probe_tick_locked()
+        return settings_switch.boxes_editable(
+            self._settings_from(), armed=bool(self._enable_var.get()),
+            recording=bool(self._session_id))
 
     def _show_in_boxes(self, values: _RunValues, *, force: bool = False) -> None:
         """Show ``values`` (the Files values) in the boxes, so the operator
@@ -2748,7 +2747,9 @@ class Phase3ControlView(VisionActuator):
         """The tick is fixed while Phase 3 is armed and while a recording runs:
         the bundle's record of the settings used is written at Start
         (docs/decisions/0276, 0277)."""
-        return bool(self._enable_var.get()) or bool(self._session_id)
+        return settings_switch.switch_locked(
+            armed=bool(self._enable_var.get()),
+            recording=bool(self._session_id))
 
     def _probe_default(self) -> bool:
         """The tick's default for the rat in the Animal ID box: its preset's
@@ -2762,6 +2763,15 @@ class Phase3ControlView(VisionActuator):
         probe = self._config.get("sequence", {}).get("probe_blocks") or {}
         return bool(probe.get("enabled", False))
 
+    @property
+    def _probe_tick_animal(self) -> Optional[str]:
+        """The Animal ID the reset last saw (None: the next ID seen resets)."""
+        return self._switch_reset.animal
+
+    @_probe_tick_animal.setter
+    def _probe_tick_animal(self, animal: Optional[str]) -> None:
+        self._switch_reset.animal = animal
+
     def _sync_probe_tick(self) -> None:
         """Tk poll: grey the tick out while it is locked, showing the run's
         value; once unlocked, if the Animal ID changed or a session stopped
@@ -2771,17 +2781,13 @@ class Phase3ControlView(VisionActuator):
         var = getattr(self, "_probe_tick_var", None)
         if var is None:
             return
-        animal = self._current_animal()
-        if animal != self._probe_tick_animal:
-            self._probe_tick_animal = animal
-            self._probe_reset_pending = True
+        self._switch_reset.see_animal(self._current_animal())
         locked = self._probe_tick_locked()
         if locked:
             if self._armed_probe_on is not None \
                     and bool(var.get()) != self._armed_probe_on:
                 var.set(self._armed_probe_on)
-        elif self._probe_reset_pending:
-            self._probe_reset_pending = False
+        elif self._switch_reset.take(locked):
             self._preset_preview = None
             self._next_cache = None
             default = self._probe_default()
@@ -3068,8 +3074,7 @@ class Phase3ControlView(VisionActuator):
             messagebox.showinfo(title, "phase3.json already holds these "
                                        "values; nothing to save.")
             return
-        lines = "\n".join(f"  {key}: {old!r} -> {new!r}"
-                          for key, old, new in changes)
+        lines = settings_switch.change_lines(changes)
         if not messagebox.askokcancel(
                 title,
                 f"These phase3.json defaults will change:\n{lines}\n\n"
@@ -3500,15 +3505,10 @@ class Phase3ControlView(VisionActuator):
         tip(arm, "phase3.arm")
         # "Settings from": Files (phase3.json + preset + roster) or Tab (the
         # boxes below). Back to Files for each new rat and after Stop.
-        ttk.Label(arm_row, text="    Settings from:").pack(side=tk.LEFT)
-        self._settings_from_var = tk.StringVar(value=FROM_FILES)
-        for value, text in ((FROM_FILES, "Files"), (FROM_TAB, "Tab")):
-            rb = ttk.Radiobutton(arm_row, text=text, value=value,
-                                 variable=self._settings_from_var,
-                                 command=self._on_settings_from_changed)
-            rb.pack(side=tk.LEFT, padx=(4, 0))
-            tip(rb, "phase3.settings_from")
-            self._unlocked_widgets.append(rb)
+        self._settings_from_var, radios = settings_switch_view.build_switch(
+            arm_row, command=self._on_settings_from_changed,
+            tip_key="phase3.settings_from")
+        self._unlocked_widgets.extend(radios)
 
         cue_box = ttk.Frame(root)
         cue_box.grid(row=1, column=0, columnspan=2, sticky="w", **pad)
@@ -4106,14 +4106,14 @@ class Phase3ControlView(VisionActuator):
         if not armed:
             self._disarm_count += 1
             self._armed_reward = None
-            if not self._session_id:
+            if settings_switch.release_on_untick(bool(self._session_id)):
                 # Outside a recording an untick ends the run; inside one it
                 # pauses it, and the run keeps its values (docs/decisions/0279),
                 # its preset (0275) and its probe tick (0276).
                 self._end_run_values()
         else:
             if not self._was_armed:
-                fresh = self._run is None
+                fresh = settings_switch.fresh_arm(self._run is not None)
                 if self._armed_probe_on is None:
                     # A fresh run takes the tick; a resume in the recording
                     # keeps the run's value (docs/decisions/0276).
@@ -4305,8 +4305,8 @@ class Phase3ControlView(VisionActuator):
         to the next rat's default and the switch back to Files
         (docs/decisions/0276, 0279)."""
         self.set_session_context()
-        self._probe_reset_pending = True
-        if not self.is_armed():
+        self._switch_reset.see_stop()
+        if settings_switch.release_after_stop(self.is_armed()):
             self._end_run_values()
 
     def stream_paths(self) -> dict:

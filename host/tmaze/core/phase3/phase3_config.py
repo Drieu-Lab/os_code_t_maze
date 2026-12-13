@@ -61,6 +61,7 @@ from tmaze.core.phase3.trial_sequence import (
     GEN_BALANCED, GEN_DEBIAS_BLOCKS, GEN_INTERVENTION_BLOCKS, TrialConfig,
 )
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
+from tmaze.core.session import settings_switch
 
 # Default number of lick top-ups at the well after the correct-choice prime
 # (ADR-0069). Not a field on Phase3Config (it belongs to the WellDispenser the
@@ -457,23 +458,11 @@ def config_changes(before: dict, after: dict) -> list:
     """The leaf values that differ between two configs, as sorted
     ``(dotted_key, old, new)`` tuples (``None`` for a key one side lacks).
 
-    Used to auto-note a mid-session Phase 3 edit (docs/decisions/0243).
-    Documentation blocks are ignored."""
-    out: list = []
-
-    def walk(a, b, prefix):
-        for key in sorted(set(a) | set(b), key=str):
-            if key in _DOC_KEYS:
-                continue
-            va, vb = a.get(key), b.get(key)
-            path = f"{prefix}{key}"
-            if isinstance(va, dict) and isinstance(vb, dict):
-                walk(va, vb, f"{path}.")
-            elif va != vb:
-                out.append((path, va, vb))
-
-    walk(before or {}, after or {}, "")
-    return out
+    Used to auto-note a mid-session Phase 3 edit (docs/decisions/0243) and
+    for Save's list of changed defaults. Documentation blocks are ignored.
+    The comparison is the one both task tabs share
+    (``core/session/settings_switch.config_changes``)."""
+    return settings_switch.config_changes(before, after, doc_keys=_DOC_KEYS)
 
 
 # ------------------------------------------------------------------ resolvers
