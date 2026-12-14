@@ -121,6 +121,11 @@ AUTO_RULES_PRE_START = "auto:rules_pre_start"
 # text names the part and the first message. A failed file write uses
 # AUTO_WRITE_FAILED instead.
 AUTO_RIG_ERROR = "auto:rig_error"
+# A Phase 3 session started for a rat that already ran Phase 3 sessions today
+# in this program run (docs/decisions/0285). Information only: it names each
+# earlier session with its trials, task water and probe, because the new
+# session's limit starts fresh and its summary counts only its own water.
+AUTO_EARLIER_SESSION = "auto:earlier_session"
 
 
 def is_auto_tag(tag: Optional[str]) -> bool:

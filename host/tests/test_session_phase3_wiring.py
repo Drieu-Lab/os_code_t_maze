@@ -31,8 +31,8 @@ from tmaze.core import runtime_errors
 from tmaze.core.session import (session_meta, session_start, task_interface,
                                 task_summary)
 from tmaze.core.session.session_notes import (
-    AUTO_CAP_REACHED, AUTO_FIRMWARE_RESET, AUTO_RIG_ERROR, AUTO_SEND_FAILED,
-    AUTO_WRITE_FAILED)
+    AUTO_CAP_REACHED, AUTO_EARLIER_SESSION, AUTO_FIRMWARE_RESET,
+    AUTO_RIG_ERROR, AUTO_SEND_FAILED, AUTO_WRITE_FAILED)
 from tmaze.core.phase3.probe_blocks import ProbeBlockConfig
 from tmaze.core.phase3.session_cap import SessionCapConfig
 from tmaze.core.maze_state import (
@@ -707,6 +707,39 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._hub()
         self._start_session()
         self.assertTrue(self.session.is_active())
+
+    def _next_session(self, box):
+        """Stop, untick, set the box and re-arm, then Start; returns the new
+        session folder."""
+        self.session._stop_session()
+        self._settle()
+        time.sleep(STAMP_TICK_S)
+        self.phase3._enable_var.set(False)
+        self._hub()
+        self.box = box
+        self._arm()
+        return self._start_session()
+
+    def test_a_later_start_names_the_rats_earlier_sessions_today(self):
+        """docs/decisions/0285 (owner, 2026-12-14): an information-only note
+        names every earlier Phase 3 session of the same rat today, with
+        another rat in between; another rat gets no note about it."""
+        self._two_rats()
+        self._arm()
+        dir_a = self._start_session()
+        self.assertEqual(self._notes_tagged(AUTO_EARLIER_SESSION), [])
+        self._run_full_trial("left")
+        dir_b = self._next_session("601")
+        self.assertEqual(self._notes_tagged(AUTO_EARLIER_SESSION), [])
+        self._next_session("Rat 600")
+        notes = self._notes_tagged(AUTO_EARLIER_SESSION)
+        self.assertEqual(len(notes), 1)
+        self.assertIn(f"{os.path.basename(dir_a)} (1 trial,", notes[0].text)
+        self.assertNotIn("probe unknown", notes[0].text)
+        self.assertNotIn("water unknown", notes[0].text)
+        self.assertNotIn(os.path.basename(dir_b), notes[0].text)
+        self.assertIn("rat already ran Phase 3 today",
+                      self.session._status_var.get())
 
     def test_rat_changed_between_the_tick_and_the_run_is_refused(self):
         """docs/decisions/0270 (review of WP-4G12): Arm ticked for 600 with
@@ -2324,6 +2357,60 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._rearm()
         self._hub()
         self.assertEqual(self.phase3._current_seed(), 777)
+
+    # --------------------------------- Bench / Test Run (docs/decisions/0285)
+    def _bench_on(self):
+        bench_dir = os.path.join(self.recordings, "bench_tests_test")
+        self.session._bench_root = lambda: bench_dir
+        self.session._bench_var.set(True)
+
+    def test_a_bench_run_is_left_out_of_the_note_but_needs_a_re_arm(self):
+        """Owner 2026-12-14: a Bench / Test Run is not named in the
+        earlier-session note, and its Stop needs a re-arm like any other."""
+        self._bench_on()
+        self._arm()
+        self._start_session()
+        self.assertTrue(self.session._session_bench)
+        self._run_full_trial("left")
+        self._stop_and_settle()
+        self.session._bench_var.set(False)
+        self.session._start_session()
+        self._settle()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("not re-armed since", self.session._status_var.get())
+        self._rearm()
+        self._hub()
+        self._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertFalse(self.session._session_bench)
+        self.assertEqual(self._notes_tagged(AUTO_EARLIER_SESSION), [])
+
+    # ------------------------------------ Stop finishes (docs/decisions/0255)
+    def test_stop_finishes_when_the_summary_water_cannot_be_read(self):
+        """Remembering the session for the note is best-effort: a summary
+        whose water raises must not leave Stop half-done."""
+        import unittest.mock as mock
+        from tmaze.core.session import session_summary
+
+        class _Broken:
+            cued = None
+
+            @property
+            def estimated_water(self):
+                raise RuntimeError("broken water")
+
+        self._arm()
+        dir_a = self._start_session()
+        with mock.patch.object(session_summary, "build_summary",
+                               return_value=_Broken()):
+            self.session._stop_session()
+        self._settle()
+        self.assertFalse(self.session.is_active())
+        self.assertFalse(self.phase3._session_id)    # context released
+        self.assertEqual(
+            [s.session_id for s in self.session._earlier_sessions],
+            [os.path.basename(dir_a)])
+        self.assertIsNone(self.session._earlier_sessions[0].water_ul)
 
     def test_a_fresh_rearm_re_anchors_the_cap_budget(self):
         """The flip side of ADR-0198: a genuine re-arm (disarm then arm again, a new

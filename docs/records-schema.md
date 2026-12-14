@@ -268,6 +268,16 @@ these, and no version number changes.
 - Manifest `provenance.cued_preset` — `{name, file, sha256}`: the preset's
   name, the presets file's name and the SHA-256 of the file as read at Arm.
 
+### A Phase 3 bundle for a rat that already ran today (ADR-0285)
+
+Each Phase 3 bundle holds only its own run: a Start after a Stop needs a
+fresh arm, so no bundle repeats another's trials or water. When the same rat
+already ran Phase 3 sessions that day since Experiment Control was opened,
+the notes hold one `auto:earlier_session` entry naming each of them, with its
+scored trials, task water and probe on/off ("unknown" when not known). It is
+information only: the limit and `estimated_water` are this session's own.
+No version number changes.
+
 ### A Rules Shaping bundle (`session_mode: "rules"`; ADR-0245)
 
 Recorded when the Task tab's Controller selector is on `Rules Shaping` at

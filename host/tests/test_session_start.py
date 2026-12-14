@@ -238,6 +238,66 @@ class TestRunAlreadyRecorded(unittest.TestCase):
         self.assertIn("{x}_1", refusal.message)
 
 
+class TestEarlierSessionNote(unittest.TestCase):
+    """docs/decisions/0285 (owner, 2026-12-14): an information-only note
+    naming every earlier Phase 3 session of the same rat today."""
+
+    def setUp(self):
+        self.normalize = AnimalRegistry(
+            [{"id": "600", "aliases": ["Rat 600"]}, {"id": "601"}]).normalize
+        S = session_start.EarlierSession
+        self.earlier = [
+            S("600_20261214_090000", "600", "2026-12-14", 40, 2800.0, True),
+            S("601_20261214_093000", "601", "2026-12-14", 30, 2100.0, False),
+            S("600_20261214_100000", "Rat 600", "2026-12-14", 1, 70.0, None),
+            S("600_20261213_090000", "600", "2026-12-13", 50, 3500.0, True),
+        ]
+
+    def _note(self, animal, date="2026-12-14"):
+        return session_start.earlier_session_note(
+            self.earlier, animal=animal, date=date, normalize=self.normalize)
+
+    def test_every_same_rat_session_today_is_named_oldest_first(self):
+        note = self._note("600")
+        self.assertIn("600_20261214_090000 (40 trials, 2.80 mL task water, "
+                      "probe on)", note)
+        self.assertIn("600_20261214_100000 (1 trial, 70 \u00b5L task water, "
+                      "probe unknown)", note)
+        self.assertLess(note.index("090000"), note.index("100000"))
+        self.assertNotIn("601_", note)                   # another rat
+        self.assertNotIn("20261213", note)               # another day
+        self.assertIn("limit starts fresh", note)
+        self.assertIn("only its own water", note)
+
+    def test_an_alias_finds_the_same_sessions(self):
+        self.assertEqual(self._note("Rat 600"), self._note("600"))
+
+    def test_no_earlier_session_gives_no_note(self):
+        self.assertIsNone(self._note("602"))
+        self.assertIsNone(self._note("600", date="2026-12-15"))
+        self.assertIsNone(session_start.earlier_session_note(
+            [], animal="600", date="2026-12-14"))
+
+    def test_unknown_counts_are_said_so(self):
+        S = session_start.EarlierSession
+        note = session_start.earlier_session_note(
+            [S("600_x", "600", "2026-12-14", None, None, False)],
+            animal="600", date="2026-12-14")
+        self.assertIn("600_x (? trials, task water unknown, probe off)", note)
+
+    def test_a_restart_inside_the_recording_is_said_so(self):
+        """The trials are the last run's only; the water counts the runs
+        the Restart ended too (docs/decisions/0262)."""
+        S = session_start.EarlierSession
+        note = session_start.earlier_session_note(
+            [S("600_x", "600", "2026-12-14", 12, 2100.0, True,
+               before_restart_ul=1400.0)],
+            animal="600", date="2026-12-14")
+        self.assertIn("600_x (12 trials in its last run, 2.10 mL task water "
+                      "incl. 1.40 mL from runs before a Restart, probe on)",
+                      note)
+
+
 class TestPhase3RewardAnimal(unittest.TestCase):
     """docs/decisions/0270: Phase 3's reward and water target were sized for
     the rat in the box at the tick of Arm; Start refuses another rat."""

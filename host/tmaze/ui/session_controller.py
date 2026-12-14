@@ -287,6 +287,12 @@ class SessionControlView:
         self._recordings_root = recordings_root or DEFAULT_RECORDINGS_ROOT
         # Whether the session being recorded is a bench run, fixed at Start.
         self._session_bench = False
+        # The Phase 3 sessions recorded since the program opened, as their Stop
+        # left them, and the current session's date and built summary: a later
+        # Start for the same rat that day names them (docs/decisions/0285).
+        self._earlier_sessions: list = []
+        self._session_date: Optional[str] = None
+        self._last_summary = None
         # Provider of the runtime bits the config snapshot can't read from a file:
         # ``{"files": {name: path}, "params": {...}}`` - extra files to copy (lens
         # calibration, active model) + live scalars (camera transform, tracker /
@@ -1923,6 +1929,8 @@ class SessionControlView:
         self._session_id = f"{animal}_{stamp}"
         self._mode = mode
         self._session_bench = bench
+        self._session_date = session_date
+        self._last_summary = None
         # Start the session clock now that the session is committed; its span
         # drives the Phase 3 stats panel's session line (docs/decisions/0060).
         self._session_timer.reset()
@@ -2024,6 +2032,9 @@ class SessionControlView:
         early = self._note_rewards_before_start(task)
         if early:
             notes.append(early)
+        earlier = self._note_earlier_sessions(animal, session_date)
+        if earlier:
+            notes.append(earlier)
         # Freeze the pre-session animal state into the bundle as its own manifest
         # stream: prefill from the daily husbandry table, else the weight asked
         # above, else a minimal record so the stream always exists (ADR-0077).
@@ -2129,6 +2140,7 @@ class SessionControlView:
             self._write_session_summary()
             self._note_new_rig_errors()
             self._write_manifest()
+            self._remember_earlier_session()
         self._close_serial()
         self._write_pulse_log()
         self._pulse_log = None
@@ -2506,6 +2518,7 @@ class SessionControlView:
                 t0=self._manifest.t0, t_end=self._manifest.t_end,
                 notes=notes, reward_liquid=self._reward_type_var.get(),
                 manual_pulses=self._operator_pulses, **inputs)
+            self._last_summary = summary
             summary_dir = os.path.join(self._session_dir, SUMMARY_SUBDIR)
             json_path = os.path.join(
                 summary_dir, f"session_summary_{self._session_id}.json")
@@ -2560,6 +2573,67 @@ class SessionControlView:
             f"{'were' if n != 1 else 'was'} given before Start, since the "
             "rules were armed; not counted in this session's water")
         return f"{n} rule reward{'s' if n != 1 else ''} before Start not counted"
+
+    def _records_phase3(self) -> bool:
+        """Whether the session being recorded is a real Phase 3 session (not
+        Rules, Free or a Bench / Test Run)."""
+        return (self._mode not in (session_meta.MODE_RULES,
+                                   session_meta.MODE_FREE)
+                and not self._session_bench)
+
+    def _note_earlier_sessions(self, animal: str, date: str) -> Optional[str]:
+        """At a Phase 3 Start: if this rat already ran Phase 3 sessions today
+        since the program opened, put an information-only note naming them
+        on the timeline and return a short status text; else None. The new
+        session's limit is fresh and its water its own (docs/decisions/0285);
+        nothing is enforced."""
+        if not self._records_phase3() or not self._earlier_sessions:
+            return None
+        try:
+            normalize = self._current_registry(self._mode).normalize
+        except Exception:
+            normalize = None
+        text = session_start.earlier_session_note(
+            self._earlier_sessions, animal=animal, date=date,
+            normalize=normalize)
+        if not text:
+            return None
+        self._add_auto_note(session_notes.AUTO_EARLIER_SESSION, text)
+        return "rat already ran Phase 3 today - see notes"
+
+    def _remember_earlier_session(self) -> None:
+        """At a Phase 3 Stop: keep what the session ran for a later Start of
+        the same rat that day (docs/decisions/0285): its scored trials and
+        task water from the summary just built, and the probe from the
+        bundle's settings record. Best-effort: Stop must finish even when the
+        summary could not be built (ADR-0255), so each part that fails stays
+        None."""
+        if not self._records_phase3() or self._manifest is None:
+            return
+        summary = self._last_summary
+        trials = water_ul = before_restart_ul = probe = None
+        try:
+            trials = summary.cued.completed
+        except Exception:
+            pass
+        try:
+            water = summary.estimated_water or {}
+            water_ul = water.get("ul")
+            before_restart_ul = (water.get("earlier_runs") or {}).get("ul")
+        except Exception:
+            pass
+        try:
+            record = settings_used.read_record(
+                os.path.join(self._session_dir, CONFIG_SUBDIR))
+            for row in (record or {}).get("settings", []):
+                if row.get("setting") == "sequence.probe_blocks.enabled":
+                    probe = bool(row.get("value"))
+        except Exception:
+            pass
+        self._earlier_sessions.append(session_start.EarlierSession(
+            session_id=self._session_id, animal=self._manifest.animal or "",
+            date=self._session_date or "", trials=trials, water_ul=water_ul,
+            probe_on=probe, before_restart_ul=before_restart_ul))
 
     def _load_notes_entries(self) -> list:
         """The session's note entries for the summary, folded from the on-disk

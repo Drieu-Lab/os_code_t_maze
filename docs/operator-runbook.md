@@ -223,8 +223,10 @@ appear on screen.
 
 - Change **Animal ID**.
 - **Phase 3 Cued: arm again for every rat.** On the Task tab, untick **Arm
-  Phase 3**, click **New** beside **Sequence seed**, then tick **Arm Phase 3**
-  again. This gives the rat its own trial sequence, reward size, cue side and
+  Phase 3**, then tick it again. **Sequence seed** shows a new number by
+  itself once the session is stopped and Arm unticked, so the new session
+  gets a new trial order (unless `phase3.json` pins the seed; then **New**
+  draws one by hand). This gives the rat its own trial sequence, reward size, cue side and
   session cap. **Settings from** is back on Files and **Probe this session**
   back at the new rat's default; flip to Tab or change the tick again if this
   rat needs it. Check the red line, the reward box and the cap readout as in
@@ -232,9 +234,21 @@ appear on screen.
 - Never start a new rat on the previous rat's arm: it would continue that
   rat's trial sequence and session cap. Start refuses it ("Session - re-arm
   Phase 3 for this rat").
-- Restarting the recording for the *same* rat (for example after a camera
-  problem) is different: press Stop, then Start, and leave **Arm Phase 3**
-  ticked. The trial sequence and the cap carry on.
+- Recording the *same* rat again (for example after a camera problem) also
+  needs a re-arm: press Stop, untick and re-tick **Arm Phase 3**, then Start.
+  Start refuses until you do ("Session - re-arm Phase 3 for a new session"),
+  so no session file repeats another's trials or water. The new session gets
+  a new trial order (the seed is redrawn at the untick, as between rats) and
+  a fresh session limit, and **Probe this session**
+  goes back to the rat's default. To give the rat less this time, untick Arm,
+  flip **Settings from** to Tab, shorten the limit, then tick Arm. At Start a
+  note on the timeline names the rat's earlier Phase 3 sessions today (since
+  Experiment Control was opened), with their trials, task water and probe;
+  each session's summary counts only its own water, so add the day's
+  summaries together when you set the supplement.
+- After the last Stop of the day, untick **Arm Phase 3**: while it stays
+  ticked the rig keeps running trials and giving water that no session
+  records.
 - The **Restart** button during a recording starts the trial sequence again in
   a new file. If the session cap is on, a second pop-up asks what the cap
   does: **Yes** keeps counting (same clock from Start, same trials so far; the
@@ -282,7 +296,8 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Session - Phase 3 not armed** | Task tab, tick **Arm Phase 3**, press Start again. |
 | **Session - rig not in Free Roam** | Rig view, click **Free Roam**, press Start again. |
 | **Session - re-arm Phase 3 first** | `animals.json`, `reward_calibration.csv` or (for a rat with a cued preset) `phase3_presets.json` changed since you armed. Untick and re-tick **Arm Phase 3**, check the Pulse and cue side, press Start. |
-| **Session - re-arm Phase 3 for this rat** | Phase 3 is still armed for another rat, or its reward was sized for another rat because the Animal ID changed after you ticked Arm (the message names both). Untick and re-tick **Arm Phase 3** (with **New** seed, as in step 8), press Start. The re-arm only takes effect with tracking on and the rig in Free Roam; turn them on first. If you just re-ticked it, wait a moment and press Start again. |
+| **Session - re-arm Phase 3 for this rat** | Phase 3 is still armed for another rat, or its reward was sized for another rat because the Animal ID changed after you ticked Arm (the message names both). Untick and re-tick **Arm Phase 3** (click **New** beside **Sequence seed** first if it has not changed since the last rat, as in step 8), press Start. The re-arm only takes effect with tracking on and the rig in Free Roam; turn them on first. If you just re-ticked it, wait a moment and press Start again. |
+| **Session - re-arm Phase 3 for a new session** | **Arm Phase 3** is still ticked from the session you stopped (the message names it). Untick and re-tick it, press Start. The new session starts a fresh trial sequence and limit; shorten the limit by hand under Tab first if the rat should get less. |
 | **Session - Phase 3 re-arm not applied yet** | You re-ticked **Arm Phase 3**, but the fresh run has not begun. It begins once the task can run: usually tracking on and the rig in Free Roam; the Phase 3 status line names what is missing. Fix it, wait a moment, press Start again. |
 | **Session - rules not armed** | Task tab, tick **Arm rules**, press Start again. For a recording with no rules, pick **Free Recording** instead. |
 | **Session - re-arm the rules for this rat** | The rules were armed for another rat (the message names both). Untick and re-tick **Arm rules**, check the reward line, press Start. |

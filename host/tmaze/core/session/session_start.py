@@ -34,9 +34,10 @@ Pure stdlib; headless tests: python -m unittest tests.test_session_start
 
 from __future__ import annotations
 
-from typing import Callable, List, NamedTuple, Optional
+from typing import Callable, List, NamedTuple, Optional, Sequence
 
 from tmaze.core.protocol import sanitize_animal_id
+from tmaze.core.reward import reward_volume
 from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 
 # The firmware MODE tokens that mean Free Roam. This is the one list: Session
@@ -346,6 +347,61 @@ def run_recorded_refusal(mode: str, *,
     if mode in _NOT_PHASE3 or not recorded_by:
         return None
     return _filled(RUN_ALREADY_RECORDED, session=str(recorded_by))
+
+
+class EarlierSession(NamedTuple):
+    """One Phase 3 session the Session panel recorded in this program run,
+    as its Stop left it: the rat, the date (``YYYY-MM-DD``), the scored
+    trials, the task water in uL and whether the probe was on (each None
+    when unknown). After a Restart inside the recording the trials are the
+    last run's only, while the water also counts the runs the Restart ended
+    (``before_restart_ul`` of it; docs/decisions/0262), and the note says
+    so."""
+    session_id: str
+    animal: str
+    date: str
+    trials: Optional[int]
+    water_ul: Optional[float]
+    probe_on: Optional[bool]
+    before_restart_ul: Optional[float] = None
+
+
+def _earlier_text(s: EarlierSession) -> str:
+    trials = "? trials" if s.trials is None else (
+        f"{s.trials} trial{'s' if s.trials != 1 else ''}")
+    water = ("task water unknown" if s.water_ul is None
+             else f"{reward_volume.format_volume(s.water_ul)} task water")
+    if s.before_restart_ul and s.water_ul is not None:
+        trials += " in its last run"
+        water += (f" incl. {reward_volume.format_volume(s.before_restart_ul)}"
+                  " from runs before a Restart")
+    probe = {True: "probe on", False: "probe off"}.get(s.probe_on,
+                                                        "probe unknown")
+    return f"{s.session_id} ({trials}, {water}, {probe})"
+
+
+def earlier_session_note(
+        earlier: Sequence[EarlierSession], *, animal: str, date: str,
+        normalize: Optional[Callable[[str], Optional[str]]] = None
+) -> Optional[str]:
+    """The information-only note for a Phase 3 session of ``animal`` started
+    on ``date``: every session in ``earlier`` of the same rat (compared as
+    the rat checks do, so an alias matches) on the same date, oldest first;
+    None when there is none (docs/decisions/0285, owner 2026-12-14).
+
+    The new session's limit starts fresh and its summary counts only its own
+    water, so the note says so; nothing is enforced."""
+    key = _animal_key(animal, normalize)
+    same = [s for s in earlier
+            if s.date == date and _animal_key(s.animal, normalize) == key]
+    if not same:
+        return None
+    return ("This rat already ran Phase 3 today: "
+            + "; ".join(_earlier_text(s) for s in same)
+            + ". This session's limit starts fresh and its summary counts "
+            "only its own water: shorten the limit by hand if wanted "
+            "(Settings from: Tab, before Arm) and add the earlier water when "
+            "setting the supplement.")
 
 
 # When the task's own Start checks (whether it is armed, files changed since
