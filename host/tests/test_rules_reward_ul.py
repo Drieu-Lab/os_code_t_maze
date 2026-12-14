@@ -249,6 +249,17 @@ class DescribeRuleRewardsTest(unittest.TestCase):
                 self.assertIn("(blank Animal ID)", text)
         self.assertEqual(re_.describe_rule_rewards([]), ("", False))
 
+    def test_a_tab_arm_says_the_reward_was_typed(self):
+        text, from_roster = re_.describe_rule_rewards(
+            [self._reward(re_.REWARD_SOURCE_PROFILE_UL)], typed=True)
+        self.assertEqual(text, "Reward 70 uL = 365 ms (typed on the Rules "
+                               "tab; 10% sucrose, center port)")
+        self.assertFalse(from_roster)
+        text, _ = re_.describe_rule_rewards(
+            [self._reward(re_.REWARD_SOURCE_PROFILE_MS, ul=None)], typed=True)
+        self.assertEqual(text, "Reward 365 ms as typed on the Rules tab "
+                               "(no volume in the box)")
+
     def test_several_rules_are_named(self):
         rewards = [self._reward(re_.REWARD_SOURCE_ROSTER),
                    re_.ResolvedReward("prime", 2, 365, re_.REWARD_SOURCE_ROSTER,

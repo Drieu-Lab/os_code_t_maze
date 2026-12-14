@@ -32,8 +32,8 @@ On Start it creates a per-session folder tree under the recordings root
 The panel records two kinds of session, chosen by the Task tab's Controller
 selector (docs/decisions/0245): **Phase 3 Cued**, described below, and **Rules
 Shaping** (the Phase 1 / 2a / 2b reward rules). A Rules Shaping session does not
-need Phase 3: Start instead requires the firmware to be in Free Roam (the only
-mode the rules give reward in), asks before starting with the rules not armed,
+need Phase 3: Start instead requires the rules to be armed and the firmware to
+be in Free Roam (the only mode the rules give reward in; docs/decisions/0281),
 labels the bundle ``session_mode: "rules"`` with the stage taken from the active
 Rules profile, has the Rules tab write its event log into ``task/`` (manifest
 stream ``rules_task``), and on Stop reports the rule-fired reward water in the
@@ -912,23 +912,6 @@ class SessionControlView:
     def _show_refusal(self, refusal) -> None:
         self._status_var.set(refusal.status)
         messagebox.showwarning(refusal.title, refusal.message)
-
-    def _confirm_start_unarmed(self) -> bool:
-        """Ask whether to start a Rules Shaping session with the rules not
-        armed (docs/decisions/0245). Uses the injected ``confirm`` when given;
-        otherwise the operator dialog. Best-effort like the weight prompt: a
-        Tk error (e.g. headless) starts the session."""
-        title = "Session - rules not armed"
-        message = ("Rules are not armed - start anyway?\n\n"
-                   'No rule gives reward until "Arm rules" is ticked (Task '
-                   "tab). You can tick it after Start.\n"
-                   "(No = don't start; nothing is recorded.)")
-        if self._confirm is not None:
-            return bool(self._confirm(title, message))
-        try:
-            return bool(messagebox.askyesno(title, message, parent=self.frame))
-        except tk.TclError:
-            return True
 
     def _open_storage_dialog(self) -> None:
         """Popup to view/change the recordings base folder AND the low-disk
@@ -1870,9 +1853,10 @@ class SessionControlView:
         # - Phase 3 Cued: Start REQUIRES Phase 3 to be armed first, so a
         #   recording never starts without the task running (ADR-0060); no
         #   tab to ask (headless / standalone) never refuses. Rules Shaping:
-        #   the firmware must be in Free Roam, the only mode the rules give
-        #   reward in (ADR-0245). Free Recording: Free Roam too, nothing to
-        #   arm (ADR-0284).
+        #   the rules must be armed, since the session records what they run
+        #   (ADR-0281), and the firmware must be in Free Roam, the only mode
+        #   the rules give reward in (ADR-0245). Free Recording: Free Roam
+        #   too, nothing to arm (ADR-0284).
         # - Phase 3: the cue mapping and reward width were read from files at
         #   arm, and a change since would make the trial header disagree with
         #   the run (ADR-0248); a re-arm whose fresh run has not begun would
@@ -1885,7 +1869,8 @@ class SessionControlView:
         refusal = (
             session_start.start_refusal(
                 mode, phase3_armed=None if rules_mode or free_mode else armed,
-                firmware_mode=self._firmware_mode)
+                firmware_mode=self._firmware_mode,
+                rules_armed=armed if rules_mode else None)
             or session_start.phase3_files_changed_refusal(
                 mode, checks.files_changed)
             or session_start.rearm_pending_refusal(
@@ -1906,14 +1891,6 @@ class SessionControlView:
                     armed_animal=armed_animal, normalize=normalize))
         if refusal is not None:
             self._show_refusal(refusal)
-            return
-        # A Rules Shaping session with the rules not armed records a rat that
-        # can earn nothing, so ask first - before the weight prompt and before
-        # anything exists on disk, so "No" leaves nothing behind. No Rules
-        # tab to ask (None) does not ask; Start notes "Rules unavailable".
-        rules_unarmed = rules_mode and armed is False
-        if rules_unarmed and not self._confirm_start_unarmed():
-            self._set_status("Start cancelled (rules not armed)")
             return
 
         # Make sure the dispatcher's active liquid matches the "Reward" field at
@@ -2084,8 +2061,6 @@ class SessionControlView:
                                     session_t0=self._manifest.t0)
         if not bound:
             notes.append(f"{session_start.tab_name(mode)} unavailable")
-        elif rules_unarmed:
-            notes.append("rules not armed")
 
         # Snapshot the definitions/config that shaped this run into config/ so it
         # stays reproducible after the live host/*.json are re-drawn (ADR-0072).

@@ -70,16 +70,28 @@ def is_free_roam(firmware_mode: Optional[str]) -> bool:
 
 
 def start_refusal(mode: str, *, phase3_armed: Optional[bool],
-                  firmware_mode: Optional[str]) -> Optional[Refusal]:
+                  firmware_mode: Optional[str],
+                  rules_armed: Optional[bool] = None) -> Optional[Refusal]:
     """None when a session in ``mode`` may start, else the :class:`Refusal`.
 
     ``phase3_armed`` is whether Phase 3 is armed, or None when there is no
     Phase 3 controller to ask (headless / standalone use), which never
-    refuses. ``firmware_mode`` is the last ``MODE`` token seen on the serial
-    stream, or None / blank when none was seen yet.
+    refuses. ``rules_armed`` is the same for the Rules tab: a Rules Shaping
+    session needs "Arm rules" ticked, as Phase 3 needs its Arm
+    (docs/decisions/0281; a recording without rules is a Free Recording).
+    ``firmware_mode`` is the last ``MODE`` token seen on the serial stream,
+    or None / blank when none was seen yet.
 
     A Free Recording needs Free Roam too and nothing armed
     (docs/decisions/0284). Any other mode is checked as a Phase 3 session."""
+    if mode == MODE_RULES and rules_armed is False:
+        return Refusal(
+            "blocked: arm the rules first (Rules tab)",
+            "Session - rules not armed",
+            'Tick "Arm rules" on the Rules tab first.\n\nThe session records '
+            "the shaping rules, so it won't start until they are armed. For "
+            "a recording without rules, pick Free Recording in the Task "
+            "tab. See docs/decisions/0281.")
     if mode in (MODE_RULES, MODE_FREE):
         if is_free_roam(firmware_mode):
             return None

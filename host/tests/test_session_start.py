@@ -65,6 +65,35 @@ class TestRulesStart(unittest.TestCase):
             self.assertIsNotNone(refusal, msg=repr(fw))
             self.assertIn("not reported its mode yet", refusal.message)
 
+    def test_unarmed_rules_are_refused_before_free_roam(self):
+        """Rules Start requires "Arm rules", as Phase 3 needs its Arm
+        (docs/decisions/0281); the arm comes first, whatever the mode."""
+        for fw in ("FREEROAM", "FULLTASK", None):
+            refusal = start_refusal("rules", phase3_armed=None,
+                                    firmware_mode=fw, rules_armed=False)
+            self.assertEqual(refusal.title, "Session - rules not armed",
+                             msg=repr(fw))
+            self.assertIn("arm the rules first", refusal.status)
+            self.assertIn("Free Recording", refusal.message)
+            self.assertIn("0281", refusal.message)
+
+    def test_armed_rules_or_no_rules_tab_are_checked_for_free_roam_only(self):
+        for armed in (True, None):
+            self.assertIsNone(start_refusal(
+                "rules", phase3_armed=None, firmware_mode="FREEROAM",
+                rules_armed=armed), msg=armed)
+            self.assertIn("Free Roam", start_refusal(
+                "rules", phase3_armed=None, firmware_mode="FULLTASK",
+                rules_armed=armed).status)
+
+    def test_the_rules_arm_is_not_read_for_other_modes(self):
+        self.assertIsNone(start_refusal(
+            "phase3", phase3_armed=True, firmware_mode=None,
+            rules_armed=False))
+        self.assertIsNone(start_refusal(
+            "free", phase3_armed=None, firmware_mode="FREEROAM",
+            rules_armed=False))
+
     def test_is_free_roam(self):
         self.assertTrue(is_free_roam("FREEROAM"))
         self.assertTrue(is_free_roam("free"))

@@ -707,9 +707,12 @@ def resolve_rule_rewards(rules: List[dict], *, liquid: str,
     return out
 
 
-def describe_rule_rewards(rewards: List[ResolvedReward]) -> Tuple[str, bool]:
+def describe_rule_rewards(rewards: List[ResolvedReward], *,
+                          typed: bool = False) -> Tuple[str, bool]:
     """The Rules tab's reward line for one arm, and whether every reward came
-    from the rat's roster (the tab shows the line in orange otherwise)."""
+    from the rat's roster (the tab shows the line in orange otherwise).
+    ``typed`` is an arm under "Settings from: Tab", whose rewards were sized
+    without the roster from the boxes (docs/decisions/0281)."""
     lines = []
     for r in rewards:
         where = f"{liquid_label(r.liquid)}, {normalize_port(r.port)} port"
@@ -717,6 +720,12 @@ def describe_rule_rewards(rewards: List[ResolvedReward]) -> Tuple[str, bool]:
         if r.source == REWARD_SOURCE_ROSTER:
             text = (f"Reward {r.reward_ul:g} uL = {r.pulse_ms} ms "
                     f"(roster, rat {rat}; {where})")
+        elif typed and r.source == REWARD_SOURCE_PROFILE_UL:
+            text = (f"Reward {r.reward_ul:g} uL = {r.pulse_ms} ms "
+                    f"(typed on the Rules tab; {where})")
+        elif typed:
+            text = (f"Reward {r.pulse_ms} ms as typed on the Rules tab "
+                    f"(no volume in the box)")
         elif r.source == REWARD_SOURCE_PROFILE_UL:
             text = (f"Reward {r.reward_ul:g} uL = {r.pulse_ms} ms "
                     f"(profile default: rat {rat} has no roster volume; "

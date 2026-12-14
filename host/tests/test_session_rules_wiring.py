@@ -606,23 +606,17 @@ class SessionRulesWiringTest(unittest.TestCase):
         return reward_volume.round_pulse_ms(reward_volume.pulse_ms_for_volume(
             ul, port=2, liquid="sucrose_10pct"))
 
-    def test_first_arm_during_a_recording_reads_the_roster(self):
+    def test_a_rearm_during_a_recording_keeps_the_roster_it_read(self):
+        """Start needs the rules armed (docs/decisions/0281), so the roster
+        is read at the arm before Start; a re-arm inside the recording keeps
+        it."""
         self._write_roster({"600": 60.0})
         self._set_profile_reward_ul(70.0)
-        self._ready(armed=False)
-        self.answers = [True]                          # start anyway
+        self._ready()
         self.session._start_session()
         self.assertTrue(self.session.is_active())
-        self.rules._enable_var.set(True)
-        self.rules._on_enable()                        # first arm, recording
         self.assertEqual(self._armed_widths(), [self._width_for(60.0)])
         self.assertIn("(roster, rat 600", self.rules._reward_var.get())
-        self.assertEqual(str(self.rules._reward_lbl.cget("foreground")), "")
-        sized = [json.loads(r[7]) for r in self._rules_csv()[1:]
-                 if r[3] == "reward_sized"]
-        self.assertEqual([(s["source"], s["reward_ul"]) for s in sized],
-                         [("roster", 60.0)])
-        # A later re-arm in the same recording keeps the roster it read.
         self._write_roster({"600": 80.0})
         self.rules._enable_var.set(False)
         self.rules._enable_var.set(True)
@@ -753,27 +747,19 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.session._start_session()
         self.assertTrue(self.session.is_active())
 
-    def test_not_armed_and_answer_no_starts_nothing(self):
+    def test_not_armed_start_is_refused(self):
+        """Start no longer offers to record without the rules armed: it
+        refuses, asks nothing and creates nothing (docs/decisions/0281)."""
         self._ready(armed=False)
-        self.answers = [False]
         self.session._start_session()
-        self.assertEqual(len(self.asked), 1)
-        self.assertIn("Rules are not armed - start anyway?", self.asked[0])
+        self.assertEqual(self.asked, [])
         self.assertFalse(self.session.is_active())
         self.assertIsNone(self.session._manifest)
         self.assertEqual(os.listdir(self.recordings), [])
-        self.assertIn("rules not armed", self.session._status_var.get())
-
-    def test_not_armed_and_answer_yes_starts_and_records_it(self):
-        self._ready(armed=False)
-        self.answers = [True]
-        self.session._start_session()
-        self.assertTrue(self.session.is_active())
-        self.assertIn("rules not armed", self.session._status_var.get())
-        self.assertIs(self._manifest()["provenance"]["rules"]["armed"], False)
-        # Nothing was armed, so no settings record (docs/decisions/0280).
-        self.assertFalse(os.path.exists(os.path.join(
-            self.session._session_dir, "config", "session_settings_used.json")))
+        self.assertIn("arm the rules first", self.session._status_var.get())
+        title, message = self.showwarning.call_args[0]
+        self.assertEqual(title, "Session - rules not armed")
+        self.assertIn('Tick "Arm rules"', message)
 
     # ------------------------------------------------------ what the bundle holds
     def test_bundle_is_labelled_rules_with_the_profile_stage(self):
@@ -998,19 +984,18 @@ class SessionRulesWiringTest(unittest.TestCase):
         self._ready()
         self.assertFalse(self.rules.is_armed())
 
-    def test_bundle_gets_a_plain_copy_when_the_rules_did_not_load(self):
+    def test_rules_that_did_not_load_cannot_start_a_session(self):
+        """A rules.json that did not load cannot be armed, and Start needs
+        the rules armed, so no bundle is made (docs/decisions/0281)."""
         with open(self.rules_path, "w", encoding="utf-8") as fh:
             fh.write("{ not json")
         self.rules._reload_rules()
         self.assertIsNone(self.rules.archived_config())
-        self._ready(armed=False)
-        self.answers = [True]
+        self._ready()
+        self.assertFalse(self.rules.is_armed())
         self.session._start_session()
-        # Nothing loaded, so nothing to write in its place: the entry is the
-        # ordinary file copy. (That copy is of the checkout's host/rules.json,
-        # so this test asserts nothing about its contents.)
-        self.assertFalse(self._snapshot_entry("rules.json").get("rewritten"))
-        self.assertFalse(os.path.exists(self._settings_used_path()))
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(os.listdir(self.recordings), [])
 
     def test_profile_without_a_choice_rule_has_no_nonstem_probability(self):
         self._ready()
@@ -1152,10 +1137,11 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.rules._on_enable()
         self.assertFalse(self.rules.is_armed())
         self.assertEqual(len(self.rules._unbound_pulses), 1)
-
-        self.answers = [True]                          # "start anyway?" yes
+        # Start needs the rules armed (docs/decisions/0281), so the count
+        # waits for the next successful arm.
         self.session._start_session()
-        self.assertEqual(len(self.rules.pre_session_reward_pulses()), 1)
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(len(self.rules._unbound_pulses), 1)
 
     def test_rewards_after_a_session_are_not_blamed_on_the_next_one(self):
         self._ready()
@@ -1599,9 +1585,9 @@ class SessionRulesWiringTest(unittest.TestCase):
     def test_arming_with_a_broken_rules_json_is_refused(self):
         """Ticking "Arm rules" when rules.json did not load unticks the box
         with one error, in the wording Phase 3 uses for phase3.json. Start
-        then asks its usual "rules not armed" question, and the bundle says
-        the rules were not armed (WP-4G9, ADR-0267; this test recorded the
-        old "stays ticked" behaviour in WP-4G0)."""
+        then refuses, since the rules are not armed (WP-4G9, ADR-0267,
+        ADR-0281; this test recorded the old "stays ticked" behaviour in
+        WP-4G0)."""
         error = self._break_rules_json()
         self.assertTrue(error.startswith("JSONDecodeError: "), msg=error)
         self.showerror.reset_mock()                    # the Reload's error
@@ -1617,12 +1603,10 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertIsNone(self.rules.armed_animal())
         self._assert_gated("")                         # unticked: line empty
 
-        self.answers = [True]                          # "start anyway?" yes
         self.session._start_session()
-        self.assertTrue(self.session.is_active())
-        self.assertEqual(len(self.asked), 1)
-        self.assertIn("Rules are not armed - start anyway?", self.asked[0])
-        self.assertIs(self._manifest()["provenance"]["rules"]["armed"], False)
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(self.asked, [])
+        self.assertIn("arm the rules first", self.session._status_var.get())
 
     def test_a_broken_rules_json_keeps_a_warning_until_a_clean_reload(self):
         """The reward line keeps the warning (orange) while rules.json cannot
@@ -1649,10 +1633,11 @@ class SessionRulesWiringTest(unittest.TestCase):
     def test_a_refused_arm_writes_nothing_to_the_session_log(self):
         """A tick refused for a broken rules.json sizes nothing and logs
         nothing: no reward_sized row, no session-change row."""
-        self._ready(armed=False)
-        self.answers = [True]                          # "start anyway?" yes
+        self._ready()
         self.session._start_session()
         self.assertTrue(self.session.is_active())
+        self.rules._enable_var.set(False)
+        self.rules._on_enable()
         self._break_rules_json()                       # logs its own reload
         before = self._rules_csv()
         self.rules._enable_var.set(True)
@@ -2203,13 +2188,13 @@ class SessionRulesWiringTest(unittest.TestCase):
         [message] = self.asked
         self.assertIn("the Animal ID is rat 600", message)
 
-    def test_before_the_first_arm_start_reads_the_roster_now(self):
-        """Not armed yet in this window: the id is checked against
-        animals.json as it is now, not the panel's start-up copy."""
+    def test_start_checks_the_id_against_the_roster_read_at_arm(self):
+        """The id is checked against animals.json as the arm read it, not
+        the panel's start-up copy. (Start used to be possible before any
+        arm; it now needs the rules armed, docs/decisions/0281.)"""
         self._two_roster_copies()
         self.animal = "Rat 600"
-        self._ready(armed=False)
-        self.answers.append(True)                     # start unarmed: yes
+        self._ready()
         self.session._start_session()
         self.assertTrue(self.session.is_active())
         self.assertEqual(self.session._manifest.animal, "600")

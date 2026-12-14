@@ -211,6 +211,72 @@ class FilesSettingsTest(unittest.TestCase):
         self.assertEqual(nested["rules"]["p1_well_choice"]["pulse_ms"], 365)
 
 
+class TabSettingsTest(unittest.TestCase):
+    """docs/decisions/0281: a session armed under "Settings from: Tab"."""
+
+    def _tab(self, **kw):
+        cfg = rules_defaults.complete_rules_config(CONFIG)
+        args = dict(rewards=[reward("p1_well_choice",
+                                    REWARD_SOURCE_PROFILE_UL)], limit=LIMIT)
+        args.update(kw)
+        return rules_settings.tab_settings(cfg, **args)
+
+    def test_nothing_loaded_gives_no_record(self):
+        self.assertIsNone(rules_settings.tab_settings(None, rewards=[]))
+
+    def test_boxed_settings_say_tab_the_rest_rules_json(self):
+        rec = self._tab()
+        self.assertEqual(rec["settings_from"], settings_used.SETTINGS_FROM_TAB)
+        rows = by_setting(rec)
+        for name in ("rules.active_profile", "session_limit.max_rewards",
+                     "session_limit.max_minutes",
+                     "rules.p1_well_choice.enabled",
+                     "rules.p1_well_choice.max_topups",
+                     "rules.p1_well_choice.nonstem_reward_prob",
+                     "rules.p1_well_choice.credential",
+                     "rules.p1_well_choice.reward_ul",
+                     "rules.p1_well_choice.pulse_ms",
+                     "rules.p1_well_choice.debias"):
+            self.assertEqual(rows[name]["source"], "tab", msg=name)
+        for name in ("defaults.global_min_interval_ms",
+                     "defaults.min_confidence",
+                     "rules.p1_well_choice.template",
+                     "rules.p1_well_choice.seed"):
+            self.assertEqual(rows[name]["source"], "rules.json", msg=name)
+
+    def test_debias_seed_has_no_box(self):
+        cfg = rules_defaults.complete_rules_config(CONFIG)
+        cfg["active_profile"] = "phase2b"
+        rows = by_setting(rules_settings.tab_settings(
+            cfg, rewards=[reward("p2b", REWARD_SOURCE_PROFILE_MS, 300)]))
+        for f in ("mode", "min", "max", "n"):
+            self.assertEqual(rows[f"rules.p2b.debias.{f}"]["source"], "tab")
+        self.assertEqual(rows["rules.p2b.debias.seed"]["source"], "rules.json")
+
+    def test_no_roster_rows(self):
+        names = [r["setting"] for r in self._tab()["settings"]]
+        self.assertFalse(any(n.startswith("animals.") for n in names))
+
+    def test_same_settings_values_and_marks_as_files_but_the_roster(self):
+        cfg = rules_defaults.complete_rules_config(CONFIG)
+        rewards = [reward("p1_well_choice", REWARD_SOURCE_PROFILE_UL)]
+        files = rules_settings.files_settings(cfg, rewards=rewards,
+                                              limit=LIMIT)
+        tab = rules_settings.tab_settings(cfg, rewards=rewards, limit=LIMIT)
+
+        def strip(rec):
+            return [{k: v for k, v in r.items() if k != "source"}
+                    for r in rec["settings"]
+                    if not r["setting"].startswith("animals.")]
+        self.assertEqual(strip(files), strip(tab))
+
+    def test_input_is_not_modified(self):
+        cfg = rules_defaults.complete_rules_config(CONFIG)
+        before = copy.deepcopy(cfg)
+        rules_settings.tab_settings(cfg, rewards=[], limit=LIMIT)
+        self.assertEqual(cfg, before)
+
+
 def marked(record) -> set:
     """The settings marked as having had no effect (docs/decisions/0283)."""
     return {r["setting"] for r in record["settings"]

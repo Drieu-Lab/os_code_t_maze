@@ -4,10 +4,11 @@ each value comes from (pure core; docs/decisions/0280).
 
 The rows feed the bundle's ``config/session_settings_used.json``
 (docs/decisions/0277), the same file a Phase 3 session writes, with
-``session_mode`` ``rules``. Until the Rules tab gets its "Settings from"
-switch (WP-4M8d3) every shaping session runs on "Files": ``rules.json`` as the
-tab loaded it, the profile picked in the Phase dropdown, and the rat's roster
-reward. The rows, in order:
+``session_mode`` ``rules``. Under "Settings from: Files" a shaping session
+runs on ``rules.json`` as the tab loaded it, the profile picked in the Phase
+dropdown, and the rat's roster reward (:func:`files_settings`); under "Tab"
+on the editor's boxes as they were at Arm (:func:`tab_settings`,
+docs/decisions/0281). The Files rows, in order:
 
   - ``rules.active_profile``: the Phase dropdown's profile, source ``tab``
     (the dropdown always decides; owner). No row for a flat file.
@@ -24,9 +25,7 @@ reward. The rows, in order:
     The reward of an enabled rule carries what ran instead:
     ``reward_ul`` / ``pulse_ms`` are the reward sized at Arm (ADR-0263),
     source ``animals.json`` when the rat's roster volume sized it, else
-    ``rules.json``; ``reward_ul`` is null for a typed width. (The non-stem
-    probability is the written value: the Rules tab's "Apply" does not change
-    the running rule today; WP-4M8d3 replaces that control.)
+    ``rules.json``; ``reward_ul`` is null for a typed width.
     A rule whose id is missing, contains a dot or is shared with another rule
     is listed under its position in the profile instead (``rules.0``, ...).
   - ``animals.reward_ul`` / ``animals.daily_water_ml``: the armed rat's roster
@@ -45,15 +44,16 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from tmaze.core import rules_tab
 from tmaze.core.phase3.phase3_config import (
     ROSTER_DAILY_WATER_ML, ROSTER_REWARD_UL, SOURCE_ROSTER, SOURCE_TAB)
 from tmaze.core.rules_defaults import DEBIAS_KEY, PRIME_TEMPLATE, WELL_TEMPLATE
 from tmaze.core.rules_engine import (
     FIRST_REWARD_SUBFIELDS, REWARD_SOURCE_ROSTER, ResolvedReward)
 from tmaze.core.session.settings_used import (
-    SETTINGS_FROM_FILES, mark_not_in_effect)
+    SETTINGS_FROM_FILES, SETTINGS_FROM_TAB, mark_not_in_effect)
 
 # Where a shaping value came from: rules.json as the Rules tab loaded it.
 SOURCE_RULES = "rules.json"
@@ -194,6 +194,56 @@ def not_in_effect_fields(rule: Mapping[str, Any]) -> set:
     return off & fields
 
 
+def _settings_rows(built_config: Mapping[str, Any], *,
+                   rewards: Sequence[ResolvedReward],
+                   limit: Optional[Mapping[str, Any]],
+                   tab: bool) -> Tuple[List[Dict[str, Any]], set]:
+    """``(rows, settings with no effect)`` both positions share (the roster
+    rows are added by :func:`files_settings`). Under Tab (``tab``) a setting
+    set from an editor box, the session limit and each armed reward say
+    ``tab``; the rest says ``rules.json``."""
+    active, defaults, rules = _profile_parts(built_config)
+    rows: List[Dict[str, Any]] = []
+    off = {f"defaults.{k}" for k in DEFAULTS_COPIED_INTO_RULES}
+    if not tab:
+        off.add(ROSTER_DAILY_WATER_ML)
+
+    def add(setting: str, value, source: str) -> None:
+        rows.append({"setting": setting, "value": _plain(value),
+                     "source": source})
+
+    if active is not None:
+        add(ACTIVE_PROFILE_SETTING, active, SOURCE_TAB)
+    for path, val in _flatten(defaults, "defaults.").items():
+        add(path, val, SOURCE_RULES)
+    if limit is not None:
+        for key in ("max_rewards", "max_minutes"):
+            add(f"session_limit.{key}", limit.get(key),
+                SOURCE_TAB if tab else SOURCE_RULES)
+
+    armed = _armed_rewards_by_position(rules, rewards)
+    for n, (rule, key) in enumerate(zip(rules, _rule_keys(rules))):
+        fields = {f: (v, SOURCE_TAB if tab and rules_tab.has_box(rule, f)
+                      else SOURCE_RULES)
+                  for f, v in _flatten(
+                      {k: v for k, v in rule.items() if k != "id"},
+                      "").items()}
+        reward = armed.get(n)
+        if reward is not None:
+            if tab:
+                src = SOURCE_TAB
+            elif reward.source == REWARD_SOURCE_ROSTER:
+                src = SOURCE_ROSTER
+            else:
+                src = SOURCE_RULES
+            fields["reward_ul"] = (reward.reward_ul, src)
+            fields["pulse_ms"] = (reward.pulse_ms, src)
+        for field, (val, src) in fields.items():
+            add(f"rules.{key}.{field}", val, src)
+        off |= {f"rules.{key}.{f}" for f in not_in_effect_fields(rule)}
+    return rows, off
+
+
 def files_settings(built_config: Optional[Mapping[str, Any]], *,
                    rewards: Sequence[ResolvedReward],
                    limit: Optional[Mapping[str, Any]] = None,
@@ -212,38 +262,35 @@ def files_settings(built_config: Optional[Mapping[str, Any]], *,
     cells. Nothing given is modified."""
     if built_config is None:
         return None
-    active, defaults, rules = _profile_parts(built_config)
-    rows: List[Dict[str, Any]] = []
-    off = {f"defaults.{k}" for k in DEFAULTS_COPIED_INTO_RULES}
-    off.add(ROSTER_DAILY_WATER_ML)
-
-    def add(setting: str, value, source: str) -> None:
+    rows, off = _settings_rows(built_config, rewards=rewards, limit=limit,
+                               tab=False)
+    for setting, value in ((ROSTER_REWARD_UL, roster_reward_ul),
+                           (ROSTER_DAILY_WATER_ML, roster_daily_water_ml)):
         rows.append({"setting": setting, "value": _plain(value),
-                     "source": source})
-
-    if active is not None:
-        add(ACTIVE_PROFILE_SETTING, active, SOURCE_TAB)
-    for path, val in _flatten(defaults, "defaults.").items():
-        add(path, val, SOURCE_RULES)
-    if limit is not None:
-        for key in ("max_rewards", "max_minutes"):
-            add(f"session_limit.{key}", limit.get(key), SOURCE_RULES)
-
-    armed = _armed_rewards_by_position(rules, rewards)
-    for n, (rule, key) in enumerate(zip(rules, _rule_keys(rules))):
-        fields = {f: (v, SOURCE_RULES) for f, v in _flatten(
-            {k: v for k, v in rule.items() if k != "id"}, "").items()}
-        reward = armed.get(n)
-        if reward is not None:
-            src = (SOURCE_ROSTER if reward.source == REWARD_SOURCE_ROSTER
-                   else SOURCE_RULES)
-            fields["reward_ul"] = (reward.reward_ul, src)
-            fields["pulse_ms"] = (reward.pulse_ms, src)
-        for field, (val, src) in fields.items():
-            add(f"rules.{key}.{field}", val, src)
-        off |= {f"rules.{key}.{f}" for f in not_in_effect_fields(rule)}
-
-    add(ROSTER_REWARD_UL, roster_reward_ul, SOURCE_ROSTER)
-    add(ROSTER_DAILY_WATER_ML, roster_daily_water_ml, SOURCE_ROSTER)
+                     "source": SOURCE_ROSTER})
     return {"settings_from": SETTINGS_FROM_FILES,
+            "settings": mark_not_in_effect(rows, off)}
+
+
+def tab_settings(built_config: Optional[Mapping[str, Any]], *,
+                 rewards: Sequence[ResolvedReward],
+                 limit: Optional[Mapping[str, Any]] = None
+                 ) -> Optional[Dict[str, Any]]:
+    """``{"settings_from": "tab", "settings": rows}`` for a shaping session
+    armed under "Settings from: Tab" (docs/decisions/0281), or None when
+    ``built_config`` is None.
+
+    ``built_config`` is the completed rules the engine was built from at
+    Arm, the active profile's rules taken from the editor's boxes. The rows
+    are those of :func:`files_settings` with these sources (owner): a
+    setting the editor has a box for (:func:`rules_tab.has_box`), the
+    session limit and each armed reward say ``tab``; a setting with no box
+    (the defaults block, a rule's template, its seeds, a landmark) says
+    ``rules.json``; ``rules.active_profile`` stays ``tab``. There are no
+    ``animals.*`` rows: the roster is not used under Tab."""
+    if built_config is None:
+        return None
+    rows, off = _settings_rows(built_config, rewards=rewards, limit=limit,
+                               tab=True)
+    return {"settings_from": SETTINGS_FROM_TAB,
             "settings": mark_not_in_effect(rows, off)}
