@@ -23,7 +23,8 @@ so the session records the settings it ran with.
 
 ## Which setting wins
 
-0. **Files or Tab (Phase 3):** the Phase 3 tab's **Settings from** switch
+0. **Files or Tab (Phase 3; the Rules tab has the same switch for
+   `rules.json`, see below):** the Phase 3 tab's **Settings from** switch
    decides, for the whole run, whether the values below come from the files
    (**Files**, the default for every new rat) or from the tab's boxes
    (**Tab**: no preset, no roster reward or side, no daily water target).
@@ -170,13 +171,22 @@ their roster cells name them.
 
 **`host/rules.json`** (tracked; in the bundle, as the rules that ran). The
 Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.
-- Edit: the Rules editor on the Task tab (**Save to rules.json**, which
-  disarms) or by hand, then **Reload rules.json**.
+- Edit: the Rules editor on the Task tab (**Save to rules.json**, which lists
+  the changes and asks first; greyed out while armed or recording) or by hand,
+  then **Reload rules.json**.
+- **Files or Tab:** the Rules tab's **Settings from** switch decides, for the
+  whole run, whether the shaping rules come from this file plus the rat's
+  roster `reward_ul` (**Files**, the default for every new rat) or from the
+  Rules editor's boxes, unsaved (**Tab**: the roster's reward is not used;
+  settings with no box, such as the `defaults` block, still come from this
+  file). Everything is taken at a fresh Arm outside a recording and kept for
+  the whole recording (ADR-0281).
 - What an armed shaping session ran with - the profile picked, its defaults,
-  the limit in force, each rule's fields as written and the reward sized at
-  Arm, plus the rat's roster cells - is listed setting by setting, each with
-  its source, in the bundle's `config/session_settings_used.json` (ADR-0280).
-  A session started without Arm has no such file. The bundle's
+  the limit in force, each rule's fields and the reward sized at Arm, plus
+  under Files the rat's roster cells - is listed setting by setting, each with
+  its source (`tab` for a boxed value under Tab), in the bundle's
+  `config/session_settings_used.json` (ADR-0280, ADR-0281). Start needs the
+  rules armed, so every shaping bundle has one. The bundle's
   `config/rules.json` is this file byte for byte as the Rules tab last loaded
   or saved it (ADR-0282).
 - Each rule type has one table of defaults in

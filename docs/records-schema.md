@@ -280,10 +280,11 @@ Session Start. It differs from a Phase 3 bundle in these places:
   file (`idx, host_unix_s, firmware_mode, event, rule_id, port, pulse_ms,
   detail`), opened at Start with its header row. There are no `phase3_task` /
   `phase3_excursions` streams. Besides the reward events (`prime`, `topup`,
-  `suppressed`, ...), a change made in the Rules tab while the session records
-  leaves one row each: `profile_set` (the Phase dropdown), `rules_saved` (Save)
-  and `rules_reloaded` (Reload), with the profile key in `detail` (and the
-  error text if a reload failed). All three also untick "Arm rules".
+  `suppressed`, ...), files made before ADR-0281 may hold one row for each
+  change made in the Rules tab while the session recorded: `profile_set` (the
+  Phase dropdown), `rules_saved` (Save) and `rules_reloaded` (Reload), with
+  the profile key in `detail` (and the error text if a reload failed). From
+  ADR-0281 those controls are locked while recording, so new files have none.
   A profile with the one-off first reward (ADR-0272) adds `first_reward` /
   `first_reward_topup` reward rows, or one `first_reward_skipped` row
   (`detail` `{"reason": "earned_first", "earned": <event>}`) when an earned
@@ -402,9 +403,9 @@ record was not checked, so its rows say nothing either way.
 - `session_mode` and `stage` are the values in `session_meta.json`;
   `task_label` is `cued task` for `phase3`, `shaping` for `rules` and
   `free recording` for `free`.
-- `settings_from` — the Phase 3 tab's "Settings from" switch at Arm, `files`
-  or `tab` (ADR-0279); always `files` for a shaping session until the Rules
-  tab gets its switch (WP-4M8d3), and for a Free Recording.
+- `settings_from` — the task tab's "Settings from" switch at Arm, `files`
+  or `tab` (Phase 3: ADR-0279; Rules Shaping: ADR-0281; shaping records made
+  before ADR-0281 are always `files`); always `files` for a Free Recording.
 
 **Phase 3 rows.**
 
@@ -439,7 +440,9 @@ whether or not it equalled the file.
 
 **Rules Shaping rows** (ADR-0280; core `rules_settings.py`). Written only when
 the rules were armed at Start and `rules.json` had loaded; otherwise there is
-no file.
+no file. From ADR-0281 Start needs the rules armed, so every new shaping
+bundle has one. The sources below are those of **Files**; under **Tab** see
+the end of this list.
 
 - `rules.active_profile` — the profile picked in the Phase dropdown, source
   `tab` (no row for a flat `rules.json` without profiles).
@@ -465,10 +468,19 @@ no file.
   are not listed; the whole file is in `config/rules.json`.
 - `animals.reward_ul` / `animals.daily_water_ml` — the armed rat's roster
   cells, source `animals.json`, `null` when blank.
+- Under **Tab** (`settings_from` `tab`, ADR-0281): the same rows, values and
+  no-effect marks, but a setting set from a Rules editor box (each rule's
+  edit fields, and `debias` with its mode and numbers), the session limit
+  and each armed `reward_ul` / `pulse_ms` say `tab`; a setting with no box
+  (`defaults.*`, a rule's `template`, its seeds, a landmark) says
+  `rules.json`; `rules.active_profile` stays `tab`. There are no `animals.*`
+  rows: the roster is not used under Tab.
 
-The record is taken at Start. A re-arm, Save, Reload or Phase switch later in
-the same recording is not in it (until WP-4M8d3 freezes the shaping values);
-those leave rows in `task/rules_<id>.csv`.
+The record is taken at Start. From ADR-0281 the shaping values are fixed at
+Arm for the whole recording (Save, Reload and the Phase dropdown are locked),
+so it describes the whole recording. Records made before ADR-0281 may be
+followed by `profile_set` / `rules_saved` / `rules_reloaded` rows in
+`task/rules_<id>.csv`, which marked such a change after Start.
 
 **Rows that had no effect** (v2, ADR-0283). A row gets `"in_effect": false`
 when another setting the code reads switched it off that session. Each case

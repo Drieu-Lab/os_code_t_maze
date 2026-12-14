@@ -673,16 +673,6 @@ rising and falling within and across sessions. The longitudinal analysis uses
 rolling windows (default 20 completed trials) for every strategy rate, so a mode
 that lasts a few dozen trials is visible rather than averaged away. See ADR-0112.
 
-### Settings from (Files / Tab)
-The switch on the Phase 3 tab that says where a run's settings come from.
-**Files** (the default for every new rat): `host/phase3.json`, the rat's
-[cued preset](#preset-cued) and its roster reward and cue side; the tab's
-boxes only show those values, greyed. **Tab**: the boxes decide, starting from
-what Files showed; the preset and the roster's reward and side are not used.
-Either way every value is taken at Arm and kept for the whole recording. The
-bundle's `session_settings_used.json` records which was used. See
-[ADR-0279](decisions/0279-phase3-tab-settings-switch.md).
-
 ### Snapshot
 An immutable (unchangeable) copy of some state, taken at one instant and handed
 off whole. The Tk [poll](#poll--poll-loop) publishes a "gate snapshot" that the
@@ -844,16 +834,21 @@ recordings root. It is the analysis entry point; see
 [docs/records-schema.md](records-schema.md) for the columns and ADR-0081.
 
 ### Settings from (Files / Tab)
-The two positions of a switch on the task tab that say where a session's
-settings come from, a clean either/or. **Files** (the default): the settings
-files - `host/phase3.json`, with the rat's [cued preset](#preset-cued) laid
-over it and the rat's reward and side from the roster (`animals.json`).
-**Tab**: the boxes on the tab, a complete set chosen by hand; the preset and
-the roster's reward and side are not used. The bundle's
-`config/session_settings_used.json` records which position was used and,
-for each setting, where its value came from. See
-[ADR-0278](decisions/0278-settings-core-files-or-tab.md) (the switch reaches
-the screen in WP-4M8c).
+The two positions of a switch beside **Arm** on the Phase 3 tab and on the
+Rules tab that say where a session's settings come from, a clean either/or.
+**Files** (the default for every new rat): the settings files, and the tab's
+boxes only show those values, greyed. On the Phase 3 tab that is
+`host/phase3.json`, with the rat's [cued preset](#preset-cued) laid over it
+and the rat's reward and side from the roster (`animals.json`); on the Rules
+tab it is `host/rules.json` with the rat's roster reward. **Tab**: the boxes
+on the tab decide, starting from what Files showed; the preset and the
+roster's reward (and side) are not used. Either way every value is taken at
+Arm and kept for the whole recording, and the switch goes back to Files for
+each new rat and after Stop. The bundle's `config/session_settings_used.json`
+records which position was used and, for each setting, where its value came
+from. See [ADR-0278](decisions/0278-settings-core-files-or-tab.md),
+[ADR-0279](decisions/0279-phase3-tab-settings-switch.md) (Phase 3) and
+[ADR-0281](decisions/0281-rules-tab-settings-switch.md) (Rules).
 
 ### Tidy (long) format
 A table shaped so each row is one observation with its labels, rather than

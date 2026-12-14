@@ -91,7 +91,8 @@ and Tk. Each module's docstring has the details.
 | `cue_command.py`, `cue_calibration.py` | Which cue stimulus plays, its firmware command, and per-cue volume/frequency calibration. |
 | `rules_defaults.py` | One table of defaults per shaping rule type; fills a loaded `rules.json` to its complete form and refuses unknown keys (ADR-0282). |
 | `rules_engine.py` | Position-based reward rules for the shaping phases (ADR-0023, 0026). |
-| `rules_settings.py` | The shaping settings an armed Rules session ran with, each with its source (`rules.json`, `tab`, `animals.json`), as rows for `session_settings_used.json` (ADR-0280). |
+| `rules_settings.py` | The shaping settings an armed Rules session ran with, each with its source (`rules.json`, `tab`, `animals.json`), as rows for `session_settings_used.json`, for "Settings from" Files or Tab (ADR-0280, ADR-0281). |
+| `rules_tab.py` | The Rules editor's boxes read as rules (for Save and a "Tab" arm, refusing a box the rig cannot use), what they show under Files (the rat's roster volume in the reward box), and which settings have a box (ADR-0281). |
 | `behavior_stats.py` | Live Phase 2a training readout. |
 | `camera_health.py`, `disk_space.py` | Camera frame-drop accounting and the free-disk-space display. |
 | `cpu_policy.py` | The logical processors rig programs stay off (the faulty core, ADR-0240; per machine, ADR-0258). |

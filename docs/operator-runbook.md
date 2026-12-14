@@ -136,7 +136,29 @@ appear on screen.
      change and asks first. Under Files that list can include this rat's
      roster reward or preset values; cancel if you did not mean to make them
      everyone's default. A save changes a tracked file: tell the developer.
-4. **Rules Shaping:** pick the **Phase:** profile, then tick **Arm rules**.
+4. **Rules Shaping:** pick the **Phase:** profile, check **Settings from**
+   (next to **Arm rules**), then tick **Arm rules**. Start needs the rules
+   armed.
+   - **Settings from** is on **Files** for every new rat, the normal case: the
+     Rules editor shows, greyed, what the rat will get from `rules.json`, with
+     the rat's roster reward in the **reward_ul** box (labelled `from
+     animals.json`). To run this rat on other values without saving them,
+     click **Tab**: the boxes start from what Files showed and can be edited,
+     and the roster's reward is not used. Picking another phase or **Reload
+     rules.json** under Tab keeps Tab and refills the boxes with that phase's
+     file values. The switch goes back to Files when the Animal ID changes and
+     after each Stop (ADR-0281): **type the Animal ID first, then flip to
+     Tab.**
+   - **Everything is fixed for the recording.** While armed or recording, the
+     switch, the editor, **Phase**, **Save to rules.json** and **Reload
+     rules.json** are greyed out, and the values taken at Arm hold until the
+     recording ends: unticking and re-ticking Arm inside the recording keeps
+     them. To change a value: before Start, untick Arm, change it, tick Arm;
+     after Start, Stop and start a new session.
+   - **Save to rules.json** writes what the editor shows (under Files that
+     includes this rat's roster reward), lists every value that would change
+     and asks first; cancel if you did not mean to make it everyone's default.
+     A save changes a tracked file: tell the developer.
    - The line under **Arm rules** gives the reward, e.g. `Reward 70 uL =
      365 ms (roster, rat 600; ...)`. The volume is the rat's **reward (uL)** in
      the Records Manager's Roster tab; change it there, not in the profile.
@@ -154,9 +176,10 @@ appear on screen.
    - Each shaping phase stops rewarding after **150 rewards or 45 minutes**
      from **Start session**, whichever comes first. The status line under
      **Arm rules** counts down (`cap: 87/150 · 22:10/45:00`). Lick top-ups
-     and your **Solenoid test** presses are not counted. To change the limit,
-     use the **Session limit** row in the Rules editor and **Save**; it applies
-     from the next recording.
+     and your **Solenoid test** presses are not counted. To change the limit
+     for everyone, use the **Session limit** row in the Rules editor and
+     **Save**; for this rat only, type it under **Tab**. It applies from the
+     next Arm.
 
 ### 5. Session panel (Rig view, bottom right)
 
@@ -172,7 +195,7 @@ appear on screen.
    Type the weight. Cancel asks "Start the session without a weight?". The
    session clock starts only after this box closes.
 3. The status line reads `ACTIVE <session id>`. Anything in `[...]` after it is
-   a warning (for example a retired rat, or `rules not armed`).
+   a warning (for example a retired rat).
 4. **Notes...** for anything about this rat and session. **Rig note...** for
    things about the rig itself (see "Rig notes" below).
 5. Give hand rewards from **Solenoid test** only after Start. From then until
@@ -223,8 +246,9 @@ appear on screen.
   end-of-session summary count all the water the rat earned in the recording,
   before and after the Restart, so the supplement they give is right.
 - Rules Shaping: Stop unticks **Arm rules**; tick it again **after** changing
-  the Animal ID, so the reward is that rat's. Start refuses a rat the rules
-  were not armed for ("Session - re-arm the rules for this rat").
+  the Animal ID, so the reward is that rat's. **Settings from** is back on
+  Files. Start refuses a rat the rules were not armed for ("Session - re-arm
+  the rules for this rat").
 - Repeat from step 5.
 
 ### 9. End of day
@@ -260,7 +284,7 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Session - re-arm Phase 3 first** | `animals.json`, `reward_calibration.csv` or (for a rat with a cued preset) `phase3_presets.json` changed since you armed. Untick and re-tick **Arm Phase 3**, check the Pulse and cue side, press Start. |
 | **Session - re-arm Phase 3 for this rat** | Phase 3 is still armed for another rat, or its reward was sized for another rat because the Animal ID changed after you ticked Arm (the message names both). Untick and re-tick **Arm Phase 3** (with **New** seed, as in step 8), press Start. The re-arm only takes effect with tracking on and the rig in Free Roam; turn them on first. If you just re-ticked it, wait a moment and press Start again. |
 | **Session - Phase 3 re-arm not applied yet** | You re-ticked **Arm Phase 3**, but the fresh run has not begun. It begins once the task can run: usually tracking on and the rig in Free Roam; the Phase 3 status line names what is missing. Fix it, wait a moment, press Start again. |
-| **Session - rules not armed** | No = don't start, go tick **Arm rules**. Yes = start anyway; no reward until you tick it. |
+| **Session - rules not armed** | Task tab, tick **Arm rules**, press Start again. For a recording with no rules, pick **Free Recording** instead. |
 | **Session - re-arm the rules for this rat** | The rules were armed for another rat (the message names both). Untick and re-tick **Arm rules**, check the reward line, press Start. |
 | **Session - re-arm the rules first** | `animals.json` or `reward_calibration.csv` changed since you armed the rules. Untick and re-tick **Arm rules**, check the reward line, press Start. |
 | **Session - check failed** | The task tab hit an error while checking its settings (the message names the tab and the error). Untick and re-tick **Arm Phase 3** or **Arm rules**, press Start. If it shows again, stop and report it with the message text. |

@@ -3,8 +3,8 @@ settings_switch.py - the "Settings from: Files / Tab" rules both task tabs
 share (pure core).
 
 A task tab with the switch (the Phase 3 tab since docs/decisions/0279; the
-Rules tab from WP-4M8d3) follows the same rules, kept here so the two cannot
-drift apart:
+Rules tab since docs/decisions/0281) follows the same rules, kept here so the
+two cannot drift apart:
 
 - **Lock** - :func:`switch_locked`: the switch, the boxes, Save and Reload
   are greyed out while the tab is armed or a recording runs, so what is shown

@@ -318,6 +318,10 @@ def _stub_dialogs(case):
         p = mock.patch(f"tkinter.messagebox.{name}")
         case.addCleanup(p.stop)
         setattr(case, name, p.start())
+    # Save lists its changes and asks first (docs/decisions/0281): OK.
+    p = mock.patch("tkinter.messagebox.askokcancel", return_value=True)
+    case.addCleanup(p.stop)
+    case.askokcancel = p.start()
 
 
 class SessionRulesWiringTest(unittest.TestCase):
@@ -416,6 +420,13 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.rules._enable_var.set(armed)
         if armed:
             self.rules._on_enable()
+
+    def _rearm(self):
+        """The operator unticks and re-ticks "Arm rules" (two clicks)."""
+        self.rules._enable_var.set(False)
+        self.rules._on_enable()
+        self.rules._enable_var.set(True)
+        self.rules._on_enable()
 
     def _write_roster(self, reward_ul_by_rat):
         """The test animals.json: ``{rat id: reward_ul or None}``."""
@@ -574,7 +585,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertIn("rules armed for 600 - re-arm for 601",
                       self.session._status_var.get())
         self.assertEqual(os.listdir(self.recordings), [])
-        self.rules._on_enable()                        # the operator re-arms
+        self._rearm()                                  # the operator re-arms
         self.session._start_session()
         self.assertTrue(self.session.is_active())
         self.assertEqual(self._manifest()["provenance"]["rules"]["rewards"][0]
@@ -588,7 +599,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertFalse(self.session.is_active())
         self.assertIn("animals.json changed since the rules were armed",
                       self.session._status_var.get())
-        self.rules._on_enable()
+        self._rearm()
         self.session._start_session()
         self.assertTrue(self.session.is_active())
 
@@ -606,22 +617,25 @@ class SessionRulesWiringTest(unittest.TestCase):
         return reward_volume.round_pulse_ms(reward_volume.pulse_ms_for_volume(
             ul, port=2, liquid="sucrose_10pct"))
 
-    def test_a_rearm_during_a_recording_keeps_the_roster_it_read(self):
-        """Start needs the rules armed (docs/decisions/0281), so the roster
-        is read at the arm before Start; a re-arm inside the recording keeps
-        it."""
+    def test_a_retick_inside_a_recording_keeps_the_run(self):
+        """An untick inside a recording pauses the run; the re-tick resumes
+        it with the reward sized at the first arm, re-reading nothing and
+        writing no second reward_sized row (docs/decisions/0281)."""
         self._write_roster({"600": 60.0})
         self._set_profile_reward_ul(70.0)
         self._ready()
         self.session._start_session()
         self.assertTrue(self.session.is_active())
         self.assertEqual(self._armed_widths(), [self._width_for(60.0)])
-        self.assertIn("(roster, rat 600", self.rules._reward_var.get())
         self._write_roster({"600": 80.0})
         self.rules._enable_var.set(False)
+        self.rules._on_enable()
         self.rules._enable_var.set(True)
         self.rules._on_enable()
+        self.assertTrue(self.rules.is_armed())
         self.assertEqual(self._armed_widths(), [self._width_for(60.0)])
+        self.assertEqual([r[3] for r in self._rules_csv()[1:]
+                          if r[3] == "reward_sized"], [])
 
     def test_an_unreadable_roster_uses_the_profile_volume_with_a_note(self):
         with open(self.roster_path, "w", encoding="utf-8") as fh:
@@ -1125,8 +1139,13 @@ class SessionRulesWiringTest(unittest.TestCase):
                 rule["reward_ul"] = 70.0
             self.dispatcher.set_active_liquid("water")   # seed row only
 
+        def untick():
+            self.rules._enable_var.set(False)
+            self.rules._on_enable()
+
         for label, refuse in (("no scale", no_scale), ("no zones", no_zones),
                               ("cannot size", cannot_size)):
+            untick()
             refuse()
             self.rules._enable_var.set(True)
             self.rules._on_enable()
@@ -1174,27 +1193,42 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertIn("[rules disarmed]", self.session._status_var.get())
 
     def test_stop_says_nothing_about_disarming_when_not_armed(self):
-        self._ready(armed=False)
-        self.answers = [True]
+        self._ready()
         self.session._start_session()
+        self.rules._enable_var.set(False)              # paused in the session
+        self.rules._on_enable()
         self.session._stop_session()
         self.assertNotIn("rules disarmed", self.session._status_var.get())
 
     # --------------------------------- changes to the rules during a session
-    def test_profile_switch_save_and_reload_leave_a_row_in_the_session_file(self):
+    def test_profile_save_and_reload_are_refused_while_recording(self):
+        """Phase, Save and Reload are locked while a recording runs, even
+        with Arm unticked, so the rules cannot change under it and the
+        session's file needs no change rows (docs/decisions/0281)."""
         self._ready()
         self.session._start_session()
         self._serial("5000,S,0,1")                     # some serial traffic
+        self.rules._enable_var.set(False)              # paused in the session
+        self.rules._on_enable()
+        with open(self.rules_path, "rb") as fh:
+            before = fh.read()
         self._pick_profile(self._PHASE1_LABEL)
+        self.assertEqual(self.rules._active_profile, "phase2a")
+        self.assertNotEqual(self.rules._profile_var.get(), self._PHASE1_LABEL)
         self.rules._save_rules()
+        self.assertIn("Nothing saved", self.showinfo.call_args[0][1])
         self.rules._reload_rules()
+        self.assertIn("Untick Arm rules", self.showinfo.call_args[0][1])
+        with open(self.rules_path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        self.rules._poll()
+        for w in (self.rules._reload_btn, self.rules._save_rules_btn,
+                  *self.rules._switch_radios):
+            self.assertEqual(str(w.cget("state")), "disabled")
+        self.assertEqual(str(self.rules._profile_cmb.cget("state")),
+                         "disabled")
         self.session._stop_session()
-        rows = [(r[3], json.loads(r[7]) if r[7] else {})
-                for r in self._rules_csv()[1:]]
-        self.assertEqual(rows, [("profile_set", {"profile": "phase1"}),
-                                ("rules_saved", {"profile": "phase1"}),
-                                ("rules_reloaded", {"profile": "phase1"})])
-        self.assertEqual(self._summary()["estimated_water"]["pulses"], 0)
+        self.assertEqual([r[3] for r in self._rules_csv()[1:]], [])
         self._assert_clean_audit()
 
     def test_changes_outside_a_session_open_no_log_file(self):
@@ -1527,9 +1561,11 @@ class SessionRulesWiringTest(unittest.TestCase):
             "gated: reward not sized - untick and re-tick Arm rules")
         # No rules at all: a rules.json that does not load. The arm step now
         # refuses this (WP-4G9), so the box is set directly to reach the
-        # gate's own fallback text.
+        # gate's own fallback text. Reload is locked while armed
+        # (docs/decisions/0281), so the box is unticked for it.
         with open(self.rules_path, "w", encoding="utf-8") as fh:
             fh.write("{ not json")
+        self.rules._enable_var.set(False)
         self.rules._reload_rules()
         self.rules._enable_var.set(True)
         self._assert_gated("gated: no rules loaded")
@@ -1629,23 +1665,6 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(str(self.rules._reward_lbl.cget("foreground")), "")
         self._ready()
         self.assertTrue(self.rules.is_armed())
-
-    def test_a_refused_arm_writes_nothing_to_the_session_log(self):
-        """A tick refused for a broken rules.json sizes nothing and logs
-        nothing: no reward_sized row, no session-change row."""
-        self._ready()
-        self.session._start_session()
-        self.assertTrue(self.session.is_active())
-        self.rules._enable_var.set(False)
-        self.rules._on_enable()
-        self._break_rules_json()                       # logs its own reload
-        before = self._rules_csv()
-        self.rules._enable_var.set(True)
-        self.rules._on_enable()
-        self.assertFalse(self.rules.is_armed())
-        rows = self._rules_csv()
-        self.assertEqual(rows, before)
-        self.assertNotIn("reward_sized", [r[3] for r in rows[1:]])
 
     def test_a_broken_rules_json_at_launch_shows_the_warning(self):
         """A tab built on a broken rules.json shows the warning from the
@@ -2263,25 +2282,25 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(water["first_reward_pulses"], 1)
 
     def test_first_reward_is_once_per_recording_through_rule_changes(self):
-        """Re-arm, Save, Reload and a phase switch rebuild or re-arm the
-        rules; none of them makes the first reward owed again."""
+        """A re-arm inside the recording does not make the first reward owed
+        again; Save, Reload and a phase switch are refused while it records
+        (docs/decisions/0281), so they cannot either."""
         self._use_first_reward()
         self._arm()
         self.session._start_session()
         self._visit()
         self.assertEqual(len(self.sent), 1)
         self.rules._enable_var.set(False)
+        self.rules._on_enable()
         self._visit()                                  # gate shut
         self._arm()
         self._visit()
+        self.rules._enable_var.set(False)
+        self.rules._on_enable()
         self.rules._save_rules()
-        self._arm()
-        self._visit()
         self.rules._reload_rules()
-        self._arm()
-        self._visit()
         self._pick_profile(_RULES_JSON["profiles"]["phase2a"]["label"])
-        self._pick_profile(self._PHASE1_LABEL)
+        self.assertEqual(self.rules._active_profile, "phase1")
         self._arm()
         self._visit()
         self.assertEqual(len(self.sent), 1)
@@ -2413,6 +2432,7 @@ class SessionRulesWiringTest(unittest.TestCase):
                          ("300", "3", "1.0", "0", ""))
 
     def test_save_writes_complete_rules(self):
+        self._editor_vars()["max_topups"].set("4")     # one change to save
         self.rules._save_rules()                       # Phase 2a, box off
         with open(self.rules_path, encoding="utf-8") as fh:
             saved = json.load(fh)
@@ -2446,6 +2466,367 @@ class SessionRulesWiringTest(unittest.TestCase):
                       self.showerror.call_args[0][1])
         with open(self.rules_path, "rb") as fh:
             self.assertEqual(fh.read(), before)
+
+    # ------------------------- Settings from: Files / Tab (ADR-0281)
+    def _flip(self, position):
+        """The operator clicks Files or Tab."""
+        self.rules._settings_from_var.set(position)
+        self.rules._on_settings_from_changed()
+
+    def _untick(self):
+        self.rules._enable_var.set(False)
+        self.rules._on_enable()
+
+    def _loaded_rule(self, profile="phase2a"):
+        return self.rules._config["profiles"][profile]["rules"][0]
+
+    def test_files_shows_the_roster_volume_and_tab_starts_from_it(self):
+        self._write_roster({"600": 70.0})
+        self._set_profile_reward_ul(50.0)
+        self.rules._poll()
+        [row] = self.rules._editor_rows
+        box = row["widgets"]["reward_ul"]
+        self.assertEqual(row["vars"]["reward_ul"].get(), "70")
+        self.assertEqual(row["reward_note"].get(), "from animals.json")
+        self.assertEqual(str(box.cget("state")), "disabled")
+        self._flip("tab")
+        self.assertEqual(row["vars"]["reward_ul"].get(), "70")
+        self.assertEqual(row["reward_note"].get(), "")
+        self.assertEqual(str(box.cget("state")), "normal")
+        # Another rat in the Animal ID box: back to Files, its own volume.
+        self._write_roster({"600": 70.0, "601": 60.0})
+        self.animal = "601"
+        self.rules._poll()
+        self.assertEqual(self.rules._position(), "files")
+        self.assertEqual(row["vars"]["reward_ul"].get(), "60")
+        self.assertEqual(str(box.cget("state")), "disabled")
+
+    def test_a_tab_arm_runs_the_boxes_and_records_them_as_tab(self):
+        self._write_roster({"600": 70.0})
+        self._pick_profile(self._PHASE1_LABEL)
+        with open(self.rules_path, "rb") as fh:
+            on_disk = fh.read()
+        self._flip("tab")
+        v = self._editor_vars()
+        v["reward_ul"].set("50")
+        v["nonstem_reward_prob"].set("0.25")
+        self._ready()
+        self.assertTrue(self.rules.is_armed())
+        self.assertEqual(self._armed_widths(), [self._width_for(50.0)])
+        self.assertEqual(
+            self.rules._engine.rules[0]._trigger.nonstem_reward_prob, 0.25)
+        self.assertIn("(typed on the Rules tab;", self.rules._reward_var.get())
+        # Nothing was saved: the file and the loaded rules are unchanged.
+        with open(self.rules_path, "rb") as fh:
+            self.assertEqual(fh.read(), on_disk)
+        self.assertEqual(self._loaded_rule("phase1")["nonstem_reward_prob"],
+                         0.4)
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self.rules.resolved_settings()["nonstem_reward_prob"],
+                         0.25)
+        record = self._read_json("config", "session_settings_used.json")
+        self.assertEqual(record["settings_from"], "tab")
+        rows = self._used_rows()
+
+        def row(name):
+            return rows[name]["value"], rows[name]["source"]
+
+        self.assertEqual(row("rules.active_profile"), ("phase1", "tab"))
+        self.assertEqual(row("rules.p1_well_choice.reward_ul"), (50.0, "tab"))
+        self.assertEqual(row("rules.p1_well_choice.pulse_ms"),
+                         (self._width_for(50.0), "tab"))
+        self.assertEqual(row("rules.p1_well_choice.nonstem_reward_prob"),
+                         (0.25, "tab"))
+        self.assertEqual(row("rules.p1_well_choice.template")[1], "rules.json")
+        self.assertEqual(row("defaults.global_min_interval_ms"),
+                         (500, "rules.json"))
+        self.assertFalse([n for n in rows if n.startswith("animals.")])
+        armed = self._manifest()["provenance"]["rules"]["rewards"][0]
+        self.assertEqual((armed["reward_ul"], armed["source"]),
+                         (50.0, "profile_ul"))
+        self.session._stop_session()
+        # After Stop the run is dropped: the engine is back on the file's
+        # values and the switch on Files at the next look.
+        self.assertIsNone(self.rules._run)
+        self.assertEqual(
+            self.rules._engine.rules[0]._trigger.nonstem_reward_prob, 0.4)
+        self.rules._poll()
+        self.assertEqual(self.rules._position(), "files")
+        self.assertEqual(self._editor_vars()["nonstem_reward_prob"].get(),
+                         "0.4")
+
+    def test_a_tab_value_the_rig_cannot_use_refuses_the_arm(self):
+        def set_debias_n_empty(v):
+            db = self.rules._editor_rows[0]["debias"]["vars"]
+            db["mode"].set("fixed")
+            db["n"].set("")
+
+        for label, change, want in (
+                ("empty", lambda v: v["max_topups"].set(""),
+                 "max_topups is empty"),
+                ("text", lambda v: v["pulse_ms"].set("abc"),
+                 "is not a whole number"),
+                ("debias", set_debias_n_empty, "debias n is empty")):
+            self._flip("tab")                          # refill from Files
+            change(self._editor_vars())
+            self.showerror.reset_mock()
+            self._ready()
+            self.assertFalse(self.rules.is_armed(), msg=label)
+            self.assertIsNone(self.rules._run, msg=label)
+            message = self.showerror.call_args[0][1]
+            self.assertIn(want, message, msg=label)
+            self.assertIn("switch Settings from back to Files", message)
+
+    def test_a_tab_valve_time_of_zero_or_less_is_refused(self):
+        """Owner (ADR-0281): > 0 like the Phase 3 tab, at a Tab Arm and at
+        Save; no upper bound."""
+        with open(self.rules_path, "rb") as fh:
+            before = fh.read()
+        for raw in ("0", "-5"):
+            self._flip("tab")
+            v = self._editor_vars()
+            v["reward_ul"].set("")
+            v["pulse_ms"].set(raw)
+            self.showerror.reset_mock()
+            self._ready()
+            self.assertFalse(self.rules.is_armed(), msg=raw)
+            self.assertIn("pulse_ms must be > 0",
+                          self.showerror.call_args[0][1])
+            self.showerror.reset_mock()
+            self.rules._save_rules()
+            self.assertIn("pulse_ms must be > 0",
+                          self.showerror.call_args[0][1])
+        with open(self.rules_path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        self._editor_vars()["pulse_ms"].set("3000")
+        self._ready()
+        self.assertEqual(self._armed_widths(), [3000])
+
+    def test_a_bad_tab_limit_refuses_the_arm(self):
+        self._flip("tab")
+        self.rules._limit_vars["max_rewards"].set("lots")
+        self._ready()
+        self.assertFalse(self.rules.is_armed())
+        self.assertIsNone(self.rules._run)
+        message = self.showerror.call_args[0][1]
+        self.assertIn("switch Settings from back to Files", message)
+        self.assertIn("The rules were not armed.", message)
+
+    def test_a_tab_volume_that_cannot_be_sized_refuses_the_arm(self):
+        for label, liquid, ul, want in (
+                ("no curve", "water", "50", "no measured curve"),
+                ("zero", "sucrose_10pct", "0", "reward_ul")):
+            self.dispatcher.set_active_liquid(liquid)
+            self._flip("tab")
+            self._editor_vars()["reward_ul"].set(ul)
+            self.showerror.reset_mock()
+            self._ready()
+            self.assertFalse(self.rules.is_armed(), msg=label)
+            self.assertIsNone(self.rules._run, msg=label)
+            self.assertIn(want, self.showerror.call_args[0][1], msg=label)
+
+    def test_a_retick_inside_a_recording_keeps_the_tab_run(self):
+        self._pick_profile(self._PHASE1_LABEL)
+        self._flip("tab")
+        v = self._editor_vars()
+        v["reward_ul"].set("50")
+        v["nonstem_reward_prob"].set("0.25")
+        self._ready()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self._untick()
+        self.rules._enable_var.set(True)
+        self.rules._on_enable()
+        self.assertTrue(self.rules.is_armed())
+        self.assertEqual(self.rules._run.settings_from, "tab")
+        self.assertEqual(self._armed_widths(), [self._width_for(50.0)])
+        self.assertEqual(
+            self.rules._engine.rules[0]._trigger.nonstem_reward_prob, 0.25)
+
+    def test_under_files_every_box_is_greyed_and_the_phase_can_change(self):
+        self._pick_profile(self._PHASE1_LABEL)
+        self.rules._poll()
+        self.assertEqual(self.rules._position(), "files")
+        [row] = self.rules._editor_rows
+        for key, w in [*row["widgets"].items(),
+                       *row.get("debias", {}).get("widgets", {}).items()]:
+            self.assertEqual(str(w.cget("state")), "disabled", msg=key)
+        for w in self.rules._limit_widgets:
+            self.assertEqual(str(w.cget("state")), "disabled")
+        for w in (*self.rules._switch_radios, self.rules._reload_btn,
+                  self.rules._save_rules_btn):
+            self.assertEqual(str(w.cget("state")), "normal")
+        self.assertEqual(str(self.rules._profile_cmb.cget("state")),
+                         "readonly")
+        self._pick_profile("Phase 2a - stem-gated choice (prime at choice)")
+        self.assertEqual(self.rules._active_profile, "phase2a")
+
+    def test_a_save_with_nothing_changed_writes_nothing(self):
+        with open(self.rules_path, "rb") as fh:
+            before = fh.read()
+        self.rules._save_rules()
+        self.assertIn("nothing to save", self.showinfo.call_args[0][1])
+        self.askokcancel.assert_not_called()
+        with open(self.rules_path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_an_unreadable_roster_under_tab_names_the_typed_reward(self):
+        with open(self.roster_path, "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        self._flip("tab")
+        self._editor_vars()["reward_ul"].set("50")
+        self._ready()
+        self.assertTrue(self.rules.is_armed())
+        line = self.rules._reward_var.get()
+        self.assertIn("no roster loaded, so the reward typed on the Rules "
+                      "tab is used.", line)
+        self.assertNotIn("profile's reward", line)
+
+    def test_a_tab_limit_is_the_one_the_recording_runs(self):
+        self._flip("tab")
+        self.rules._limit_vars["max_rewards"].set("2")
+        self._ready()
+        self.session._start_session()
+        self.assertEqual(self.rules.resolved_settings()["session_limit"],
+                         {"max_rewards": 2, "max_minutes": None})
+        self.assertEqual(self._used_rows()["session_limit.max_rewards"],
+                         {"setting": "session_limit.max_rewards", "value": 2,
+                          "source": "tab"})
+        self._rule_reward()
+        self._rule_reward()
+        self.assertEqual(self.rules.limit_reached()["max_rewards"], 2)
+        self.assertNotIn("session_limit", self.rules._profiles["phase2a"])
+
+    def test_under_tab_a_roster_change_after_arm_still_blocks_start(self):
+        """The roster is not used under Tab, but Start still refuses after
+        it changed since Arm (owner: shared by default, ADR-0281)."""
+        self._flip("tab")
+        self._ready()
+        time.sleep(0.02)
+        self._write_roster({"600": 80.0})
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("animals.json changed since the rules were armed",
+                      self.session._status_var.get())
+
+    def test_an_emptied_debias_number_is_refused_at_save(self):
+        self._flip("tab")
+        db = self.rules._editor_rows[0]["debias"]["vars"]
+        db["mode"].set("uniform")
+        db["min"].set("")
+        self.rules._save_rules()
+        self.assertIn("debias min is empty", self.showerror.call_args[0][1])
+        self.askokcancel.assert_not_called()
+
+    def test_the_switch_and_editor_lock_while_armed(self):
+        self._flip("tab")
+        self._ready()
+        self.rules._poll()
+        [row] = self.rules._editor_rows
+        locked = [*self.rules._switch_radios, self.rules._reload_btn,
+                  self.rules._save_rules_btn, *row["widgets"].values(),
+                  *self.rules._limit_widgets]
+        for w in locked:
+            self.assertEqual(str(w.cget("state")), "disabled")
+        self.assertEqual(str(self.rules._profile_cmb.cget("state")),
+                         "disabled")
+        self._untick()
+        self.rules._poll()
+        self.assertEqual(self.rules._position(), "tab")
+        for w in (*self.rules._switch_radios, self.rules._reload_btn,
+                  row["widgets"]["max_topups"]):
+            self.assertEqual(str(w.cget("state")), "normal")
+
+    def test_an_animal_change_resets_the_switch_once_unlocked(self):
+        self.rules._poll()
+        self._flip("tab")
+        self._ready()
+        self.animal = "601"
+        self.rules._poll()
+        self.assertEqual(self.rules._position(), "tab")    # armed: waits
+        self._untick()
+        self.rules._poll()
+        self.assertEqual(self.rules._position(), "files")
+
+    def test_untick_outside_a_recording_drops_a_tab_run(self):
+        self._flip("tab")
+        self._editor_vars()["reward_ul"].set("50")
+        self._ready()
+        self.assertEqual(self._armed_widths(), [self._width_for(50.0)])
+        self._untick()
+        self.assertIsNone(self.rules._run)
+        self.assertFalse(self.rules._rewards_sized)
+        self.assertEqual(self._editor_vars()["reward_ul"].get(), "50")
+        self._flip("files")
+        self._ready()                                  # the file: 300 ms typed
+        self.assertEqual(self._armed_widths(), [300])
+
+    def test_a_phase_change_under_tab_refills_and_keeps_tab(self):
+        self._flip("tab")
+        self._editor_vars()["max_topups"].set("9")
+        self._pick_profile(self._PHASE1_LABEL)
+        self.assertEqual(self.rules._position(), "tab")
+        v = self._editor_vars()
+        self.assertEqual(v["max_topups"].get(), "1")
+        self.assertEqual(v["nonstem_reward_prob"].get(), "0.4")
+        self.assertEqual(str(self.rules._editor_rows[0]["widgets"]
+                             ["max_topups"].cget("state")), "normal")
+        # Reload refills the same way.
+        v["max_topups"].set("9")
+        self.rules._reload_rules()
+        self.assertEqual(self.rules._position(), "tab")
+        self.assertEqual(self._editor_vars()["max_topups"].get(), "1")
+
+    def test_save_lists_the_changes_and_cancel_writes_nothing(self):
+        with open(self.rules_path, "rb") as fh:
+            before = fh.read()
+        self._flip("tab")
+        self._editor_vars()["max_topups"].set("4")
+        self.askokcancel.return_value = False
+        self.rules._save_rules()
+        message = self.askokcancel.call_args[0][1]
+        self.assertIn("profiles.phase2a.rules.p2a_well_stem.max_topups: "
+                      "1 -> 4", message)
+        with open(self.rules_path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        self.assertEqual(self._loaded_rule()["max_topups"], 1)
+        self.askokcancel.return_value = True
+        self.rules._save_rules()
+        with open(self.rules_path, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        self.assertEqual(
+            saved["profiles"]["phase2a"]["rules"][0]["max_topups"], 4)
+        self.assertEqual(self._loaded_rule()["max_topups"], 4)
+
+    def test_save_under_files_writes_the_roster_volume_shown(self):
+        self._write_roster({"600": 70.0})
+        self.rules._poll()
+        self.rules._save_rules()
+        self.assertIn("reward_ul: None -> 70.0",
+                      self.askokcancel.call_args[0][1])
+        with open(self.rules_path, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        self.assertEqual(
+            saved["profiles"]["phase2a"]["rules"][0]["reward_ul"], 70.0)
+
+    def test_a_failed_save_changes_nothing_in_memory(self):
+        """A Save refused for one bad box leaves the loaded rules as they
+        were, so the next Files arm runs the file's values."""
+        self._flip("tab")
+        v = self._editor_vars()
+        v["max_topups"].set("7")
+        self.rules._limit_vars["max_rewards"].set("lots")
+        self.rules._save_rules()
+        self.assertIn("Nothing saved", self.showerror.call_args[0][1])
+        self.assertEqual(self._loaded_rule()["max_topups"], 1)
+        self.assertNotIn("session_limit", self.rules._profiles["phase2a"])
+        self._flip("files")
+        self._ready()
+        built = self.rules._run.built_config
+        self.assertEqual(
+            built["profiles"]["phase2a"]["rules"][0]["max_topups"], 1)
+        self.assertNotIn("session_limit", built["profiles"]["phase2a"])
 
     # ------------------------------- shaping session limit (ADR-0273)
     def _use_limit(self, profile="phase2a", **block):
@@ -2544,20 +2925,20 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertIsNotNone(self.rules.limit_reached())
 
     def test_the_limit_holds_through_rule_changes(self):
-        """The limit taken at Start stays for the recording: re-arm, Save,
-        a phase switch and a Reload of a file with another limit."""
+        """The limit taken at Start stays for the recording: a re-arm keeps
+        it, and Save, a phase switch and a Reload of a file with another
+        limit are refused while it records (docs/decisions/0281)."""
         self._use_limit(max_rewards=2)
         self._ready()
         self.session._start_session()
         self._rule_reward()
         self.rules._enable_var.set(False)
-        self._ready()
+        self.rules._on_enable()
         self.rules._save_rules()
-        self.assertIn("next recording", self.showinfo.call_args[0][1])
-        self._ready()
+        self.assertIn("Nothing saved", self.showinfo.call_args[0][1])
         self._pick_profile(self._PHASE1_LABEL)         # no limit there
-        self._pick_profile(_RULES_JSON["profiles"]["phase2a"]["label"])
-        self._use_limit(max_rewards=10)
+        self.assertEqual(self.rules._active_profile, "phase2a")
+        self._use_limit(max_rewards=10)                # Reload refused
         self._ready()
         self.assertEqual(self.rules._limit.rewards, 1)
         self.assertEqual(self.rules.resolved_settings()["session_limit"],

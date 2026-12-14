@@ -140,7 +140,7 @@ criteria).
 | [FW-0090](#fw-0090-feed-rig-log-notes-into-the-analysis-timeline) | Feed rig-log notes (ADR-0235) into the analysis repo's `phase3_timeline.json` as cited sources, and maybe bridge open bugs to `docs/notes/Bugs.md` | `drieu_lab_analysis` timeline, `core/records/rig_log.py` | Proposed |
 | [FW-0091](#fw-0091-log-cue-side-edits-to-the-roster-in-the-records-change-log) | Log cue-side (`high_tone_is_left`) edits to the roster in `records_changes.csv` | `ui/records_manager.py` (`_roster_as_rows`) | Proposed |
 | [FW-0092](#fw-0092-repair-the-five-cohort-1-bundles-with-glued-tone_off-lines) | Repair the five Cohort 1 bundles whose `TONE_OFF` lines were glued to the next line (pre-Reflash A1) | five archived `serial_<id>.csv`, offline readers, `sync_fit` | Proposed |
-| [FW-0093](#fw-0093-repair-the-rules-tabs-live-non-stem-reward-probability-control) | Repair the Rules tab's live non-stem reward probability control (disabled since the ADR-0068 split) | `ui/rules_view.py`, `core/rules_engine.py` | Deferred (not planned for Cohort 2) |
+| [FW-0093](#fw-0093-repair-the-rules-tabs-live-non-stem-reward-probability-control) | Repair the Rules tab's live non-stem reward probability control (disabled since the ADR-0068 split) | `ui/rules_view.py`, `core/rules_engine.py` | Done ([ADR-0281](decisions/0281-rules-tab-settings-switch.md)) |
 | [FW-0094](#fw-0094-place-a-firmware-clock-segment-that-has-no-clock-fit-offset) | Place a firmware-clock segment that has no clock-fit offset (coarse host-clock fallback) | `core/sync/clockfit.py`, `tools/sync_fit.py`, examples | Proposed |
 | [FW-0095](#fw-0095-keep-an-unsaved-tracker-model-with-the-session) | Keep an unsaved rat or blocker model with the session (today the bundle gets no model and the offline replay silently uses the default) | `ui/session_controller.py`, `ui/experiment_control.py` (`gather_config_inputs`), `ui/tracker_view.py`, `vision/tracker.py` | Proposed |
 | [FW-0096](#fw-0096-list-and-clean-up-old-bench--test-runs) | List and clean up old Bench / Test Runs in `bench_tests\` (full bundles with video, never cleaned) | `bench_tests\`, `ui/session_controller.py` (Storage dialog) | Proposed |
@@ -158,6 +158,8 @@ criteria).
 | [FW-0108](#fw-0108-the-analysis-repo-reads-the-cue-settings-from-session_settings_usedjson) | The analysis repo reads `cue.min_confidence` / `require_up_stem` from `session_settings_used.json`, not the bundle's `phase3.json` copy | `drieu_lab_analysis` `cue_latency.py` | Proposed |
 | [FW-0109](#fw-0109-draw-a-new-sequence-seed-when-the-animal-id-changes) | Draw a new sequence seed when the Animal ID changes, as the switch and the probe tick already reset | `host/tmaze/ui/phase3_controller.py` | Proposed |
 | [FW-0110](#fw-0110-a-settings-file-for-the-zone-trackers-tuning) | A settings file for the zone tracker's tuning (`MazeStateParams`: built-in, changed only by the Tracking tab, reset at each launch) | `core/maze_state.py`, `ui/experiment_control.py`, `ui/maze_state_view.py` | Proposed |
+| [FW-0111](#fw-0111-check-the-rosters-stamp-without-reading-the-whole-file-each-poll) | Check the roster's stamp without reading the whole `animals.json` at each Rules-tab poll | `ui/rules_view.py` (`_preview_registry`) | Proposed |
+| [FW-0112](#fw-0112-give-a-tab-arm-the-roster-volume-for-a-rule-type-with-no-editor-boxes) | Give a Tab arm the roster volume for a rule type with no editor boxes | `ui/rules_view.py`, `core/rules_tab.py` | Proposed |
 
 ## Entries
 
@@ -4250,7 +4252,11 @@ untouched.
 
 ### FW-0093: Repair the Rules tab's live non-stem reward probability control
 
-- **Status:** Deferred
+- **Status:** Done - closed by
+  [ADR-0281](decisions/0281-rules-tab-settings-switch.md) (WP-4M8d3): the
+  Shaping row and its dead Apply button were removed; the editor's own
+  `nonstem_reward_prob` box is the one control, and under "Settings from: Tab"
+  it reaches the engine's trigger for the recording.
 - **Date added:** 2026-12-06
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/ui/rules_view.py` (`_choice_rules`,
@@ -4901,6 +4907,65 @@ so it needs a dry run with animal `000` and review.
 
 **ADR needed?** Yes - a new settings file and its place in "which setting
 wins".
+
+### FW-0111: Check the roster's stamp without reading the whole file each poll
+
+- **Status:** Proposed
+- **Date added:** 2026-12-14
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/rules_view.py` (`_preview_registry`),
+  `host/tmaze/core/records` (`stamp_files`, the file stamp)
+- **Related ADRs:** [ADR-0281](decisions/0281-rules-tab-settings-switch.md),
+  [FW-0107](#fw-0107-one-shared-roster-with-a-snapshot-per-task-tab)
+
+**Motivation / context.** Found in the WP-4M8d3 review. Under "Settings
+from: Files", unlocked, the Rules tab shows the rat's roster volume in the
+reward box. To notice an `animals.json` change it works out the file's stamp
+at every poll (ten times a second), and the stamp reads and fingerprints the
+whole file. Only the parse is skipped when nothing changed. The file is small
+and local, so this costs little today.
+
+**Sketch of approach.** Check the file's size and modification time first and
+work out the full stamp only when either moved; or fold this into FW-0107's
+one shared roster, polled once for the whole window.
+
+**Evaluation / acceptance.** An edited roster still refreshes the reward box
+within a poll or two; an unchanged one is not read.
+
+**Effort / risk.** Small. Low risk: display only, Arm re-reads the files.
+
+**ADR needed?** No.
+
+### FW-0112: Give a Tab arm the roster volume for a rule type with no editor boxes
+
+- **Status:** Proposed
+- **Date added:** 2026-12-14
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/ui/rules_view.py` (`_size_rewards_at_arm`),
+  `host/tmaze/core/rules_tab.py`, `host/tmaze/core/rules_engine.py`
+  (`RULE_EDIT_FIELDS`)
+- **Related ADRs:** [ADR-0281](decisions/0281-rules-tab-settings-switch.md),
+  [ADR-0263](decisions/0263-shaping-reward-in-microlitres.md)
+
+**Motivation / context.** Found in the WP-4M8d3 review. Under Tab the roster
+is not used: the reward box is what runs. A rule type with no editor boxes
+(any template other than the well and prime rules) has no reward box, so
+under Tab it would lose the roster volume it gets under Files, and an
+unedited Tab arm would not match a Files arm. No shipped profile uses such a
+rule, so nothing runs differently today.
+
+**Sketch of approach.** Ignore the roster under Tab only for rules that have
+a reward box (`rules_tab.has_box(rule, "reward_ul")`); a rule without one
+keeps the roster volume, with source `animals.json` in its record rows.
+
+**Evaluation / acceptance.** A test profile with a box-less rule arms to the
+same width under Files and under an unedited Tab.
+
+**Effort / risk.** Small, but changes the Tab record; do it with the first
+profile that needs such a rule.
+
+**ADR needed?** Short, superseding ADR-0281's "the roster is not used under
+Tab" for that case.
 
 ## Completed
 
