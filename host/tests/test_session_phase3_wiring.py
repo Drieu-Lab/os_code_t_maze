@@ -687,7 +687,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertFalse(self.session.is_active())
         self.assertIn("armed for unknown", self.session._status_var.get())
 
-    def test_same_rat_restart_is_not_blocked(self):
+    def test_same_rat_start_after_stop_waits_for_a_re_arm(self):
+        """docs/decisions/0285: the same rat (here by an alias) is not
+        refused as another rat, but a Stop that left Arm ticked needs an
+        untick and re-tick before the next Start."""
         self._two_rats()
         self._arm()
         self._start_session()
@@ -695,6 +698,13 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._settle()
         time.sleep(STAMP_TICK_S)
         self.box = "Rat 600"                   # an alias is the same rat
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        status = self.session._status_var.get()
+        self.assertNotIn("armed for", status)
+        self.assertIn("not re-armed since", status)
+        self._rearm()
+        self._hub()
         self._start_session()
         self.assertTrue(self.session.is_active())
 
@@ -1467,10 +1477,13 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.session._stop_session()
         time.sleep(STAMP_TICK_S)
 
-        # Gate closes and reopens (the operator restarts tracking for the next rat).
+        # Gate closes and reopens (the operator restarts tracking for the next
+        # rat), with the untick and re-tick a new session needs (ADR-0285).
+        self.phase3._enable_var.set(False)
         self.camera.tracking = False
         self._run_a_trial()
         self.camera.tracking = True
+        self.phase3._enable_var.set(True)
         self._run_a_trial()
         self.assertIsNone(
             self.phase3.current_log_path(),
@@ -2108,39 +2121,209 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(sum(1 for s in sends if s.startswith("CUE_ON,CHOICE")), n_cues)
         self.assertIsNotNone(self.phase3.cap_reached())
 
-    def test_cap_survives_a_recording_restart_and_counts_continuously(self):
-        """docs/decisions/0198: stopping and RESTARTING the recording mid-run (same
-        arm, no re-arm - e.g. the lossless->H.264 switch on 600_20260923_141558)
-        must NOT reset the cap. The trial + clock budget is anchored ONCE at the
-        first Start and counts continuously across the restart; the old per-Start
-        reset let the rat run well past the limit (the cap never fired)."""
+    def test_start_after_stop_is_refused_until_a_re_arm_gives_a_fresh_budget(self):
+        """docs/decisions/0285 (supersedes ADR-0198's carried budget): a Start
+        after Stop with Arm still ticked - e.g. the lossless->H.264 restart of
+        600_20260923_141558 - is refused; after an untick and re-tick the new
+        session is a fresh run with a fresh limit (owner, 2026-12-14)."""
         self._cap(enabled=True, max_trials=3, max_minutes=45.0)
         self._arm()
-        self._start_session()                  # Start A: anchors base=0
+        dir_a = self._start_session()
         self._run_full_trial("left")
         self._run_full_trial("left")           # 2 scored, under the 3-trial cap
-        self.assertIsNone(self.phase3.cap_reached())
-        base_a = self.phase3._cap_base_done
-        t0_a = self.phase3._cap_t0
-        self.assertTrue(self.phase3._cap_anchored)
-
+        old_log = self.phase3._log
         self.session._stop_session()           # Stop A (codec fix)...
         self._settle()
         time.sleep(STAMP_TICK_S)
-        self._start_session()                  # ...Start B = restart, no re-arm
-        # The anchor is PRESERVED: base + clock are the first Start's, not re-taken.
-        self.assertTrue(self.phase3._cap_anchored)
-        self.assertEqual(self.phase3._cap_base_done, base_a)
-        self.assertEqual(self.phase3._cap_t0, t0_a)
+        before = sorted(os.listdir(self.recordings))
+        self.session._start_session()          # ...Start B without a re-arm
+        self._settle()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(sorted(os.listdir(self.recordings)), before)
+        self.assertIn(f"not re-armed since {os.path.basename(dir_a)} stopped",
+                      self.session._status_var.get())
 
-        # The 3rd scored trial (counted from Start A, across the restart) trips the
-        # cap - proving continuity. The old code re-based at Start B, so it would
-        # have needed 2 + 3 = 5 scored trials and never fired here.
+        self._rearm()
+        self._hub()                            # the fresh run begins
+        self.assertIsNot(self.phase3._log, old_log)
+        self._start_session()
+        self.assertTrue(self.session.is_active())
+        self._run_full_trial("left")
+        self._run_full_trial("left")
+        self.assertIsNone(self.phase3.cap_reached())   # 2 of a fresh 3
         self._run_full_trial("left")
         hit = self.phase3.cap_reached()
         self.assertIsNotNone(hit)
-        self.assertEqual(hit["reason"], "trials")
         self.assertEqual(hit["completed"], 3)
+
+    def test_the_second_bundle_holds_only_its_own_trials(self):
+        """docs/decisions/0285: after the re-arm the new bundle's trial file
+        starts at its own first trial; the earlier session's are not in it."""
+        self._arm()
+        dir_a = self._start_session()
+        self._run_full_trial("left")
+        self._run_full_trial("left")
+        self.session._stop_session()
+        self._settle()
+        time.sleep(STAMP_TICK_S)
+        self._rearm()
+        self._hub()
+        dir_b = self._start_session()
+        self._run_full_trial("left")
+        self.session._stop_session()
+        self._settle()
+        self.assertEqual(len(self._played_rows(dir_a)), 2)
+        self.assertEqual(len(self._played_rows(dir_b)), 1)
+
+    def _summary_of(self, session_dir):
+        sid = os.path.basename(session_dir)
+        with open(os.path.join(session_dir, "summary",
+                               f"session_summary_{sid}.json"),
+                  encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_the_second_bundle_counts_only_its_own_excursions_and_water(self):
+        """docs/decisions/0285 decision 3: the excursion file, the summary's
+        water and the water target of the second bundle leave out the first
+        session's."""
+        from tmaze.core.phase3.excursion_log import parse_csv
+        self.phase3._animal_registry = AnimalRegistry(
+            [{"id": "600", "daily_water_ml": 8.0, "reward_ul": 70}])
+        self._arm()
+        dir_a = self._start_session()
+        self._run_correct_trial()
+        self._run_correct_trial()
+        self.session._stop_session()
+        self._settle()
+        time.sleep(STAMP_TICK_S)
+        self._rearm()
+        self._hub()
+        dir_b = self._start_session()
+        self._run_correct_trial()
+        excursions_b = parse_csv(self._excursion_text())
+        self.session._stop_session()
+        self._settle()
+        self.assertEqual([r.linked_trial for r in excursions_b], [1])
+        water_a = self._summary_of(dir_a)["estimated_water"]
+        summary_b = self._summary_of(dir_b)
+        water_b = summary_b["estimated_water"]
+        self.assertGreaterEqual(water_a["pulses"], 2)
+        self.assertNotIn("earlier_runs", water_b)
+        self.assertEqual(water_b["pulses"], water_a["pulses"] // 2)
+        self.assertAlmostEqual(water_b["ul"], water_a["ul"] / 2, places=1)
+        self.assertAlmostEqual(summary_b["water_target"]["earned_ml"],
+                               water_b["ul"] / 1000.0, places=2)
+
+    def _played_rows(self, session_dir):
+        sid = os.path.basename(session_dir)
+        path = os.path.join(session_dir, "task", f"phase3_{sid}.csv")
+        with open(path, encoding="utf-8") as fh:
+            rows = [ln for ln in fh if not ln.startswith("#")]
+        header = rows[0].rstrip("\n").split(",")
+        out_col = header.index("outcome")
+        return [r for r in rows[1:]
+                if r.rstrip("\n").split(",")[out_col].strip()]
+
+    def test_a_within_poll_untick_and_re_tick_after_stop_lifts_the_refusal(self):
+        """Two clicks inside one Tk poll still count as the re-arm
+        (docs/decisions/0262, 0285)."""
+        self._arm()
+        self._start_session()
+        self.session._stop_session()
+        self._settle()
+        time.sleep(STAMP_TICK_S)
+        self.assertIsNotNone(self.phase3.run_recorded_by())
+        self._rearm()                          # no frame between the clicks
+        self.assertIsNone(self.phase3.run_recorded_by())
+        self._hub()
+        self._start_session()
+        self.assertTrue(self.session.is_active())
+
+    def test_a_tracking_toggle_after_stop_does_not_lift_the_refusal(self):
+        """Only an untick resets the probe tick and the values, so a fresh
+        run begun by the gate reopening still needs the re-arm
+        (docs/decisions/0285)."""
+        self._arm()
+        dir_a = self._start_session()
+        self.session._stop_session()
+        self._settle()
+        time.sleep(STAMP_TICK_S)
+        stopped = self._tree(dir_a)
+        self.camera.tracking = False
+        self._hub()
+        self.camera.tracking = True
+        self._hub()
+        self._run_full_trial("left")
+        self.session._start_session()
+        self._settle()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("not re-armed since", self.session._status_var.get())
+        self.assertEqual(self._tree(dir_a), stopped)
+
+    @staticmethod
+    def _tree(folder):
+        """Every file under ``folder`` with its size and contents."""
+        out = {}
+        for base, _dirs, files in os.walk(folder):
+            for name in files:
+                path = os.path.join(base, name)
+                with open(path, "rb") as fh:
+                    out[os.path.relpath(path, folder)] = fh.read()
+        return out
+
+    # ------------------------- new trial order after Stop (docs/decisions/0285)
+    def _stop_and_settle(self):
+        self.session._stop_session()
+        self._settle()
+        time.sleep(STAMP_TICK_S)
+
+    def test_a_re_arm_after_stop_draws_a_new_seed(self):
+        """Owner 2026-12-14: the same rat re-armed after a Stop gets a new
+        trial order; the seed is redrawn at the untick, and the new run takes
+        it."""
+        self._arm()
+        self._start_session()
+        seed_a = self.phase3._current_seed()
+        self._stop_and_settle()
+        self.assertEqual(self.phase3._seed_box(), seed_a)   # Arm still ticked
+        self._rearm()
+        self._hub()
+        self.assertNotEqual(self.phase3._seed_box(), seed_a)
+        self.assertEqual(self.phase3._current_seed(), self.phase3._seed_box())
+        self._start_session()
+        self.assertIn(f"seed={self.phase3._seed_box()}",
+                      self.phase3._log.render_csv())
+
+    def test_a_seed_typed_after_the_untick_is_kept(self):
+        self._arm()
+        self._start_session()
+        self._stop_and_settle()
+        self.phase3._enable_var.set(False)
+        self.phase3._seed_var.set("12345")
+        self.phase3._enable_var.set(True)
+        self._hub()
+        self.assertEqual(self.phase3._current_seed(), 12345)
+
+    def test_a_stop_with_arm_already_unticked_redraws_at_stop(self):
+        self._arm()
+        self._start_session()
+        seed_a = self.phase3._current_seed()
+        self.phase3._enable_var.set(False)     # paused inside the recording
+        self.assertEqual(self.phase3._seed_box(), seed_a)
+        self._stop_and_settle()
+        self.assertNotEqual(self.phase3._seed_box(), seed_a)
+
+    def test_a_seed_pinned_in_phase3_json_is_kept(self):
+        """A pinned seed means "same start every session"; it is not
+        redrawn."""
+        self.phase3._config["sequence"]["seed"] = 777
+        self.phase3._seed_var.set("777")
+        self._arm()
+        self._start_session()
+        self._stop_and_settle()
+        self._rearm()
+        self._hub()
+        self.assertEqual(self.phase3._current_seed(), 777)
 
     def test_a_fresh_rearm_re_anchors_the_cap_budget(self):
         """The flip side of ADR-0198: a genuine re-arm (disarm then arm again, a new
@@ -2506,23 +2689,26 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._publish_status(self.phase3._act_snapshot)
         self.assertIn("cap: 0/120 \u00b7 0:0", self.phase3._status_text)
 
-    def test_same_rat_recording_restart_keeps_the_clock(self):
-        """ADR-0198: Stop and Start again without a re-arm keeps one budget,
-        so the time limit still fires on the first Start's clock."""
+    def test_same_rat_re_armed_after_stop_gets_a_fresh_clock(self):
+        """docs/decisions/0285 (supersedes ADR-0198's carried clock): the same
+        rat re-armed after Stop runs on a clock taken at its own Start."""
         self._cap(enabled=True, max_trials=120, max_minutes=45.0)
         self._two_rats()
         self._arm()
         self._start_session()
         self._run_full_trial("left")
+        self._age_cap_anchor(40 * 60)          # 5 min left on the first clock
+        t0_a = self.phase3._cap_t0
         self.session._stop_session()
         self._settle()
         time.sleep(STAMP_TICK_S)
-        self._start_session()                  # same rat, no re-arm
-        self._age_cap_anchor(46 * 60)
+        self._rearm()
+        self._hub()
+        self._start_session()                  # same rat, after a re-arm
+        self.assertNotEqual(self.phase3._cap_t0, t0_a)
+        self.assertLess(self.phase3._session_elapsed_s(None), 60.0)
         self._run_full_trial("left")
-        hit = self.phase3.cap_reached()
-        self.assertIsNotNone(hit)
-        self.assertEqual(hit["reason"], "time")
+        self.assertIsNone(self.phase3.cap_reached())
 
     def test_untick_during_a_recording_keeps_the_clock(self):
         """ADR-0210: an untick and re-tick mid-recording resumes the run and

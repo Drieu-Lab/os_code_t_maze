@@ -1,6 +1,8 @@
 # ADR 0198: Anchor the session cap once per arm, surviving a recording restart
 
-- **Status:** Accepted
+- **Status:** Accepted (points 1 and 3 superseded for a Start after Stop by
+  ADR-0285: that Start now needs a fresh arm, so a recording restart no
+  longer keeps the run)
 - **Date:** 2026-09-23
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/ui/phase3_controller.py`

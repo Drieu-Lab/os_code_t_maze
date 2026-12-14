@@ -47,12 +47,16 @@ class StartChecks:
     """What Start checks with the task before recording: the files read at
     arm that changed on disk since (docs/decisions/0248, 0263), whether a
     re-arm has not yet begun its fresh run (Phase 3 only, docs/decisions/0262),
-    and the Animal ID box as it was when the reward was sized at the tick of
-    Arm (Phase 3 only, docs/decisions/0270; None when not armed).
+    the Animal ID box as it was when the reward was sized at the tick of
+    Arm (Phase 3 only, docs/decisions/0270; None when not armed), and the
+    session that already recorded the run Start would take over when Arm was
+    not unticked since its Stop (Phase 3 only, docs/decisions/0285; None
+    otherwise).
     """
     files_changed: List[str] = field(default_factory=list)
     rearm_pending: bool = False
     reward_sized_for: Optional[str] = None
+    run_recorded_by: Optional[str] = None
 
 
 @dataclass(frozen=True)

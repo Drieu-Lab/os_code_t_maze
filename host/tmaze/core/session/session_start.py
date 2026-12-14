@@ -18,7 +18,8 @@ a recording with no task (docs/decisions/0284):
 A Phase 3 session is also refused when the Phase 3 run it would take over was
 armed for another rat than the one in the Animal ID box (docs/decisions/0261),
 or when the roster or the reward calibration changed since it was armed
-(docs/decisions/0248). A Rules session is refused when the rules were armed -
+(docs/decisions/0248), or when an earlier session already recorded that run
+and Arm was not unticked and re-ticked since (docs/decisions/0285). A Rules session is refused when the rules were armed -
 and their reward sized - for another rat, or when the roster or the reward
 calibration changed since (docs/decisions/0263). Each of these pairs is one
 check with each tab's own wording (docs/decisions/0264).
@@ -317,6 +318,34 @@ def rearm_pending_refusal(mode: str, *, rearm_pending: bool) -> Optional[Refusal
         "missing.\n\n"
         "Fix that, wait a moment, then press Start again. "
         "See docs/decisions/0262.")
+
+
+RUN_ALREADY_RECORDED = Refusal(
+    "blocked: Phase 3 not re-armed since {session} stopped - untick and "
+    "re-tick Arm",
+    "Session - re-arm Phase 3 for a new session",
+    'Phase 3 has not been re-armed since session {session} stopped: "Arm '
+    'Phase 3" is still ticked from it.\n\n'
+    'Untick and re-tick "Arm Phase 3" (Phase 3 tab), then press Start '
+    "again. The new session then gets a fresh run: a new trial order, a "
+    "fresh session limit, and the probe tick and settings switch back to "
+    "the rat's defaults. For the same rat, a shorter limit is set by hand "
+    "(Settings from: Tab) before re-arming. See docs/decisions/0285.")
+
+
+def run_recorded_refusal(mode: str, *,
+                         recorded_by: Optional[str]) -> Optional[Refusal]:
+    """None unless "Arm Phase 3" has stayed ticked since session
+    ``recorded_by`` stopped; then the :class:`Refusal` (docs/decisions/0285).
+
+    Taking the run over would repeat that session's trials in this bundle
+    and count its water twice, and keep its probe tick and values. Only an
+    untick ends a run outside a recording and resets those, so a fresh run
+    begun by the gate reopening (tracking toggled) does not count. Rules
+    Shaping and a Free Recording never refuse here."""
+    if mode in _NOT_PHASE3 or not recorded_by:
+        return None
+    return _filled(RUN_ALREADY_RECORDED, session=str(recorded_by))
 
 
 # When the task's own Start checks (whether it is armed, files changed since

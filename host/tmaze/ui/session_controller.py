@@ -1859,11 +1859,14 @@ class SessionControlView:
         #   too, nothing to arm (ADR-0284).
         # - Phase 3: the cue mapping and reward width were read from files at
         #   arm, and a change since would make the trial header disagree with
-        #   the run (ADR-0248); a re-arm whose fresh run has not begun would
-        #   hand this recording the previous run (ADR-0262); Start takes over
+        #   the run (ADR-0248); a re-arm whose fresh run
+        #   has not begun would hand this recording the previous run
+        #   (ADR-0262); Start takes over
         #   the run, whose cue side, reward and trial file belong to the rat it
         #   was armed for (ADR-0261); the reward and water target were sized
-        #   for the rat in the box at the tick of Arm (ADR-0270).
+        #   for the rat in the box at the tick of Arm (ADR-0270); last, a Stop
+        #   that left Arm ticked needs an untick and re-tick first, so no
+        #   bundle repeats another's trials or water (ADR-0285).
         # - Rules: the reward was sized from the roster volume of the rat in
         #   the box at arm, out of the files as they were then (ADR-0263).
         refusal = (
@@ -1888,7 +1891,9 @@ class SessionControlView:
                     mode, checks.files_changed)
                 or session_start.rules_animal_mismatch_refusal(
                     mode, start_animal=self._animal_text(),
-                    armed_animal=armed_animal, normalize=normalize))
+                    armed_animal=armed_animal, normalize=normalize)
+                or session_start.run_recorded_refusal(
+                    mode, recorded_by=checks.run_recorded_by))
         if refusal is not None:
             self._show_refusal(refusal)
             return

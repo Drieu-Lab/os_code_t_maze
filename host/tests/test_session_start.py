@@ -209,6 +209,35 @@ class TestRearmPending(unittest.TestCase):
         self.assertIsNone(rearm_pending_refusal("rules", rearm_pending=True))
 
 
+class TestRunAlreadyRecorded(unittest.TestCase):
+    """docs/decisions/0285: Start after a Stop with Arm still ticked."""
+
+    def test_a_recorded_run_refuses_a_phase3_start(self):
+        refusal = session_start.run_recorded_refusal(
+            "phase3", recorded_by="600_20261214_100000")
+        self.assertIn("not re-armed since 600_20261214_100000 stopped",
+                      refusal.status)
+        self.assertIn("untick and re-tick", refusal.status)
+        self.assertIn('Untick and re-tick "Arm Phase 3"', refusal.message)
+        self.assertIn("fresh session limit", refusal.message)
+        self.assertIn("0285", refusal.message)
+
+    def test_no_recorded_run_passes(self):
+        for none in (None, ""):
+            self.assertIsNone(session_start.run_recorded_refusal(
+                "phase3", recorded_by=none))
+
+    def test_rules_and_free_never_refuse(self):
+        for mode in ("rules", "free"):
+            self.assertIsNone(session_start.run_recorded_refusal(
+                mode, recorded_by="600_20261214_100000"))
+
+    def test_a_brace_in_the_session_id_is_shown_as_typed(self):
+        refusal = session_start.run_recorded_refusal(
+            "phase3", recorded_by="{x}_1")
+        self.assertIn("{x}_1", refusal.message)
+
+
 class TestPhase3RewardAnimal(unittest.TestCase):
     """docs/decisions/0270: Phase 3's reward and water target were sized for
     the rat in the box at the tick of Arm; Start refuses another rat."""

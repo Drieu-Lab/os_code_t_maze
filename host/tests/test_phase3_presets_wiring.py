@@ -204,6 +204,23 @@ class NoPresetUnchangedTest(_Harness):
         self.assertEqual(got, want)
         self.assertEqual(got["bundle_phase3"], golden["input_phase3"])
 
+    def test_a_session_after_stop_and_re_arm_arms_and_saves_the_same(self):
+        """Cohort 1 safety for WP-4M9 (docs/decisions/0285): rat 600 (no
+        preset) armed, started, stopped, unticked, re-armed and started again
+        gets the same armed and saved settings as the golden first session.
+        The one difference is the seed, redrawn at the untick (owner
+        2026-12-14), so the golden seed is typed back in before comparing."""
+        golden = self._golden()
+        want = golden["outputs"]
+        self.maxDiff = None
+        self.assertEqual(self._no_preset_outputs(golden, probe=True), want)
+        self.session._stop_session()
+        self._settle()
+        self._untick()
+        self.assertNotEqual(self.phase3._seed_box(), 12345)
+        time.sleep(wiring.STAMP_TICK_S)
+        self.assertEqual(self._no_preset_outputs(golden, probe=True), want)
+
     def test_the_settings_used_hold_the_values_of_the_old_copy(self):
         """docs/decisions/0277: every value in the new list equals the value
         the old rebuilt config/phase3.json held at that key, and every value
@@ -835,25 +852,35 @@ class ProbeTickTest(_Harness):
              self._bundle_probe(d_b)["enabled"]), (False, True))
         self.assertIsNotNone(p3._seq.cfg.probe)
 
-    def test_a_start_after_stop_without_rearm_keeps_the_runs_probe(self):
-        """Owner, 2026-12-11 (review): Start after Stop with Arm still ticked
-        continues the same run (ADR-0060 / 0198), so it keeps the run's probe
-        and its bundle says so; WP-4M9 will redesign this Start."""
+    def test_a_start_after_stop_waits_for_a_re_arm_that_resets_the_tick(self):
+        """Owner, 2026-12-14 (WP-4M9, docs/decisions/0285): Start after Stop
+        with Arm still ticked is refused; the untick puts the probe tick back
+        to the rat's default (on in this phase3.json), so the operator's
+        choice for the first session does not carry over."""
         p3 = self.phase3
         self._cohort()
         self.box = "602"
         self._poll()
-        self._tick_probe()
+        self._tick_probe(False)
         self._arm()
         seq = p3._seq
-        self._start_session()
+        d1 = self._start_session()
         self.session._stop_session()
         self._settle()
         self._poll()
         time.sleep(wiring.STAMP_TICK_S)
+        self.session._start_session()
+        self._settle()
+        self.assertFalse(self.session.is_active())       # refused
+        self.assertFalse(p3._probe_tick_var.get())       # still the run's
+        self._untick()
+        self._poll()
+        self.assertTrue(p3._probe_tick_var.get())        # 602's default
+        self._arm()
         d2 = self._start_session()
-        self.assertIs(p3._seq, seq)                      # the same run
-        self.assertTrue(p3._seq.cfg.probe.enabled)
+        self.assertIsNot(p3._seq, seq)                   # a fresh run
+        self.assertNotEqual(d1, d2)
+        self.assertFalse(self._bundle_probe(d1)["enabled"])
         self.assertTrue(self._bundle_probe(d2)["enabled"])
 
     def test_the_tick_is_locked_while_armed_and_the_run_keeps_its_value(self):

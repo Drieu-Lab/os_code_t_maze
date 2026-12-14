@@ -61,7 +61,7 @@ import tkinter as tk
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from tkinter import messagebox, ttk
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 from tmaze.core import protocol
 from tmaze.core import cue_calibration
@@ -563,6 +563,10 @@ class Phase3ControlView(VisionActuator):
         self._armed_disarm_count = 0
         self._armed_settings: Optional[tuple] = None
         self._unapplied_settings = False
+        # ``(session_id, untick count)`` taken at a Stop that left Arm ticked:
+        # that session recorded the run, and Start refuses it until Arm is
+        # unticked again (docs/decisions/0285). Tk thread only.
+        self._recorded_run: Optional[Tuple[str, int]] = None
         # The center-well lick channel (reward-collection lick), from the shared
         # rig-config pin map (ADR-0021/0022); None if unavailable -> no lick times.
         self._center_lick = load_rig_config().lick_index_by_role.get("center")
@@ -2838,6 +2842,12 @@ class Phase3ControlView(VisionActuator):
         """Draw a fresh random seed into the field (takes effect on next arm)."""
         self._seed_var.set(str(random.randint(1, SEED_MASK)))
 
+    def _new_seed_after_stop(self) -> None:
+        """A session ended: the next arm gets a new trial order, unless
+        phase3.json pins the seed (docs/decisions/0285)."""
+        if resolve_seed(self._config) is None:
+            self._new_seed()
+
     def _current_pulse_ms(self) -> int:
         """Reward prime pulse width (ms) from the field; falls back to the default
         on a blank/malformed entry, and is floored at 1 ms."""
@@ -4111,6 +4121,9 @@ class Phase3ControlView(VisionActuator):
                 # pauses it, and the run keeps its values (docs/decisions/0279),
                 # its preset (0275) and its probe tick (0276).
                 self._end_run_values()
+            if self._recorded_run is not None and not self._session_id:
+                self._recorded_run = None
+                self._new_seed_after_stop()
         else:
             if not self._was_armed:
                 fresh = settings_switch.fresh_arm(self._run is not None)
@@ -4290,7 +4303,19 @@ class Phase3ControlView(VisionActuator):
         return StartChecks(files_changed=list(self.files_changed_since_arm()),
                            rearm_pending=bool(self.rearm_pending()),
                            reward_sized_for=(armed.animal if armed is not None
-                                             else None))
+                                             else None),
+                           run_recorded_by=self.run_recorded_by())
+
+    def run_recorded_by(self) -> Optional[str]:
+        """The session whose Stop left Arm ticked, while Arm has not been
+        unticked since; else None. Start refuses meanwhile, so a bundle never
+        repeats another bundle's trials or water and the probe tick and
+        values reset first (docs/decisions/0285)."""
+        rec = self._recorded_run
+        if rec is None or not self.is_armed():
+            return None
+        session_id, untick_count = rec
+        return session_id if self._disarm_count == untick_count else None
 
     def on_stop(self) -> Optional[str]:
         # Phase 3 stays armed and running across a Stop (docs/decisions/0060).
@@ -4303,7 +4328,15 @@ class Phase3ControlView(VisionActuator):
         untick ends here, and with it its values (docs/decisions/0279), cued
         preset (0275) and probe tick; once Arm is unticked the tick goes back
         to the next rat's default and the switch back to Files
-        (docs/decisions/0276, 0279)."""
+        (docs/decisions/0276, 0279). A Stop that leaves Arm ticked is
+        remembered, so the next Start waits for an untick and re-tick, and
+        the seed is redrawn at that untick, or here when Arm is already
+        unticked, so the next session gets a new trial order
+        (docs/decisions/0285)."""
+        if self._session_id and self.is_armed():
+            self._recorded_run = (self._session_id, self._disarm_count)
+        elif self._session_id:
+            self._new_seed_after_stop()
         self.set_session_context()
         self._switch_reset.see_stop()
         if settings_switch.release_after_stop(self.is_armed()):
