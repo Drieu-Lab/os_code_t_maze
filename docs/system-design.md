@@ -142,13 +142,34 @@ with room for explicit pilot changes. For both training tasks:
 - **Rig setup:** what the operator reports loading at each port and the
   measured calibrations. The software cannot inspect reservoir contents.
 
+### Cohort 2 pilot procedures
+
+Select a procedure by its stable key, never by its display label, animal
+number, cohort or day. The following are adjustable starting values, not
+automatic transitions. Keep existing assignments and Cohort 1 settings.
+All five start with 70 µL of 10% sucrose at the center port.
+
+- **Habituation (shaping phase 1):** two training days as guidance,
+  20 training minutes per session, no event cap. Optional chocolate
+  sprinkles. One free reward on first eligible well arrival by default
+  ([ADR-0272](decisions/0272-one-off-first-reward-in-shaping.md)).
+- **Guided shaping (phase 2)** and **Independent shaping (shaping phase 3):**
+  45 training minutes or 150 events, whichever comes first. Return arms
+  may be blocked in Guided; leave them open in Independent. No sprinkles.
+  Free reward off by default. All three profiles have separate adjustable
+  lick top-ups after free and earned rewards, both initially zero.
+- **Auditory two-choice** (recording mode `phase3`, not Independent shaping):
+  4 vs 8 kHz tones or 24 vs 32 Hz amplitude-modulated noise. Cohort 1's
+  2 vs 32 Hz stays available. Show the animal's side mapping, limits and
+  probe window. See [ADR-0290](decisions/0290-pilot-procedures.md).
+
 ### Preparing one session
 
 The ordinary session needs no edits. **Edit this session** changes only
 selected values. Show usual and proposed values side by side, recalculate
 consequences, and allow undo or reset. Save the differences and sources
 with the session, never as defaults. Clear edits on Stop or a change of
-animal, task or shaping phase, before Start can accept a new plan.
+animal, task or procedure, before Start can accept a new plan.
 
 For example, changing 60 minutes to 45 and disabling a probe removes the
 probe from the preview without changing cue mapping, reward or daily
@@ -167,6 +188,22 @@ session deviations in history so repeated pilot changes remain visible.
 The session controls **when** training can run. Each task determines what
 the animal did, what earns a reward and what counts toward the limit.
 
+On a valid outbound trip via the central stem, decide at the **first valid
+frame entering a choice zone**, once per trip. Do not wait for a midpoint
+or return to the well. In pilot shaping either side earns, without fading
+or same-side withholding. In the auditory pilots present the cue in the
+central stem; only a correct reinforced choice requests the center reward
+and valve click. An error or probe omission requests neither.
+
+Each auditory pilot session starts with one optional probe enabled; allow
+off before Start. Draw one trial number in the initiation window (initially
+40–100). Omit reward on the first eligible correct choice at or after the
+draw, even if later than the window, then on ten further cued trials.
+Do not extend training past a limit, Pause or Stop to finish a block.
+Resume cannot grant a second block; a new session, even that day, starts
+from the procedure again. The initial limits are 120 normal scored trials
+or 60 training minutes.
+
 - **Phase 3 Cued:** count scored non-probe trials, correct or incorrect.
   Exclude the entire probe block, including its trigger, from that count.
   If time expires mid-trial, allow that trial to finish, not the block.
@@ -182,6 +219,14 @@ the animal did, what earns a reward and what counts toward the limit.
   ([ADR-0284](decisions/0284-free-recording-session-mode.md)).
 
 ## 7. Reward delivery and water accounting
+
+For Guided and Independent, compare **each session** against its own
+benchmark (initially at least 105 earned events in 45 training minutes).
+Count once per qualifying excursion, regardless of delivery or licking.
+Exclude free, top-up and manual deliveries. Report delivery problems
+separately; missing evidence is unknown. Do not pool repeats, count them
+as extra days, rescale the goal with the cap, stop at the goal or require
+a streak. The operator decides whether to advance.
 
 ### What counts as a reward?
 
@@ -250,6 +295,12 @@ without the rig PC, current settings, roster, registry or original software.
    with causes. Stop closes any open pause.
 5. **Coverage:** end reason, files saved and known gaps by interval and
    affected attempt. Distinguish video deliberately off from video lost.
+
+Preserve the procedure key, effective settings, differences and applicable
+day guidance or benchmark at Start. Never regrade from today's settings.
+Keep intended setup separate from notes on actual sprinkles, blockage and
+changes. Report probes as off, not triggered, partial or complete from the
+recorded trial history, not the configured window alone.
 
 ### Interrupted trial attempts
 

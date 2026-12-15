@@ -828,10 +828,10 @@ class RulesControlView(VisionActuator):
             if not isinstance(raw, dict):
                 raise ValueError("rules.json must be a JSON object")
             rules_defaults.check_unknown_keys(raw)
-            self._config = rules_defaults.complete_rules_config(raw)
+            self._config = rules_defaults.complete_rules_config(raw, legacy_editor=True)
             self._config_bytes = data
             self._defaults = EngineDefaults.from_dict(self._config.get("defaults"))
-            self._profiles = dict(self._config.get("profiles") or {})
+            self._profiles = rules_defaults.legacy_profiles(self._config)
             # A limit block the rig cannot read refuses arming like any
             # broken rules.json (docs/decisions/0273, 0267).
             shaping_limit.validate_profiles(self._profiles)
@@ -1305,7 +1305,24 @@ class RulesControlView(VisionActuator):
         if not getattr(self, "_editor_rows", []):
             messagebox.showinfo(title, "No editable rules in this phase.")
             return
+        # Save rewrites every profile, including hidden pilots. Compare
+        # against the exact file the operator edited, even if another
+        # editor saves while the confirmation is open (ADR-0290).
+        loaded = self._config_bytes
+
+        def check_current_file():
+            try:
+                with open(RULES_PATH, "rb") as fh:
+                    if loaded is not None and fh.read() == loaded:
+                        return
+            except OSError as exc:
+                raise ValueError(f"Cannot verify rules.json: {exc}. "
+                                 f"Press {RULES_RELOAD_LABEL} before saving.") from exc
+            raise ValueError(f"rules.json changed since it was loaded. "
+                             f"Press {RULES_RELOAD_LABEL}, then reapply your edits.")
+
         try:
+            check_current_file()
             config = self._config_from_boxes()
             self._check_config(config)
             rules_defaults.check_unknown_keys(config)
@@ -1324,12 +1341,13 @@ class RulesControlView(VisionActuator):
                 "They apply to every rat from the next Arm under Files."):
             return
         try:
+            check_current_file()
             save_rules_config(RULES_PATH, config)
         except Exception as e:
             messagebox.showerror(title, f"{type(e).__name__}: {e}")
             return
         self._config = config
-        self._profiles = dict(config.get("profiles") or {})
+        self._profiles = rules_defaults.legacy_profiles(config)
         try:
             with open(RULES_PATH, "rb") as fh:
                 self._config_bytes = fh.read()

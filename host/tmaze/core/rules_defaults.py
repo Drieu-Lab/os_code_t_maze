@@ -26,6 +26,7 @@ Pure and stdlib-only. Headless tests: python -m unittest tests.test_rules_defaul
 from __future__ import annotations
 
 import copy
+import math
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional
 
@@ -36,6 +37,58 @@ DEFAULTS_KEY = "defaults"
 PROFILES_KEY = "profiles"
 RULES_KEY = "rules"
 DEBIAS_KEY = "debias"
+
+# These are procedure IDs, never display labels. See docs/decisions/0290.
+PILOT_PROFILES = frozenset({"pilot_habituation", "pilot_guided", "pilot_independent"})
+
+
+def legacy_profiles(config: dict) -> dict:
+    """Keep pilots out of old Arm, but retain them in the file on Save."""
+    profiles = config.get(PROFILES_KEY) or {}
+    available = {k: v for k, v in profiles.items() if k not in PILOT_PROFILES}
+    if profiles and (not available or config.get("active_profile") in PILOT_PROFILES):
+        raise ValueError("Pilot procedures need session preparation, not legacy Arm")
+    return available
+
+
+def pilot_guidance(name: str, profile: dict) -> dict:
+    """Validate before completing the rules: missing pilot fields must not
+    silently turn into legacy defaults. Guidance never drives the dispenser."""
+    guidance = profile.get("guidance")
+    if name == "pilot_habituation":
+        setup = {"sprinkles": "optional"}
+        count = "training_days"
+    else:
+        setup = {"sprinkles": "none",
+                 "return_arms": "may_block" if name == "pilot_guided" else "unblocked"}
+        count = "benchmark_earned"
+    fields = set(setup) | {count}
+    if count == "benchmark_earned":
+        fields.add("benchmark_minutes")
+    if not isinstance(guidance, dict) or set(guidance) != fields:
+        raise ValueError(f"{name}: guidance requires {sorted(fields)}")
+    for key, value in setup.items():
+        if guidance[key] != value:
+            raise ValueError(f"{name}: guidance.{key} must be {value}")
+    if type(guidance[count]) is not int or guidance[count] <= 0:
+        raise ValueError(f"{name}: guidance.{count} must be a positive whole number")
+    if "benchmark_minutes" in guidance:
+        minutes = guidance["benchmark_minutes"]
+        if type(minutes) not in (int, float) or not math.isfinite(minutes) or minutes <= 0:
+            raise ValueError(f"{name}: guidance.benchmark_minutes must be positive")
+    limit = profile.get("session_limit")
+    if not isinstance(limit, dict) or "max_minutes" not in limit:
+        raise ValueError(f"{name}: missing session_limit.max_minutes")
+    if name != "pilot_habituation" and "max_rewards" not in limit:
+        raise ValueError(f"{name}: missing session_limit.max_rewards (use null for no cap)")
+    rules = profile["rules"]
+    if len(rules) != 1 or rules[0].get("template") != WELL_TEMPLATE:
+        raise ValueError(f"{name} requires one well reward rule")
+    required = {"enabled", "credential", "prime_on", "port", "reward_ul", "max_topups",
+                "first_reward", "first_reward_on", "first_reward_max_topups"}
+    if missing := required - rules[0].keys():
+        raise ValueError(f"{name}: missing {sorted(missing)}")
+    return guidance
 
 
 @dataclass(frozen=True)
@@ -216,7 +269,7 @@ def _complete_rules(rules, defaults) -> List:
             for r in (rules or [])]
 
 
-def complete_rules_config(raw: Mapping[str, Any]) -> Dict[str, Any]:
+def complete_rules_config(raw: Mapping[str, Any], *, legacy_editor=False) -> Dict[str, Any]:
     """A copy of a loaded ``rules.json`` with every rule complete.
 
     The top-level ``defaults`` block is laid over :data:`DEFAULTS_BLOCK`; a
@@ -224,7 +277,9 @@ def complete_rules_config(raw: Mapping[str, Any]) -> Dict[str, Any]:
     docs/decisions/0282 it replaced it whole; no shipped profile has one).
     Each rule is laid over its table with the defaults its profile runs with.
     Every other key (``_schema``, ``label``, ``session_limit``, ...) is kept
-    as it is. ``raw`` is not modified."""
+    as it is. ``raw`` is not modified. The legacy editor must pass hidden
+    pilots through unchanged: otherwise Save could silently supply three
+    top-ups where a missing field should block preparation (ADR-0290)."""
     out = copy.deepcopy(dict(raw))
     top = dict(DEFAULTS_BLOCK)
     top.update(_translate_defaults(_block(out.get(DEFAULTS_KEY), "defaults")))
@@ -234,6 +289,8 @@ def complete_rules_config(raw: Mapping[str, Any]) -> Dict[str, Any]:
     profiles = out.get(PROFILES_KEY)
     if isinstance(profiles, dict):
         for name, prof in profiles.items():
+            if legacy_editor and name in PILOT_PROFILES:
+                continue
             if not isinstance(prof, dict):
                 continue
             effective = top
@@ -319,6 +376,8 @@ def check_unknown_keys(raw: Mapping[str, Any]) -> None:
                 continue
             prefix = f"{PROFILES_KEY}.{name}."
             for key in prof:
+                if key == "guidance" and name in PILOT_PROFILES:
+                    continue
                 if not _is_doc(key) and key not in _PROFILE_KEYS:
                     note(f"{prefix}{key}", key)
             check_defaults(prof.get(DEFAULTS_KEY), f"{prefix}{DEFAULTS_KEY}.")

@@ -308,10 +308,16 @@ class TestShippedFile(unittest.TestCase):
         self.config = load_phase3_config(_HOST_PHASE3)
         self.gains = load_gains(_HOST_CUE_CAL)
 
-    def test_two_templates_two_rats_and_no_problem(self):
+    def test_two_templates_two_rats_two_pilots_and_no_problem(self):
         self.assertEqual(self.presets.problem, "")
         self.assertEqual(sorted(self.presets.presets),
-                         ["600", "601", "template_am_noise", "template_tones"])
+                         ["600", "601", "pilot_auditory_am", "pilot_auditory_tones",
+                          "template_am_noise", "template_tones"])
+        for name in ("pilot_auditory_am", "pilot_auditory_tones"):
+            problem = preset_arm_problem(
+                animal="700", preset_name=name, presets=self.presets, config=self.config,
+                high_tone_is_left=True, tone_gains=self.gains)
+            self.assertIn("session preparation", problem)
 
     def test_each_template_arms_and_gives_the_owner_values(self):
         expected_sound = {"template_tones": (STIM_TONE, 8000, 4000),

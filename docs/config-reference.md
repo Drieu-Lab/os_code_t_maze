@@ -33,9 +33,42 @@ See [ADR-0289](decisions/0289-prepare-one-session-plan.md).
   or pulse-only procedure explicitly before use.
 - Raw port declarations must match the procedure and a measured curve.
   Use the exact label or token (`10% sucrose` / `sucrose_10pct`, `water`).
-  The supplied water row is not measured. Invalid or absent volume
-  calibration for an active tone blocks preparation even without a preset.
+  The supplied water row is not measured. Active cues need a measured
+  gain of 1–100% for each selected tone or for AM noise, even without a
+  preset. Zero mutes the sound and blocks preparation. Inactive sounds
+  do not need calibration for this session.
   A missing or unreadable required input cannot reuse a previous read.
+
+### Five pilot procedures (dev preparation only)
+
+These settings are for the new preview and Start workflow, **not legacy
+Arm**. See [ADR-0290](decisions/0290-pilot-procedures.md). In dev, edit
+the named block between sessions for a lasting change. Keep its key;
+`label` is only what people read. Review the affected assignments, run
+the tests and verify the variant with `000` before experimental use.
+Never edit a finished recording. A session-only difference is supplied
+to preparation, not written back to these files.
+
+- `host/rules.json` → `profiles`: `pilot_habituation`, `pilot_guided`,
+  `pilot_independent`. Edit `session_limit` separately from `guidance`.
+  For example, changing `max_minutes` to 40 does **not** change
+  `benchmark_minutes`. Habituation has `training_days` and no count
+  limit; Guided and Independent have `benchmark_earned` and
+  `benchmark_minutes`. Counts must be positive integers; minutes positive.
+  Keep both limit fields for Guided and Independent; use `null` for
+  a deliberately unused limit rather than deleting the field.
+  In the single rule, `first_reward` switches the free arrival reward;
+  `first_reward_max_topups` and `max_topups` are independent counts
+  after free and earned rewards respectively (zero means none).
+- `host/phase3_presets.json` → `presets`: `pilot_auditory_tones` or
+  `pilot_auditory_am`. Select explicitly or by named assignment. A blank
+  selection and blank assignment still use `phase3.json`. Keep the active
+  sound pair, reward (including `max_topups`), `session_cap` and
+  `sequence.probe_blocks` explicit.
+  Use `enabled: false` for no probe, **not** an empty window list.
+  Keep one `windows` pair (initially `[[40, 100]]`); `block_len` counts
+  trials **after** the unrewarded correct trigger. No correction blocks,
+  return cue or reward on errors. The animal's side mapping is required.
 
 ## How safe is an edit?
 

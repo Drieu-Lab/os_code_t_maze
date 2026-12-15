@@ -307,6 +307,8 @@ def _preset_note(name: str, names, problem: str = "") -> str:
         return f"phase3_presets.json cannot be used: {problem}"
     if name not in names:
         return "not in phase3_presets.json: Phase 3 will refuse to arm"
+    if name in cued_presets.PILOT_STIMULI:
+        return "Pilot preparation only: Files refuses Arm; Tab ignores presets"
     return "laid over phase3.json when Phase 3 is armed"
 
 

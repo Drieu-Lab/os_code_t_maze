@@ -42,6 +42,9 @@ from tmaze.paths import host_dir
 PRESETS_FILE_NAME = "phase3_presets.json"
 PRESETS_SCHEMA_VERSION = 1
 
+# Procedure keys are stable across label edits (docs/decisions/0290).
+PILOT_STIMULI = {"pilot_auditory_tones": "tone", "pilot_auditory_am": "am_noise"}
+
 # PRESET_KEYS (the settings a preset may hold, as dotted phase3.json paths)
 # lives in phase3_config, whose archive-key list is built from it
 # (docs/decisions/0274, 0275).
@@ -196,6 +199,23 @@ def preset_problem(name: str, preset: dict, path: str, *, preparing=False) -> st
     """Check the named differences before validating the resulting plan."""
     label = f"Preset '{name}' in {path}"
     allowed = PRESET_KEYS
+    if name in PILOT_STIMULI:
+        if not preparing:
+            return f"{label} needs session preparation, not legacy Arm."
+        # Never inherit e.g. Cohort 1's slow rate or probe-off default
+        # because a key disappeared from a hand-edited pilot.
+        allowed = allowed | {"reward.max_topups"}
+        required = {"reward.reward_ul", "reward.port", "reward_liquid", "reward.max_topups",
+                    "cue.stimulus",
+                    "sequence.probe_blocks.windows", "sequence.probe_blocks.block_len",
+                    "sequence.probe_blocks.enabled", "session_cap.enabled",
+                    "session_cap.max_trials", "session_cap.max_minutes"}
+        if PILOT_STIMULI[name] == "tone":
+            required.update(("sequence.high_tone_hz", "sequence.low_tone_hz"))
+        else:
+            required.update(("cue.am_fast_hz", "cue.am_slow_hz"))
+        if missing := required - preset_values(preset).keys():
+            return f"{label} is missing {sorted(missing)}."
     if preparing:
         # A lasting reward difference belongs to a named procedure (ADR-0289).
         # Old Arm must still refuse these: it cannot apply them correctly.
@@ -208,6 +228,27 @@ def preset_problem(name: str, preset: dict, path: str, *, preparing=False) -> st
     if typed:
         return f"{label} has a value of the wrong type: {'; '.join(typed)}."
     return ""
+
+
+def check_pilot(name, config, trials, levels):
+    """Check the combined procedure, including inherited and session values.
+    The general schedule engine still supports multiple windows (ADR-0290)."""
+    cue = config["cue"]
+    if cue["stimulus"] != PILOT_STIMULI[name]:
+        raise ValueError(f"{name} requires cue.stimulus = {PILOT_STIMULI[name]}")
+    if cue["stimulus"] == "tone":
+        # Swapping even two calibrated pitches reverses the animal's mapping.
+        high, low = trials.high_tone_hz, trials.low_tone_hz
+        if high <= low or levels[str(high)]["commanded_hz"] <= levels[str(low)]["commanded_hz"]:
+            raise ValueError("HIGH must be higher than LOW before and after tone calibration")
+    if cue["choice_enabled"] is not True or cue["return_enabled"] is not False:
+        raise ValueError(f"{name} requires the choice cue on and return cue off")
+    if config["reward"]["reward_incorrect"] is not False:
+        raise ValueError(f"{name} requires reward_incorrect off")
+    if trials.debias is not None or trials.alternation is not None:
+        raise ValueError(f"{name} cannot run corrective intervention blocks")
+    if len(config["sequence"]["probe_blocks"]["windows"]) != 1:
+        raise ValueError(f"{name} requires exactly one probe window, even when switched off")
 
 
 def preset_arm_problem(*, animal: str, preset_name: str, presets: PresetFile,

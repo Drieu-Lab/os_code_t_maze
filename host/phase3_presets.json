@@ -1,5 +1,6 @@
 {
   "_schema": {
+    "pilot": "The two pilot_auditory presets are for session preparation only (ADR-0290), not legacy Arm. Keep their keys stable. Their label is display text; their reward declarations belong to the procedure.",
     "note": "Per-rat cued presets for the Phase 3 task (docs/decisions/0274). A rat's task_preset cell in animals.json names one preset here; when Phase 3 is armed for that rat, the preset's values replace the matching values of phase3.json for that session only (phase3.json itself is never edited). A rat with a blank cell runs on phase3.json alone. A preset uses phase3.json's layout and may hold only: cue.stimulus, cue.am_fast_hz, cue.am_slow_hz, sequence.high_tone_hz, sequence.low_tone_hz, sequence.probe_blocks.windows, sequence.probe_blocks.block_len, sequence.probe_blocks.enabled, session_cap.enabled, session_cap.max_trials, session_cap.max_minutes. Anything it leaves out comes from phase3.json. probe_blocks.enabled is only the default of the Phase 3 tab's 'Probe this session' tick for that rat; the tick decides (docs/decisions/0278). Reward size and which sound means which side stay per rat in animals.json. Name presets as you like (e.g. one per rat, '700'): copy a template block, rename it, edit its values, then dry-run it with animal 000 before a real rat uses it. Phase 3 refuses to arm a rat whose preset is missing, holds another key, has a value the rig cannot use, plays a tone with no volume calibration, sets a trial limit above sequence.max_trials, or whose high_tone_is_left cell is blank. Hand-edit here only."
   },
   "schema_version": 1,
@@ -78,6 +79,28 @@
         "max_trials": 120,
         "max_minutes": 60
       }
+    },
+    "pilot_auditory_tones": {
+      "label": "Auditory two-choice - tones",
+      "reward_liquid": "sucrose_10pct",
+      "reward": {"port": 2, "reward_ul": 70, "max_topups": 0},
+      "cue": {"stimulus": "tone"},
+      "sequence": {
+        "low_tone_hz": 4000,
+        "high_tone_hz": 8000,
+        "probe_blocks": {"enabled": true, "block_len": 10, "windows": [[40, 100]]}
+      },
+      "session_cap": {"enabled": true, "max_trials": 120, "max_minutes": 60}
+    },
+    "pilot_auditory_am": {
+      "label": "Auditory two-choice - AM noise",
+      "reward_liquid": "sucrose_10pct",
+      "reward": {"port": 2, "reward_ul": 70, "max_topups": 0},
+      "cue": {"stimulus": "am_noise", "am_slow_hz": 24.0, "am_fast_hz": 32.0},
+      "sequence": {
+        "probe_blocks": {"enabled": true, "block_len": 10, "windows": [[40, 100]]}
+      },
+      "session_cap": {"enabled": true, "max_trials": 120, "max_minutes": 60}
     },
     "601": {
       "_note": "Rat 601 as run in its sessions of 2026-12-04 to 2026-12-09 (phase3.json at the time): AM noise FAST 32 / SLOW 2 Hz, probe 10 trials starting in 40-100, limit 120 trials / 60 min. Whether a session has a probe is the Phase 3 tab's 'Probe this session' tick (docs/decisions/0276); probe on here makes the tick start ticked for this rat (docs/decisions/0278).",

@@ -5,10 +5,14 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
-from tests.test_well_reward import Harness, LEFT_LAP, fires
+from tests.test_well_reward import (
+    Harness, LEFT_LAP, P_HUB, P_STEM, P_JUNCTION, P_LCHOICE, P_LRETURN, P_RCHOICE, fires)
 from tmaze.core import rules_defaults, rules_engine, rules_settings
 from tmaze.core.phase3 import cued_presets, phase3_config, session_cap, settings_source
+from tmaze.core.phase3.phase3_task import Phase3Task
+from tmaze.core.phase3.trial_sequence import TrialSequence
 from tmaze.core.session.session_plan import Selection, SessionEdits, prepare
 from tmaze.paths import host_dir
 
@@ -22,7 +26,7 @@ def rows(items):
     return {r["setting"]: r for r in items}
 
 
-class Preparation(unittest.TestCase):
+class PlanFiles(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -51,14 +55,16 @@ class Preparation(unittest.TestCase):
         return prepare(who, host=self.host, roster=self.roster, edits=edits,
                        loaded={2: "10% sucrose"} if loaded is None else loaded)
 
-    def test_blank_and_all_shipped_presets_match_previous_effective_values(self):
+
+class Preparation(PlanFiles):
+    def test_blank_and_all_legacy_presets_match_previous_effective_values(self):
         presets = cued_presets.load_presets(str(self.host / "phase3_presets.json"))
         self.assertTrue(presets.presets)
         base = phase3_config.load_phase3_config(str(self.host / "phase3.json"))
         # Before DC04 the standard file had just the 365 ms fallback.
         self.assertEqual(base["reward"].pop("reward_ul"), 70)
         base["reward"]["reward_ul"] = None
-        for name in ["", *presets.presets]:
+        for name in ("", "600", "601", "template_tones", "template_am_noise"):
             with self.subTest(preset=name):
                 self.animals[0]["task_preset"] = name
                 self.save_roster()
@@ -85,9 +91,9 @@ class Preparation(unittest.TestCase):
                 if name:
                     self.assertEqual(new["cue.stimulus"]["source"], "preset:" + name)
 
-    def test_all_shaping_profiles_match_old_rules_and_limits(self):
+    def test_all_legacy_shaping_profiles_match_old_rules_and_limits(self):
         cfg = rules_defaults.complete_rules_config(self.read("rules.json"))
-        for phase, profile in cfg["profiles"].items():
+        for phase, profile in rules_defaults.legacy_profiles(cfg).items():
             with self.subTest(phase=phase):
                 cfg["active_profile"] = phase
                 rewards = rules_engine.resolve_rule_rewards(
@@ -358,3 +364,214 @@ class Preparation(unittest.TestCase):
             rule["first_reward_on"] = mode
             self.write("rules.json", cfg)
             self.assertEqual(rows(self.plan(SHAPING).values()["settings"])[RULE+"first_reward_on"]["value"], mode)
+
+
+TONES = Selection("600", "phase3", "pilot_auditory_tones")
+AM = Selection("600", "phase3", "pilot_auditory_am")
+GUIDED = Selection("600", "rules", "pilot_guided")
+HAB = Selection("600", "rules", "pilot_habituation")
+INDEPENDENT = Selection("600", "rules", "pilot_independent")
+PROBE = "sequence.probe_blocks."
+
+
+class Pilots(PlanFiles):
+    def test_shaping_prepares_first_arrival_and_first_choice_frame(self):
+        for who, setup in ((HAB, None), (GUIDED, "may_block"), (INDEPENDENT, "unblocked")):
+            plan = self.plan(who)
+            self.assertEqual(plan.procedure, who.phase)
+            v = plan.values()
+            profile = v["config"]["profiles"][who.phase]
+            self.assertNotIn("guidance", profile)
+            self.assertEqual(v["liquid"], "sucrose_10pct")
+            if who == HAB:
+                self.assertEqual(v["guidance"], dict(training_days=2, sprinkles="optional"))
+                self.assertEqual(profile["session_limit"], dict(max_minutes=20))
+                self.assertIsNone(rows(v["settings"])["session_limit.max_rewards"]["value"])
+            else:
+                self.assertEqual(v["guidance"], dict(return_arms=setup, sprinkles="none",
+                                                     benchmark_earned=105, benchmark_minutes=45))
+                self.assertEqual(profile["session_limit"], dict(max_rewards=150, max_minutes=45))
+            rule, = profile["rules"]
+            self.assertEqual((rule["reward_ul"], rule["max_topups"], rule["first_reward_max_topups"]),
+                             (70, 0, 0))
+            h = Harness(rule)
+            # Like Arm, install the calibrated width after building the engine.
+            h.eng.rules[0].set_pulse_ms(rule["pulse_ms"])
+            h.eng.set_first_reward_allowed(True)
+            first = fires(h.run([P_STEM, P_HUB]))
+            self.assertEqual([f.reason for f in first], ["first_reward"] if who == HAB else [])
+            if first:
+                h.eng.first_reward_delivered(rule["id"], True)
+            # A return-arm approach cannot earn, nor a second entry on the same trip.
+            self.assertFalse(fires(h.run([P_LRETURN, P_LCHOICE])))
+            for point in [P_LCHOICE] * 6 + [P_RCHOICE]:
+                for pt in LEFT_LAP[:3]:
+                    self.assertFalse(fires(h.step(pt)))
+                reward, = fires(h.step(point))
+                self.assertEqual((reward.port, reward.ms), (2, 365))
+                self.assertFalse(fires(h.step(P_JUNCTION)))
+                self.assertFalse(fires(h.step(P_RCHOICE)))
+
+    def test_guidance_is_not_a_cap_or_a_label_and_does_not_regrade(self):
+        before = self.plan(GUIDED)
+        raw = self.read("rules.json")
+        profile = raw["profiles"][GUIDED.phase]
+        profile["guidance"].update(benchmark_earned=90, benchmark_minutes=42.5)
+        profile["label"] = "Training with barriers"
+        self.write("rules.json", raw)
+        changes = {"session_limit.max_rewards": 130, "rules.guided_choice.first_reward": True,
+                   "rules.guided_choice.first_reward_max_topups": 1, "rules.guided_choice.max_topups": 2}
+        edits = SessionEdits(GUIDED, changes)
+        now = self.plan(GUIDED, edits)
+        self.assertEqual(now.procedure, before.procedure)
+        self.assertEqual(now.values()["label"], profile["label"])
+        self.assertEqual(now.values()["guidance"], profile["guidance"])
+        self.assertEqual(before.values()["guidance"]["benchmark_earned"], 105)
+        for key, value in changes.items():
+            self.assertEqual(rows(now.values()["settings"])[key]["value"], value)
+        self.assertEqual(self.plan(INDEPENDENT, edits), self.plan(INDEPENDENT))
+        self.assertEqual(self.plan(GUIDED).values()["edits"], {})
+
+    def test_no_missing_guidance_rule_or_swapped_setup(self):
+        for field, value in (("benchmark_minutes", 0), ("benchmark_earned", True),
+                             ("benchmark_earned", 3.5), ("return_arms", "unblocked")):
+            raw = json.loads((host_dir() / "rules.json").read_bytes())
+            raw["profiles"][GUIDED.phase]["guidance"][field] = value
+            self.write("rules.json", raw)
+            with self.assertRaisesRegex(ValueError, field):
+                self.plan(GUIDED)
+        for key in ("first_reward", "max_topups", "guidance", "session_limit"):
+            raw = json.loads((host_dir() / "rules.json").read_bytes())
+            profile = raw["profiles"][HAB.phase]
+            del (profile if key in profile else profile["rules"][0])[key]
+            self.write("rules.json", raw)
+            with self.assertRaisesRegex(ValueError, key):
+                self.plan(HAB)
+        with self.assertRaisesRegex(ValueError, "stem trip"):
+            self.plan(GUIDED, SessionEdits(GUIDED, {"rules.guided_choice.credential": "choice"}))
+
+    def test_auditory_identity_mapping_and_same_day_reset(self):
+        for who in (TONES, AM):
+            for animal, side in (("600", True), ("601", False)):
+                selected = Selection(animal, who.task, who.phase)
+                v = self.plan(selected).values()
+                cfg = v["config"]
+                self.assertNotIn("label", cfg)
+                self.assertEqual(v["liquid"], "sucrose_10pct")
+                reward = cfg["reward"]
+                self.assertEqual((reward["port"], reward["reward_ul"], reward["pulse_ms"]), (2, 70, 365))
+                self.assertEqual(reward["max_topups"], 0)
+                cap = cfg["session_cap"]
+                self.assertEqual((cap["enabled"], cap["max_trials"], cap["max_minutes"]), (True, 120, 60))
+                cue, seq = cfg["cue"], cfg["sequence"]
+                self.assertIs(seq["high_tone_is_left"], side)
+                if who == TONES:
+                    self.assertEqual((cue["stimulus"], seq["low_tone_hz"], seq["high_tone_hz"]),
+                                     ("tone", 4000, 8000))
+                else:
+                    self.assertEqual((cue["stimulus"], cue["am_slow_hz"], cue["am_fast_hz"]),
+                                     ("am_noise", 24, 32))
+                self.assertEqual(seq["probe_blocks"], dict(enabled=True, block_len=10, windows=[[40, 100]]))
+                edits = SessionEdits(selected, {PROBE+"enabled": False})
+                off = self.plan(selected, edits).values()["config"]
+                self.assertIsNone(phase3_config.to_trial_config(off).probe)
+                self.assertEqual(self.plan(selected).values(), v)
+        self.assertEqual(self.plan().values()["config"]["cue"]["am_slow_hz"], 2)
+        self.assertEqual(self.plan(Selection("601", "phase3")).procedure, "601")
+
+    def test_one_trigger_after_the_draw_then_ten_more_omissions(self):
+        cfg = self.plan(AM, SessionEdits(AM, {PROBE+"windows": [[2, 2]]})).values()["config"]
+        seq = TrialSequence(phase3_config.to_trial_config(cfg), seed=13)
+        task = Phase3Task(seq, phase3_config.to_phase3_config(cfg))
+        for n in range(1, 21):
+            seq.commit(n - 1)
+            correct = seq.correct_arm(n - 1)
+            # Miss on the drawn trial. The next correct choice triggers, even past the window.
+            side = ("left", "right")[1 - correct if n == 2 else correct]
+            d = task.update(SimpleNamespace(valid=True, trial_trip=True, choice_committed=side))
+            self.assertEqual(d.probe_trigger, n == 3)
+            self.assertEqual(d.probe, 3 <= n <= 13)
+            self.assertEqual(d.reward, n == 1 or n >= 14)
+            task.update(SimpleNamespace(valid=True, loop_closed=side))
+        self.assertEqual(seq.probe_fired_trials, (3,))
+
+    def test_guard_merged_settings_and_roster_assigned_pilots(self):
+        self.animals[0]["task_preset"] = AM.phase
+        self.save_roster()
+        self.assertEqual(self.plan(), self.plan(AM))
+        for path, value in (("reward.reward_incorrect", True), ("cue.choice_enabled", False),
+                            ("cue.return_enabled", True), ("sequence.debias_blocks.enabled", True),
+                            ("sequence.generator", "debias_blocks"), ("cue.stimulus", "tone"),
+                            (PROBE+"windows", []), (PROBE+"windows", [[40, 60], [80, 100]])):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.plan(CUED, SessionEdits(AM, {path: value}))
+        with self.assertRaisesRegex(ValueError, "one probe window"):
+            self.plan(AM, SessionEdits(AM, {PROBE+"enabled": False, PROBE+"windows": []}))
+        self.animals[0]["task_preset"] = TONES.phase
+        self.save_roster()
+        self.assertEqual(self.plan(CUED, SessionEdits(AM, {PROBE+"enabled": False})), self.plan(TONES))
+        cfg = self.read("phase3.json")
+        del cfg["reward"]["max_topups"]
+        self.write("phase3.json", cfg)
+        self.assertEqual(self.plan().values()["config"]["reward"]["max_topups"], 0)
+        cfg["reward"]["reward_incorrect"] = True
+        self.write("phase3.json", cfg)
+        with self.assertRaisesRegex(ValueError, "reward_incorrect"):
+            self.plan(TONES)
+
+    def test_muted_active_cue_blocks_preparation_but_inactive_cues_do_not(self):
+        for pitch in ("4000", "8000"):
+            with self.subTest(pitch=pitch):
+                calibration = json.loads((host_dir() / "cue_calibration.json").read_bytes())
+                calibration["gain_pct"][pitch] = 0
+                self.write("cue_calibration.json", calibration)
+                with self.assertRaisesRegex(ValueError, pitch):
+                    self.plan(TONES)
+                self.assertEqual(self.plan(AM).values()["levels"], {"noise_gain_pct": 46})
+        calibration = json.loads((host_dir() / "cue_calibration.json").read_bytes())
+        calibration["gain_pct"]["8000"] = 1
+        calibration["noise_gain_pct"] = 0
+        self.write("cue_calibration.json", calibration)
+        self.assertEqual(self.plan(TONES).values()["levels"]["8000"]["gain_pct"], 1)
+        for who in (AM, CUED, Selection("601", "phase3")):
+            with self.subTest(who=who), self.assertRaisesRegex(ValueError, "AM noise"):
+                self.plan(who)
+        self.plan(CUED, SessionEdits(CUED, {"cue.stimulus": "tone"}))
+
+    def test_tone_order_survives_edits_and_calibration_on_both_mappings(self):
+        raw = self.read("phase3_presets.json")
+        sequence = raw["presets"][TONES.phase]["sequence"]
+        reversed_pair = dict(high_tone_hz=4000, low_tone_hz=8000)
+        for animal in ("600", "601"):
+            who = Selection(animal, "phase3", TONES.phase)
+            self.plan(who)
+            changes = {"sequence." + k: v for k, v in reversed_pair.items()}
+            with self.assertRaisesRegex(ValueError, "higher"):
+                self.plan(who, SessionEdits(who, changes))
+            self.plan(AM, SessionEdits(AM, changes))  # pitches are inactive for noise
+        sequence.update(reversed_pair)
+        self.write("phase3_presets.json", raw)
+        for animal in ("600", "601"):
+            with self.assertRaisesRegex(ValueError, "higher"):
+                self.plan(Selection(animal, "phase3", TONES.phase))
+        sequence.update(high_tone_hz=8000, low_tone_hz=4000)
+        self.write("phase3_presets.json", raw)
+        calibration = self.read("cue_calibration.json")
+        calibration["commanded_hz"] = {"4000": 8100, "8000": 4100}
+        self.write("cue_calibration.json", calibration)
+        with self.assertRaisesRegex(ValueError, "higher"):
+            self.plan(TONES)
+        self.plan(AM)
+
+    def test_missing_pilot_keys_never_fall_back_to_legacy_values(self):
+        for section, key in (("cue", "am_slow_hz"), ("sequence", "probe_blocks"),
+                             ("reward", "reward_ul"), ("reward", "max_topups"),
+                             ("session_cap", "max_minutes")):
+            raw = json.loads((host_dir() / "phase3_presets.json").read_bytes())
+            del raw["presets"][AM.phase][section][key]
+            self.write("phase3_presets.json", raw)
+            with self.assertRaisesRegex(ValueError, key):
+                self.plan(AM)
+        multiple = [[40, 60], [80, 100]]
+        legacy = self.plan(CUED, SessionEdits(CUED, {PROBE+"windows": multiple}))
+        self.assertEqual(legacy.values()["config"]["sequence"]["probe_blocks"]["windows"], multiple)

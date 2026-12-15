@@ -243,7 +243,7 @@ class TestShippedProfiles(unittest.TestCase):
     """host/rules.json as committed: Phase 1 gives the first reward on
     arrival with no top-ups; Phase 2a and 2b do not give one."""
 
-    def test_only_phase1_has_it(self):
+    def test_only_phase1_and_habituation_have_it(self):
         path = os.path.join(os.path.dirname(os.path.dirname(
             os.path.abspath(__file__))), "rules.json")
         with open(path, encoding="utf-8") as fh:
@@ -254,8 +254,9 @@ class TestShippedProfiles(unittest.TestCase):
                 {"version": 2, "defaults": config.get("defaults", {}),
                  "rules": profile["rules"]})
             has[name] = eng.has_first_reward()
-        self.assertEqual(has, {"phase1": True, "phase2a": False,
-                               "phase2b": False})
+        self.assertEqual(has, {"phase1": True, "phase2a": False, "phase2b": False,
+                               "pilot_habituation": True, "pilot_guided": False,
+                               "pilot_independent": False})
         [rule] = config["profiles"]["phase1"]["rules"]
         self.assertEqual((rule["first_reward_on"],
                           rule["first_reward_max_topups"]),

@@ -26,6 +26,7 @@ from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
 
 @dataclass(frozen=True)
 class Selection:
+    """Phase is a stable profile or preset key. Blank cued uses the roster."""
     animal: str
     task: str
     phase: str = ""
@@ -138,6 +139,8 @@ def _cued(cfg, preset_name, keys, side, changes, size, cue_data):
         raise ValueError("Trial limit exceeds schedule length")
     tones = () if p3.to_cue_stimulus(cfg).is_am else (trials.high_tone_hz, trials.low_tone_hz)
     levels = cue_calibration.experimental_levels(cue_data, tones)
+    if preset_name in cued_presets.PILOT_STIMULI:
+        cued_presets.check_pilot(preset_name, cfg, trials, levels)
 
     def source(path):
         if path == settings_source.SIDE_KEY and side is not None:
@@ -210,6 +213,13 @@ def _shaping(raw, phase, changes, size):
         else:
             _assign(rule, field, value, path, changes)
     limit = shaping_limit.parse_session_limit(profile, phase)
+    if phase in rules_defaults.PILOT_PROFILES:
+        rule = rules[0]
+        if (rule["enabled"] is not True or rule["credential"] != "choice_via_stem"
+                or rule["prime_on"] != "credential" or rule["debias"] is not None
+                or rule["first_reward_on"] != "well_arrival"):
+            raise ValueError(f"{phase} requires a stem trip, reward at choice without "
+                             "withholding and any first reward on well arrival")
     for key, rule in by_id.items():
         _check_debias(rule, f"rules.{key}.debias", changes)
         if type(rule["enabled"]) is not bool:
@@ -242,7 +252,13 @@ def _resolve(selection, host, roster, loaded, edits):
 
     roster_data = _read(roster)
     registry, animal = _roster(roster_data, selection.animal)
-    selected = Selection(animal, selection.task, selection.phase)
+    phase = selection.phase
+    if selection.task == MODE_PHASE3:
+        preset_name = phase or registry.task_preset(animal)
+        if preset_name in cued_presets.PILOT_STIMULI:
+            # A changed assignment must not inherit another pilot's edits.
+            phase = preset_name
+    selected = Selection(animal, selection.task, phase)
     # Looking up an old alias again could transfer A's edits to B.
     if edits and edits.selection.animal not in registry.ids():
         raise ValueError("Key session edits to the prepared animal ID, not an alias")
@@ -252,10 +268,13 @@ def _resolve(selection, host, roster, loaded, edits):
 
     size = partial(_size, legacy_ul=legacy, loaded=loaded, curves=curves)
 
-    if selected.task == MODE_PHASE3 and not selected.phase:
+    # Pilot guidance is part of the prepared plan, not a task command.
+    # Keep the original file bytes in inputs (docs/decisions/0290).
+    pilot = None
+    if selected.task == MODE_PHASE3:
         cfg = p3.config_from_bytes(read(p3.SOURCE_FILE), prepare=True)
         p3.validate_phase3_config(cfg, strict_keys=True)
-        name = registry.task_preset(animal)
+        name = preset_name
         procedure = name or p3.SOURCE_FILE
         preset = {}
         if name:
@@ -263,6 +282,8 @@ def _resolve(selection, host, roster, loaded, edits):
             if presets.problem or name not in presets.presets:
                 raise ValueError(presets.problem or f"Unknown cued procedure {name!r}")
             preset = presets.presets[name]
+            if name in cued_presets.PILOT_STIMULI:
+                pilot = {"label": preset.pop("label")}
             problem = cued_presets.preset_problem(name, preset, presets.path, preparing=True)
             if problem:
                 raise ValueError(problem)
@@ -278,6 +299,12 @@ def _resolve(selection, host, roster, loaded, edits):
         profile = raw.get("profiles", {}).get(procedure)
         if not isinstance(profile, dict):
             raise ValueError(f"Unknown shaping procedure {procedure!r}")
+        if procedure in rules_defaults.PILOT_PROFILES:
+            pilot = {"label": profile["label"],
+                     "guidance": rules_defaults.pilot_guidance(procedure, profile)}
+        for name in rules_defaults.PILOT_PROFILES:
+            if isinstance(raw["profiles"].get(name), dict):
+                raw["profiles"][name].pop("guidance", None)
         liquid = reward_calibration.declared_liquid(profile.get("reward_liquid"))
         config, rows, levels = _shaping(raw, procedure, changes, partial(size, liquid=liquid))
     else:
@@ -297,5 +324,9 @@ def _resolve(selection, host, roster, loaded, edits):
     ])
     result = dict(config=config, settings=rows, edits=changes, levels=levels,
                   loaded=loaded, liquid=liquid)
+    if pilot is not None:
+        if not isinstance(pilot["label"], str) or not pilot["label"].strip():
+            raise ValueError(f"{procedure} requires a nonempty label")
+        result.update(pilot)
     return SessionPlan(selected, procedure, daily, sha256(roster_data).hexdigest(), tuple(inputs.items()),
                        json.dumps(result, allow_nan=False).encode())

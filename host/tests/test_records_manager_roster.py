@@ -186,6 +186,10 @@ class TestCuedPresetCell(unittest.TestCase):
         self.assertIn("phase3.json", RM._preset_note("", ["a"]))
         self.assertIn("refuse to arm", RM._preset_note("700", ["a"]))
         self.assertIn("laid over", RM._preset_note("a", ["a"]))
+        for name in ("pilot_auditory_am", "pilot_auditory_tones"):
+            note = RM._preset_note(name, [name])
+            self.assertIn("Files refuses Arm", note)
+            self.assertIn("Tab ignores presets", note)
         self.assertIn("cannot be used", RM._preset_note("a", [], "bad JSON"))
 
     def test_change_log_rows_include_cue_side_and_preset(self):

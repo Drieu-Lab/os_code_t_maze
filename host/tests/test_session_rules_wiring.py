@@ -2864,6 +2864,78 @@ class SessionRulesWiringTest(unittest.TestCase):
         with open(self.rules_path, "rb") as fh:
             self.assertEqual(self.rules.config_copy()[1], fh.read())
 
+    def test_legacy_save_never_fills_in_hidden_pilot_rewards(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "rules.json")
+        self._flip("tab")
+        for missing in (None, "max_topups", "first_reward", "first_reward_max_topups"):
+            with self.subTest(missing=missing):
+                with open(path, encoding="utf-8") as fh:
+                    config = json.load(fh)
+                guided = config["profiles"]["pilot_guided"]
+                if missing:
+                    del guided["rules"][0][missing]
+                self._write_rules(config)
+                self.assertNotIn("pilot_guided", self.rules._profiles)
+                self._editor_vars()["max_topups"].set("2")
+                self.rules._save_rules()
+                with open(self.rules_path, encoding="utf-8") as fh:
+                    saved = json.load(fh)["profiles"]
+                self.assertEqual(saved["phase2a"]["rules"][0]["max_topups"], 2)
+                self.assertEqual(saved["pilot_guided"], guided)
+                if missing:
+                    with self.assertRaisesRegex(ValueError, missing):
+                        rules_defaults.pilot_guidance("pilot_guided", saved["pilot_guided"])
+
+    def test_save_refuses_newer_pilot_edits_before_or_during_confirmation(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "rules.json")
+        with open(path, encoding="utf-8") as fh:
+            original = json.load(fh)
+        self._flip("tab")
+
+        def disable_free_reward(*args):
+            with open(self.rules_path, encoding="utf-8") as fh:
+                disk = json.load(fh)
+            disk["profiles"]["pilot_habituation"]["rules"][0]["first_reward"] = False
+            with open(self.rules_path, "w", encoding="utf-8") as fh:
+                json.dump(disk, fh)
+            return True  # confirm the proposed Phase 2a change
+
+        for during_dialog in (False, True):
+            with self.subTest(during_dialog=during_dialog):
+                self._write_rules(original)
+                self._editor_vars()["max_topups"].set("2")
+                self.askokcancel.reset_mock()
+                self.showerror.reset_mock()
+                if during_dialog:
+                    self.askokcancel.side_effect = disable_free_reward
+                else:
+                    disable_free_reward()
+                self.rules._save_rules()
+                self.askokcancel.side_effect = None
+                with open(self.rules_path, encoding="utf-8") as fh:
+                    saved = json.load(fh)["profiles"]
+                self.assertIs(saved["pilot_habituation"]["rules"][0]["first_reward"], False)
+                self.assertEqual(saved["phase2a"]["rules"][0]["max_topups"], 1)
+                self.assertEqual(self.askokcancel.called, during_dialog)
+                self.assertIn("Reload rules.json", self.showerror.call_args[0][1])
+                self.rules._reload_rules()
+                self._editor_vars()["max_topups"].set("2")
+                self.rules._save_rules()
+                with open(self.rules_path, encoding="utf-8") as fh:
+                    saved = json.load(fh)["profiles"]
+                self.assertIs(saved["pilot_habituation"]["rules"][0]["first_reward"], False)
+                self.assertEqual(saved["phase2a"]["rules"][0]["max_topups"], 2)
+
+    def test_save_cannot_recreate_missing_rules_from_the_editor(self):
+        self._flip("tab")
+        self._editor_vars()["max_topups"].set("2")
+        os.remove(self.rules_path)
+        self.rules._save_rules()
+        self.assertFalse(os.path.exists(self.rules_path))
+        self.assertIn("Reload rules.json", self.showerror.call_args[0][1])
+
     def test_an_emptied_volume_box_saves_no_volume(self):
         self._set_profile_reward_ul(70.0)
         self.rules._save_rules()
@@ -3583,16 +3655,18 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.session._update_cap_alert()
         self.assertNotIn("cap reached", self.session._start_btn.cget("text"))
 
-    def test_the_shipped_profiles_stop_at_150_rewards_or_45_minutes(self):
+    def test_shipped_limits_including_time_only_habituation(self):
         path = os.path.join(os.path.dirname(os.path.dirname(
             os.path.abspath(__file__))), "rules.json")
         with open(path, encoding="utf-8") as fh:
             profiles = json.load(fh)["profiles"]
         limits = {name: shaping_limit.parse_session_limit(p, name).as_dict()
                   for name, p in profiles.items()}
+        self.assertEqual(limits.pop("pilot_habituation"),
+                         {"max_rewards": None, "max_minutes": 20})
         self.assertEqual(limits, {
             name: {"max_rewards": 150, "max_minutes": 45}
-            for name in ("phase1", "phase2a", "phase2b")})
+            for name in ("phase1", "phase2a", "phase2b", "pilot_guided", "pilot_independent")})
 
     def test_the_rig_view_banner_sees_the_shaping_limit(self):
         from tmaze.ui.rig_view import RigView

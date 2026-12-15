@@ -388,7 +388,9 @@ class CommittedFileTest(unittest.TestCase):
             _without_well_min_confidence(SHIPPED_BEFORE))
         for profile in expected["profiles"].values():
             profile["reward_liquid"] = "sucrose_10pct"
-        self.assertEqual(_strip_docs(_committed()), expected)
+        actual = _strip_docs(_committed())
+        actual["profiles"] = rd.legacy_profiles(actual)
+        self.assertEqual(actual, expected)
 
     def test_the_committed_file_is_already_complete(self):
         committed = _committed()

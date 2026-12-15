@@ -10,6 +10,20 @@ appear on screen.
 - Every program and its command: [`../PROGRAMS.md`](../PROGRAMS.md).
 - Words like *arm*, *Free Roam*, *bundle*, *gate*: [`glossary.md`](glossary.md).
 
+**Dev only:** the [five pilot procedures](config-reference.md#five-pilot-procedures-dev-preparation-only)
+are for preparation tests. Do not assign them on the live rig. The current
+Rules dropdown omits them. For a cued pilot assignment, **Files** refuses
+Arm; **Tab** ignores the assignment and runs its own settings.
+When piloting, use the session notes to record actual chocolate sprinkles,
+which return arms were blocked, and when that changed. The procedure
+describes the intended setup; it cannot detect what was done.
+
+If **Save rules** reports that `rules.json` changed, note your unsaved
+edits, press **Reload rules.json**, then reapply only the changes you
+still want. Save checks the file again after you confirm. If experimental
+preparation reports a muted cue, check the selected tone or AM noise in
+cue calibration and verify the sound on the empty rig before use.
+
 ## Before you start
 
 **Dev only (WP-DC04):** the standard cued reward is now explicitly 70 µL

@@ -147,6 +147,10 @@ def experimental_levels(data: bytes, tones: tuple[int, ...]) -> dict:
     def gain(value, label):
         if type(value) is not int or not GAIN_PCT_MIN <= value <= GAIN_PCT_MAX:
             raise ValueError(f"Missing or invalid volume calibration for {label}")
+        # Zero is useful on the calibration bench, but a silent command
+        # still counts as cue onset in the task (ADR-0290).
+        if value == 0:
+            raise ValueError(f"{label} is muted (0%); check cue calibration before training")
         return value
 
     if not tones:

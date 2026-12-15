@@ -6,6 +6,7 @@
       "profiles": "A 'profiles' map of named phases; 'active_profile' selects the default; the Rules tab exposes a Phase dropdown to switch. Each profile has a 'label', an optional 'defaults' override, an optional 'session_limit', and its own 'rules' list."
     },
     "profile_fields": {
+      "guidance": "Pilot preparation only (ADR-0290): intended setup and training guidance, not commands or observations. Keep profile keys stable when editing labels.",
       "session_limit": "optional {max_rewards, max_minutes}: in a recorded session, once max_rewards rewards have reached the rat or max_minutes have passed since Session Start (whichever first), the last reward still gets its lick top-ups, then the next reward is refused and the rules stop for the rest of the recording; the Start/Stop button and the Rig view show CAP REACHED, and a session note is written; the operator still presses Stop. Counted: earned rewards and the first reward with its top-ups; NOT lick top-ups, manual presses or rewards before Start. Leave a side out for no limit of that kind; no block = no limit. A recording keeps the limit it started with. Editable in the Rules editor. See docs/decisions/0273."
     },
     "defaults": {
@@ -139,6 +140,97 @@
             "max": 5,
             "seed": null
           },
+          "first_reward": false,
+          "first_reward_on": "well_arrival",
+          "first_reward_max_topups": 0
+        }
+      ]
+    },
+    "pilot_habituation": {
+      "label": "Habituation (shaping phase 1)",
+      "guidance": {"training_days": 2, "sprinkles": "optional"},
+      "reward_liquid": "sucrose_10pct",
+      "session_limit": {"max_minutes": 20},
+      "rules": [
+        {
+          "id": "habituation_choice",
+          "template": "well_reward_with_excursion",
+          "enabled": true,
+          "credential": "choice_via_stem",
+          "nonstem_reward_prob": 0.0,
+          "prime_on": "credential",
+          "port": 2,
+          "reward_ul": 70,
+          "pulse_ms": 300,
+          "max_topups": 0,
+          "lick_debounce_ms": 150,
+          "topup_cooldown_ms": 500,
+          "seed": null,
+          "debias": null,
+          "first_reward": true,
+          "first_reward_on": "well_arrival",
+          "first_reward_max_topups": 0
+        }
+      ]
+    },
+    "pilot_guided": {
+      "label": "Guided shaping (shaping phase 2)",
+      "guidance": {
+        "return_arms": "may_block",
+        "sprinkles": "none",
+        "benchmark_earned": 105,
+        "benchmark_minutes": 45
+      },
+      "reward_liquid": "sucrose_10pct",
+      "session_limit": {"max_rewards": 150, "max_minutes": 45},
+      "rules": [
+        {
+          "id": "guided_choice",
+          "template": "well_reward_with_excursion",
+          "enabled": true,
+          "credential": "choice_via_stem",
+          "nonstem_reward_prob": 0.0,
+          "prime_on": "credential",
+          "port": 2,
+          "reward_ul": 70,
+          "pulse_ms": 300,
+          "max_topups": 0,
+          "lick_debounce_ms": 150,
+          "topup_cooldown_ms": 500,
+          "seed": null,
+          "debias": null,
+          "first_reward": false,
+          "first_reward_on": "well_arrival",
+          "first_reward_max_topups": 0
+        }
+      ]
+    },
+    "pilot_independent": {
+      "label": "Independent shaping (shaping phase 3)",
+      "guidance": {
+        "return_arms": "unblocked",
+        "sprinkles": "none",
+        "benchmark_earned": 105,
+        "benchmark_minutes": 45
+      },
+      "reward_liquid": "sucrose_10pct",
+      "session_limit": {"max_rewards": 150, "max_minutes": 45},
+      "rules": [
+        {
+          "id": "independent_choice",
+          "template": "well_reward_with_excursion",
+          "enabled": true,
+          "credential": "choice_via_stem",
+          "nonstem_reward_prob": 0.0,
+          "prime_on": "credential",
+          "port": 2,
+          "reward_ul": 70,
+          "pulse_ms": 300,
+          "max_topups": 0,
+          "lick_debounce_ms": 150,
+          "topup_cooldown_ms": 500,
+          "seed": null,
+          "debias": null,
           "first_reward": false,
           "first_reward_on": "well_arrival",
           "first_reward_max_topups": 0
