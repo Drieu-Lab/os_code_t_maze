@@ -12,7 +12,8 @@ appear on screen.
 
 **Dev only:** the [five pilot procedures](config-reference.md#five-pilot-procedures-dev-preparation-only)
 are selectable in dev, not approved for live training. For daily sessions
-use the runbook from the running checkout. For dev checks use only the
+use the procedure verified for the running release. If missing or inconsistent,
+check with the session lead; do not substitute this dev guide. For dev checks use only the
 isolated dev launcher with the live GUI closed, an empty maze and ID `000`.
 When piloting, use the session notes to record actual chocolate sprinkles,
 which return arms were blocked, and when that changed. The procedure

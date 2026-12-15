@@ -2,6 +2,10 @@
 
 ## Guides
 
+- [System design](system-design.md) — approved target behavior and decision
+  owners, not the deployment status. Use release-matched operating instructions.
+- [Agent workflow](agent-workflow.md) — select context, scope work, verify,
+  escalate and hand off a change.
 - [`operator-runbook.md`](operator-runbook.md) - running a training day on the
   rig: the daily checklist, end-of-day records, warnings, recovery and
   rollback, bench tests, where recordings go.

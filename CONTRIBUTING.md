@@ -9,7 +9,10 @@ understanding attached to the code as it grows.
 
 This is the "how we write code here" companion to [`AGENTS.md`](AGENTS.md)
 (which is the maintenance contract for AI agents) and
-[`PROGRAMS.md`](PROGRAMS.md) (the runnable-program registry). Read those too.
+[`PROGRAMS.md`](PROGRAMS.md) (the runnable-program registry). The
+[system design](docs/system-design.md) owns target behavior. Use the
+[agent workflow](docs/agent-workflow.md) for scope, reasoning effort,
+evidence and escalation, including outside a handover plan.
 
 ## Who this is for
 
@@ -91,6 +94,12 @@ hand-rolled `line.split(",")`), talk to the broker through
 through [`tmaze.paths`](host/tmaze/paths.py) rather than hand-rolled `..` hops.
 Two ways to do one thing forces every reader to learn the codebase twice.
 
+This applies to behavior too. Name the owner in design §10 and the old
+decision path being retired. Trace one case from preview to action, record,
+report and next session. Two modules can respect the import rules and still
+disagree about a reward. Keep an independent check against raw evidence;
+don't make it a second source of operating policy.
+
 ### 8. Shared vocabulary, consistent naming
 Much of the difficulty here is the *domain*, not Python. Use the task's real
 vocabulary — **Free Roam**, **well**, **stem**, **return arm**, **loop**,
@@ -107,6 +116,9 @@ intent without re-reading everything — the direct antidote to debt.
 ## Practical onboarding
 
 ### It's an installable package — `pip install -e .` once
+For a separate dev worktree on the rig PC use the [dev preflight](AGENTS.md#working-in-the-dev-worktree)
+instead of replacing the shared environment's live editable install.
+
 The PC tools are an installable package **`tmaze`** (source under `host/tmaze/`,
 layered `core / io / vision / ui / tools`; see
 [ADR-0083](docs/decisions/0083-host-tools-become-tmaze-package.md)). Install it
@@ -134,8 +146,8 @@ lives in the separate `drieu_lab_analysis` repo, which depends on the bundle
 format rather than on this code
 ([ADR-0142](docs/decisions/0142-analysis-core-decoupling-data-contract.md)).
 `drieu_lab_analysis` is **not part of the handover**, so a new experimenter
-won't have it; a standalone guide to the bundle files and example readers in
-Python and MATLAB that do not need it are planned.
+won't have it; see the [bundle dictionary](docs/bundle-data-dictionary.md)
+and standalone [Python and MATLAB examples](examples/).
 
 ### A learning path for new coders
 Read in this order — each is a small, pure, tested module, so you can understand
@@ -164,8 +176,7 @@ not maintained or tested (ADR-0256).
 
 ## Running the tests
 
-From `host/`, in the `drieu_t_maze` env (the package must be installed —
-`pip install -e .`):
+From `host/`, in the `drieu_t_maze` env (dev preflight or installed package):
 
 ```
 run_tests.bat            REM Windows: discovers and runs every host test
@@ -189,7 +200,12 @@ self-explanatory. Different repo, different need.)
 ## Before you commit
 
 - Keep the change to one purpose and small enough for a human to review in a
-  sitting (see the AI-assisted change rules in `AGENTS.md`).
+  sitting. Split at testable boundaries, not by file count. Count investigation,
+  review and rework when choosing scope; never trade integrity for speed.
+- Get independent review for risks to original evidence, reward delivery,
+  welfare or irreversible migration, including uncertainty. Check corrections
+  before the full suite. Reuse a documented pass only for verified identical
+  contents, tests, inputs and environment; release checks remain fresh.
 - A **rig-parameter file** edited for a session (`host/phase3.json`,
   `host/cue_calibration.json`, `host/rules.json`, and the like) is committed the
   **same day**, with the reason for the change in the commit message. The

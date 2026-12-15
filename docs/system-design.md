@@ -1,11 +1,11 @@
 # T-maze system design
 
-> **Consolidated design for review · 2026-12-14.** This is the target, not
-> a description of the live rig. Use the [operator runbook](operator-runbook.md)
-> from the running checkout for today's sessions. **Recommended** marks a
-> proposed resolution, not an approved change. [Section 11](#11-handover-priorities)
-> proposes the work and evidence needed before handover. Implementation
-> requires an approved plan.
+> **Approved behavioral target · 2026-12-14, pilot amendment 2026-12-15.**
+> Approval is not deployment. For live sessions use the procedure verified
+> for the running release; ask the session lead if it is missing or conflicts
+> with the software. The [dev runbook](operator-runbook.md) is not a live
+> checklist. [Section 11](#11-handover-priorities) defines acceptance,
+> not a claim that the checks have passed.
 
 ## 1. Purpose and design principles
 
@@ -125,7 +125,7 @@ Stop and a new Start with its own preview, sequence and limits.
    Deliberately stopping or restarting video changes only coverage, never
    tracking, task progress, clock, water totals or session ID.
 
-Lock session type and bundle saving at Start. **Recommended:** label saved
+Lock session type and bundle saving at Start. Label saved
 bench runs clearly, retain confirmation for a rostered ID and reset to
 experimental defaults after each test. Select Bench explicitly for another test.
 
@@ -141,6 +141,8 @@ with room for explicit pilot changes. For both training tasks:
   separate copy of the protocol for each animal.
 - **Rig setup:** what the operator reports loading at each port and the
   measured calibrations. The software cannot inspect reservoir contents.
+  Reject uncalibrated experimental tones, including session edits and
+  animals without a preset. Check the actual selected stimulus.
 
 ### Cohort 2 pilot procedures
 
@@ -177,7 +179,7 @@ target. The next session starts with 60 minutes and the probe again.
 
 ### Lasting changes
 
-**Recommended:** edit the named procedure separately, never by copying
+Edit the named procedure separately, never by copying
 a rat's preview. Show differences and affected animals before applying
 a change to everyone's next session. To run both versions, keep the
 original and assign a named variant only to the relevant animals. Show
@@ -331,7 +333,7 @@ checker must agree with the history or report the discrepancy.
 Link later annotations, corrections and reconstructions by session ID.
 Preserve the original, who changed what, when and on what evidence.
 
-**Recommended:** flag disputed animal IDs in both animals' daily reports
+Flag disputed animal IDs in both animals' daily reports
 until resolved. Apply a confirmed correction once to subsequent reports,
 never to the original. Save later clock alignment as separate
 [derived data](glossary.md#derived-data-pipeline-manifest-stale). Until
@@ -357,8 +359,8 @@ Stop stays available. Recovery never restarts training automatically.
 
 ### Protecting trial video
 
-**Recommended:** respect deliberate video-off, but never silently continue
-training after unexpected loss of requested video.
+Respect deliberate video-off. Automatically pause training on unexpected
+loss of requested video.
 
 - Check storage before Start, including room to close behavioral files.
   If space cannot support the requested recording, block Start and explain.
@@ -390,7 +392,7 @@ and [contribution guide](../CONTRIBUTING.md).
 
 ## 11. Handover priorities
 
-**Recommended sequence for approval.** Deliver the daily workflow together
+Deliver the daily workflow together
 at Gate 4-I (the switch to live code). The combined card in the master
 handover plan still governs the switch. Reconcile its checklist and final
 commit with the approved scope **before** using it. The checks below are

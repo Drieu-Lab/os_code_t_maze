@@ -54,7 +54,8 @@ directly, so several tools can share the rig at once.
 
 ## Getting started
 
-Once per machine, from the repo root:
+For a dev worktree use the [dev preflight](AGENTS.md#working-in-the-dev-worktree).
+For a regular installation, once per machine from the repo root:
 
 ```
 conda activate drieu_t_maze
@@ -68,8 +69,11 @@ Programs then run as `python -m tmaze.<layer>.<name>` from any directory, or use
 rig. The task firmware is flashed with `firmware\flash_due.ps1` (see
 [`firmware/README.md`](firmware/README.md)).
 
-Running the rig day to day? Follow [`docs/operator-runbook.md`](docs/operator-runbook.md);
-every settings file is described in [`docs/config-reference.md`](docs/config-reference.md).
+Use the [operator runbook](docs/operator-runbook.md) and [config reference](docs/config-reference.md)
+only for the release they describe. Do not use development instructions on live animals.
+
+Changing behavior? Start with the [approved system design](docs/system-design.md)
+and [agent workflow](docs/agent-workflow.md). Design approval is not deployment.
 
 New to the code? Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before changing host
 code, and [`docs/glossary.md`](docs/glossary.md) for plain-language definitions of
