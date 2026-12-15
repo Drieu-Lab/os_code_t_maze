@@ -33,7 +33,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from tests.test_session_day import at_second
+from tests.test_session_day import at_second, contents, delayed_departure, send_frames, tracked
 from tmaze.core import protocol
 from tmaze.core import rules_defaults, runtime_errors, task_gate
 from tmaze.core.records.animals import AnimalRegistry
@@ -2650,6 +2650,35 @@ class SessionRulesWiringTest(unittest.TestCase):
 
     def _events(self):
         return [r[3] for r in self._rules_csv()[1:]]
+
+    def test_delayed_departure_cannot_unlock_next_animals_first_reward(self):
+        from tmaze.core.maze_state import HUB, IN_WELL, RatState
+
+        self._write_roster({"600": None, "601": None})
+        self._use_first_reward()
+        self._arm()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        first = self.session._session_dir
+        with delayed_departure(self.rules) as old:
+            self.session._stop_session()
+            before = contents(first)
+            self.animal = "601"
+            self._arm()
+            self.session._start_session()
+            self.assertTrue(self.session.is_active())
+            self.rules._publish_gate_snapshot()
+
+        # First seen at the well: 601 must leave and return in its own run.
+        well = RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0)
+        send_frames(self.rules, old, tracked(well))
+        self.assertEqual(self.sent, [])
+        send_frames(self.rules, tracked(old.state), tracked(well))
+        self.assertEqual(self.sent, ["R21,300"])
+        self.session._stop_session()
+        self.assertEqual(self._events(), ["first_reward"])
+        self.assertEqual(self._summary()["estimated_water"]["pulses"], 1)
+        self.assertEqual(contents(first), before)
 
     def test_first_reward_waits_for_start_and_is_counted(self):
         self._use_first_reward()

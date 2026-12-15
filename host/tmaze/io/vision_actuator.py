@@ -143,9 +143,6 @@ class VisionActuator:
         """Pipeline fast-view callback - runs INLINE on the tracking worker, so it
         must be cheap + non-blocking: just enqueue for the actuation thread
         (ADR-0042/0043). Never call a core or Tk from here."""
-        stamp = getattr(bundle, "mono_ts", None)
-        if self._armed_at is not None and stamp is not None and stamp < self._armed_at:
-            return
         self._enqueue_act(("frame", bundle))
 
     def _enqueue_act(self, item) -> None:
@@ -158,6 +155,12 @@ class VisionActuator:
                 if item[0] not in ("frame", "cmd"):
                     self._closing_receipts.append(item)
                 return
+            # Check under the same lock as Arm: a delayed callback can span
+            # Stop and the next animal's Arm before reaching here (ADR-0287).
+            if item[0] == "frame" and self._armed_at is not None:
+                stamp = getattr(item[1], "mono_ts", None)
+                if stamp is not None and stamp < self._armed_at:
+                    return
             try:
                 self._act_queue.put_nowait(item)
             except queue.Full:

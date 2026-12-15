@@ -14,6 +14,8 @@ import threading
 import time
 import tkinter as tk
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +50,52 @@ def at_second(stamp):
 def contents(folder):
     return {p.relative_to(folder): p.read_bytes() if p.is_file() else None
             for p in Path(folder).rglob("*")}
+
+
+def tracked(state):
+    return TrackBundle(None, None, time.monotonic(), time.time(), state)
+
+
+@contextmanager
+def delayed_departure(task):
+    """Suspend one tracking callback just before real queue admission (R2).
+
+    Stop and Arm run on the GUI thread while the tracking worker waits.
+    Only the timing is forced; all commands still use the real queue.
+    """
+    departure = tracked(RatState(zone=CENTRAL_STEM, direction=UP_STEM,
+                                 entered=CENTRAL_STEM, exited=HUB,
+                                 valid=True, confidence=1.0))
+    waiting, resume = threading.Event(), threading.Event()
+    enqueue = task._enqueue_act
+
+    def delay(item):
+        if item[0] == "frame" and item[1] is departure:
+            waiting.set()
+            if not resume.wait(10):
+                raise AssertionError("animal handoff stalled")
+        enqueue(item)
+
+    with ThreadPoolExecutor(max_workers=1) as worker, mock.patch.object(
+            task, "_enqueue_act", delay):
+        callback = worker.submit(task._on_fast_state, departure)
+        try:
+            if not waiting.wait(5):
+                raise AssertionError("departure never reached queue admission")
+            yield departure
+        finally:
+            resume.set()
+            callback.result(timeout=5)
+
+
+def send_frames(task, *frames):
+    """Wait for the worker to finish even if the last frame was rejected."""
+    for frame in frames:
+        task._on_fast_state(frame)
+    done = threading.Event()
+    task._act_queue.put_nowait(done)
+    if not done.wait(5):
+        raise AssertionError("actuation worker stalled")
 
 
 class HeadlessDestinationTest(unittest.TestCase):
@@ -195,6 +243,36 @@ class SessionDay(presets._Harness):
         self.assertEqual(self.commands, [])
         self.assertEqual(contents(folder), before)
         self.assertEqual(session_registry.bundle_row(folder)[0]["correct"], 0)
+
+    def test_delayed_departure_cannot_start_next_animals_trial(self):
+        self._cohort()
+        self._arm()
+        first = self._start_at(0)
+        p3 = self.phase3
+        with delayed_departure(p3) as old:
+            self._stop()
+            before = contents(first)
+            self.box = "601"
+            self._arm()
+            second = self._start_at(1)
+            self.commands.clear()
+
+        # Neither the suspended callback nor a normally late copy can
+        # supply the missing departure for a fresh choice.
+        zone = (LEFT_CHOICE, RIGHT_CHOICE)[p3._seq.correct_arm(p3._task.index)]
+        choice = RatState(zone=zone, entered=zone, valid=True, confidence=1.0)
+        send_frames(p3, old, tracked(choice))
+        self.assertEqual(self.commands, [])
+        self.assertEqual(p3._correct + p3._incorrect, 0)
+
+        well = RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0)
+        send_frames(p3, tracked(well), tracked(old.state), tracked(choice))
+        self.assertEqual(sum(c.startswith("CUE_ON,CHOICE,") for c in self.commands), 1)
+        self.assertEqual(sum(c.startswith("R") for c in self.commands), 1)
+        self._stop()
+        self.assertEqual(session_registry.bundle_row(second)[0]["correct"], 1)
+        self.assertEqual(self._summary_of(second)["estimated_water"]["pulses"], 1)
+        self.assertEqual(contents(first), before)
 
     def _start_sounding_cue(self, *, record=True):
         self._arm()

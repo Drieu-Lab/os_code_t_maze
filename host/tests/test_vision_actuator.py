@@ -14,6 +14,8 @@ import io
 import queue
 import threading
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 from tmaze.core import runtime_errors
 from tmaze.io.vision_actuator import VisionActuator
@@ -40,6 +42,24 @@ class ActuationLoopTest(unittest.TestCase):
     def setUp(self):
         runtime_errors.clear()
         self.addCleanup(runtime_errors.clear)
+
+    def test_frame_belongs_only_to_the_run_that_captured_it(self):
+        act = _Actuator()
+        with mock.patch("tmaze.io.vision_actuator.time") as clock:
+            clock.monotonic.side_effect = [1.0, 3.0]
+            act._allow_new_run()
+            old = SimpleNamespace(mono_ts=1.5)
+            act._on_fast_state(old)
+            self.assertEqual(act._act_queue.get_nowait(), ("frame", old))
+            act.withdraw_permission({"mono": 2.0})
+            act._on_fast_state(old)
+            self.assertTrue(act.finish_pending())
+            act._allow_new_run()
+            act._on_fast_state(old)
+            fresh = SimpleNamespace(mono_ts=3.0)
+            act._on_fast_state(fresh)
+            self.assertEqual(act._act_queue.get_nowait(), ("frame", fresh))
+            self.assertTrue(act._act_queue.empty())
 
     def test_stop_keeps_receipts_in_order_even_with_a_full_frame_queue(self):
         act = _Actuator()
