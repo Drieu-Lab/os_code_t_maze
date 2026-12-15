@@ -12,6 +12,16 @@ Rates and fractions are stored **0..1** (a reader converts to % for humans);
 blank means "not captured for this session". Water is surfaced as **four separate
 provenance-labelled channels**, never summed (see the registry below).
 
+**Dev clarification ([ADR-0289](decisions/0289-prepare-one-session-plan.md)).**
+No settings-record version change yet. New Phase 3 sessions fill omitted
+members of supported sequence blocks before recording effective rows. The
+loaded file copy stays byte-for-byte unchanged. Historical missing rows
+are not filled. For shaping, the checker rejects unsupported ports and
+first-reward triggers and compares the profile, enabled rule rewards and
+limit with `provenance.rules` when present. No limit rows are expected for
+an unlimited profile. A missing limit that the manifest says was in force
+is a discrepancy. The in-memory preparation result is not a v2 record.
+
 ## Artifact map
 
 | Artifact | Repo / location | Written by | schema_version | ADR |

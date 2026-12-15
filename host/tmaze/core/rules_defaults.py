@@ -107,7 +107,8 @@ LEGACY_KEYS = {
 
 _TOP_KEYS = frozenset({"version", "active_profile", DEFAULTS_KEY,
                        PROFILES_KEY, RULES_KEY})
-_PROFILE_KEYS = frozenset({"label", DEFAULTS_KEY, "session_limit", RULES_KEY})
+_PROFILE_KEYS = frozenset({"label", DEFAULTS_KEY, "session_limit", RULES_KEY,
+                           "reward_liquid"})  # experimental preparation, ADR-0289
 _RULE_ID_KEYS = ("id", "template")
 
 

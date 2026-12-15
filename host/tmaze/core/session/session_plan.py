@@ -1,0 +1,301 @@
+"""Prepare one experimental session, without a screen or a running task.
+
+The named procedure is phase3.json (optionally with a named preset) or the
+explicitly selected rules.json profile. Re-read inputs on every preparation.
+Only differences belong to a session; never use the last screen as input.
+This is the comparison stage, before switching the writers (ADR-0289).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass
+from functools import partial
+from hashlib import sha256
+from pathlib import Path
+
+from tmaze.core import cue_calibration, rules_defaults, rules_engine, rules_settings, rules_tab
+from tmaze.core.phase3 import cued_presets, phase3_config as p3, settings_source
+from tmaze.core.records import animals
+from tmaze.core.reward import reward_calibration, reward_volume, shaping_limit
+from tmaze.core.rig_config import SOLENOID_PORTS
+from tmaze.core.session import settings_evidence, settings_used
+from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
+
+
+@dataclass(frozen=True)
+class Selection:
+    animal: str
+    task: str
+    phase: str = ""
+
+
+@dataclass(frozen=True)
+class SessionEdits:
+    """Key edits to SessionPlan.selection, never to text typed in the ID box."""
+    selection: Selection
+    changes: dict  # setting path -> proposed value
+
+
+@dataclass(frozen=True)
+class SessionPlan:
+    """Comparing plans also compares exact inputs, even if two curves give
+    the same rounded width. Bytes prevent a caller mutating a nested value.
+    The roster is private preparation input, not a file to publish."""
+    selection: Selection
+    procedure: str
+    daily_water_ml: float | None
+    roster_sha256: str
+    inputs: tuple[tuple[str, bytes], ...]
+    _resolved: bytes
+
+    def values(self) -> dict:
+        """A fresh copy for a consumer; never mutate the prepared session."""
+        return json.loads(self._resolved)
+
+
+def _read(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"Cannot prepare without a fresh {path.name}: {exc}") from exc
+
+
+def _roster(data: bytes, animal: str):
+    raw = json.loads(data)
+    records = raw.get("animals") if isinstance(raw, dict) else None
+    if not isinstance(records, list):
+        raise ValueError("Invalid animals.json")
+    records = animals.normalize_records(records)
+    problems = animals.validate_records(records)
+    if problems:
+        raise ValueError(f"animals.json: {problems[0]}")
+    registry = animals.AnimalRegistry(records)
+    name = registry.normalize(animal)
+    if not name or registry.is_retired(name):
+        raise ValueError(f"Select an active roster animal, got {animal!r}")
+    return registry, name
+
+
+def _assign(block: dict, key: str, value, path: str, changes: dict) -> None:
+    """Validate even apparent no-ops (True compares equal to 1 in Python)."""
+    old = block[key]
+    if type(old) is float or key in ("reward_ul", "max_minutes", "nonstem_reward_prob",
+                                    "min_confidence", "am_fast_hz", "am_slow_hz"):
+        valid = type(value) in (int, float) and math.isfinite(value)
+    else:
+        valid = type(value) is type(old)
+    if not valid:
+        raise ValueError(f"Invalid type for {path}")
+    if value == old:
+        del changes[path]
+    else:
+        block[key] = value
+
+
+def _size(reward, original_ul, *, legacy_ul, liquid, loaded, curves):
+    # Compare against the usual procedure, not an intentional session edit.
+    if type(original_ul) not in (int, float) or not math.isfinite(original_ul) or original_ul <= 0:
+        raise ValueError("Set a protocol reward_ul explicitly; cannot convert a legacy pulse")
+    if legacy_ul is not None and legacy_ul != original_ul:
+        raise ValueError("Roster reward differs from protocol; resolve the assignment first")
+    port = reward["port"]
+    if type(port) is not int or not 0 <= port < len(SOLENOID_PORTS):
+        raise ValueError(f"Unsupported reward port {port!r}")
+    name = SOLENOID_PORTS[port]
+    if reward_calibration.declared_liquid(loaded.get(port)) != liquid:
+        raise ValueError(f"Expected {liquid} at the {name} port")
+    curve = curves.get((name, liquid))
+    if not curve:
+        raise ValueError(reward_volume.unmeasured_curve_text(port, liquid))
+    reward["pulse_ms"] = reward_volume.measured_width(reward["reward_ul"], curve)
+
+
+def _cued(cfg, preset_name, keys, side, changes, size, cue_data):
+    if side is not None:
+        cfg["sequence"]["high_tone_is_left"] = side
+    elif preset_name:
+        raise ValueError(f"Set the animal's cue side for {preset_name}")
+    original = cfg["reward"]["reward_ul"]
+    allowed = (p3.TAB_KEYS | p3.PRESET_KEYS | {"reward.reward_ul"}) - {"reward.pulse_ms"}
+    for path, value in list(changes.items()):
+        if path not in allowed:
+            raise ValueError(f"Not a cued session setting: {path}")
+        *parents, key = path.split(".")
+        node = cfg
+        for parent in parents:
+            node = node[parent]
+        _assign(node, key, value, path, changes)
+    bad = cued_presets.wrong_types(cfg)
+    if bad:
+        raise ValueError(bad[0])
+    size(cfg["reward"], original)
+    p3.validate_phase3_config(cfg, strict_keys=True)
+    trials = p3.to_trial_config(cfg)
+    cap = p3.to_session_cap_config(cfg)
+    if cap.enabled and cap.max_trials > trials.max_trials:
+        raise ValueError("Trial limit exceeds schedule length")
+    tones = () if p3.to_cue_stimulus(cfg).is_am else (trials.high_tone_hz, trials.low_tone_hz)
+    levels = cue_calibration.experimental_levels(cue_data, tones)
+
+    def source(path):
+        if path == settings_source.SIDE_KEY and side is not None:
+            return p3.SOURCE_ROSTER
+        return p3.preset_source(preset_name) if path in keys else p3.SOURCE_FILE
+
+    rows = p3.config_rows(cfg, source)
+    # The trial builder casts these counts to int. Never report 9.9 and run 9.
+    for row in rows:
+        field = row["setting"].split(".")[-1]
+        if field in ("window", "min_errors", "min_samples", "exit_consecutive",
+                     "exit_repeats_per_side", "max_block_len") and type(row["value"]) is not int:
+            raise ValueError(f"{row['setting']} must be a whole number")
+    return cfg, settings_used.mark_not_in_effect(rows, settings_source.not_in_effect(cfg)), levels
+
+
+def _check_debias(rule, prefix, changes):
+    block = rule.get("debias")
+    if block is None:
+        return
+    mode = block["mode"]
+    if mode == rules_tab.DEBIAS_MODE_NONE and prefix + ".mode" in changes:
+        if any(prefix + "." + k in changes for k in rules_tab.DEBIAS_NUMBER_BOXES):
+            raise ValueError(f"Cannot set {prefix} counts with the cap off")
+        # The editor says "none"; the engine treats any nonempty block as on.
+        rules_engine.set_rule_debias(rule, mode)
+        return
+    if mode not in ("fixed", "uniform"):
+        raise ValueError(f"Invalid {prefix} mode {mode!r}; use null for no debias cap")
+    for key in rules_tab.DEBIAS_NUMBER_BOXES:
+        if type(block[key]) is not int:
+            raise ValueError(f"{prefix}.{key} must be a whole number")
+    if mode == "uniform" and block["min"] > block["max"]:
+        raise ValueError(f"{prefix}.min exceeds max")
+
+
+def _shaping(raw, phase, changes, size):
+    rules_defaults.check_unknown_keys(raw)
+    config = rules_defaults.complete_rules_config(raw)
+    config["active_profile"] = phase
+    profile = config["profiles"][phase]
+    rules = profile["rules"]
+    by_id = {rule.get("id"): rule for rule in rules}
+    if not rules or len(by_id) != len(rules) or any(
+            not isinstance(k, str) or not k or "." in k or k == "active_profile" for k in by_id):
+        raise ValueError("Shaping rules need unique names without dots")
+    originals = {k: rule.get("reward_ul") for k, rule in by_id.items()}
+    for path, value in list(changes.items()):
+        if path in ("session_limit.max_minutes", "session_limit.max_rewards"):
+            if profile.get("session_limit") is None:
+                profile["session_limit"] = {}
+            key = path.split(".")[1]
+            if isinstance(value, bool):
+                raise ValueError(f"Invalid type for {path}")
+            if profile["session_limit"].get(key) == value:
+                del changes[path]
+            else:
+                profile["session_limit"][key] = value
+            continue
+        parts = path.split(".", 2)
+        if len(parts) != 3 or parts[0] != "rules" or parts[1] not in by_id:
+            raise ValueError(f"Unknown shaping setting: {path}")
+        rule, field = by_id[parts[1]], parts[2]
+        if field in ("pulse_ms", "debias") or not rules_tab.has_box(rule, field):
+            raise ValueError(f"Not a shaping session setting: {path}")
+        if field.startswith("debias."):
+            if not rule.get("debias"):
+                raise ValueError("Select a debias procedure before changing its parameters")
+            _assign(rule["debias"], field.split(".")[1], value, path, changes)
+        else:
+            _assign(rule, field, value, path, changes)
+    limit = shaping_limit.parse_session_limit(profile, phase)
+    for key, rule in by_id.items():
+        _check_debias(rule, f"rules.{key}.debias", changes)
+        if type(rule["enabled"]) is not bool:
+            raise ValueError(f"Invalid enabled flag for {key}")
+        if rule["enabled"]:
+            size(rule, originals[key])
+    rules_engine.validate_profile_rules(rules, rules_defaults.profile_defaults(config, phase))
+    rows = rules_settings.prepared_rows(config, limit.as_dict() if limit else None)
+    return config, rows, {}
+
+
+def prepare(selection: Selection, *, host: Path, roster: Path,
+            loaded: dict[int, str], edits: SessionEdits | None = None) -> SessionPlan:
+    """Resolve from files and raw port declarations. Refuse unusable inputs;
+    never take the dispatcher's normalized liquid or a previous roster."""
+    if any(type(port) is not int or not 0 <= port < len(SOLENOID_PORTS) for port in loaded):
+        raise ValueError("Invalid port declaration")
+    try:
+        return _resolve(selection, host, roster, loaded, edits)
+    except (AttributeError, KeyError, TypeError, OverflowError, IndexError) as exc:
+        raise ValueError(f"Invalid procedure or calibration: {exc}") from exc
+
+
+def _resolve(selection, host, roster, loaded, edits):
+    inputs = {}
+
+    def read(name):
+        inputs[name] = _read(host / name)
+        return inputs[name]
+
+    roster_data = _read(roster)
+    registry, animal = _roster(roster_data, selection.animal)
+    selected = Selection(animal, selection.task, selection.phase)
+    # Looking up an old alias again could transfer A's edits to B.
+    if edits and edits.selection.animal not in registry.ids():
+        raise ValueError("Key session edits to the prepared animal ID, not an alias")
+    changes = dict(edits.changes) if edits and edits.selection == selected else {}
+    daily, legacy = registry.daily_water_ml(animal), registry.reward_ul(animal)
+    curves = reward_calibration.measured_curves(read("reward_calibration.csv"))
+
+    size = partial(_size, legacy_ul=legacy, loaded=loaded, curves=curves)
+
+    if selected.task == MODE_PHASE3 and not selected.phase:
+        cfg = p3.config_from_bytes(read(p3.SOURCE_FILE), prepare=True)
+        p3.validate_phase3_config(cfg, strict_keys=True)
+        name = registry.task_preset(animal)
+        procedure = name or p3.SOURCE_FILE
+        preset = {}
+        if name:
+            presets = cued_presets.presets_from(json.loads(read(cued_presets.PRESETS_FILE_NAME)))
+            if presets.problem or name not in presets.presets:
+                raise ValueError(presets.problem or f"Unknown cued procedure {name!r}")
+            preset = presets.presets[name]
+            problem = cued_presets.preset_problem(name, preset, presets.path, preparing=True)
+            if problem:
+                raise ValueError(problem)
+        cfg, keys = cued_presets.apply_preset(cfg, preset)
+        liquid = reward_calibration.declared_liquid(cfg.get("reward_liquid"))
+        config, rows, levels = _cued(cfg, name, keys, registry.high_tone_is_left(animal),
+                                     changes, partial(size, liquid=liquid), read("cue_calibration.json"))
+        origin = p3.preset_source(name) if "reward_liquid" in keys else p3.SOURCE_FILE
+    elif selected.task == MODE_RULES and selected.phase:
+        procedure = selected.phase
+        origin = rules_settings.SOURCE_RULES
+        raw = json.loads(read(origin))
+        profile = raw.get("profiles", {}).get(procedure)
+        if not isinstance(profile, dict):
+            raise ValueError(f"Unknown shaping procedure {procedure!r}")
+        liquid = reward_calibration.declared_liquid(profile.get("reward_liquid"))
+        config, rows, levels = _shaping(raw, procedure, changes, partial(size, liquid=liquid))
+    else:
+        raise ValueError("Select the cued task or an explicit shaping phase")
+
+    for row in rows:
+        path = row["setting"]
+        settings_evidence.check_value(path, row["value"])
+        if path in changes or (path.endswith(".debias") and path + ".mode" in changes):
+            row["source"] = "session"
+        if path.endswith(".pulse_ms") and row.get("in_effect", True):
+            row["source"] = "reward_calibration.csv"
+    rows.extend([
+        dict(setting="protocol.reward_liquid", value=liquid, source=origin),
+        dict(setting=p3.ROSTER_DAILY_WATER_ML, value=daily, source=p3.SOURCE_ROSTER),
+        dict(setting=p3.ROSTER_REWARD_UL, value=legacy, source=p3.SOURCE_ROSTER, in_effect=False),
+    ])
+    result = dict(config=config, settings=rows, edits=changes, levels=levels,
+                  loaded=loaded, liquid=liquid)
+    return SessionPlan(selected, procedure, daily, sha256(roster_data).hexdigest(), tuple(inputs.items()),
+                       json.dumps(result, allow_nan=False).encode())

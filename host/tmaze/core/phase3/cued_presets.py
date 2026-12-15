@@ -99,6 +99,11 @@ def load_presets(path: Optional[str] = None) -> PresetFile:
     except (OSError, ValueError) as exc:
         return PresetFile(path=p, exists=True,
                           problem=f"it could not be read ({exc})")
+    return presets_from(raw, p)
+
+
+def presets_from(raw: dict, p: str = PRESETS_FILE_NAME) -> PresetFile:
+    """Check the exact copy retained by preparation, without reopening it."""
     if not isinstance(raw, dict) or not isinstance(raw.get("presets"), dict):
         return PresetFile(path=p, exists=True,
                           problem="it has no 'presets' block")
@@ -187,6 +192,24 @@ def apply_preset(config: dict, preset: dict) -> Tuple[dict, List[str]]:
     return out, sorted(values)
 
 
+def preset_problem(name: str, preset: dict, path: str, *, preparing=False) -> str:
+    """Check the named differences before validating the resulting plan."""
+    label = f"Preset '{name}' in {path}"
+    allowed = PRESET_KEYS
+    if preparing:
+        # A lasting reward difference belongs to a named procedure (ADR-0289).
+        # Old Arm must still refuse these: it cannot apply them correctly.
+        allowed = allowed | {"reward.reward_ul", "reward.port", "reward_liquid"}
+    bad = sorted(set(preset_values(preset)) - allowed)
+    if bad:
+        return (f"{label} holds key(s) a preset may not hold: {', '.join(bad)}. "
+                f"Allowed: {', '.join(sorted(allowed))}.")
+    typed = wrong_types(preset)
+    if typed:
+        return f"{label} has a value of the wrong type: {'; '.join(typed)}."
+    return ""
+
+
 def preset_arm_problem(*, animal: str, preset_name: str, presets: PresetFile,
                        config: dict, high_tone_is_left: Optional[bool],
                        tone_gains: Dict[int, int]) -> str:
@@ -220,13 +243,9 @@ def preset_arm_problem(*, animal: str, preset_name: str, presets: PresetFile,
         return (f"{cell}, which is not in {where} (presets there: {known}). "
                 "Fix the cell or add the preset.")
     label = f"Preset '{name}' in {where}"
-    bad = disallowed_keys(preset)
-    if bad:
-        return (f"{label} holds key(s) a preset may not hold: {', '.join(bad)}. "
-                f"Allowed: {', '.join(sorted(PRESET_KEYS))}.")
-    typed = wrong_types(preset)
-    if typed:
-        return f"{label} has a value of the wrong type: {'; '.join(typed)}."
+    problem = preset_problem(name, preset, where)
+    if problem:
+        return problem
     try:
         validate_phase3_config(config)
     except (TypeError, ValueError) as exc:

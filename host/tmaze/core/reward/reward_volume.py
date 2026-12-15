@@ -22,6 +22,7 @@ on the wire (REWARD,CENTER,<dur_ms> / REWARD,<port>,MANUAL,<dur_ms>).
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Dict, Optional, Set, Tuple
 
 from tmaze.core.reward.reward_calibration import (
@@ -258,6 +259,20 @@ class VolumeWidth:
     time came from the water curve or the in-code point."""
     pulse_ms: Optional[int]
     measured: bool
+
+
+def measured_width(target_ul: float, curve: Dict[int, float]) -> int:
+    """Use only the plan's own measured points, never the display cache.
+    Preserve the established interpolation and 5 ms rounding (ADR-0289)."""
+    if type(target_ul) not in (int, float) or not math.isfinite(target_ul) or target_ul <= 0:
+        raise ValueError("The procedure needs a positive reward_ul, not a pulse duration")
+    points = sorted(curve.items())
+    if not points or any(b[1] <= a[1] for a, b in zip(points, points[1:])):
+        raise ValueError("A measured, increasing reward calibration is required")
+    width = _inverse_interp(curve, target_ul)
+    if not math.isfinite(width) or width <= 0:
+        raise ValueError("No positive valve time for this reward")
+    return round_pulse_ms(width)
 
 
 def width_for_volume(target_ul: float, *, port: str | int,

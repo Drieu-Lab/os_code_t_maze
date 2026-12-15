@@ -1141,6 +1141,32 @@ class SessionDay(presets._Harness):
                             for i in bundle_audit.audit_bundle(b).issues))
         return b
 
+    def test_sparse_live_blocks_record_the_same_values_the_task_uses(self):
+        for second, enabled in enumerate((False, True)):
+            config = self._golden()["input_phase3"]
+            self.phase3._fw_proto = 13
+            block = config["sequence"]["debias_blocks"]
+            block["enabled"] = enabled
+            del block["signal"]
+            self._use_config(config)
+            self._arm()
+            folder = self._start_at(second)
+            self._stop()
+            summary = self._summary_of(folder)
+            self.assertTrue(summary["task_params"])
+            used = self._used_nested(folder)["sequence"]["debias_blocks"]
+            self.assertEqual(used["enabled"], enabled)
+            self.assertIn("signal", used)
+            self.assertNotIn("signal", self._bundle_phase3(folder)["sequence"]["debias_blocks"])
+            report = bundle_audit.audit_bundle(load_inputs(folder))
+            self.assertFalse([i for i in report.issues if i.check == "config"
+                              and i.severity == "error"])
+            if second:
+                notes = [n["text"] for n in summary["notes"] if Path(first).name in n["text"]]
+                self.assertTrue(notes)
+                self.assertNotIn("probe unknown", " ".join(notes))
+            first = folder
+
     def test_foreign_settings_do_not_supply_stop_params_or_next_probe_note(self):
         self._arm()
         folder = self._start_at(0)

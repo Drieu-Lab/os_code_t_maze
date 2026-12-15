@@ -282,10 +282,12 @@ def load_phase3_config(path: str) -> dict:
     return config_from_bytes(data)
 
 
-def config_from_bytes(data: bytes) -> dict:
+def config_from_bytes(data: bytes, *, prepare: bool = False) -> dict:
     """:func:`load_phase3_config` for a file's content already read, so a
     caller can keep the exact bytes it loaded (the bundle's copy,
-    docs/decisions/0277)."""
+    docs/decisions/0277). Only preparation fills sparse sequence blocks:
+    record the same defaults the task constructors use, even when disabled.
+    Never complete a historical settings record (docs/decisions/0289)."""
     cfg = default_config()
     raw = json.loads(data.decode("utf-8"))
     if not isinstance(raw, dict):
@@ -293,7 +295,15 @@ def config_from_bytes(data: bytes) -> dict:
     for sec in _SECTIONS:
         val = raw.get(sec)
         if isinstance(val, dict):
+            if prepare and sec == "sequence":
+                for key in _NESTED_BLOCKS:
+                    if key in val:
+                        if not isinstance(val[key], dict):
+                            raise ValueError(f"sequence.{key} must be an object")
+                        val[key] = {**cfg[sec][key], **val[key]}
             cfg[sec].update(val)
+        elif prepare and sec in raw:
+            raise ValueError(f"{sec} must be an object")
     for key, val in raw.items():          # preserve _schema + any unknown keys
         if key not in _SECTIONS:
             cfg[key] = val
@@ -433,6 +443,8 @@ def check_unknown_keys(config: dict) -> None:
     checked this way (docs/decisions/0243); archived bundle copies are read
     tolerantly by :func:`load_phase3_config`."""
     ref = default_config()
+    # A protocol declaration, not a fallback for a missing liquid (ADR-0289).
+    ref["reward_liquid"] = None
     unknown: list = []
 
     def walk(raw, known, prefix):

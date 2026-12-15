@@ -133,6 +133,40 @@ def _read_raw(path) -> dict:
     return raw
 
 
+def experimental_levels(data: bytes, tones: tuple[int, ...]) -> dict:
+    """The selected cue's levels from this read alone (ADR-0289).
+
+    Empty ``tones`` means AM noise. Never promote a clamped, cached or
+    default full-volume value to a measured gain. A frequency correction
+    remains optional, independently of volume calibration (ADR-0148).
+    """
+    raw = json.loads(data.decode("utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid cue_calibration.json")
+
+    def gain(value, label):
+        if type(value) is not int or not GAIN_PCT_MIN <= value <= GAIN_PCT_MAX:
+            raise ValueError(f"Missing or invalid volume calibration for {label}")
+        return value
+
+    if not tones:
+        return {"noise_gain_pct": gain(raw.get("noise_gain_pct"), "AM noise")}
+    gains, commands = raw.get("gain_pct", {}), raw.get("commanded_hz", {})
+    if not isinstance(gains, dict) or not isinstance(commands, dict):
+        raise ValueError("Invalid tone calibration")
+    levels = {}
+    for hz in tones:
+        command = commands.get(str(hz), hz)
+        for value in (hz, command):
+            if type(value) is not int or not FREQ_HZ_MIN <= value <= FREQ_HZ_MAX:
+                raise ValueError(f"Invalid tone frequency {value!r}")
+        levels[str(hz)] = {"gain_pct": gain(gains.get(str(hz)), f"{hz} Hz"),
+                           "commanded_hz": command}
+    if len({level["commanded_hz"] for level in levels.values()}) != len(tones):
+        raise ValueError("The two tones must have distinct target and corrected frequencies")
+    return levels
+
+
 def load_gains(path=None) -> Dict[int, int]:
     """Read the ``{frequency_hz: gain_pct}`` map from ``path`` (default: the host
     JSON).

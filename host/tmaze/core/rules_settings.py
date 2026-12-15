@@ -244,6 +244,16 @@ def _settings_rows(built_config: Mapping[str, Any], *,
     return rows, off
 
 
+def prepared_rows(config: dict, limit: Optional[dict]) -> list:
+    """Preparation has already sized each enabled rule in its own copy.
+    There is no second roster override or editor pass (ADR-0289)."""
+    rows, off = _settings_rows(config, rewards=(), limit=limit, tab=False)
+    for row in rows:
+        if row["setting"] == ACTIVE_PROFILE_SETTING:
+            row["source"] = "selection"
+    return mark_not_in_effect(rows, off)
+
+
 def files_settings(built_config: Optional[Mapping[str, Any]], *,
                    rewards: Sequence[ResolvedReward],
                    limit: Optional[Mapping[str, Any]] = None,

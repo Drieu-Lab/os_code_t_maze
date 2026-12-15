@@ -300,6 +300,56 @@ class SettingsEvidence(unittest.TestCase):
         self._index(self.record)
         self.assertTrue(self._errors("rules"))
 
+    def test_truncated_record_is_not_a_sparse_input_to_prepare(self):
+        rows = [r for r in self.rows if r["setting"] != "sequence.debias_blocks.signal"]
+        write_json(self.record, dict(self.header, settings=rows))
+        self._index(self.record)
+        self.assertTrue(self._errors())
+        self.assertEqual(task_summary.task_params_from_bundle(self.folder), {})
+
+    def _shaping_record(self, profile="phase1", limit=None, **changes):
+        rows = [r for r in self.rows if r["setting"].startswith("animals.")]
+        if profile:
+            rows.append(dict(setting="rules.active_profile", value=profile, source="tab"))
+        for name, value in (limit or {}).items():
+            rows.append(dict(setting=f"session_limit.{name}", value=value, source="rules.json"))
+        rule = dict(template="well_reward_with_excursion", pulse_ms=300, reward_ul=None,
+                    first_reward=True)
+        for name, value in {**rule, **changes}.items():
+            rows.append(dict(setting=f"rules.well.{name}", value=value, source="rules.json"))
+        write_json(self.record, dict(self.header, schema_version=1, session_mode="rules",
+                                     task_label="shaping", stage="Phase 1", settings=rows))
+        self._index(self.record)
+
+    def test_shaping_ports_and_first_reward_modes(self):
+        for port in (0, 1, 2):
+            for mode in ("well_arrival", "well_lick"):
+                self._shaping_record(port=port, first_reward_on=mode, prime_on="credential")
+                self.assertEqual(self._errors("rules"), [])
+        for bad in (dict(first_reward_on="credential"), dict(port=42), dict(port=True)):
+            with self.subTest(bad=bad):
+                self._shaping_record(**bad)
+                self.assertTrue(self._errors("rules"))
+
+    def test_shaping_manifest_agrees_with_separately_recorded_values(self):
+        limit = dict(max_rewards=4, max_minutes=20)
+        reward = dict(rule_id="well", pulse_ms=300, port=2, reward_ul=None)
+        manifest = dict(profile="phase1", session_limit=limit, rewards=[reward])
+        self._shaping_record(limit=limit, port=2)
+        self.assertEqual(self._errors("rules", {"rules": manifest}), [])
+        for change in (dict(profile="phase2a"), dict(session_limit=dict(limit, max_rewards=100)),
+                       dict(rewards=[]), dict(rewards=[dict(reward, port=1)]),
+                       dict(rewards=[dict(reward, reward_ul=70)]),
+                       dict(rewards=[dict(reward, pulse_ms=500)])):
+            with self.subTest(change=change):
+                self.assertTrue(self._errors("rules", {"rules": {**manifest, **change}}))
+        self._shaping_record()
+        self.assertTrue(self._errors("rules", {"rules": manifest}))
+        for profile in ("phase1", None):
+            self._shaping_record(profile=profile)
+            unlimited = dict(manifest, profile=profile, session_limit=None)
+            self.assertEqual(self._errors("rules", {"rules": unlimited}), [])
+
     def test_old_rules_allow_sparse_fields_but_need_the_armed_width(self):
         self.assertIn("settings", self._audit("rules").not_checked)
         rows = [r for r in self.rows if r["setting"].startswith("animals.")]

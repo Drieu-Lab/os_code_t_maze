@@ -10,9 +10,9 @@ import json
 import math
 from pathlib import Path
 
-from tmaze.core import rules_defaults
+from tmaze.core import rig_config, rules_defaults
 from tmaze.core.phase3 import phase3_config
-from tmaze.core.reward import reward_dispenser, shaping_limit
+from tmaze.core.reward import first_reward, reward_dispenser, shaping_limit
 from tmaze.core.session import settings_used
 from tmaze.core.session.session_config import sha256_file
 from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
@@ -68,6 +68,10 @@ def _check_rules(cfg, version):
         fields = rules_defaults.RULE_TABLES.get(rule.get("template"))
         if fields is None:
             raise ValueError(f"unknown template for rule {key}")
+        if rule["template"] == rules_defaults.WELL_TEMPLATE:
+            first_reward.parse_first_reward(rule)
+        elif any(k.startswith("first_reward") for k in rule):
+            raise ValueError(f"first reward on non-well rule {key}")
         if version == 2:
             if not fields.keys() <= rule.keys():
                 raise ValueError(f"incomplete rule {key}")
@@ -79,8 +83,8 @@ def _check_rules(cfg, version):
             raise ValueError(f"missing armed reward for rule {key}")
 
 
-def _check_value(path, value):
-    """In particular, never read the string 'false' as a probe tick."""
+def check_value(path, value):
+    """Shared by preparation and audit. Never read 'false' as a probe tick."""
     key = path.split(".")[-1]
     if key in ("enabled", "high_tone_is_left", "choice_enabled", "return_enabled",
                "reward_incorrect", "require_up_stem", "rearm_on_exit", "first_reward"):
@@ -99,7 +103,9 @@ def _check_value(path, value):
         valid = isinstance(value, list) and all(
             isinstance(pair, list) and len(pair) == 2 and all(type(n) is int for n in pair)
             for pair in value)
-    elif key in ("port", "max_trials", "max_topups", "first_reward_max_topups",
+    elif key == "port":
+        valid = type(value) is int and 0 <= value < len(rig_config.SOLENOID_PORTS)
+    elif key in ("max_trials", "max_topups", "first_reward_max_topups",
                  "block_size", "max_same_run", "max_alt_run"):
         valid = type(value) is int and value >= 0
     elif path in _PHASE3_PATHS or path.startswith("defaults."):
@@ -163,7 +169,7 @@ def _checked_record(record, sid, mode):
         if "in_effect" in row and (version != 2 or row["in_effect"] is not False
                                    or path in ("reward.pulse_ms", "sequence.probe_blocks.enabled")):
             raise ValueError(f"invalid in_effect for {path}")
-        _check_value(path, row["value"])
+        check_value(path, row["value"])
     cfg = settings_used.rows_to_nested(rows)
     paths = {row["setting"] for row in rows}
     if origin == "files":
@@ -216,6 +222,36 @@ def _check_copy(path, entries):
     if (entry.get("present") is not True or entry.get("filename") != path.name
             or not entry.get("sha256") or sha256_file(path) != entry["sha256"]):
         raise ValueError(f"{path.name} missing, unverified or changed since Start")
+
+
+def _check_shaping_manifest(cfg, info):
+    """Compare only independent evidence. Old sparse rows need not name a
+    port. Flat files and unlimited phases have no profile or limit rows.
+    Both writers list enabled rewards in rule order (docs/decisions/0289).
+    """
+    rules = cfg["rules"]
+    if not isinstance(info, dict):
+        raise ValueError("invalid shaping manifest")
+    if "profile" in info and info["profile"] != rules.get("active_profile"):
+        raise ValueError("manifest and settings disagree on shaping profile")
+    if "session_limit" in info and info["session_limit"] != cfg.get("session_limit"):
+        raise ValueError("manifest and settings disagree on shaping limit")
+    if "rewards" not in info:
+        return
+    rewards = info["rewards"]
+    ordered = [(k, r) for k, r in rules.items() if k != "active_profile"]
+    enabled = [(n, key, rule) for n, (key, rule) in enumerate(ordered)
+               if rule.get("enabled", True)]
+    if not isinstance(rewards, list) or len(rewards) != len(enabled):
+        raise ValueError("manifest and settings disagree on enabled shaping rewards")
+    for (n, key, rule), reward in zip(enabled, rewards):
+        # Missing, dotted or duplicate ids use the position (rules_settings).
+        if not isinstance(reward, dict) or (key != str(n) and reward.get("rule_id") != key):
+            raise ValueError(f"manifest and settings disagree on shaping rule {key}")
+        for field in ("port", "pulse_ms", "reward_ul"):
+            if field in rule and (field not in reward or isinstance(reward[field], bool)
+                                  or reward[field] != rule[field]):
+                raise ValueError(f"manifest and settings disagree on {key}.{field}")
 
 
 def _check_manifest(cfg, provenance, record):
@@ -273,14 +309,14 @@ def _legacy_copy(path, entries, provenance, *, interrupted, summary_version):
         raise ValueError("incomplete recording: cannot verify historical settings")
     _check_copy(path, entries)
     source = reward.get("pulse_ms_source")
-    _check_value("reward.pulse_ms_field", reward.get("pulse_ms_field"))
-    _check_value("reward.pulse_ms", reward.get("pulse_ms"))
+    check_value("reward.pulse_ms_field", reward.get("pulse_ms_field"))
+    check_value("reward.pulse_ms", reward.get("pulse_ms"))
     if (source not in ("config", "animals.json:reward_ul", "animals.json:daily_water_ml")
             or (source == "config" and reward["pulse_ms_field"] != reward["pulse_ms"])):
         raise ValueError("invalid legacy reward source")
     _check_manifest(cfg, provenance, None)
     for row in phase3_config.config_rows(cfg, lambda _: ""):
-        _check_value(row["setting"], row["value"])
+        check_value(row["setting"], row["value"])
     phase3_config.validate_phase3_config(cfg)
     return cfg
 
@@ -305,6 +341,8 @@ def read_effective(folder: Path, mode: str, index: dict | None, *, current=False
         used = _checked_record(record, folder.name, mode)
         if mode == MODE_PHASE3:
             _check_manifest(used, provenance, record)
+        elif mode == MODE_RULES and "rules" in provenance:
+            _check_shaping_manifest(used, provenance["rules"])
         return used
     if current or mode == MODE_FREE or name in (entries or {}):
         raise ValueError(f"missing {name}")

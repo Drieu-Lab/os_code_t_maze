@@ -383,9 +383,11 @@ class CommittedFileTest(unittest.TestCase):
 
     def test_the_committed_file_is_the_old_one_completed(self):
         """host/rules.json is the pre-0282 file with the unused well
-        min_confidence removed, then completed: nothing else changed."""
+        min_confidence removed, completed and liquid declared (ADR-0289)."""
         expected = rd.complete_rules_config(
             _without_well_min_confidence(SHIPPED_BEFORE))
+        for profile in expected["profiles"].values():
+            profile["reward_liquid"] = "sucrose_10pct"
         self.assertEqual(_strip_docs(_committed()), expected)
 
     def test_the_committed_file_is_already_complete(self):

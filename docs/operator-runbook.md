@@ -12,6 +12,12 @@ appear on screen.
 
 ## Before you start
 
+**Dev only (WP-DC04):** the standard cued reward is now explicitly 70 µL
+of 10% sucrose at center (365 ms with the supplied calibration). In Files,
+a blank roster reward now uses that volume before the daily target. The
+new [preparation checks](config-reference.md#experimental-preparation-in-dev-wp-dc04)
+are not yet wired to Start. Do not rely on them for live training.
+
 - The rig PC is on, the Due is plugged in, and the camera is powered.
 - No rat is on the maze until the checklist says so.
 - **Roster or reward-calibration changes come before the rat, not during.** Don't

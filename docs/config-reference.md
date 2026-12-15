@@ -13,6 +13,30 @@ repo; the dev worktree has no "else" and refuses to start without the variable,
 ADR-0260). "In the bundle" means a copy is saved in each session's `config/` folder,
 so the session records the settings it ran with.
 
+## Experimental preparation in dev (WP-DC04)
+
+This is the new calculation under test, **not yet the screen or Start**.
+See [ADR-0289](decisions/0289-prepare-one-session-plan.md).
+
+- `host/phase3.json` declares `reward_liquid: "sucrose_10pct"`,
+  `reward.reward_ul: 70` and `reward.port: 2`. In the current Files path
+  that explicit default also takes priority over deriving a volume from a
+  daily target when the roster volume is blank.
+- A blank `task_preset` uses the base procedure. A named cued procedure
+  overlays it. Preparation also understands `reward_liquid`, `reward.port`
+  and `reward.reward_ul` in a named variant. **Do not add these variant
+  fields to an Arm installation:** its older checker refuses them.
+- Select the shaping phase explicitly. Each `host/rules.json` profile
+  declares `reward_liquid`; each enabled rule supplies its volume and port.
+- The prepared plan keeps the roster side and target through edits. The
+  target never sizes a reward. Resolve any different old roster volume
+  or pulse-only procedure explicitly before use.
+- Raw port declarations must match the procedure and a measured curve.
+  Use the exact label or token (`10% sucrose` / `sucrose_10pct`, `water`).
+  The supplied water row is not measured. Invalid or absent volume
+  calibration for an active tone blocks preparation even without a preset.
+  A missing or unreadable required input cannot reuse a previous read.
+
 ## How safe is an edit?
 
 | Level | Files | Before the next live rat |

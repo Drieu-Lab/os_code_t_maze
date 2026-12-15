@@ -54,6 +54,7 @@
   "profiles": {
     "phase1": {
       "label": "Phase 1 - well + explore (choice credit)",
+      "reward_liquid": "sucrose_10pct",
       "session_limit": {
         "max_rewards": 150,
         "max_minutes": 45
@@ -82,6 +83,7 @@
     },
     "phase2a": {
       "label": "Phase 2a - stem-gated choice (prime at choice)",
+      "reward_liquid": "sucrose_10pct",
       "session_limit": {
         "max_rewards": 150,
         "max_minutes": 45
@@ -110,6 +112,7 @@
     },
     "phase2b": {
       "label": "Phase 2b - stem-gated choice + anti-bias (prime at choice)",
+      "reward_liquid": "sucrose_10pct",
       "session_limit": {
         "max_rewards": 150,
         "max_minutes": 45

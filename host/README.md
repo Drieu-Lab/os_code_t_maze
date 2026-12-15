@@ -125,6 +125,7 @@ and Tk. Each module's docstring has the details.
 | `session_start.py` | What Session Start checks in each session mode (Phase 3 armed, or Free Roam for Rules Shaping), and the stage name of a Rules session (ADR-0245). |
 | `settings_used.py`, `settings_switch.py` | The bundle's `session_settings_used.json` record; and the "Settings from: Files / Tab" rules both task tabs share: when the switch locks and resets, when Arm takes and drops the run's values, and Save's change list (rules matched by `id`) (ADR-0277, 0279; WP-4M8d2). |
 | `settings_evidence.py` | Checks which settings a recording can prove, including older Phase 3 copies, for Stop, the earlier-session note and the bundle checker (ADR-0288). |
+| `session_plan.py` | Prepares one experimental plan for comparison from the procedure, animal assignment, port contents, calibration and session differences; no activation or writing (ADR-0289). |
 | `session_limit.py` | The task-neutral session-limit check (a count or minutes, either may be blank), the `m:ss` clock text and the countdown token (ADR-0190, 0264). |
 | `task_interface.py`, `task_summary.py` | The one list of what the Session panel asks a task tab, the "no task" stand-in, and each task's summary inputs (ADR-0265). |
 | `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |

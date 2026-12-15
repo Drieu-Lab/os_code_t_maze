@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import csv
 import datetime as _dt
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from tmaze.paths import host_dir
+from tmaze.core.rig_config import SOLENOID_PORTS
 
 # Bump when the reward_calibration.csv layout changes so an offline reader can
 # branch (mirrors the records CSVs' leading "# schema_version=N" convention).
@@ -102,6 +104,43 @@ def normalize_liquid(name: Optional[str]) -> str:
     # Unknown liquid: keep it, but as a stable token ('%' -> 'pct', spaces -> _).
     token = "_".join(key.replace("%", "pct").split())
     return token or DEFAULT_REWARD_LIQUID
+
+
+def declared_liquid(name: str) -> str:
+    """Experimental inputs must identify the liquid, including concentration.
+    Keep the permissive aliases above for historical estimates (ADR-0289)."""
+    if isinstance(name, str):
+        text = " ".join(name.lower().split())
+        for token, label in KNOWN_LIQUIDS.items():
+            if text in (token, label.lower()):
+                return token
+    raise ValueError(f"Declare the exact reward liquid, got {name!r}")
+
+
+def measured_curves(data: bytes) -> Dict[Tuple[str, str], Dict[int, float]]:
+    """Read the actual measurements for preparation, never cached or seed
+    values. Do not let the tolerant reader invent a port, liquid or point."""
+    rows = (line for line in data.decode("utf-8").splitlines()
+            if not line.lstrip().startswith("#"))
+    table = csv.DictReader(rows)
+    curves = {}
+    for row in table:
+        try:
+            port = row["port"].strip().lower()
+            if port not in SOLENOID_PORTS:
+                raise ValueError("invalid port")
+            liquid = declared_liquid(row["liquid"])
+            count = int(row["n_pulses"])
+            if count == 0:
+                continue
+            ms, ul = int(row["pulse_ms"]), float(row["volume_ul"])
+            curve = curves.setdefault((port, liquid), {})
+            if count < 0 or ms <= 0 or not math.isfinite(ul) or ul <= 0 or ms in curve:
+                raise ValueError("invalid or duplicate measurement")
+            curve[ms] = ul
+        except (AttributeError, KeyError, ValueError, TypeError) as exc:
+            raise ValueError(f"reward_calibration.csv row {table.line_num}: {exc}") from exc
+    return curves
 
 
 def liquid_label(token: str) -> str:

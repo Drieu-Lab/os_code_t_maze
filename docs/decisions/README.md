@@ -333,3 +333,4 @@ The chain of records is the audit trail.
 | [0286](0286-reserve-recording-folder.md) | Reserve a new recording folder before opening any writer | Accepted | 2026-12-14 |
 | [0287](0287-stop-closes-the-task.md) | Stop ends automatic activity before video close, saves captured events and leaves read-only results (FW-0113) | Accepted | 2026-12-14 |
 | [0288](0288-require-evidence-for-session-settings.md) | Require evidence of the settings used; only identifiable historical Phase 3 copies can stand in for a settings record | Accepted | 2026-12-15 |
+| [0289](0289-prepare-one-session-plan.md) | Prepare one experimental plan from a named procedure, animal, declared liquid and measured calibration; check shaping evidence | Accepted | 2026-12-15 |

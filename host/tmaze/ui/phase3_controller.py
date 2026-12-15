@@ -3030,7 +3030,7 @@ class Phase3ControlView(VisionActuator):
             # for the bundle's copy (docs/decisions/0277).
             with open(self._config_path, "rb") as fh:
                 data = fh.read()
-            cfg = config_from_bytes(data)
+            cfg = config_from_bytes(data, prepare=True)
             validate_phase3_config(cfg, strict_keys=True)
             self._config = cfg
             self._config_bytes = data
