@@ -373,6 +373,14 @@ climb during a session, check the camera's network cable and finish the
 session. Note it with **Rig note...**. Never run `dlc_offline` (**Run DLC**)
 while the rig is in use.
 
+### The bundle checker says “settings used are unknown”
+
+Keep the recording unchanged. Note the session ID and tell the session
+lead. Do not replace the missing settings with today's file. A Phase 3
+summary may say “no task params” and the next same-day note “probe unknown”.
+Recorded trials and pulse widths are still usable. An older recording marked
+“not checked” may predate the settings record (ADR-0288).
+
 ### A settings file is broken
 
 The start-up "settings files" list or the red arm line names it. For a file

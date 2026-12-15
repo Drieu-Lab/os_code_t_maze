@@ -4529,7 +4529,7 @@ class Phase3ControlView(VisionActuator):
         return task_summary.phase3_summary_kwargs(
             snapshot=parts["snapshot"], t0_iso=ctx.t0_iso,
             locomotor=ctx.locomotor(),
-            params=task_summary.task_params_from_bundle(ctx.session_dir),
+            params=task_summary.task_params_from_bundle(ctx.session_dir, current=True),
             reward_port=task_summary.CENTER_PORT if port is None else port,
             session_cap=parts["session_cap"],
             water_target=parts["water_target"],

@@ -6,6 +6,7 @@ The shaping switch uses the matching test_day cases in test_session_rules_wiring
 """
 
 import itertools
+import json
 import os
 import shutil
 import tempfile
@@ -1006,9 +1007,80 @@ class SessionDay(presets._Harness):
         self.assertEqual((limits["max_trials"], limits["max_minutes"]), (93, 40))
         copy = Path(self.recordings, "archive", Path(folder).name)
         shutil.copytree(folder, copy)
+        self.assertEqual(task_summary.task_params_from_bundle(copy)["session_cap"], limits)
         (copy / "config" / "session_settings_used.json").unlink()
-        self.assertIsInstance(task_summary.task_params_from_bundle(str(copy)), dict)
+        before = contents(copy)
+        self.assertEqual(task_summary.task_params_from_bundle(copy), {})
+        report = bundle_audit.audit_bundle(load_inputs(copy))
+        self.assertTrue(any(i.check == "config" and i.severity == "error"
+                            for i in report.issues))
+        self.assertEqual(contents(copy), before)
         self.assertEqual(task_summary.task_params_from_bundle(folder)["session_cap"], limits)
+
+    def test_interrupted_tab_session_with_an_old_copy_loaded(self):
+        self._cohort()
+        self._use_config(self._golden()["bundle_phase3_before_wp4m8a"])
+        self._use_tab()
+        self.phase3._cap_trials_var.set("93")
+        b = self._interrupted_copy()
+        cap = b.manifest["provenance"]["session_cap"]
+        self.assertEqual((cap["max_trials"], cap["max_minutes"]), (93, 40))
+
+    def test_interrupted_files_preset_changes_only_sound_and_probe(self):
+        golden = self._golden()
+        self._use_config(golden["bundle_phase3_before_wp4m8a"])
+        self.phase3._fw_proto = 13
+        self._presets({"noise": {"cue": {"am_fast_hz": 40.0, "am_slow_hz": 4.0},
+                                  "sequence": {"probe_blocks": {"block_len": 8,
+                                                               "windows": [[20, 60]]}}}})
+        self.phase3._animal_registry = AnimalRegistry(
+            [dict(golden["input_roster"][0], task_preset="noise")])
+        b = self._interrupted_copy()
+        self.assertEqual(b.manifest["provenance"]["cued_preset"]["name"], "noise")
+
+    def test_interrupted_files_without_preset_changes_just_the_probe_tick(self):
+        old = self._golden()["bundle_phase3_before_wp4m8a"]
+        old["sequence"]["probe_blocks"]["enabled"] = False
+        self._use_config(old)
+        self.phase3._fw_proto = 13
+        self._tick_probe(True)
+        b = self._interrupted_copy()
+        self.assertNotIn("cued_preset", b.manifest["provenance"])
+
+    def _interrupted_copy(self):
+        self._arm()
+        with mock.patch.object(self.phase3, "settings_used", return_value=None):
+            folder = Path(self._start_session())
+        # Simulate interruption before Stop, with no index entry for the record.
+        copy = Path(self.recordings, "archive", folder.name)
+        shutil.copytree(folder, copy)
+        self._stop()
+        b = load_inputs(copy)
+        self.assertIsNone(b.summary)
+        self.assertNotIn("session_settings_used.json", [f["name"] for f in b.snapshot["files"]])
+        self.assertEqual(task_summary.task_params_from_bundle(copy), {})
+        self.assertTrue(any(i.check == "config" and i.severity == "error"
+                            for i in bundle_audit.audit_bundle(b).issues))
+        return b
+
+    def test_foreign_settings_do_not_supply_stop_params_or_next_probe_note(self):
+        self._arm()
+        folder = self._start_at(0)
+        self._run_correct_trial()
+        path = Path(folder, "config", "session_settings_used.json")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["session_id"] = "601_20261214_100000"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        self._stop()
+        summary = self._summary_of(folder)
+        self.assertEqual(summary["task_params"], {})
+        self.assertEqual(summary["cued_task"]["correct"], 1)
+        self.assertEqual(summary["estimated_water"]["pulses"], 1)
+        self._arm()
+        second = self._start_at(1)
+        self._stop()
+        self.assertTrue(any("probe unknown" in n["text"]
+                            for n in self._summary_of(second)["notes"]))
 
     def _echo(self, line):
         info = protocol.classify(line)

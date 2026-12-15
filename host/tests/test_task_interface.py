@@ -210,21 +210,27 @@ class TaskSummaryTest(unittest.TestCase):
             [], session_limit={"max_rewards": 150})["session_limit"],
             {"max_rewards": 150})
 
-    def test_task_params_from_the_bundle_copy(self):
+    def test_only_an_identifiable_old_copy_supplies_task_params(self):
         self.assertEqual(task_summary.task_params_from_bundle(None), {})
-        # A missing copy reads as the built-in defaults (load_phase3_config).
-        self.assertIn("block_size", task_summary.task_params_from_bundle(self.tmp))
+        # No surviving settings are not evidence of today's defaults (ADR-0288).
+        self.assertEqual(task_summary.task_params_from_bundle(self.tmp), {})
         os.makedirs(os.path.join(self.tmp, "config"))
         path = os.path.join(self.tmp, "config", "phase3.json")
-        with mock.patch.object(task_summary.phase3_config, "load_phase3_config",
-                               side_effect=ValueError("bad")):
-            self.assertEqual(task_summary.task_params_from_bundle(self.tmp), {})
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"sequence": {"block_size": 10},
-                       "reward": {"pulse_ms": 365}}, fh)
+            fh.write("{broken")
+        self.assertEqual(task_summary.task_params_from_bundle(self.tmp), {})
+        copy = {"sequence": {"block_size": 10}, "reward": {"pulse_ms": 365}}
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(copy, fh)
+        self.assertEqual(task_summary.task_params_from_bundle(self.tmp), {})
+        copy["reward"].update(pulse_ms_source="animals.json:reward_ul", pulse_ms_field=470)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(copy, fh)
         params = task_summary.task_params_from_bundle(self.tmp)
         self.assertEqual(params["block_size"], 10)
         self.assertEqual(params["reward_pulse_ms"], 365)
+        self.assertIsNone(params.get("session_cap"))
+        self.assertIsNone(params.get("max_topups"))
 
     def _bundle(self, name: str) -> str:
         config = os.path.join(self.tmp, name, "config")
@@ -251,7 +257,7 @@ class TaskSummaryTest(unittest.TestCase):
         with open(os.path.join(new, "phase3.json"), "w", encoding="utf-8") as fh:
             json.dump(phase3_config.default_config(), fh)   # file as loaded
         rows = phase3_config.settings_rows(
-            used, pulse_source="animals.json:reward_ul", cue_source="config")
+            used, pulse_source="animals.json:reward_ul", cue_source="config", tab_values=False)
         with open(os.path.join(new, settings_used.FILE_NAME), "w",
                   encoding="utf-8") as fh:
             json.dump(settings_used.build_record(
@@ -271,7 +277,7 @@ class TaskSummaryTest(unittest.TestCase):
         from tmaze.core.session import settings_used
         used = phase3_config.default_config()
         rows = phase3_config.settings_rows(
-            used, pulse_source="config", cue_source="config")
+            used, pulse_source="config", cue_source="config", tab_values=False)
         marked = settings_used.mark_not_in_effect(rows, not_in_effect(used))
         self.assertTrue(any("in_effect" in r for r in marked))
         got = []

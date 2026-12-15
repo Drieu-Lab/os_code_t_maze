@@ -2672,14 +2672,9 @@ class SessionControlView:
             before_restart_ul = (water.get("earlier_runs") or {}).get("ul")
         except Exception:
             pass
-        try:
-            record = settings_used.read_record(
-                os.path.join(self._session_dir, CONFIG_SUBDIR))
-            for row in (record or {}).get("settings", []):
-                if row.get("setting") == "sequence.probe_blocks.enabled":
-                    probe = bool(row.get("value"))
-        except Exception:
-            pass
+        used = task_summary.phase3_settings(self._session_dir, current=True)
+        if used is not None:
+            probe = used["sequence"]["probe_blocks"]["enabled"]
         self._earlier_sessions.append(session_start.EarlierSession(
             session_id=self._session_id, animal=self._manifest.animal or "",
             date=self._session_date or "", trials=trials, water_ul=water_ul,

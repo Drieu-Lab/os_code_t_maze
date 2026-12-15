@@ -23,7 +23,7 @@ provenance-labelled channels**, never summed (see the registry below).
 | `rig_log.jsonl` | resources · `records/rig/` | Records Manager GUI (Rig log tab) or Experiment Control's **Rig note...** button (core `rig_log.py`) | 1 (first line) | 0235 |
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
 | `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 2 | 0079, 0244 |
-| `session_settings_used.json` | code · per-bundle `config/` (Phase 3 sessions; armed Rules Shaping sessions) | `session_controller` at Start (core `settings_used.py`; rows from `phase3/settings_source.py` or `rules_settings.py`) | 2 | 0277, 0279, 0280, 0283 |
+| `session_settings_used.json` | code · per-bundle `config/` (Phase 3, armed Rules Shaping, Free Recording) | `session_controller` at Start (core `settings_used.py`; rows from `phase3/settings_source.py` or `rules_settings.py`) | 2 | 0277, 0279, 0280, 0283, 0284, 0288 |
 | `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 7 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244, 0283 |
 | `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 7 (comment line; tracks the registry's number) | 0081, 0157 |
 | `session_registry_cue_sets.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 7 (comment line; tracks the registry's number) | 0283 |
@@ -423,7 +423,7 @@ record was not checked, so its rows say nothing either way.
   `sequence.debias_blocks.window`, ...), in the file's order. Under Files,
   also two roster rows `animals.reward_ul` and `animals.daily_water_ml` (the
   rat's cells, `null` when blank); under Tab there are no roster rows. Every
-  record has `reward.reward_ul` (`phase3.json`'s default volume under Files,
+  v2 record has `reward.reward_ul` (`phase3.json`'s default volume under Files,
   `null` for today's file; the tab's microlitre box under Tab, `null` when the
   ms box was chosen). `sequence.seed` has no row (the drawn seed is in the
   trial-file header) and neither do the `_schema` notes.
@@ -537,12 +537,24 @@ pointless.
   - landmark rule: `rearm_refractory_ms` with `rearm_on_exit` false.
 
 `config/phase3.json` is now the file as the Phase 3 tab last loaded it
-(launch, Reload or Save), byte for byte. **Older bundles** (before WP-4M8a)
-have no `session_settings_used.json`; their `config/phase3.json` was rebuilt
-from the tab's values and may hold `<key>_field` / `<key>_source` keys. The
-summary code reads the new file and falls back to the old copy
-(`task_summary.task_params_from_bundle`; Phase 3 sessions only). Rules
-Shaping bundles made before ADR-0280 have no `session_settings_used.json`.
+(launch, Reload or Save), byte for byte. It does not establish what ran.
+Stop needs the session's own settings record. Missing or damaged evidence
+leaves `task_params` empty; it does not erase trials or logged pulse widths.
+
+**Older bundles** (ADR-0288): only when nothing says a settings record
+was required can an archived `phase3.json` supply values. Look for the
+resolved `reward.pulse_ms` and the original `pulse_ms_field` and
+`pulse_ms_source` together (ADR-0223). Never fill gaps from defaults.
+For a recording also require a matching summary older than v13. Summary
+v13 spans both formats; without the record, ambiguous settings stay
+unknown. From v14 a missing record is an error. An index
+entry for the record (even `present: false`) or evidence in the manifest
+such as a Tab cue mapping rules out this fallback. For both formats, check
+the limit, cue side, reward width and reward source against the manifest.
+Early v1 Files records could label the Pulse box `tab`. Rules Shaping bundles made before
+ADR-0280 or started unarmed may have no record. The checker reports
+unidentifiable history as **not checked**, a missing required or invalid
+record as a **config error**. Free needs an explicit empty list.
 
 ## `session_registry.csv` (v7)
 

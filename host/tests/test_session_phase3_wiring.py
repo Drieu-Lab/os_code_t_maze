@@ -2051,7 +2051,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
         Start the task cues and scores nothing more (a soft stop), the auto-note
         fires once, the banner says CAP REACHED, and the cap is stamped into the
         trial-CSV header, the manifest provenance and the summary."""
-        self._cap(enabled=True, max_trials=2, max_minutes=45.0)
+        # Set the loaded limit so the settings rows and the manifest both
+        # record two trials. Mocking only the cap left 120 in the rows.
+        self.phase3._config["session_cap"].update(enabled=True, max_trials=2, max_minutes=45.0)
         events = []
         self.phase3._on_intervention = events.append
         sends = self._record_sends()
@@ -2088,6 +2090,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(summary["session_cap"]["max_trials"], 2)
         self.assertEqual(summary["session_cap"]["reached"]["reason"], "trials")
         self.assertEqual(summary["task_params"]["session_cap"]["enabled"], True)
+        self.assertEqual(summary["task_params"]["session_cap"]["max_trials"], 2)
 
     def test_time_cap_lets_the_in_flight_trial_finish(self):
         """docs/decisions/0190: the clock cap is only evaluated at a trial

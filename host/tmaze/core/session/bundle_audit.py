@@ -138,6 +138,8 @@ class BundleInputs:
     firmware_proto: Optional[int] = None
     session_meta: Optional[dict] = None
     manual_pulse_rows: Optional[List[dict]] = None   # None = no manual-pulse file
+    settings_error: Optional[str] = None
+    settings_unknown: bool = False  # no identifiable format (ADR-0288)
 
     @property
     def tags(self) -> SessionTags:
@@ -245,6 +247,9 @@ def check_files(b: BundleInputs, sid: str) -> List[Issue]:
 
 def check_config(b: BundleInputs, sid: str) -> List[Issue]:
     out = []
+    if b.settings_error:
+        out.append(_issue("config", ERROR, sid, "settings",
+                          f"settings used are unknown: {b.settings_error}"))
     for f in (b.snapshot or {}).get("files", []):
         if not f.get("present") or not f.get("sha256"):
             continue
@@ -613,6 +618,8 @@ def audit_bundle(b: BundleInputs) -> BundleAudit:
     res.issues += check_config(b, sid)
     if b.snapshot is None:
         res.not_checked["config"] = "no config snapshot index"
+    if b.settings_unknown:
+        res.not_checked["settings"] = "no identifiable record of settings used"
     res.issues += check_identity(b, sid)
     res.issues += check_session_mode(b, sid)
     if b.sidecar_header.get("animal") == SIDECAR_ANIMAL_PLACEHOLDER:

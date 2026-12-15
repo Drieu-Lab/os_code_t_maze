@@ -96,16 +96,14 @@ def mark_not_in_effect(rows: List[Dict[str, Any]],
 
 
 def read_record(config_dir: str) -> Optional[Dict[str, Any]]:
-    """The record in a bundle's ``config/`` folder, or None when the file is
-    absent (a bundle made before docs/decisions/0277, a Rules session made
-    before docs/decisions/0280, or one started with the rules not armed).
-    Raises ``ValueError`` (JSON errors included) when the file is there but
-    is not a record, so a caller can tell "old bundle" from "broken file"."""
+    """Raw record or None if absent. Absence alone does not mean old;
+    use settings_evidence.read_effective for reporting (ADR-0288)."""
     path = os.path.join(config_dir, FILE_NAME)
-    if not os.path.exists(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            record = json.load(fh)
+    except FileNotFoundError:
         return None
-    with open(path, "r", encoding="utf-8") as fh:
-        record = json.load(fh)
     if not isinstance(record, dict) or not isinstance(
             record.get("settings"), list):
         raise ValueError(f"{FILE_NAME} has no settings list")
@@ -118,9 +116,16 @@ def rows_to_nested(rows: List[Dict[str, Any]]) -> dict:
     rows land under ``animals``."""
     out: dict = {}
     for row in rows:
-        *parents, leaf = str(row.get("setting", "")).split(".")
+        path = row.get("setting")
+        if not isinstance(path, str) or "." not in path or not all(path.split(".")):
+            raise ValueError(f"invalid setting {path}")
+        *parents, leaf = path.split(".")
         node = out
         for part in parents:
             node = node.setdefault(part, {})
-        node[leaf] = row.get("value")
+            if not isinstance(node, dict):
+                raise ValueError(f"conflicting setting {path}")
+        if leaf in node:
+            raise ValueError(f"repeated or conflicting setting {path}")
+        node[leaf] = row["value"]
     return out

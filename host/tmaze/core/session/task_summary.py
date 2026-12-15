@@ -19,14 +19,12 @@ python -m unittest tests.test_task_interface
 
 from __future__ import annotations
 
-import os
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from tmaze.core.phase3 import phase3_config
 from tmaze.core.phase3 import phase3_stats
-from tmaze.core.session import session_summary
-from tmaze.core.session import settings_used
-from tmaze.core.session.session_meta import MODE_FREE, MODE_RULES
+from tmaze.core.session import session_summary, settings_evidence
+from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 
 # The reward well's firmware port index, whose curve the water figures use
 # when the task names no port (docs/decisions/0007, 0238).
@@ -34,8 +32,8 @@ CENTER_PORT = 2
 # The bundle's config folder and its Phase 3 settings copy (ADR-0072); the
 # Session panel writes the folder and the Phase 3 tab names the copy. The
 # copy is the file as the tab loaded it (docs/decisions/0277).
-CONFIG_SUBDIR = "config"
-PHASE3_COPY = "phase3.json"
+CONFIG_SUBDIR = settings_evidence.CONFIG_SUBDIR
+PHASE3_COPY = settings_evidence.PHASE3_COPY
 
 
 def tones_from_snapshot(snap) -> Dict[str, Any]:
@@ -67,32 +65,25 @@ def pre_start_trial_count(snap, t0_iso: Optional[str]) -> Optional[int]:
     return session_summary.count_trials_started_before(starts, t0_iso)
 
 
-def _settings_used_by(session_dir: str) -> Optional[dict]:
-    """The settings the session ran with, in phase3.json's layout: from
-    ``config/session_settings_used.json`` (docs/decisions/0277), else - for a
-    bundle made before it - from ``config/phase3.json``, which was then built
-    from the tab's values at Start (ADR-0243); a missing copy gives the
-    built-in defaults, as ``load_phase3_config`` does. None when the file
-    that applies cannot be read."""
-    config_dir = os.path.join(session_dir, CONFIG_SUBDIR)
+def phase3_settings(session_dir: str, *, current: bool) -> Optional[dict]:
+    """Unknown on missing or damaged evidence; Stop must still report the
+    trials and measured pulses. The bundle audit explains failures (ADR-0288)."""
     try:
-        record = settings_used.read_record(config_dir)
-        if record is not None:
-            return settings_used.rows_to_nested(record["settings"])
-        return phase3_config.load_phase3_config(
-            os.path.join(config_dir, PHASE3_COPY))
+        folder = Path(session_dir)
+        return settings_evidence.read_effective(
+            folder, MODE_PHASE3, settings_evidence.read_snapshot(folder), current=current)
     except Exception:
         return None
 
 
-def task_params_from_bundle(session_dir: Optional[str]) -> dict:
+def task_params_from_bundle(session_dir: Optional[str], *, current=False) -> dict:
     """The Phase 3 shaping params for the summary, read from the session's
     own record of the settings it used (docs/decisions/0072, 0073, 0277).
     ``{}`` with no session folder or an unreadable record, so the summary
     omits the section."""
     if session_dir is None:
         return {}
-    cfg = _settings_used_by(session_dir)
+    cfg = phase3_settings(session_dir, current=current)
     if cfg is None:
         return {}
     seq = cfg.get("sequence", {})

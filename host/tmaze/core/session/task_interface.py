@@ -247,7 +247,7 @@ class NoTask:
             return task_summary.rules_summary_kwargs([])
         return task_summary.phase3_summary_kwargs(
             snapshot=None, t0_iso=ctx.t0_iso, locomotor=ctx.locomotor(),
-            params=task_summary.task_params_from_bundle(ctx.session_dir))
+            params=task_summary.task_params_from_bundle(ctx.session_dir, current=True))
 
     def set_intervention_sink(self, cb) -> None:
         return None

@@ -134,6 +134,10 @@ cues, trial sequence, session cap.
   (ADR-0277), with `settings_from` saying which (ADR-0279). A change of this
   file during a session is logged as an `auto:config_edit` note saying it
   applies only at the next Arm outside a recording.
+- A missing settings record does not mean the defaults ran. Stop and the
+  bundle checker use the session's own evidence. Only an identifiable
+  [older effective copy](records-schema.md#session_settings_usedjson-v2)
+  can supply historical values (ADR-0288).
 - `reward.reward_ul` (uL, or `null`): the default reward volume for a rat
   whose roster has no `reward_ul` (ADR-0279); `null` uses `reward.pulse_ms`.
 - `reward.port` other than center is untested: the lick top-ups only watch the
