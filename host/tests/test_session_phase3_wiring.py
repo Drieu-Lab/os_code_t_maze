@@ -46,10 +46,6 @@ from tmaze.ui.session_controller import SessionControlView
 # is microseconds; this is a generous ceiling so a loaded machine can't flake.
 SETTLE_TIMEOUT_S = 5.0
 
-# session_id stamps have one-second resolution, so two sessions in one test must
-# be separated in time to get distinct ids/folders.
-STAMP_TICK_S = 1.2
-
 
 class _FakePipeline:
     """The MazeStatePipeline seam VisionActuator needs (ADR-0043)."""
@@ -252,6 +248,20 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.session._start_session()
         self._settle()
         return self.session._session_dir
+
+    def _start_at(self, second):
+        """Start a distinct recording without waiting for the next wall second.
+
+        Only the folder stamp is fixed. Worker and training clocks stay real.
+        """
+        from tests.test_session_day import at_second  # that suite imports this one
+
+        stamp = f"20261214_1000{second:02d}"
+        with at_second(stamp):
+            folder = self._start_session()
+        self.assertTrue(self.session.is_active(), self.session._status_var.get())
+        self.assertTrue(os.path.basename(folder).endswith("_" + stamp))
+        return folder
 
     def _task_files(self, session_dir):
         task_dir = os.path.join(session_dir, "task")
@@ -593,7 +603,6 @@ class SessionPhase3WiringTest(unittest.TestCase):
         first = self._start_session()
         self.session._stop_session()
         self._settle()
-        time.sleep(STAMP_TICK_S)
         self.box = "601"
         return first
 
@@ -693,10 +702,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
         untick and re-tick before the next Start."""
         self._two_rats()
         self._arm()
-        self._start_session()
+        self._start_at(0)
         self.session._stop_session()
         self._settle()
-        time.sleep(STAMP_TICK_S)
         self.box = "Rat 600"                   # an alias is the same rat
         self.session._start_session()
         self.assertFalse(self.session.is_active())
@@ -705,20 +713,19 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIn("not re-armed since", status)
         self._rearm()
         self._hub()
-        self._start_session()
+        self._start_at(1)
         self.assertTrue(self.session.is_active())
 
-    def _next_session(self, box):
+    def _next_session(self, box, second):
         """Stop, untick, set the box and re-arm, then Start; returns the new
         session folder."""
         self.session._stop_session()
         self._settle()
-        time.sleep(STAMP_TICK_S)
         self.phase3._enable_var.set(False)
         self._hub()
         self.box = box
         self._arm()
-        return self._start_session()
+        return self._start_at(second)
 
     def test_a_later_start_names_the_rats_earlier_sessions_today(self):
         """docs/decisions/0285 (owner, 2026-12-14): an information-only note
@@ -726,12 +733,12 @@ class SessionPhase3WiringTest(unittest.TestCase):
         another rat in between; another rat gets no note about it."""
         self._two_rats()
         self._arm()
-        dir_a = self._start_session()
+        dir_a = self._start_at(0)
         self.assertEqual(self._notes_tagged(AUTO_EARLIER_SESSION), [])
         self._run_full_trial("left")
-        dir_b = self._next_session("601")
+        dir_b = self._next_session("601", second=1)
         self.assertEqual(self._notes_tagged(AUTO_EARLIER_SESSION), [])
-        self._next_session("Rat 600")
+        self._next_session("Rat 600", second=2)
         notes = self._notes_tagged(AUTO_EARLIER_SESSION)
         self.assertEqual(len(notes), 1)
         self.assertIn(f"{os.path.basename(dir_a)} (1 trial,", notes[0].text)
@@ -1504,11 +1511,11 @@ class SessionPhase3WiringTest(unittest.TestCase):
         animals, so Phase 3 re-arms between sessions."""
         self._open_gate()
         self._run_a_trial()
-        dir_a = self._start_session()
+        dir_a = self._start_at(0)
         self._run_a_trial()
         self.session._resolve_paths(reschedule=False)
         self.session._stop_session()
-        time.sleep(STAMP_TICK_S)
+        self._settle()
 
         # Gate closes and reopens (the operator restarts tracking for the next
         # rat), with the untick and re-tick a new session needs (ADR-0285).
@@ -1523,7 +1530,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
             "a re-arm after Stop keeps the plan in memory (no orphan, no write "
             "into the closed session's folder; Increment 4b)")
 
-        dir_b = self._start_session()
+        dir_b = self._start_at(1)
         self._run_a_trial()
         self.session._resolve_paths(reschedule=False)
 
@@ -2161,13 +2168,12 @@ class SessionPhase3WiringTest(unittest.TestCase):
         session is a fresh run with a fresh limit (owner, 2026-12-14)."""
         self._cap(enabled=True, max_trials=3, max_minutes=45.0)
         self._arm()
-        dir_a = self._start_session()
+        dir_a = self._start_at(0)
         self._run_full_trial("left")
         self._run_full_trial("left")           # 2 scored, under the 3-trial cap
         old_log = self.phase3._log
         self.session._stop_session()           # Stop A (codec fix)...
         self._settle()
-        time.sleep(STAMP_TICK_S)
         before = sorted(os.listdir(self.recordings))
         self.session._start_session()          # ...Start B without a re-arm
         self._settle()
@@ -2179,7 +2185,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._rearm()
         self._hub()                            # the fresh run begins
         self.assertIsNot(self.phase3._log, old_log)
-        self._start_session()
+        self._start_at(1)
         self.assertTrue(self.session.is_active())
         self._run_full_trial("left")
         self._run_full_trial("left")
@@ -2193,15 +2199,14 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """docs/decisions/0285: after the re-arm the new bundle's trial file
         starts at its own first trial; the earlier session's are not in it."""
         self._arm()
-        dir_a = self._start_session()
+        dir_a = self._start_at(0)
         self._run_full_trial("left")
         self._run_full_trial("left")
         self.session._stop_session()
         self._settle()
-        time.sleep(STAMP_TICK_S)
         self._rearm()
         self._hub()
-        dir_b = self._start_session()
+        dir_b = self._start_at(1)
         self._run_full_trial("left")
         self.session._stop_session()
         self._settle()
@@ -2223,15 +2228,14 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._animal_registry = AnimalRegistry(
             [{"id": "600", "daily_water_ml": 8.0, "reward_ul": 70}])
         self._arm()
-        dir_a = self._start_session()
+        dir_a = self._start_at(0)
         self._run_correct_trial()
         self._run_correct_trial()
         self.session._stop_session()
         self._settle()
-        time.sleep(STAMP_TICK_S)
         self._rearm()
         self._hub()
-        dir_b = self._start_session()
+        dir_b = self._start_at(1)
         self._run_correct_trial()
         excursions_b = parse_csv(self._excursion_text())
         self.session._stop_session()
@@ -2261,15 +2265,14 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """Two clicks inside one Tk poll still count as the re-arm
         (docs/decisions/0262, 0285)."""
         self._arm()
-        self._start_session()
+        self._start_at(0)
         self.session._stop_session()
         self._settle()
-        time.sleep(STAMP_TICK_S)
         self.assertIsNotNone(self.phase3.run_recorded_by())
         self._rearm()                          # no frame between the clicks
         self.assertIsNone(self.phase3.run_recorded_by())
         self._hub()
-        self._start_session()
+        self._start_at(1)
         self.assertTrue(self.session.is_active())
 
     def test_a_tracking_toggle_after_stop_does_not_lift_the_refusal(self):
@@ -2280,7 +2283,6 @@ class SessionPhase3WiringTest(unittest.TestCase):
         dir_a = self._start_session()
         self.session._stop_session()
         self._settle()
-        time.sleep(STAMP_TICK_S)
         stopped = self._tree(dir_a)
         self.camera.tracking = False
         self._hub()
@@ -2308,14 +2310,13 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def _stop_and_settle(self):
         self.session._stop_session()
         self._settle()
-        time.sleep(STAMP_TICK_S)
 
     def test_a_re_arm_after_stop_draws_a_new_seed(self):
         """Owner 2026-12-14: the same rat re-armed after a Stop gets a new
         trial order; the seed is redrawn at the untick, and the new run takes
         it."""
         self._arm()
-        self._start_session()
+        self._start_at(0)
         seed_a = self.phase3._current_seed()
         self._stop_and_settle()
         self.assertEqual(self.phase3._seed_box(), seed_a)   # Arm still ticked
@@ -2323,7 +2324,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._hub()
         self.assertNotEqual(self.phase3._seed_box(), seed_a)
         self.assertEqual(self.phase3._current_seed(), self.phase3._seed_box())
-        self._start_session()
+        self._start_at(1)
         self.assertIn(f"seed={self.phase3._seed_box()}",
                       self.phase3._log.render_csv())
 
@@ -2418,7 +2419,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         a fresh budget - only a recording restart WITHOUT a re-arm preserves it."""
         self._cap(enabled=True, max_trials=2, max_minutes=45.0)
         self._arm()
-        self._start_session()
+        self._start_at(0)
         self._run_full_trial("left")
         self.assertTrue(self.phase3._cap_anchored)
 
@@ -2430,8 +2431,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIsNone(self.phase3._cap_t0)
 
         self._arm()                            # re-arm for the next run
-        time.sleep(STAMP_TICK_S)
-        self._start_session()                  # anchors a FRESH budget (base re-taken)
+        self._start_at(1)                      # anchors a FRESH budget (base re-taken)
         self.assertTrue(self.phase3._cap_anchored)
         self.assertIsNone(self.phase3.cap_reached())
 
@@ -2505,12 +2505,11 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._cap(enabled=True, max_trials=1, max_minutes=45.0)
         self._two_rats()
         self._arm()
-        self._start_session()
+        self._start_at(0)
         self._run_full_trial("left")
         self.assertIsNotNone(self.phase3.cap_reached())
         self.session._stop_session()
         self._settle()
-        time.sleep(STAMP_TICK_S)
 
     def _assert_fresh_cued_session(self, old_log):
         """Start runs the fresh run: a new trial table, no cap carried over,
@@ -2518,7 +2517,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIsNot(self.phase3._log, old_log)
         self.assertIsNone(self.phase3.cap_reached())
         sends = self._record_sends()
-        self._start_session()
+        self._start_at(1)
         self.assertTrue(self.session.is_active())
         self.assertIsNone(self.phase3.cap_reached())
         self._run_full_trial("left")
@@ -2782,16 +2781,15 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._cap(enabled=True, max_trials=120, max_minutes=45.0)
         self._two_rats()
         self._arm()
-        self._start_session()
+        self._start_at(0)
         self._run_full_trial("left")
         self._age_cap_anchor(40 * 60)          # 5 min left on the first clock
         t0_a = self.phase3._cap_t0
         self.session._stop_session()
         self._settle()
-        time.sleep(STAMP_TICK_S)
         self._rearm()
         self._hub()
-        self._start_session()                  # same rat, after a re-arm
+        self._start_at(1)                      # same rat, after a re-arm
         self.assertNotEqual(self.phase3._cap_t0, t0_a)
         self.assertLess(self.phase3._session_elapsed_s(None), 60.0)
         self._run_full_trial("left")

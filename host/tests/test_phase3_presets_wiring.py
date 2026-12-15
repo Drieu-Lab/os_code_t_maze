@@ -60,6 +60,7 @@ class _Harness(unittest.TestCase):
     _feed = _W._feed
     _settle = _W._settle
     _start_session = _W._start_session
+    _start_at = _W._start_at
     _rearm = _W._rearm
     _liquid_in_the_line = _W._liquid_in_the_line
     _bundle_phase3 = _W._bundle_phase3
@@ -91,7 +92,8 @@ class _Harness(unittest.TestCase):
         """The operator sets "Probe this session" (docs/decisions/0276)."""
         self.phase3._probe_tick_var.set(on)
 
-    def _no_preset_outputs(self, golden: dict, *, probe: bool = True) -> dict:
+    def _no_preset_outputs(self, golden: dict, *, probe: bool = True,
+                           second: int | None = None) -> dict:
         """Arm rat 600 (no preset) on the golden input config, with the probe
         tick as given, and start a session; return what it armed and saved,
         in JSON-comparable form."""
@@ -105,7 +107,7 @@ class _Harness(unittest.TestCase):
         self._arm()
         self.assertTrue(p3.is_armed())
         snap = p3._act_snapshot
-        session_dir = self._start_session()
+        session_dir = self._start_session() if second is None else self._start_at(second)
         sid = os.path.basename(session_dir)
         header = [_CLOCK.sub(r"\1=<t>", line.replace(sid, "<sid>"))
                   for line in p3._log.render_csv().splitlines()
@@ -213,13 +215,12 @@ class NoPresetUnchangedTest(_Harness):
         golden = self._golden()
         want = golden["outputs"]
         self.maxDiff = None
-        self.assertEqual(self._no_preset_outputs(golden, probe=True), want)
+        self.assertEqual(self._no_preset_outputs(golden, probe=True, second=0), want)
         self.session._stop_session()
         self._settle()
         self._untick()
         self.assertNotEqual(self.phase3._seed_box(), 12345)
-        time.sleep(wiring.STAMP_TICK_S)
-        self.assertEqual(self._no_preset_outputs(golden, probe=True), want)
+        self.assertEqual(self._no_preset_outputs(golden, probe=True, second=1), want)
 
     def test_the_settings_used_hold_the_values_of_the_old_copy(self):
         """docs/decisions/0277: every value in the new list equals the value
@@ -531,7 +532,6 @@ class PresetDuringARecordingTest(_Harness):
             dirs.append(self._start_session())
             self.session._stop_session()
             self._settle()
-            time.sleep(wiring.STAMP_TICK_S)
         got = []
         for session_dir in dirs:
             sid = os.path.basename(session_dir)
@@ -864,20 +864,20 @@ class ProbeTickTest(_Harness):
         self._tick_probe(False)
         self._arm()
         seq = p3._seq
-        d1 = self._start_session()
+        d1 = self._start_at(0)
         self.session._stop_session()
         self._settle()
         self._poll()
-        time.sleep(wiring.STAMP_TICK_S)
         self.session._start_session()
         self._settle()
         self.assertFalse(self.session.is_active())       # refused
+        self.assertIn("not re-armed since", self.session._status_var.get())
         self.assertFalse(p3._probe_tick_var.get())       # still the run's
         self._untick()
         self._poll()
         self.assertTrue(p3._probe_tick_var.get())        # 602's default
         self._arm()
-        d2 = self._start_session()
+        d2 = self._start_at(1)
         self.assertIsNot(p3._seq, seq)                   # a fresh run
         self.assertNotEqual(d1, d2)
         self.assertFalse(self._bundle_probe(d1)["enabled"])
