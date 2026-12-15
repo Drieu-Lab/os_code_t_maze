@@ -15,8 +15,8 @@ The skeleton, in one place:
   - **Bounded hand-off queue.** ``_enqueue_act`` puts items on a fixed-size queue,
     dropping (and counting, as a lag indicator) the newest on overflow rather
     than blocking the worker or the serial reader.
-  - **A single dedicated actuation thread.** ``_actuation_loop`` is the *only*
-    caller of the (single-threaded) engine / task cores, so they need no lock on
+  - **A single dedicated actuation thread.** While running, ``_actuation_loop``
+    alone calls the engine / task cores, so they need no lock on
     the hot path: it drains the queue and hands each item to
     ``_process_act_item`` with the current snapshot, read once (atomically).
   - **An atomic Tk->thread snapshot.** The Tk poll builds an immutable snapshot
@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from typing import Optional
 
 from tmaze.core import runtime_errors
@@ -70,6 +71,63 @@ class VisionActuator:
         self._act_drops = 0                 # items dropped on a full queue (lag)
         self._act_snapshot = None           # immutable Tk->thread hand-off (subclass)
         self._act_thread_name = thread_name
+        self._stop_at = None
+        self._sealed = False
+        self._closing = False  # Tk: no fresh Arm until after_stop succeeds
+        self._admission = threading.Lock()
+        self._closing_receipts = []
+        self._armed_at = None
+
+    @property
+    def _withdrawn(self) -> bool:
+        return self._stop_at is not None
+
+    def withdraw_permission(self, cutoff: dict) -> None:
+        """Stop takes priority over old snapshots, even inside a frame (ADR-0287)."""
+        with self._admission:
+            self._stop_at = cutoff
+            self._closing = True
+
+    def _allow_new_run(self) -> None:
+        """Until DC06 a successful fresh Arm can start a new run."""
+        with self._admission:
+            self._armed_at = time.monotonic()
+            self._sealed = False
+            self._stop_at = None
+
+    def _old_receipt(self, info) -> bool:
+        """A line received before the new arm cannot belong to this run."""
+        stamp = getattr(info, "recv_mono", None)
+        return self._armed_at is not None and stamp is not None and stamp < self._armed_at
+
+    def _may_send(self) -> bool:
+        return not self._withdrawn
+
+    def finish_pending(self) -> bool:
+        """After serial catch-up, hand the stopped task back to the UI thread.
+
+        A marker behind accepted inputs also waits for work already taken off
+        the queue. Never drop it like a frame, or mistake an empty queue for
+        completed work. A stalled worker must not produce a success summary.
+        """
+        with self._admission:
+            self._sealed = True
+        if self._act_thread is not None and self._act_thread.is_alive():
+            finished = threading.Event()
+            try:
+                self._act_queue.put(finished, timeout=5.0)  # see ADR-0287
+            except queue.Full:
+                return False
+            if not finished.wait(timeout=5.0):
+                return False
+        elif not self._act_queue.empty():
+            return False
+        # Tk now owns the stopped run. This finite batch came from the
+        # reader at Stop; even a full frame queue must not drop its echoes.
+        receipts, self._closing_receipts = self._closing_receipts, []
+        for item in receipts:
+            self._process_safely(item)
+        return True
 
     def _start_actuation(self) -> None:
         """Subscribe to the pipeline's fast view and spawn the actuation thread.
@@ -85,15 +143,25 @@ class VisionActuator:
         """Pipeline fast-view callback - runs INLINE on the tracking worker, so it
         must be cheap + non-blocking: just enqueue for the actuation thread
         (ADR-0042/0043). Never call a core or Tk from here."""
+        stamp = getattr(bundle, "mono_ts", None)
+        if self._armed_at is not None and stamp is not None and stamp < self._armed_at:
+            return
         self._enqueue_act(("frame", bundle))
 
     def _enqueue_act(self, item) -> None:
         """Put an item on the actuation queue, dropping (and counting) on overflow
         rather than blocking the caller (the tracking worker or the serial reader)."""
-        try:
-            self._act_queue.put_nowait(item)
-        except queue.Full:
-            self._act_drops += 1
+        with self._admission:
+            if self._sealed:
+                return
+            if self._withdrawn:
+                if item[0] not in ("frame", "cmd"):
+                    self._closing_receipts.append(item)
+                return
+            try:
+                self._act_queue.put_nowait(item)
+            except queue.Full:
+                self._act_drops += 1
 
     def _actuation_loop(self) -> None:
         """The single actuation thread: drain the queue in arrival order and hand
@@ -106,11 +174,17 @@ class VisionActuator:
                 continue
             if item is None:                 # stop() sentinel
                 continue
-            try:
-                self._process_act_item(item, self._act_snapshot)
-            except Exception as exc:   # keep the thread alive, but say so (ADR-0255)
-                runtime_errors.report("vision_actuation", exc,
-                                      prefix=f"{self._act_thread_name}: ")
+            if isinstance(item, threading.Event):
+                item.set()
+                continue
+            self._process_safely(item)
+
+    def _process_safely(self, item) -> None:
+        try:
+            self._process_act_item(item, self._act_snapshot)
+        except Exception as exc:   # keep the thread alive, but say so (ADR-0255)
+            runtime_errors.report("vision_actuation", exc,
+                                  prefix=f"{self._act_thread_name}: ")
 
     def _process_act_item(self, item, snapshot) -> None:
         """Handle one queued item (the sole caller of the engine / task cores).

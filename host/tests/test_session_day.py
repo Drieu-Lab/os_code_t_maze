@@ -5,13 +5,16 @@ the inputs and healthy controls, never require the failure as the outcome.
 The shaping switch uses the matching test_day cases in test_session_rules_wiring.
 """
 
-import gc
 import itertools
 import os
 import shutil
 import tempfile
+import threading
 import time
+import tkinter as tk
 import unittest
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -19,11 +22,18 @@ from tests import test_phase3_presets_wiring as presets
 from tests import test_session_bench_wiring as bench
 from tests import test_session_phase3_wiring as wiring
 from tmaze.core import protocol
+from tmaze.core.maze_state import (
+    CENTRAL_STEM, HUB, IN_WELL, LEFT_CHOICE, RIGHT_CHOICE, UP_STEM, RatState)
 from tmaze.core.records.animals import AnimalRegistry
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.session import bundle_audit, session_registry, task_summary
 from tmaze.core.session.bundle_audit_inputs import load_inputs
+from tmaze.io.rig_io import RigClient
 from tmaze.ui import session_controller
+from tmaze.ui.behavior_view import BehaviorView
+from tmaze.ui.experiment_control import build_solenoid_panel, send_task_command, shutdown_rig
+from tmaze.ui.task_view import TaskControlView
+from tmaze.vision.maze_pipeline import MazeStatePipeline, TrackBundle
 
 
 def at_second(stamp):
@@ -97,11 +107,11 @@ class DestinationTests(unittest.TestCase):
 
 class SessionDay(presets._Harness):
     _run_correct_trial = wiring.SessionPhase3WiringTest._run_correct_trial
+    _played_rows = wiring.SessionPhase3WiringTest._played_rows
     _summary_of = wiring.SessionPhase3WiringTest._summary_of
     _hub = wiring.SessionPhase3WiringTest._hub
 
     def setUp(self):
-        gc.collect()  # Release earlier Tk objects here, not on the worker.
         super().setUp()
         self.box = "600"
         p3 = self.phase3
@@ -154,16 +164,730 @@ class SessionDay(presets._Harness):
         # R1: DC04–06 will require the refreshed control's values here too.
         self._switch(refresh_first=False)
 
+    def test_note_for_next_animal_has_no_previous_trial_number(self):
+        self._cohort()
+        self._arm()
+        first = self._start_at(0)
+        self._run_correct_trial()
+        self._stop()
+        before = contents(first)
+        self.box = "601"
+        self.session._add_note("next animal ready")
+        self._arm()
+        second = self._start_at(1)
+        self._stop()
+        self.assertEqual(contents(first), before)
+        self.assertEqual(self._played_rows(second), [])
+        [note] = [n for n in self._summary_of(second)["notes"]
+                  if n["text"] == "next animal ready"]
+        self.assertIsNone(note["trial_index"])
+
     def test_replay_movement_after_stop(self):
         self._arm()
         folder = self._start_session()
         self._stop()
+        before = contents(folder)
         self.assertEqual(session_registry.bundle_row(folder)[0]["correct"], 0)
         self.commands.clear()
         self._run_correct_trial()
         self._settle()
-        # R2: DC02 will also compare commands and all closed files.
+        self.assertEqual(self.commands, [])
+        self.assertEqual(contents(folder), before)
         self.assertEqual(session_registry.bundle_row(folder)[0]["correct"], 0)
+
+    def _start_sounding_cue(self, *, record=True):
+        self._arm()
+        folder = self._start_session() if record else None
+        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
+        self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM,
+                            entered=CENTRAL_STEM, exited=HUB, valid=True,
+                            confidence=1.0))
+        self.assertIsNotNone(self.phase3._active_cue)
+        self.commands.clear()
+        return folder
+
+    def test_failed_silence_retries_without_writing_the_closed_result(self):
+        folder = self._start_sounding_cue()
+        with mock.patch.object(self.phase3, "_send", return_value=False), \
+                mock.patch("sys.stderr"):
+            self._stop()
+        self.assertIn("CUE_OFF not sent", self.session._status_var.get())
+        before = contents(folder)
+        self.phase3._schedule_poll()
+        self.assertEqual(self.commands, ["CUE_OFF"])
+        self.assertIsNone(self.phase3._cue_off_pending)
+        self.assertEqual(contents(folder), before)
+
+    def test_quit_retries_failed_silence_before_disconnect(self):
+        self._start_sounding_cue()
+
+        def fail_first_off(cmd):
+            self.commands.append(cmd)
+            return cmd != "CUE_OFF" or self.commands.count(cmd) > 1
+
+        with mock.patch.object(self.phase3, "_send", fail_first_off), \
+                mock.patch("sys.stderr"):
+            shutdown_rig([self.phase3], lambda: self.commands.append("disconnect"),
+                         stop_active_session=self.session.stop_active_session)
+        self.assertEqual(self.commands[-1], "disconnect")
+        self.assertEqual(self.commands.count("CUE_OFF"), 2)
+        self.assertIsNone(self.phase3._cue_off_pending)
+        self.assertIsNone(self.phase3._active_cue)
+
+    def test_quit_waits_for_reconnection_to_silence_the_cue(self):
+        self._failed_silence_at_close(quit_rig=True)
+
+    def test_window_close_waits_for_reconnection_to_silence_the_cue(self):
+        self._failed_silence_at_close(quit_rig=False)
+
+    def test_quit_before_start_also_waits_for_silence(self):
+        self._failed_silence_at_close(quit_rig=True, record=False)
+
+    def test_quit_cancels_reward_waiting_for_socket_before_start(self):
+        self._close_queued_send(record=False, reward=True, quit_rig=True)
+
+    def test_window_cancels_cue_waiting_for_socket_before_start(self):
+        self._close_queued_send(record=False, reward=False, quit_rig=False)
+
+    def test_window_cancels_reward_without_session_panel(self):
+        self._close_queued_send(record=False, reward=True, quit_rig=False, panel=False)
+
+    def test_window_cancels_reward_waiting_for_socket_during_recording(self):
+        self._close_queued_send(record=True, reward=True, quit_rig=False)
+
+    def test_quit_cancels_cue_waiting_for_socket_during_recording(self):
+        self._close_queued_send(record=True, reward=False, quit_rig=True)
+
+    def _close_queued_send(self, *, record, reward, quit_rig, panel=True):
+        tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: self.phase3)
+        self._arm()
+        if record:
+            self._start_session()
+        p3 = self.phase3
+        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
+        stem = RatState(zone=CENTRAL_STEM, direction=UP_STEM, entered=CENTRAL_STEM,
+                        exited=HUB, valid=True, confidence=1.0)
+        if reward:
+            self._feed(stem)
+            side = LEFT_CHOICE if p3._seq.correct_arm(p3._task.index) == 0 else RIGHT_CHOICE
+            frame = RatState(zone=side, entered=side, valid=True, confidence=1.0)
+        else:
+            frame = stem
+        client = RigClient(self.root)
+        client._sock = sock = mock.Mock()
+        waiting = threading.Event()
+        lock = threading.Lock()
+
+        def acquire(timeout):
+            if lock.locked():
+                waiting.set()
+            return lock.acquire(timeout=timeout)
+
+        client._sock_lock = mock.MagicMock(acquire=acquire, release=lock.release)
+        refs = {"task": tab}
+        if panel:
+            refs["session"] = self.session
+
+        def send(cmd):
+            if cmd.startswith(("R", "CUE_ON")):
+                lock.acquire()
+            if cmd == "CUE_OFF" and p3._withdrawn and lock.locked():
+                lock.release()  # worker can only write after withdrawal
+            return send_task_command(client, refs, cmd)
+
+        with mock.patch.object(p3, "_send", send), mock.patch.object(p3._dispatcher, "_send", send):
+            p3._on_fast_state(wiring._Bundle(frame))
+            self.assertTrue(waiting.wait(2))
+            self.assertTrue(shutdown_rig(
+                [tab], client.stop, stop_active_session=self.session.stop_active_session if panel else None,
+                kill_others=mock.Mock() if quit_rig else None))
+        sent = [call.args[0] for call in sock.sendall.call_args_list]
+        self.assertIn(b"CUE_OFF\n", sent)
+        self.assertFalse(any(cmd.startswith((b"R", b"CUE_ON")) for cmd in sent), sent)
+        self.assertEqual(p3._reward_pulses, 0)
+        sock.close.assert_called_once()
+
+    def test_stalled_pre_start_quit_retries_silence_without_frames(self):
+        self._start_sounding_cue(record=False)
+        p3 = self.phase3
+        with mock.patch.object(p3, "finish_pending", return_value=False), \
+                mock.patch.object(p3, "_send", return_value=False):
+            self.assertFalse(p3.prepare_shutdown())
+        self.assertFalse(p3.is_armed())
+        p3._schedule_poll()
+        self.assertEqual(self.commands, ["CUE_OFF"])
+        self.assertTrue(p3.prepare_shutdown())
+        self.assertIsNone(p3._active_cue)
+
+    def test_switch_away_silences_pre_start_phase3_and_allows_fresh_arm(self):
+        tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: self.phase3)
+        self._start_sounding_cue(record=False)
+        tab._selector_var.set("Free Recording")
+        tab._on_select()
+        self.assertEqual(tab.session_mode(), "free")
+        self.assertIsNone(self.phase3._active_cue)
+        self.assertIn("CUE_OFF", self.commands)
+        tab._selector_var.set("Phase 3 Cued")
+        tab._on_select()
+        self._arm()
+        folder = self._start_at(0)
+        self._run_correct_trial()
+        self._stop()
+        self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
+
+    def test_reverse_switch_uses_new_animal_before_refresh(self):
+        self._rapid_return_to_phase3(refresh=False)
+
+    def test_reverse_switch_uses_new_animal_after_refresh(self):
+        self._rapid_return_to_phase3(refresh=True)
+
+    def _rapid_return_to_phase3(self, *, refresh):
+        self._cohort()
+        p3 = self.phase3
+        tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: p3)
+        self._start_sounding_cue(record=False)
+        for label in ("Free Recording", "Phase 3 Cued"):
+            tab._selector_var.set(label)
+            tab._on_select()
+            self.assertEqual(tab._selector_var.get(), label)
+        self.box = "601"
+        self.commands.clear()
+        self._open_gate()
+        if refresh:
+            p3._publish_snapshot()
+        # Unlike _feed, the camera can deliver both frames before the Tk poll.
+        for state in (RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0),
+                      RatState(zone=CENTRAL_STEM, direction=UP_STEM, entered=CENTRAL_STEM,
+                               exited=HUB, valid=True, confidence=1.0)):
+            p3._on_fast_state(wiring._Bundle(state))
+        self._settle()
+        [cue] = [cmd for cmd in self.commands if cmd.startswith("CUE_ON,CHOICE,")]
+        self.assertTrue(cue.endswith(",AM"), cue)
+        self.assertEqual(p3.published_state().animal, "601")
+
+    def test_failed_switch_stays_on_old_tab_until_quit_reconnects(self):
+        tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: self.phase3)
+        self._start_sounding_cue(record=False)
+        with mock.patch.object(self.phase3, "_send", return_value=False), \
+                mock.patch("tkinter.messagebox.showerror"), mock.patch("sys.stderr"):
+            tab._selector_var.set("Free Recording")
+            tab._on_select()
+        self.assertEqual(tab.session_mode(), "phase3")
+        self.assertEqual(tab._selector_var.get(), "Phase 3 Cued")
+        self.assertTrue(self.session.is_stopping())
+        self.phase3._schedule_poll()
+        self.assertEqual(self.commands, ["CUE_OFF"])
+        self.assertTrue(shutdown_rig([tab], lambda: None))
+
+    def test_timed_out_quit_refuses_every_mode_until_retry(self):
+        from tests.test_session_rules_wiring import _Child  # imports at_second here
+
+        p3 = self.phase3
+        tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: p3,
+                              rules_cls=_Child)
+        self._start_sounding_cue(record=False)
+        started, release = threading.Event(), threading.Event()
+        disconnect = mock.Mock()
+
+        def stall(*args):
+            started.set()
+            release.wait(12)
+
+        def close():
+            return shutdown_rig([tab], disconnect,
+                                stop_active_session=self.session.stop_active_session)
+
+        with mock.patch.object(p3, "_process_act_item", stall), \
+                mock.patch.object(p3, "_send", return_value=False):
+            p3._on_fast_state(wiring._Bundle(RatState(zone=HUB, valid=True)))
+            try:
+                self.assertTrue(started.wait(3))
+                self.assertFalse(close())  # real five-second timeout
+            finally:
+                release.set()
+        disconnect.assert_not_called()
+        p3._schedule_poll()
+        self.assertIn("CUE_OFF", self.commands)
+        with mock.patch("tkinter.messagebox.showinfo"):
+            p3._enable_var.set(True)
+            self.assertFalse(p3.is_armed())
+            for label in ("Rules Shaping", "Free Recording"):
+                tab._selector_var.set(label)
+                tab._on_select()
+                self.assertEqual(tab.session_mode(), "phase3")
+                self.assertEqual(tab._selector_var.get(), "Phase 3 Cued")
+        for mode in ("phase3", "rules", "free"):
+            with mock.patch.object(self.session, "_selected_mode", return_value=mode):
+                self.session._start_session()
+            self.assertFalse(self.session.is_active())
+            self.assertIn("Quit", self.session._status_var.get())
+        self.assertTrue(close())
+        disconnect.assert_called_once()
+        self.assertFalse(self.session.is_stopping())
+
+    def test_quit_before_start_silences_a_cue_send_already_in_progress(self):
+        self._arm()
+        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
+        started, release = threading.Event(), threading.Event()
+
+        def send(cmd):
+            if cmd.startswith("CUE_ON"):
+                started.set()
+                release.wait(3)
+            self.commands.append(cmd)
+            if cmd == "CUE_OFF":
+                release.set()
+            return True
+
+        with mock.patch.object(self.phase3, "_send", send):
+            self.phase3._on_fast_state(wiring._Bundle(RatState(
+                zone=CENTRAL_STEM, direction=UP_STEM, entered=CENTRAL_STEM,
+                exited=HUB, valid=True, confidence=1.0)))
+            self.assertTrue(started.wait(3))
+            self.assertTrue(shutdown_rig([self.phase3], lambda: self.commands.append("end")))
+        cues = [cmd for cmd in self.commands if cmd.startswith(("CUE_ON", "CUE_OFF"))]
+        self.assertTrue(any(cmd.startswith("CUE_ON") for cmd in cues))
+        self.assertEqual(cues[-1], "CUE_OFF")
+
+    def _failed_silence_at_close(self, *, quit_rig, record=True):
+        tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: self.phase3)
+        folder = self._start_sounding_cue(record=record)
+        client = RigClient(self.root)
+        client.on_status(self.commands.append)
+        self.addCleanup(client.stop)
+        client._sock = failed = mock.Mock()
+        failed.sendall.side_effect = OSError("lost connection")
+        kill = mock.Mock()
+
+        def close():
+            return shutdown_rig(
+                [tab, self.session], client.stop,
+                stop_active_session=self.session.stop_active_session,
+                kill_others=kill if quit_rig else None)
+
+        with mock.patch.object(self.phase3, "_send", client.send), mock.patch("sys.stderr"):
+            self.assertFalse(close())
+            failed.sendall.assert_called_once_with(b"CUE_OFF\n")
+            self.assertIsNone(client._sock)
+            self.assertFalse(self.session.is_active())
+            before = contents(folder) if record else None
+            self.assertFalse(close())  # still disconnected
+            kill.assert_not_called()
+            self.assertFalse(client._stop.is_set())
+            self.assertFalse(self.phase3._closed)
+            self.assertFalse(self.phase3.is_armed())
+            self.assertIsNotNone(self.phase3._cue_off_pending)
+            client._sock = recovered = mock.Mock()
+            if quit_rig:
+                self.phase3._schedule_poll()
+            self.assertTrue(close())
+        recovered.sendall.assert_called_once_with(b"CUE_OFF\n")
+        self.assertIsNone(self.phase3._cue_off_pending)
+        self.assertIsNone(self.phase3._active_cue)
+        self.assertTrue(client._stop.is_set())
+        self.assertEqual(kill.call_count, int(quit_rig))
+        if record:
+            self.assertIn("cued_task", self._summary_of(folder))
+            self.assertEqual(contents(folder), before)
+
+    def test_immediate_rearm_retries_silence_without_tracking(self):
+        folder = self._start_sounding_cue()
+        with mock.patch.object(self.phase3, "_send", return_value=False), \
+                mock.patch("sys.stderr"):
+            self._stop()
+        before = contents(folder)
+        self.camera.tracking = False
+        self.phase3._enable_var.set(True)
+        self.assertEqual(self.commands, ["CUE_OFF"])
+        self.assertTrue(self.phase3.is_armed())
+        self.assertIsNone(self.phase3._cue_off_pending)
+        self.assertEqual(contents(folder), before)
+
+    def test_persistent_silence_failure_refuses_arm_and_keeps_retrying(self):
+        folder = self._start_sounding_cue()
+        with mock.patch.object(self.phase3, "_send", return_value=False), \
+                mock.patch("sys.stderr"):
+            self._stop()
+            before = contents(folder)
+            self.phase3._enable_var.set(True)
+            self.assertFalse(self.phase3.is_armed())
+        self.phase3._schedule_poll()
+        self.assertEqual(self.commands, ["CUE_OFF"])
+        self.assertIsNone(self.phase3._cue_off_pending)
+        self.assertEqual(contents(folder), before)
+
+    def test_stop_before_camera_wait_and_without_a_new_frame(self):
+        folder = self._start_sounding_cue()
+        observed = []
+        close = self.camera.stop_recording
+
+        def slow_close():
+            observed.append((self.phase3.is_armed(), list(self.commands)))
+            self._run_correct_trial()
+            close()
+
+        with mock.patch.object(self.camera, "stop_recording", slow_close):
+            self.session._stop_session()
+        self.assertFalse(observed[0][0])
+        self.assertIn("CUE_OFF", observed[0][1])
+        self.assertEqual(self.commands, observed[0][1])
+        self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 0)
+
+    def test_real_worker_timeout_silences_before_drains_and_keeps_first_stamp(self):
+        folder = self._start_sounding_cue()
+        started, release = threading.Event(), threading.Event()
+        times = []
+        at_drain = []
+
+        def hold_ack(ms):
+            started.set()
+            release.wait(12)
+
+        def send(cmd):
+            if cmd == "CUE_OFF":
+                times.append(time.time())
+            return True
+
+        self.session._drain_serial = lambda cutoff: at_drain.append(time.time())
+        with mock.patch.object(self.phase3, "_process_reward_ack", hold_ack), \
+                mock.patch.object(self.phase3, "_send", send):
+            self.phase3.apply(protocol.classify("10000,REWARD,2,MANUAL,365"))
+            try:
+                self.assertTrue(started.wait(3))
+                self.session._stop_session()  # real marker timeout, no mocked wait
+                self.assertTrue(self.session.is_stopping())
+                self.assertFalse(list(Path(folder, "summary").glob("*.json")))
+            finally:
+                release.set()
+            self.session._stop_session()
+        self.assertFalse(self.session.is_active())
+        self.assertLessEqual(times[0], at_drain[0])
+        self.assertEqual(len(times), 1)
+        stamp = self.phase3._log._rows[0].choice_cue_off_iso
+        self.assertAlmostEqual(datetime.fromisoformat(stamp).timestamp(), times[0],
+                               delta=0.05)
+        trial_file = Path(folder, self.session._manifest.streams["phase3_task"])
+        self.assertIn(stamp, trial_file.read_text(encoding="utf-8"))
+
+    def test_delayed_lick_uses_same_receipt_time_in_serial_and_trial_files(self):
+        self._arm()
+        folder = self._start_session()
+        self._run_correct_trial()
+        client = RigClient(mock.Mock())  # leave the Tk callback queued
+
+        def deliver(wall, mono, line):
+            info = replace(protocol.classify(line), recv_wall=wall, recv_mono=mono)
+            self.session.apply(info)
+            self.phase3.apply(info)
+
+        client.on_line_stamped(deliver)
+        line = f"11000,L,{self.phase3._center_lick},1"
+        client._dispatch_chunk((line + "\n").encode())
+        self.session._drain_serial = client.drain_through
+        with mock.patch("tmaze.ui.phase3_controller._now_iso",
+                        return_value="2099-01-01T00:00:00.000+00:00"):
+            self.session._stop_session()
+        serial = next(Path(folder, "serial").glob("*")).read_text().splitlines()
+        [stamp] = [s.split(",", 1)[0] for s in serial if s.endswith("," + line)]
+        self.assertLessEqual(datetime.fromisoformat(stamp).timestamp(),
+                             self.session._manifest.t_end["wall"])
+        self.assertEqual(self.phase3._log._rows[0].lick_time_iso, stamp)
+        self.assertIn(stamp, self._played_rows(folder)[0])
+
+    def test_stop_keeps_already_received_echo_but_cancels_topup(self):
+        self._use_tab()
+        self.phase3._topups_var.set("1")
+        self._arm()
+        folder = self._start_session()
+        self._run_correct_trial()
+        self.commands.clear()
+
+        def pending(cutoff):
+            self._echo("10000,REWARD,2,MANUAL,365")
+            self._echo(f"11000,L,{self.phase3._center_lick},1")
+
+        self.session._drain_serial = pending
+        self.session._stop_session()
+        self.assertEqual(self.phase3._log._rows[0].reward_cmd_fw_ms, "10000")
+        self.assertIn("10000", self._played_rows(folder)[0])
+        self.assertFalse(any(cmd.startswith("R") for cmd in self.commands))
+        self.assertEqual(self._summary_of(folder)["estimated_water"]["pulses"], 1)
+
+    def test_stop_finishes_a_busy_worker_without_running_queued_edits(self):
+        self._arm()
+        folder = self._start_session()
+        self._run_correct_trial()
+        p3 = self.phase3
+        started, release = threading.Event(), threading.Event()
+        original = p3._process_reward_ack
+
+        def held_ack(ms):
+            started.set()
+            if release.wait(3):
+                original(ms)
+
+        self.session._drain_serial = lambda cutoff: release.set()
+        with mock.patch.object(p3, "_process_reward_ack", held_ack):
+            p3.apply(protocol.classify("10000,REWARD,2,MANUAL,365"))
+            self.assertTrue(started.wait(3))
+            p3.restart_session()
+            p3._on_fast_state(wiring._Bundle(RatState(zone=HUB, valid=True)))
+            self.session._stop_session()
+        self.assertIn("10000", self._played_rows(folder)[0])
+        self.assertEqual(len(list(Path(folder, "task").glob("*_r*.csv"))), 0)
+        self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
+
+    def test_stop_recovers_a_lost_start_binding_without_another_frame(self):
+        self._arm()
+        with mock.patch.object(self.phase3, "_enqueue_act"):
+            folder = self._start_session()
+        self.assertIsNone(self.phase3.current_log_path())
+        self._stop()
+        self.assertEqual(self._played_rows(folder), [])
+        for key in ("phase3_task", "phase3_excursions"):
+            self.assertTrue(Path(folder, self.session._manifest.streams[key]).is_file())
+
+    def test_quit_allows_retry_after_incomplete_stop(self):
+        self._arm()
+        folder = self._start_session()
+        disconnect = mock.Mock()
+        with mock.patch.object(self.phase3, "finish_pending", return_value=False):
+            self.assertIs(shutdown_rig(
+                [self.session], disconnect,
+                stop_active_session=self.session.stop_active_session), False)
+        disconnect.assert_not_called()
+        self.assertFalse(self.session._closed)
+        self.assertTrue(self.session.is_stopping())
+        cutoff = self.session._stopping_at
+        self.assertFalse(list(Path(folder, "summary").glob("*.json")))
+        self._stop()
+        self.assertEqual(self.session._manifest.t_end, cutoff)
+        before = contents(folder)
+        self.assertTrue(shutdown_rig(
+            [self.session], disconnect, stop_active_session=self.session.stop_active_session))
+        disconnect.assert_called_once()
+        self.assertEqual(contents(folder), before)
+
+    def test_waiting_for_a_frame_cannot_create_a_time_limit_hit(self):
+        self.assertIsNone(self._limit_at_stop(2699))
+
+    def test_waiting_for_a_frame_preserves_a_real_time_limit_hit(self):
+        hit = self._limit_at_stop(2701)
+        self.assertEqual(hit["reason"], "time")
+        self.assertEqual(hit["elapsed_s"], 2701)
+
+    def _limit_at_stop(self, seconds):
+        wiring.SessionPhase3WiringTest._cap(self, enabled=True, max_minutes=45)
+        self._arm()
+        folder = self._start_session()
+        p3 = self.phase3
+        started, release = threading.Event(), threading.Event()
+        elapsed = p3._session_elapsed_s
+        cutoff = session_controller.clock_snapshot()
+        p3._cap_t0 = dict(p3._cap_t0, mono=cutoff["mono"] - seconds)
+
+        def held_check(snap):
+            started.set()
+            release.wait(3)
+            with mock.patch("tmaze.ui.phase3_controller.time", wraps=time) as clock:
+                clock.monotonic.return_value = cutoff["mono"] + 3
+                return elapsed(snap)
+
+        self.session._drain_serial = lambda stamp: release.set()
+        with mock.patch.object(p3, "_session_elapsed_s", held_check), \
+                mock.patch.object(session_controller, "clock_snapshot", return_value=cutoff):
+            p3._on_fast_state(wiring._Bundle(RatState(zone=HUB, valid=True, confidence=1.0)))
+            self.assertTrue(started.wait(3))
+            self.session._stop_session()
+        return self._summary_of(folder)["session_cap"]["reached"]
+
+    def test_incomplete_stop_keeps_cutoff_and_does_not_publish(self):
+        self._arm()
+        folder = self._start_session()
+        with mock.patch.object(self.phase3, "finish_pending", return_value=False):
+            self.session._stop_session()
+        cutoff = self.session._stopping_at
+        self.assertTrue(self.session.is_active())
+        self.assertIn("Stop incomplete", self.session._status_var.get())
+        self.session._start_session()
+        self.assertEqual(self.session._session_dir, folder)
+        self.assertFalse(list(Path(folder, "summary").glob("*.json")))
+        # Exercise the actual button, not only its accounting callbacks.
+        box = tk.Frame(self.root)
+        client = mock.Mock()
+        build_solenoid_panel(box, client, stopping=self.session.is_stopping,
+                             on_reward_fire=mock.Mock(), on_fire=mock.Mock())
+        panel = box.winfo_children()[0]
+        next(w for w in panel.winfo_children()
+             if "text" in w.keys() and w.cget("text") == "R21").invoke()
+        client.send.assert_not_called()
+        warning = panel.grid_slaves(row=5, column=0)[0]
+        self.assertIn("Stop incomplete", warning.cget("text"))
+        self.session.note_operator_reward(365, port=2)
+        self.session.note_operator_pulse(2, 1, 365, counted=True)
+        self.assertEqual(self.session._operator_pulses, [])
+        self.assertFalse(self.session._pulse_log.rows)
+        self.commands.clear()
+        self._run_correct_trial()
+        self.assertEqual(self.commands, [])
+        self._stop()
+        self.assertEqual(self.session._manifest.t_end, cutoff)
+        self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 0)
+
+    def test_shutdown_failure_still_silences_and_requires_a_retry(self):
+        folder = self._start_sounding_cue()
+        with mock.patch.object(self.phase3, "on_stop", side_effect=RuntimeError("broken")), \
+                mock.patch("sys.stderr"):
+            self.session._stop_session()
+        self.assertIn("CUE_OFF", self.commands)
+        self.assertIsNone(self.phase3._active_cue)
+        self.assertTrue(self.session.is_stopping())
+        self.assertIn("Stop incomplete", self.session._status_var.get())
+        self.phase3._enable_var.set(False)
+        self.phase3._enable_var.set(True)
+        self.assertFalse(self.phase3.is_armed())
+        self.session._start_session()
+        self.assertEqual(self.session._session_dir, folder)
+        self._stop()
+        self.assertFalse(self.session.is_active())
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("arm Phase 3 first", self.session._status_var.get())
+
+    def test_behavior_subscriber_finishes_old_trip_and_skips_gap_on_rapid_rearm(self):
+        self._check_queued_trip()
+
+    def test_tracking_lost_before_stop_preserves_the_queued_choice(self):
+        self._check_queued_trip(lose_tracking=True)
+
+    def test_zones_lost_before_last_poll_preserves_the_queued_choice(self):
+        self._check_queued_trip(lose_zones=True)
+
+    def test_tracking_gate_closes_before_first_behavior_poll(self):
+        self._check_queued_trip(lose_tracking=True, gate_closed=True)
+
+    def test_untick_before_stop_keeps_only_the_trip_before_gate_closure(self):
+        self._check_queued_trip(gate_closed=True, close_by="untick")
+
+    def test_mode_change_before_stop_keeps_only_the_trip_before_gate_closure(self):
+        self._check_queued_trip(gate_closed=True, close_by="mode")
+
+    def _check_queued_trip(self, *, lose_tracking=False, lose_zones=False,
+                           gate_closed=False, close_by=None):
+        pipeline = MazeStatePipeline()
+        pipeline.zones_valid = lambda: True
+        view = BehaviorView(self.root, tracker=object(), camera=self.camera,
+                            pipeline=pipeline, phase3_state=self.phase3.published_state)
+        self.addCleanup(view.close)
+        self.session._finish_behavior = view.finish_phase3
+        self.session._behavior_summary = view.behavior_summary
+
+        def queue_trip():
+            for state in (RatState(zone=HUB, substate=IN_WELL),
+                          RatState(zone=CENTRAL_STEM, direction=UP_STEM,
+                                   entered=CENTRAL_STEM, exited=HUB),
+                          RatState(zone=LEFT_CHOICE, entered=LEFT_CHOICE)):
+                view._sub._append(TrackBundle(
+                    track_result=None, block_id=None, mono_ts=time.monotonic(),
+                    wall_ts=time.time(), state=replace(state, valid=True, confidence=1.0)))
+
+        self._arm()
+        first = self._start_at(0)
+        if not gate_closed:
+            view._poll()
+        queue_trip()
+        if lose_tracking:
+            self.camera.tracking = False
+        if close_by == "untick":
+            self.phase3._enable_var.set(False)
+        if close_by == "mode":
+            self.phase3.apply(protocol.classify("42,MODE,FULLTASK"))
+        if gate_closed:
+            self._feed(RatState(zone=HUB, valid=False))
+            self.assertFalse(self.phase3.published_state().armed)
+        if close_by:
+            view._poll()
+            self.assertEqual(view.behavior_summary().total_choices, 1)
+            queue_trip()  # movement after closure is not a second choice
+        if lose_zones:
+            pipeline.zones_valid = lambda: False
+            view._poll()
+        self._stop()
+        self.assertEqual(self._summary_of(first)["locomotion"]["total_choices"], 1)
+        pipeline.zones_valid = lambda: True
+        queue_trip()
+        self._arm()
+        second = self._start_at(1)
+        view._poll()
+        self._stop()
+        self.assertEqual(self._summary_of(second)["locomotion"]["total_choices"], 0)
+
+    def test_receipt_from_between_runs_cannot_stamp_next_prime(self):
+        self._arm()
+        first = self._start_at(0)
+        self._stop()
+        before = contents(first)
+        old = replace(protocol.classify("10000,REWARD,2,MANUAL,365"),
+                      recv_mono=time.monotonic())
+        self._arm()
+        second = self._start_at(1)
+        self._run_correct_trial()
+        self.phase3.apply(old)
+        self.session.apply(old)
+        self._echo("15000,REWARD,2,MANUAL,365")
+        self._stop()
+        self.assertEqual(self.phase3._log._rows[0].reward_cmd_fw_ms, "15000")
+        self.assertEqual(contents(first), before)
+        self.assertNotIn(b"10000,REWARD", next(Path(second, "serial").glob("*")).read_bytes())
+
+    def test_fresh_arm_can_check_firmware_but_cannot_edit_old_result(self):
+        self._arm()
+        folder = self._start_session()
+        self._stop()
+        before = contents(folder)
+        self.commands.clear()
+        self.phase3._enable_var.set(True)
+        self.phase3._enqueue_act(("cmd", "version"))
+        self.phase3.restart_session()
+        self._settle()
+        self.assertEqual(self.commands, ["VERSION"])
+        self.assertTrue(self.phase3.published_state().finished)
+        self.assertEqual(contents(folder), before)
+
+    def test_late_version_cannot_rewrite_a_closed_manifest(self):
+        self._arm()
+        folder = self._start_session()
+        self._stop()
+        before = contents(folder)
+        self._echo("42,VERSION,9,abc1234,Sep 21 2026 16:40:00")
+        self.assertEqual(contents(folder), before)
+
+    def test_late_lick_echo_and_edits_cannot_change_the_final_result(self):
+        self._use_tab()
+        self.phase3._topups_var.set("1")
+        self._arm()
+        folder = self._start_session()
+        self._run_correct_trial()
+        self._stop()
+        before = contents(folder)
+        final = self.phase3.published_state()
+        view = BehaviorView.__new__(BehaviorView)
+        view._phase3_state = self.phase3.published_state
+        self.assertIsNone(view._phase3_snapshot())  # no new measurements
+        self.assertIs(view._phase3_snapshot(display=True), final)
+        self.commands.clear()
+        self._echo("10000,REWARD,2,MANUAL,365")
+        self._echo(f"11000,L,{self.phase3._center_lick},1")
+        self.phase3.skip_current_trial()
+        self.phase3.repeat_current_trial()
+        self.phase3.step_back_trial()
+        self.phase3.extend_trials()
+        self.phase3.restart_session()
+        self._settle()
+        self.assertEqual(self.commands, [])
+        self.assertEqual(contents(folder), before)
+        self.assertEqual(self.phase3.published_state(), final)
+        self.assertEqual(self._summary_of(folder)["estimated_water"]["pulses"], 1)
 
     def test_subfolder_failure_leaves_no_writer_or_running_clock(self):
         self._arm()

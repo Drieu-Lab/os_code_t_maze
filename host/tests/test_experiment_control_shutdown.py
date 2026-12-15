@@ -69,11 +69,19 @@ class ShutdownOrderTest(unittest.TestCase):
                                        ("close", "phase3"), ("client.stop",),
                                        ("taskkill",)])
 
-    def test_a_failing_step_does_not_stop_the_rest(self):
+    def test_failed_or_incomplete_stop_leaves_everything_open_for_retry(self):
         def bad_session():
             raise RuntimeError("stop failed")
+        for stop in (bad_session, lambda: False):
+            self.assertIs(shutdown_rig(
+                [_Recorder(self.events, "camera")], self.client.stop,
+                stop_active_session=stop,
+                kill_others=lambda: self.events.append(("taskkill",))), False)
+            self.assertEqual(self.events, [])
+
+    def test_a_failing_closer_after_stop_does_not_stop_the_rest(self):
         mods = [_Recorder(self.events, "a", boom=True), _Recorder(self.events, "b")]
-        shutdown_rig(mods, self.client.stop, stop_active_session=bad_session)
+        self.assertTrue(shutdown_rig(mods, self.client.stop, stop_active_session=lambda: True))
         self.assertEqual(self.events, [("close", "a"), ("close", "b"),
                                        ("client.stop",)])
 

@@ -254,6 +254,9 @@ class FreeSelectorTest(unittest.TestCase):
         def widget(self):
             return self.frame
 
+        def release_for_switch(self):
+            return True
+
         def disarm(self):
             self.disarmed += 1
 

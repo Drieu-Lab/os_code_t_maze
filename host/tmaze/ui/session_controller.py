@@ -53,10 +53,9 @@ off at every launch and locked while a session records.
 
 In Phase 3 Cued mode,
 Start REQUIRES Phase 3 to already be armed (the "Arm Phase 3" checkbox on); if it
-is not, Start refuses and does nothing. The button no longer arms Phase 3 itself,
-and Stop no longer disarms it - the Session button is the canonical session
-boundary but the Phase 3 task keeps running across a Stop (docs/decisions/0060),
-so its live stats stay visible. The button's Start/Stop times also drive the
+is not, Start refuses and does nothing. Stop disarms the task and leaves the
+final results visible but read-only (docs/decisions/0287).
+The button's Start/Stop times also drive the
 Phase 3 stats panel's session clock (exposed via ``session_timing``).
 
 On Start (once Phase 3 is confirmed armed) it:
@@ -84,13 +83,9 @@ On Start (once Phase 3 is confirmed armed) it:
   - writes the manifest atomically and keeps it updated as each stream's file path
     resolves and again on Stop (with the end anchor).
 
-On Stop it stops the camera, stamps the manifest end anchor, closes the filtered
-serial file, and releases Phase 3's session context - but leaves Phase 3 armed and
-running (docs/decisions/0060), so the task and its live stats persist. Releasing
-the context matters because Phase 3 binds its data-file path on the gate's rising
-edge: without it, a re-arm between animals would write into this closed session's
-folder, and the next session's manifest would then point there
-(docs/decisions/0066).
+On Stop the task first loses permission to act. Finish events already received,
+silence the task, close video and serial capture, publish the summary and
+release the recording paths before another run (docs/decisions/0287).
 
 The animal id is no longer entered here: it comes from the Task tab's single
 shared Animal ID field via the injected ``animal_id`` getter (docs/decisions/
@@ -137,7 +132,7 @@ from tmaze.core.session import settings_used
 from tmaze.core.session import task_interface
 from tmaze.core.session import task_summary
 from tmaze.core import provenance
-from tmaze.core.timeutil import now_iso
+from tmaze.core.timeutil import now_iso, receipt_iso
 from tmaze.ui.rig_note_dialog import open_rig_note_dialog
 from tmaze.core.session.session_log import (SessionManifest, bundle_relative,
                                             clock_snapshot, path_within_session)
@@ -267,6 +262,8 @@ class SessionControlView:
                  ask_weight: Optional[Callable[[str], Optional[float]]] = None,
                  dispatcher=None, rules=None,
                  session_mode: Optional[Callable[[], str]] = None,
+                 drain_serial: Optional[Callable[[float], None]] = None,
+                 finish_behavior: Optional[Callable[[float], None]] = None,
                  confirm: Optional[Callable[[str, str], bool]] = None):
         self._parent = parent
         self._camera = camera
@@ -281,6 +278,10 @@ class SessionControlView:
         self._rules = rules
         self._session_mode_getter = session_mode
         self._confirm = confirm
+        self._drain_serial = drain_serial
+        self._finish_behavior = finish_behavior
+        self._stopping_at = None
+        self._stop_note = None
         # What a Free Recording answers in place of a task tab
         # (docs/decisions/0284).
         self._free_task = task_interface.FreeTask()
@@ -478,13 +479,23 @@ class SessionControlView:
         it is; docs/decisions/0239)."""
         return self._active
 
-    def stop_active_session(self) -> None:
+    def is_stopping(self) -> bool:
+        """Also read at the broker hand-off; no widget access here.
+
+        Quit can be stopping either task before any recording exists.
+        Keep the socket check closed until both workers hand back.
+        """
+        return (self._stopping_at is not None
+                or task_interface.shutdown_pending(self._phase3, self._rules))
+
+    def stop_active_session(self) -> bool:
         """Stop a recording session, if any, the way the Stop button does. The
         rig's shutdown calls this BEFORE the other modules close, so the summary
         and end anchor are written while the camera and Phase 3 still run
-        (docs/decisions/0239)."""
+        (docs/decisions/0239). False means leave them open for a Stop retry."""
         if self._active:
             self._stop_session()
+        return not self._active
 
     def apply(self, info) -> None:
         """Two jobs per serial line: (1) record handshake provenance - the last
@@ -503,13 +514,21 @@ class SessionControlView:
         R<port>1,<ms> command), so the wire cannot attribute them; operator feeds
         are collected at their source instead (see note_operator_reward,
         docs/decisions/0084)."""
-        if info.animal:
-            self._learned_animal = info.animal
-        # Remember the firmware mode: a Rules Shaping session may only start in
-        # Free Roam (docs/decisions/0245).
+        # The next Free or Rules Start needs the current board mode even
+        # when this line is outside the recording (including a Stop retry).
         fw_mode = getattr(info, "mode", None)
         if fw_mode is not None:
             self._firmware_mode = str(fw_mode).upper()
+        stamp = getattr(info, "recv_mono", None)
+        if self.is_stopping() and self._manifest is not None and self._manifest.t_end:
+            return  # retrying only the release of an already written bundle
+        if self._active and stamp is not None:
+            if self._stopping_at and stamp > self._stopping_at["mono"]:
+                return
+            if self._manifest is not None and stamp < self._manifest.t0["mono"]:
+                return  # a delayed receipt from before this recording
+        if info.animal:
+            self._learned_animal = info.animal
         proto = protocol.proto_version_from(info.parsed)
         if proto is not None:
             self._firmware_proto = proto
@@ -581,7 +600,7 @@ class SessionControlView:
         "auto"; docs/decisions/0111), so each manual boost is recoverable with its
         timestamp + trial linkage - distinct from and additive with the manual_water
         volume total (which is what _operator_pulses feeds; ADR-0084)."""
-        if self._active:
+        if self._active and not self.is_stopping():
             self._operator_pulses.append((port, float(ms)))
             self._add_auto_note(session_notes.AUTO_MANUAL_REWARD,
                                 f"manual reward {float(ms):.0f} ms (port {port})")
@@ -592,7 +611,7 @@ class SessionControlView:
         manual-pulse file (docs/decisions/0257). ``counted`` = a reward-spout
         press, which :meth:`note_operator_reward` also adds to ``manual_water``.
         A no-op unless a session is active; Tk thread, like the button."""
-        if not self._active or self._pulse_log is None:
+        if not self._active or self.is_stopping() or self._pulse_log is None:
             return
         ul = None
         if counted:
@@ -631,6 +650,8 @@ class SessionControlView:
             self._record_write_result("manual_pulses", self._pulse_path, None)
 
     def close(self) -> None:
+        if not self.stop_active_session():
+            return
         self._closed = True
         if self._resolve_after is not None:
             try:
@@ -650,8 +671,6 @@ class SessionControlView:
             except tk.TclError:
                 pass
             self._cap_after = None
-        if self._active:
-            self._stop_session()
         self._close_serial()
 
     # -------------------------------------------------------- disk-space UI
@@ -1844,6 +1863,14 @@ class SessionControlView:
         return None
 
     def _start_session(self) -> None:
+        if self._active:
+            return  # includes a Stop still waiting for its task
+        if self.is_stopping():
+            # A paused Quit still blocks the shared sender, even if the
+            # previous task was only armed. Never admit a silent new run.
+            self._set_status("Quit paused. Keep the rat off the maze, confirm "
+                             "silence and retry Quit before training.")
+            return
         # The kind of session to record: the Task tab's Controller selector
         # (docs/decisions/0245). It is fixed from here until Stop.
         mode = self._selected_mode()
@@ -1881,9 +1908,8 @@ class SessionControlView:
         #   (ADR-0262); Start takes over
         #   the run, whose cue side, reward and trial file belong to the rat it
         #   was armed for (ADR-0261); the reward and water target were sized
-        #   for the rat in the box at the tick of Arm (ADR-0270); last, a Stop
-        #   that left Arm ticked needs an untick and re-tick first, so no
-        #   bundle repeats another's trials or water (ADR-0285).
+        #   for the rat in the box at the tick of Arm (ADR-0270). Stop now
+        #   unticks Arm itself (ADR-0287).
         # - Rules: the reward was sized from the roster volume of the rat in
         #   the box at arm, out of the files as they were then (ADR-0263).
         refusal = (
@@ -1908,9 +1934,7 @@ class SessionControlView:
                     mode, checks.files_changed)
                 or session_start.rules_animal_mismatch_refusal(
                     mode, start_animal=self._animal_text(),
-                    armed_animal=armed_animal, normalize=normalize)
-                or session_start.run_recorded_refusal(
-                    mode, recorded_by=checks.run_recorded_by))
+                    armed_animal=armed_animal, normalize=normalize))
         if refusal is not None:
             self._show_refusal(refusal)
             return
@@ -2112,22 +2136,38 @@ class SessionControlView:
         extra = f"  [{'; '.join(notes)}]" if notes else ""
         self._set_status(f"ACTIVE  {self._session_id}{extra}")
 
+    def _stop_incomplete(self) -> None:
+        self._set_status("Stop incomplete: task still closing. Keep the rat "
+                         "off the maze; press Stop again. Do not start another session.")
+
     def _stop_session(self) -> None:
-        # Stop the session clock (freezes the Phase 3 panel's session line at its
-        # final span). Phase 3 is deliberately left armed/running so the task and
-        # its live stats persist across a Stop (docs/decisions/0060).
-        self._session_timer.stop(time.time())
-        # Stamped before the camera's close wait (up to 5 s, ADR-0240) so the
-        # end anchor is the moment Stop was pressed.
-        end = clock_snapshot()
-        # The task's moment at Stop, before the camera's close wait: Rules
-        # Shaping unticks "Arm rules", stops counting reward pulses and closes
-        # the rule-event file, so the rat cannot earn water after Stop that no
-        # session would count; the operator re-arms for the next rat. The count
-        # stays readable for the summary below (docs/decisions/0245). Phase 3
-        # stays armed (ADR-0060). An error is reported, Stop goes on (ADR-0265).
+        if not self._active:
+            return
+        # Close permission first. Capture receipts up to Stop, not through
+        # the camera wait. Never publish a summary ahead of its data (ADR-0287).
         task = self._session_task()
-        stop_note = self._ask(task, task.on_stop, None)
+        if self._stopping_at is None:
+            self._stopping_at = clock_snapshot()
+            task.withdraw_permission(self._stopping_at)
+            self._session_timer.stop(self._stopping_at["wall"])
+            if self._mode == session_meta.MODE_PHASE3 and self._finish_behavior:
+                self._ask(task, self._finish_behavior, None, self._stopping_at["mono"])
+            if self._drain_serial is not None:
+                self._ask(task, self._drain_serial, None, self._stopping_at["mono"])
+        elif self._manifest is not None and self._manifest.t_end is not None:
+            # Only the release failed. Never rewrite the completed summary.
+            self._release_stopped_task(task)
+            return
+        end = self._stopping_at
+        if not self._ask(task, task.finish_pending, False):
+            self._stop_incomplete()
+            return
+        try:
+            self._stop_note = task.on_stop()
+        except Exception as exc:
+            self._report_task_error(task, exc, "on_stop")
+            self._stop_incomplete()
+            return
         if self._camera is not None and hasattr(self._camera, "stop_recording"):
             try:
                 self._camera.stop_recording()
@@ -2141,6 +2181,10 @@ class SessionControlView:
             self._resolve_after = None
         # Capture the final resolved paths and stamp the end anchor.
         self._resolve_paths(reschedule=False)
+        self._close_serial()
+        self._write_pulse_log()
+        self._pulse_log = None
+        self._pulse_path = None
         if self._manifest is not None:
             self._manifest.set_end(end)
             # Build + write the behavioral summary first, so the manifest it writes
@@ -2152,27 +2196,28 @@ class SessionControlView:
             self._note_new_rig_errors()
             self._write_manifest()
             self._remember_earlier_session()
-        self._close_serial()
-        self._write_pulse_log()
-        self._pulse_log = None
-        self._pulse_path = None
-        # Release Phase 3's session context (it stays armed and running - ADR-0060).
-        # Otherwise a re-arm between animals - the gate closing and reopening when
-        # tracking is toggled - would mint its data file inside this now-closed
-        # session's task/ folder (docs/decisions/0066). The Rules tab released
-        # its file above.
-        self._ask(task, task.after_stop, None)
+        self._notes_path = None
+        self._release_stopped_task(task)
+
+    def _release_stopped_task(self, task) -> None:
+        """Keep final values through summary construction, then release them."""
+        try:
+            task.after_stop()
+        except Exception as exc:
+            self._report_task_error(task, exc, "after_stop")
+            self._stop_incomplete()
+            return
 
         # Reset the note log for the next session: the just-ended session's notes
         # are already folded into its summary + persisted to its own file, so start
         # fresh (notes jotted in the idle gap before the next Start are then carried
         # in by the bind-and-flush there; docs/decisions/0074).
         self._notelog = session_notes.NoteLog()
-        self._notes_path = None
         self._refresh_notes_button()
         self._refresh_notes_list()
 
         self._active = False
+        self._stopping_at = None
         try:
             self._start_btn.configure(text="Start session")
         except tk.TclError:
@@ -2181,7 +2226,7 @@ class SessionControlView:
         # Repeat any write-failure warning at Stop (docs/decisions/0174) so a disk
         # fault that struck during the run is not lost when the status changes; the
         # session still closes cleanly. _set_status prepends _write_warn().
-        extra = f"  [{stop_note}]" if stop_note else ""
+        extra = f"  [{self._stop_note}]" if self._stop_note else ""
         self._set_status(f"session ended: {self._session_id}{extra}")
 
     def _mark_session_start(self, _t0) -> None:
@@ -2219,7 +2264,7 @@ class SessionControlView:
         replies, so the fields stay ``"unknown"``). see docs/decisions/0193
         """
         m = self._manifest
-        if m is None or not getattr(m, "provenance", None):
+        if not self._active or m is None or not getattr(m, "provenance", None):
             return
         prov = dict(m.provenance)
         sha = self._firmware_git_sha or "unknown"
@@ -2261,7 +2306,7 @@ class SessionControlView:
     def _resolve_paths(self, reschedule: bool = True) -> None:
         """Fill in each recorder's output path as it becomes available, rewriting
         the manifest when something changes; re-poll while the session is active."""
-        if self._manifest is None:
+        if not self._active or self._manifest is None:
             return
         # Fold any Phase 3 intervention events queued since the last poll into the
         # note log (docs/decisions/0111) - this poll is the Tk-thread drain point.
@@ -2394,13 +2439,7 @@ class SessionControlView:
         ran. It falls back to ``datetime.now()`` only when absent (a line that
         carried no receipt stamp)."""
         try:
-            if recv_wall is not None:
-                # Offset-aware: attach the host UTC offset to the receipt instant
-                # so the stamp is unambiguous off-rig (docs/decisions/0182).
-                ts = datetime.fromtimestamp(recv_wall).astimezone().isoformat(
-                    timespec="milliseconds")
-            else:
-                ts = now_iso()
+            ts = receipt_iso(recv_wall) if recv_wall is not None else now_iso()
             self._serial_file.write(f"{ts},{line}\n")
             self._serial_file.flush()
         except (OSError, ValueError) as exc:

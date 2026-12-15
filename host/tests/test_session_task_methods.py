@@ -35,7 +35,7 @@ class SessionTaskMethodsTest(unittest.TestCase):
             task_interface.SessionTask).items()
             if callable(value) and not name.startswith("_")}
         self.assertEqual(declared, set(task_interface.TASK_METHODS))
-        self.assertEqual(len(task_interface.TASK_METHODS), 18)   # + settings_used (0277)
+        self.assertEqual(len(task_interface.TASK_METHODS), 20)   # + Stop hand-off (0287)
 
     def test_both_tabs_and_the_stand_in_answer_every_name(self):
         for task in (Phase3ControlView, RulesControlView,

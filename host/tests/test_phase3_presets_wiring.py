@@ -807,7 +807,7 @@ class ProbeTickTest(_Harness):
         self._poll()
         self.assertFalse(p3._probe_tick_var.get())       # 601: its preset
 
-    def test_the_tick_resets_after_stop_once_arm_is_unticked(self):
+    def test_stop_resets_the_tick_before_another_poll(self):
         p3 = self.phase3
         self._cohort()
         self._poll()
@@ -815,12 +815,7 @@ class ProbeTickTest(_Harness):
         self._arm()
         self._start_session()
         self.session._stop_session()
-        self._settle()
-        self._poll()                    # still armed across Stop (ADR-0060)
-        self.assertFalse(p3._probe_tick_var.get())
-        self.assertIsNone(p3._current_trial_config().probe)
-        self._untick()
-        self._poll()
+        self.assertFalse(p3.is_armed())
         self.assertTrue(p3._probe_tick_var.get())        # the rat's default
         self.assertIsNone(p3._armed_probe_on)
         self._arm()
@@ -852,11 +847,8 @@ class ProbeTickTest(_Harness):
              self._bundle_probe(d_b)["enabled"]), (False, True))
         self.assertIsNotNone(p3._seq.cfg.probe)
 
-    def test_a_start_after_stop_waits_for_a_re_arm_that_resets_the_tick(self):
-        """Owner, 2026-12-14 (WP-4M9, docs/decisions/0285): Start after Stop
-        with Arm still ticked is refused; the untick puts the probe tick back
-        to the rat's default (on in this phase3.json), so the operator's
-        choice for the first session does not carry over."""
+    def test_a_start_after_stop_waits_for_a_re_arm_with_default_probe(self):
+        """Stop resets the tick; the first bundle keeps the operator's choice."""
         p3 = self.phase3
         self._cohort()
         self.box = "602"
@@ -871,10 +863,7 @@ class ProbeTickTest(_Harness):
         self.session._start_session()
         self._settle()
         self.assertFalse(self.session.is_active())       # refused
-        self.assertIn("not re-armed since", self.session._status_var.get())
-        self.assertFalse(p3._probe_tick_var.get())       # still the run's
-        self._untick()
-        self._poll()
+        self.assertIn("arm Phase 3 first", self.session._status_var.get())
         self.assertTrue(p3._probe_tick_var.get())        # 602's default
         self._arm()
         d2 = self._start_at(1)

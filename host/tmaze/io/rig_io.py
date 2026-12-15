@@ -38,6 +38,8 @@ class RigClient:
 
     RECONNECT_DELAY_S = 2.0
     RECV_BYTES = 4096
+    IO_TIMEOUT_S = 1.0  # local broker; keep Stop responsive (ADR-0287)
+    STATUS_POLL_MS = 100  # display only; never delay a task to post status
 
     def __init__(self, root, host: str = "127.0.0.1", port: int = 5555):
         self._root = root
@@ -58,6 +60,8 @@ class RigClient:
         # fallback so other clients (rig_logger, lick_tuner, ...) are unaffected.
         self._line_stamped_cb: Optional[Callable[[float, float, str], None]] = None
         self._status_cb: Optional[Callable[[str], None]] = None
+        self._statuses: deque[str] = deque()
+        self._status_after = None
 
         # Received-line batching (docs/decisions/0176). The reader thread drops
         # each received line here and schedules ONE Tk drain per burst instead of
@@ -92,8 +96,10 @@ class RigClient:
         self._line_stamped_cb = cb
 
     def on_status(self, cb: Callable[[str], None]) -> None:
-        """Register a callback for connection-state messages."""
+        """Register on the Tk thread for connection-state messages."""
         self._status_cb = cb
+        if self._status_after is None:
+            self._status_after = self._root.after(self.STATUS_POLL_MS, self._drain_status)
 
     def start(self) -> None:
         """Connect to the broker and start the background reader thread.
@@ -115,6 +121,9 @@ class RigClient:
     def stop(self) -> None:
         """Signal the reader thread to exit and close the socket."""
         self._stop.set()
+        if self._status_after is not None:
+            self._root.after_cancel(self._status_after)
+            self._status_after = None
         with self._sock_lock:
             sock, self._sock = self._sock, None
         if sock is not None:
@@ -129,7 +138,7 @@ class RigClient:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
-    def send(self, cmd: str) -> bool:
+    def send(self, cmd: str, *, may_send: Optional[Callable[[], bool]] = None) -> bool:
         """Send a single command line to the broker (newline appended).
 
         Returns whether the line reached the wire: True on a successful
@@ -137,26 +146,39 @@ class RigClient:
         ``sendall`` raised ``OSError`` (the status line still reports the failure).
         The truthful return lets a caller avoid logging a command as sent when it
         was not - e.g. the Phase 3 controller records a cue onset only when its
-        send returned True (docs/decisions/0173)."""
+        send returned True (docs/decisions/0173). Check automatic task
+        permission after waiting for the socket, immediately before sending."""
         if not cmd.endswith("\n"):
             cmd = cmd + "\n"
         data = cmd.encode("utf-8", errors="ignore")
-        with self._sock_lock:
+        if not self._sock_lock.acquire(timeout=self.IO_TIMEOUT_S):
+            self._fire_status("Send failed: broker busy")
+            return False
+        try:
             sock = self._sock
-            if sock is None:
+            if (may_send is not None and not may_send()) or sock is None:
                 return False
-            try:
-                sock.sendall(data)
-            except OSError as e:
-                self._fire_status(f"Send failed: {e}")
-                return False
-        return True
+            sock.sendall(data)
+            return True
+        except OSError as exc:
+            # A timeout may have sent a partial line. Never append the next
+            # command to it. The reader will reconnect as on any disconnect.
+            self._sock = None
+            error = str(exc)
+        finally:
+            self._sock_lock.release()
+        try:
+            sock.close()
+        except OSError:
+            pass
+        self._fire_status(f"Send failed: {error}")
+        return False
 
     # ------------------------------------------------------------- internals
 
     def _connect_once(self) -> None:
         sock = socket.create_connection((self._host, self._port), timeout=5.0)
-        sock.settimeout(None)  # blocking reads after connect
+        sock.settimeout(self.IO_TIMEOUT_S)
         with self._sock_lock:
             self._sock = sock
         self._fire_status(f"Connected to broker {self._host}:{self._port}")
@@ -174,12 +196,8 @@ class RigClient:
 
             try:
                 chunk = sock.recv(self.RECV_BYTES)
-                # Receipt stamp: taken the instant recv() returns, i.e. when the
-                # host actually has the bytes. Every line carved out of this chunk
-                # shares it (they arrived together); a line split across chunks is
-                # stamped when its terminating newline arrives (docs/decisions/0175).
-                recv_wall = time.time()
-                recv_mono = time.monotonic()
+            except socket.timeout:
+                continue  # quiet broker, not a disconnect; retain partial line
             except OSError as e:
                 if self._stop.is_set():
                     return
@@ -195,14 +213,7 @@ class RigClient:
                 self._drop_socket()
                 continue
 
-            buf += chunk
-            while b"\n" in buf:
-                raw_line, buf = buf.split(b"\n", 1)
-                line = raw_line.decode("utf-8", errors="ignore").rstrip("\r")
-                if line and (
-                    self._line_stamped_cb is not None or self._line_cb is not None
-                ):
-                    self._dispatch_line(recv_wall, recv_mono, line)
+            buf = self._dispatch_chunk(buf + chunk)
 
     def _try_reconnect(self) -> bool:
         """Attempt one reconnect; return True on success."""
@@ -227,23 +238,23 @@ class RigClient:
             except OSError:
                 pass
 
-    def _dispatch_line(
-        self, recv_wall: float, recv_mono: float, line: str
-    ) -> None:
-        """Queue one received line and schedule at most ONE Tk drain per burst.
+    def _dispatch_chunk(self, data: bytes) -> bytes:
+        """Stamp all complete lines together; return any unfinished line.
 
-        The receipt stamps travel with the line so the consumer sees when the
-        bytes arrived (docs/decisions/0175), not when the drain finally ran. The
-        lines are delivered in arrival order on the Tk thread by ``_drain``
-        (docs/decisions/0176) - many lines from one ``recv`` cost one ``after``.
+        A split line gets its newline's receipt time (ADR-0175). Stop cannot
+        see just the first line while the reader waits for Tk (ADR-0287).
         """
         with self._pending_lock:
-            self._pending.append((recv_wall, recv_mono, line))
-            schedule = not self._drain_scheduled
-            if schedule:
-                self._drain_scheduled = True
-        if not schedule:
-            return
+            recv_wall, recv_mono = time.time(), time.monotonic()
+            *lines, buf = data.split(b"\n")
+            if self._line_stamped_cb is not None or self._line_cb is not None:
+                for raw in lines:
+                    line = raw.decode("utf-8", errors="ignore").rstrip("\r")
+                    if line:
+                        self._pending.append((recv_wall, recv_mono, line))
+            if not self._pending or self._drain_scheduled:
+                return buf
+            self._drain_scheduled = True
         try:
             self._root.after(0, self._drain)
         except RuntimeError:
@@ -251,6 +262,28 @@ class RigClient:
             # try again (the queued line is harmless if never drained at shutdown).
             with self._pending_lock:
                 self._drain_scheduled = False
+        return buf
+
+    def drain_through(self, cutoff: float) -> None:
+        """Tk Stop: deliver only receipts through the end anchor (ADR-0287).
+
+        Leave the already scheduled callback responsible for later receipts.
+        Never call a consumer under the reader's lock.
+        """
+        first_error = None
+        while True:
+            with self._pending_lock:
+                if not self._pending or self._pending[0][1] > cutoff:
+                    break
+                receipt = self._pending.popleft()
+            try:
+                self._deliver(*receipt)
+            except Exception as exc:
+                # Report to Session, but don't strand the remaining receipts.
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
 
     def _drain(self) -> None:
         """Deliver all queued lines, in order, on the Tk thread (docs/decisions/0176).
@@ -291,10 +324,12 @@ class RigClient:
             cb(line)
 
     def _fire_status(self, text: str) -> None:
-        cb = self._status_cb
-        if cb is None:
-            return
-        try:
-            self._root.after(0, cb, text)
-        except RuntimeError:
-            pass
+        # Even root.after can wait for Tk. Stop may itself be waiting for
+        # this sender to finish recording a failed command (ADR-0287).
+        if self._status_cb is not None:
+            self._statuses.append(text)
+
+    def _drain_status(self) -> None:
+        self._status_after = self._root.after(self.STATUS_POLL_MS, self._drain_status)
+        while self._statuses and not self._stop.is_set():
+            self._status_cb(self._statuses.popleft())

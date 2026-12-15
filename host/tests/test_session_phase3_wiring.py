@@ -18,6 +18,7 @@ Run from host/:  python -m unittest tests.test_session_phase3_wiring
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import shutil
@@ -111,6 +112,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
     folder, whatever order the operator armed and started things in."""
 
     def setUp(self):
+        # Also covers the preset and operator-day suites. Free prior Tk
+        # variables here: collection by the next worker can abort Tcl.
+        gc.collect()
         try:
             self.root = tk.Tk()
         except tk.TclError as exc:            # no display (headless CI)
@@ -606,8 +610,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.box = "601"
         return first
 
-    def test_next_rat_without_a_re_arm_is_refused(self):
-        self._first_session_then_next_rat()
+    def test_changing_rat_after_arm_before_start_is_refused(self):
+        self._two_rats()
+        self._arm()
+        self.box = "601"
         before = sorted(os.listdir(self.recordings))
         self.assertEqual(self.phase3.armed_animal(), "600")
         self.session._start_session()
@@ -636,7 +642,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def test_next_rat_is_refused_with_tracking_off(self):
         """Start would take over the old run even with the gate closed, and
         the gate reopening would resume it, so the check ignores the gate."""
-        self._first_session_then_next_rat()
+        self._two_rats()
+        self._arm()
+        self.box = "601"
         self.camera.tracking = False
         self._hub()                                          # gate closes
         before = sorted(os.listdir(self.recordings))
@@ -697,9 +705,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIn("armed for unknown", self.session._status_var.get())
 
     def test_same_rat_start_after_stop_waits_for_a_re_arm(self):
-        """docs/decisions/0285: the same rat (here by an alias) is not
-        refused as another rat, but a Stop that left Arm ticked needs an
-        untick and re-tick before the next Start."""
+        """The same rat (here by an alias) still needs a fresh Arm."""
         self._two_rats()
         self._arm()
         self._start_at(0)
@@ -710,7 +716,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertFalse(self.session.is_active())
         status = self.session._status_var.get()
         self.assertNotIn("armed for", status)
-        self.assertIn("not re-armed since", status)
+        self.assertIn("arm Phase 3 first", status)
         self._rearm()
         self._hub()
         self._start_at(1)
@@ -2138,8 +2144,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_cap_banner_clears_on_stop_but_mute_persists(self):
         """Once the cap fires, the Rig-view banner (the PUBLISHED ``cap_reached``)
-        must clear the instant Stop is pressed, even though the mute state persists
-        so a rat still in the maze isn't re-cued (docs/decisions/0192, ADR-0060).
+        must clear at Stop. Keep the cap result without re-cueing the rat
+        (docs/decisions/0192, ADR-0287).
         Asserted with NO forced republish: the task is frozen after the cap, so
         Stop itself must drop the published field (a manual _publish_state would
         mask that)."""
@@ -2162,10 +2168,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIsNotNone(self.phase3.cap_reached())
 
     def test_start_after_stop_is_refused_until_a_re_arm_gives_a_fresh_budget(self):
-        """docs/decisions/0285 (supersedes ADR-0198's carried budget): a Start
-        after Stop with Arm still ticked - e.g. the lossless->H.264 restart of
-        600_20260923_141558 - is refused; after an untick and re-tick the new
-        session is a fresh run with a fresh limit (owner, 2026-12-14)."""
+        """Stop unticks Arm; a new recording gets a fresh limit (ADR-0287)."""
         self._cap(enabled=True, max_trials=3, max_minutes=45.0)
         self._arm()
         dir_a = self._start_at(0)
@@ -2179,8 +2182,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._settle()
         self.assertFalse(self.session.is_active())
         self.assertEqual(sorted(os.listdir(self.recordings)), before)
-        self.assertIn(f"not re-armed since {os.path.basename(dir_a)} stopped",
-                      self.session._status_var.get())
+        self.assertIn("arm Phase 3 first", self.session._status_var.get())
+        self.assertEqual(len(self._played_rows(dir_a)), 2)
 
         self._rearm()
         self._hub()                            # the fresh run begins
@@ -2261,24 +2264,22 @@ class SessionPhase3WiringTest(unittest.TestCase):
         return [r for r in rows[1:]
                 if r.rstrip("\n").split(",")[out_col].strip()]
 
-    def test_a_within_poll_untick_and_re_tick_after_stop_lifts_the_refusal(self):
-        """Two clicks inside one Tk poll still count as the re-arm
-        (docs/decisions/0262, 0285)."""
+    def test_arm_immediately_after_stop_still_requires_a_fresh_frame(self):
         self._arm()
         self._start_at(0)
         self.session._stop_session()
-        self._settle()
-        self.assertIsNotNone(self.phase3.run_recorded_by())
-        self._rearm()                          # no frame between the clicks
-        self.assertIsNone(self.phase3.run_recorded_by())
+        self.assertFalse(self.phase3.is_armed())
+        self.phase3._enable_var.set(True)
+        self.assertTrue(self.phase3.rearm_pending())
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
         self._hub()
+        self.assertFalse(self.phase3.rearm_pending())
         self._start_at(1)
         self.assertTrue(self.session.is_active())
 
     def test_a_tracking_toggle_after_stop_does_not_lift_the_refusal(self):
-        """Only an untick resets the probe tick and the values, so a fresh
-        run begun by the gate reopening still needs the re-arm
-        (docs/decisions/0285)."""
+        """Tracking alone must not reopen the stopped run."""
         self._arm()
         dir_a = self._start_session()
         self.session._stop_session()
@@ -2292,7 +2293,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.session._start_session()
         self._settle()
         self.assertFalse(self.session.is_active())
-        self.assertIn("not re-armed since", self.session._status_var.get())
+        self.assertIn("arm Phase 3 first", self.session._status_var.get())
         self.assertEqual(self._tree(dir_a), stopped)
 
     @staticmethod
@@ -2319,10 +2320,11 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._start_at(0)
         seed_a = self.phase3._current_seed()
         self._stop_and_settle()
-        self.assertEqual(self.phase3._seed_box(), seed_a)   # Arm still ticked
+        seed_b = self.phase3._seed_box()
+        self.assertNotEqual(seed_b, seed_a)
         self._rearm()
         self._hub()
-        self.assertNotEqual(self.phase3._seed_box(), seed_a)
+        self.assertEqual(self.phase3._seed_box(), seed_b)
         self.assertEqual(self.phase3._current_seed(), self.phase3._seed_box())
         self._start_at(1)
         self.assertIn(f"seed={self.phase3._seed_box()}",
@@ -2378,7 +2380,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.session._start_session()
         self._settle()
         self.assertFalse(self.session.is_active())
-        self.assertIn("not re-armed since", self.session._status_var.get())
+        self.assertIn("arm Phase 3 first", self.session._status_var.get())
         self._rearm()
         self._hub()
         self._start_session()
@@ -2414,9 +2416,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIsNone(self.session._earlier_sessions[0].water_ul)
 
     def test_a_fresh_rearm_re_anchors_the_cap_budget(self):
-        """The flip side of ADR-0198: a genuine re-arm (disarm then arm again, a new
-        run for the next animal) DOES reset the cap anchor, so the next Start starts
-        a fresh budget - only a recording restart WITHOUT a re-arm preserves it."""
+        """A new run after Stop gets a fresh cap anchor and budget."""
         self._cap(enabled=True, max_trials=2, max_minutes=45.0)
         self._arm()
         self._start_at(0)
@@ -3963,15 +3963,15 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3.start_checks(), task_interface.StartChecks(
             files_changed=["animals.json"], reward_sized_for="600"))
 
-    def test_stop_leaves_phase3_armed_and_after_stop_releases(self):
+    def test_stop_leaves_only_a_read_only_result(self):
         self._arm()
         self._start_session()
-        self.assertIsNone(self.phase3.on_stop())
-        self.assertTrue(self.phase3.is_armed())
-        self.assertTrue(self.phase3._session_id)
-        self.phase3.after_stop()
+        self.session._stop_session()
         self.assertEqual(self.phase3._session_id, "")
-        self.assertTrue(self.phase3.is_armed())
+        self.assertFalse(self.phase3.is_armed())
+        self.assertFalse(self.phase3.published_state().armed)
+        self.assertTrue(self.phase3.published_state().finished)
+        self.assertTrue(all(p is None for p in self.phase3.stream_paths().values()))
 
     def test_the_phase3_answers_for_the_bundle(self):
         self._arm()
@@ -4134,6 +4134,15 @@ class SessionPhase3WiringTest(unittest.TestCase):
         with mock.patch.object(self.phase3, name, broken), \
                 mock.patch("sys.stderr"):
             self.session._stop_session()
+        if name == "after_stop":
+            self.assertTrue(self.session.is_stopping())
+            self.assertIn("Stop incomplete", self.session._status_var.get())
+            closed = self._tree(session_dir)
+            with mock.patch.object(self.session, "_write_session_summary") as write:
+                self.session._stop_session()
+                write.assert_not_called()
+            self.assertEqual(self._tree(session_dir), closed)
+            self.assertFalse(self.phase3._session_id)
         self.assertFalse(self.session.is_active())
         self.assertIn(f"session ended: {sid}", self.session._status_var.get())
         [err] = runtime_errors.entries()
@@ -4143,9 +4152,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
                   encoding="utf-8") as fh:
             return json.load(fh)
 
-    def test_a_raising_release_at_stop_still_finishes(self):
-        """Today this error escaped Stop after the bundle was written, leaving
-        the panel stuck in "active"."""
+    def test_a_raising_release_at_stop_retries_only_the_release(self):
+        """Do not rewrite the bundle or allow another Start before release."""
         manifest = self._stop_with_raising("after_stop")
         self.assertIn("summary_json", manifest["streams"])
         self.assertIsNotNone(manifest["t_end"])

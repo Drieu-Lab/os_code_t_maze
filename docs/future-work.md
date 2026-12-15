@@ -160,7 +160,6 @@ criteria).
 | [FW-0110](#fw-0110-a-settings-file-for-the-zone-trackers-tuning) | A settings file for the zone tracker's tuning (`MazeStateParams`: built-in, changed only by the Tracking tab, reset at each launch) | `core/maze_state.py`, `ui/experiment_control.py`, `ui/maze_state_view.py` | Proposed |
 | [FW-0111](#fw-0111-check-the-rosters-stamp-without-reading-the-whole-file-each-poll) | Check the roster's stamp without reading the whole `animals.json` at each Rules-tab poll | `ui/rules_view.py` (`_preview_registry`) | Proposed |
 | [FW-0112](#fw-0112-give-a-tab-arm-the-roster-volume-for-a-rule-type-with-no-editor-boxes) | Give a Tab arm the roster volume for a rule type with no editor boxes | `ui/rules_view.py`, `core/rules_tab.py` | Proposed |
-| [FW-0113](#fw-0113-record-or-stop-phase-3-water-given-after-stop-with-arm-still-ticked) | Record or stop Phase 3 water given after Stop with "Arm Phase 3" still ticked (in no bundle today) | `ui/phase3_controller.py`, `ui/session_controller.py` | Proposed |
 
 ## Entries
 
@@ -4968,40 +4967,6 @@ profile that needs such a rule.
 **ADR needed?** Short, superseding ADR-0281's "the roster is not used under
 Tab" for that case.
 
-### FW-0113: Record or stop Phase 3 water given after Stop with Arm still ticked
-
-- **Status:** Proposed
-- **Date added:** 2026-12-14
-- **Author / Agent:** Agent (Cursor) on behalf of Celine
-- **Area / modules:** `host/tmaze/ui/phase3_controller.py` (`after_stop`,
-  the run state), `host/tmaze/ui/session_controller.py` (`_stop_session`),
-  the Phase 3 status line
-- **Related ADRs:** [ADR-0060](decisions/0060-session-button-owns-phase3-session.md),
-  [ADR-0285](decisions/0285-start-after-stop-needs-a-fresh-arm.md),
-  [ADR-0198](decisions/0198-cap-anchor-survives-recording-restart.md)
-
-**Motivation / context.** Found while doing WP-4M9. Phase 3 keeps running
-after Stop while "Arm Phase 3" stays ticked (ADR-0060): a rat left on the
-maze still hears cues and earns water. That water is in no summary (the
-stopped session's summary is built at Stop, and since ADR-0285 the next
-session needs a fresh arm and counts only its own run), so the supplement
-can be too high. The runbook now says to untick after the last
-Stop, but nothing on screen enforces or shows it.
-
-**Sketch of approach.** Pick one, with the owner: (a) Stop pauses the run
-(the cues go silent) until Arm is unticked; (b) the Phase 3 status line
-counts trials and µL given since Stop, in orange, until the untick; or (c)
-those trials go to a small "after Stop" file in the stopped bundle and the
-summary is rewritten at the untick.
-
-**Evaluation / acceptance.** A run left ticked after Stop either gives no
-water or shows (and, for c, records) every µL it gave.
-
-**Effort / risk.** (b) is small; (a) changes ADR-0060's behaviour and needs
-the owner; (c) rewrites a finished bundle and is the largest.
-
-**ADR needed?** Yes for (a) or (c).
-
 ## Completed
 
 Implemented items are removed from the active backlog above; their reasoning now
@@ -5010,6 +4975,7 @@ referenced from those ADRs resolve.
 
 | ID | Title | Implemented in |
 |----|-------|----------------|
+| FW-0113 | Stop ends Phase 3 automatic rewards and leaves read-only results | [ADR-0287](decisions/0287-stop-closes-the-task.md) |
 | FW-0085 | Trigger the cue from DeepLabCut-Live's head centre - a Tracking-tab switch makes the head centre the task's position (CoM fallback, per-frame source in the sidecar, format 7); the offline comparison moved to FW-0089 | [ADR-0230](decisions/0230-dlc-head-as-task-position.md) |
 | FW-0002 | Head-vs-body orientation (heading) from the tracker - done as a learned head direction, recorded live when head tracking is on | [ADR-0219](decisions/0219-learned-head-point.md), [ADR-0220](decisions/0220-record-head-points.md) |
 | FW-0082 | Run Phase 3 with the amplitude-modulated noise cue - per-session cue type, fractional rates, seed logging, format 6 in both repos | [ADR-0222](decisions/0222-phase3-cue-type-per-session.md) |

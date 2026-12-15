@@ -13,11 +13,11 @@ two cannot drift apart:
 - **Reset** - :class:`SwitchReset`: the switch goes back to Files when the
   Animal ID changes and after Stop, once nothing locks it, so neither
   position carries over to the next rat.
-- **Freeze** - :func:`fresh_arm`, :func:`release_on_untick`,
-  :func:`release_after_stop`: a tick of Arm that finds no values held takes
+- **Freeze** - :func:`fresh_arm`, :func:`release_on_untick`: a tick of
+  Arm that finds no values held takes
   every value for the run; the values stay until the run ends, so a re-tick or
   a Restart inside the recording runs on the same values. The run ends at an
-  untick outside a recording, or at Stop once Arm is unticked.
+  untick outside a recording, or at Stop (ADR-0287).
 - **Save list** - :func:`config_changes` and :func:`change_lines`: what Save
   lists, and asks about, before it writes a settings file.
 
@@ -95,12 +95,6 @@ def release_on_untick(recording: bool) -> bool:
     """Whether an untick of Arm ends the run and drops its values: outside a
     recording yes; inside one the untick pauses the run, which keeps them."""
     return not recording
-
-
-def release_after_stop(armed: bool) -> bool:
-    """Whether a Stop ends the run and drops its values: when Arm is
-    unticked. A tab still armed after Stop keeps them until the untick."""
-    return not armed
 
 
 def _id_keyed(items: Any) -> Optional[dict]:

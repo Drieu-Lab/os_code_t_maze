@@ -49,7 +49,8 @@ Scope note. Both inputs are "since Phase 3 was armed", not "since Session Start"
 ``published_state()`` reflects the whole Phase 3 table since arm, and the
 locomotor accumulator resets on the Phase 3 arm edge (docs/decisions/0052). In the
 normal arm-then-Start-then-Stop workflow that equals the session, but not if the
-operator ran trials before Start or spanned several Start/Stop cycles on one arm.
+operator ran trials before Start. Older recordings could also span several
+Start/Stop cycles on one arm; Stop now ends the run (ADR-0287).
 The summary records this via its ``scope`` field / header line; exact Start/Stop-
 window scoping is deferred (docs/future-work.md FW-0028).
 

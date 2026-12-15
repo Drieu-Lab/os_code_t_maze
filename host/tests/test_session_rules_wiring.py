@@ -19,6 +19,7 @@ Run from host/:  python -m unittest tests.test_session_rules_wiring
 from __future__ import annotations
 
 import csv
+import gc
 import json
 import os
 import shutil
@@ -28,6 +29,7 @@ import time
 import tkinter as tk
 import unittest
 import unittest.mock as mock
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -42,6 +44,7 @@ from tmaze.core.session import (
     bundle_audit, session_meta, session_notes, session_registry,
     session_start, task_interface, task_summary)
 from tmaze.core.session.bundle_audit_inputs import load_inputs
+from tmaze.io.rig_io import RigClient
 from tmaze.ui import experiment_control, rules_view
 from tmaze.ui.rules_view import RulesControlView
 from tmaze.ui.session_controller import SessionControlView
@@ -241,6 +244,12 @@ class _LeftoverPhase3:
         return task_interface.StartChecks(
             files_changed=list(self.files_changed_since_arm()))
 
+    def withdraw_permission(self, cutoff):
+        pass
+
+    def finish_pending(self):
+        return True
+
     def on_stop(self):
         return None
 
@@ -330,6 +339,7 @@ class SessionRulesWiringTest(unittest.TestCase):
     bundle then holds."""
 
     def setUp(self):
+        gc.collect()  # Free earlier Tk variables here, not on the Rules worker.
         self.root = _tk_root()
         self.addCleanup(self.root.destroy)
         _stub_dialogs(self)
@@ -524,6 +534,29 @@ class SessionRulesWiringTest(unittest.TestCase):
         self._serial("0,MODE,FREEROAM")
         self.session._start_session()
         self.assertTrue(self.session.is_active())
+
+    def test_mode_during_incomplete_stop_protects_both_next_starts(self):
+        self._ready()
+        with at_second("20261214_110000"):
+            self.session._start_session()
+        with mock.patch.object(self.rules, "finish_pending", return_value=False):
+            self.session._stop_session()
+        cutoff = self.session._stopping_at
+        changed = replace(protocol.classify("5,MODE,FULLTASK"),
+                          recv_mono=cutoff["mono"] + 0.01)
+        self.rules.apply(changed)
+        self.session.apply(changed)
+        self.session._stop_session()
+        self.assertFalse(self.session.is_active())
+        serial = next(Path(self.session._session_dir, "serial").glob("*"))
+        self.assertNotIn(b"FULLTASK", serial.read_bytes())
+        for self.mode in ("free", "rules"):
+            with self.subTest(mode=self.mode), at_second("20261214_110001"):
+                if self.mode == "rules":
+                    self._rearm()
+                self.session._start_session()
+                self.assertFalse(self.session.is_active())
+                self.assertIn("Free Roam", self.session._status_var.get())
 
     # ------------------------------------- reward sized at arm (ADR-0263)
     def _set_profile_reward_ul(self, ul):
@@ -1054,21 +1087,25 @@ class SessionRulesWiringTest(unittest.TestCase):
         self._rule_reward()
         self._rule_reward()
         self.session._stop_session()
-        self._rule_reward()                            # after Stop
+        self.rules._dispatch_reward(FireReward(2, 300, "p2a_well_stem", "prime"))
+        self.assertEqual(len(self.sent), 3)            # no fourth send after Stop
         water = self._summary()["estimated_water"]
         self.assertEqual(water["pulses"], 2)
         self.assertEqual(water["by_ms"], {"300": 2})
         liquid = self.session._reward_type_var.get()
         self.assertAlmostEqual(water["ul"], round(2 * reward_volume.reward_volume_ul(
             300, port="center", liquid=liquid), 1))
-        # The session's file holds its two rewards; the others went to loose
-        # track_logs files outside the bundle, as before this change.
+        # The session's file holds its two rewards. Only the pre-Start fire
+        # went to the loose log; a late action must not reopen it.
         rows = self._rules_csv()
         self.assertEqual(rows[0][:4], ["idx", "host_unix_s", "firmware_mode",
                                        "event"])
         self.assertEqual([r[3] for r in rows[1:]], ["prime", "prime"])
         loose = os.path.join(self.camera.get_output_dir(), "track_logs")
-        self.assertEqual(os.path.dirname(self.rules.current_log_path()), loose)
+        self.assertTrue(os.listdir(loose))
+        self.assertIsNone(self.rules.current_log_path())
+        self.rules._poll()
+        self.assertIn("final reward pulses sent: 2", self.rules._status_var.get())
 
     # ------------------------------------- water given outside Start..Stop
     def test_rewards_before_start_are_noted_on_the_session(self):
@@ -1240,6 +1277,41 @@ class SessionRulesWiringTest(unittest.TestCase):
             os.path.join(self.camera.get_output_dir(), "track_logs")))
 
     # ------------------------------------------- two threads, one pulse count
+    def test_stop_finishes_an_already_sent_pulse_and_cancels_the_next(self):
+        self._stop_during_send()
+        self.assertEqual([r[3] for r in self._rules_csv()[1:]], ["prime"])
+
+    def test_stop_counts_in_flight_send_toward_the_final_limit(self):
+        self._use_limit(max_rewards=1)
+        self._stop_during_send()
+        self.assertEqual([r[3] for r in self._rules_csv()[1:]],
+                         ["prime", "session_limit_reached"])
+        self.assertEqual(self._summary()["session_limit"]["reached"]["reason"], "rewards")
+
+    def _stop_during_send(self):
+        self._ready()
+        self.session._start_session()
+        sent, release = threading.Event(), threading.Event()
+        original = self.dispatcher._send
+
+        def held_send(cmd):
+            original(cmd)
+            sent.set()
+            return release.wait(3)
+
+        def request_two(item, snapshot):
+            for _ in range(2):
+                self.rules._dispatch_reward(FireReward(2, 300, "well", "prime"))
+
+        self.session._drain_serial = lambda cutoff: release.set()
+        with mock.patch.object(self.dispatcher, "_send", held_send), \
+                mock.patch.object(self.rules, "_process_act_item", request_two):
+            self.rules._on_fast_state(None)
+            self.assertTrue(sent.wait(3))
+            self.session._stop_session()
+        self.assertEqual(self.sent, ["R21,300"])
+        self.assertEqual(self._summary()["estimated_water"]["pulses"], 1)
+
     def test_pulses_fired_from_another_thread_match_the_session_file(self):
         """Rules fire on the camera's actuation thread while Start and Stop run
         on the Tk thread. Every pulse must land either in the session (count
@@ -1261,13 +1333,14 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(counted, len(in_file))
         self.assertEqual(self._summary()["estimated_water"]["pulses"], counted)
         self.assertGreaterEqual(counted, 50)
-        # Every pulse sent is accounted for exactly once: before, in, or after.
+        # Every pulse sent is accounted for exactly once. The firing thread
+        # kept asking after Stop, but no more sends or loose rows are allowed.
         before = len(self.rules.pre_session_reward_pulses())
         self.assertGreaterEqual(before, 20)
-        after = len(self.rules._unbound_pulses)
-        self.assertGreaterEqual(after, 20)
-        self.assertEqual(before + counted + after, len(self.sent))
-        self.assertEqual(len(self.sent), len(fired))
+        self.assertEqual(self.rules._unbound_pulses, [])
+        self.assertIsNone(self.rules.current_log_path())
+        self.assertEqual(before + counted, len(self.sent))
+        self.assertGreaterEqual(len(fired) - len(self.sent), 20)
 
     def test_binding_never_splits_a_pulse_from_its_row(self):
         """The same check at the Rules tab itself, over many Start/Stop edges:
@@ -1741,6 +1814,317 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.rules._reload_rules()
         self.assertIsNone(config_problems.get("rules.json"))
 
+    def test_rules_decision_cannot_outlive_phase3_stop(self):
+        self._switch_with_reward("Phase 3 Cued")
+
+    def test_no_choice_credit_after_switch_through_free(self):
+        self._switch_after_choice("Free Recording", phase1=True)
+
+    def test_no_topup_after_cancelled_prime_and_free(self):
+        self._switch_after_choice("Free Recording", cancel=True)
+
+    def test_no_topup_after_sent_prime_and_phase3(self):
+        self._switch_after_choice("Phase 3 Cued")
+
+    def _switch_after_choice(self, label, *, phase1=False, cancel=False):
+        from tests.test_well_reward import LEFT_LAP, P_HUB
+
+        self._write_roster({"600": None, "601": None})
+        tab = TaskControlView(self.root, phase3_cls=_Child,
+                              rules_cls=lambda parent, **kw: self.rules)
+
+        def select(name):
+            tab._selector_var.set(name)
+            tab._on_select()
+            self.assertEqual(tab._selector_var.get(), name)
+            self.mode = tab.session_mode()
+
+        select("Rules Shaping")
+        if phase1:
+            self._pick_profile(self._PHASE1_LABEL)
+        self._start_walk()
+        self._arm()
+        # Phase 1 owes a prime on return. Phase 2a primes at choice,
+        # leaving a possible lick top-up even if that prime was cancelled.
+        if cancel:
+            with mock.patch.object(self.dispatcher, "_send",
+                                   side_effect=experiment_control.RewardCancelled):
+                self._walk(*LEFT_LAP[:4])
+                self.dispatcher._send.assert_called_once()
+        else:
+            self._walk(*LEFT_LAP[:4])
+        self.assertEqual(len(self.sent), int(not phase1 and not cancel))
+        select(label)
+        if self.mode == "phase3":
+            self._phase3_selected_and_armed()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active(), self.session._status_var.get())
+        self.session._stop_session()
+
+        select("Rules Shaping")
+        self.animal = "601"
+        self._arm()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active(), self.session._status_var.get())
+        before = len(self.sent)
+        self._t += 6
+        self._visit()
+        self.rules._process_act_item(("lick", "1,L,2,1", self._t - 0.09),
+                                     rules_view._GateSnapshot(gate_open=True, needs_task=True))
+        self.assertEqual(len(self.sent), before)
+        self._walk(*[P_HUB] * 6, *LEFT_LAP)
+        self.assertEqual(len(self.sent), before + 1)
+        self.session._stop_session()
+        self.assertEqual(self._summary()["estimated_water"]["pulses"], 1)
+
+    def test_rules_decision_cannot_outlive_free_stop(self):
+        self._switch_with_reward("Free Recording")
+
+    def test_rules_decision_cannot_escape_between_free_stop_and_quit(self):
+        self._switch_with_reward("Free Recording", quit_rig=True)
+
+    def test_rules_send_already_attempted_finishes_once_before_switch(self):
+        self._switch_with_reward("Phase 3 Cued", attempted=True)
+
+    def test_rules_reward_at_reconnected_socket_cannot_follow_phase3_quit(self):
+        self._switch_with_reward("Phase 3 Cued", quit_rig=True, at_socket=True)
+
+    def test_rules_switch_timeout_blocks_start_and_rearm_until_quit(self):
+        tab = TaskControlView(self.root, phase3_cls=_Child,
+                              rules_cls=lambda parent, **kw: self.rules)
+        tab._selector_var.set("Rules Shaping")
+        tab._on_select()
+        self._ready()
+        with mock.patch.object(self.rules, "finish_pending", return_value=False):
+            tab._selector_var.set("Free Recording")
+            tab._on_select()
+        self.assertEqual(tab._selector_var.get(), "Rules Shaping")
+        self.assertTrue(self.session.is_stopping())
+        self._ready()
+        self.assertFalse(self.rules.is_armed())
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertTrue(experiment_control.shutdown_rig([tab], lambda: None))
+
+    def _switch_with_reward(self, label, *, quit_rig=False, attempted=False, at_socket=False):
+        tab = TaskControlView(self.root, phase3_cls=_Child,
+                              rules_cls=lambda parent, **kw: self.rules)
+
+        def select(name):
+            tab._selector_var.set(name)
+            tab._on_select()
+            self.assertEqual(tab._selector_var.get(), name)
+
+        select("Rules Shaping")
+        self._ready()
+        waiting, release, done = threading.Event(), threading.Event(), threading.Event()
+        finish = self.rules.finish_pending
+        send = self.dispatcher._send
+
+        def hold():
+            waiting.set()
+            release.wait(4)
+
+        def decide(item, snap):
+            try:
+                if not attempted and not at_socket:
+                    hold()
+                self._fire()
+            finally:
+                done.set()
+
+        def sending(cmd):
+            if at_socket:
+                client = RigClient(self.root)
+                hold()
+                client._sock = mock.Mock()
+                client._sock.sendall.side_effect = self.sent.append
+                return experiment_control.send_task_command(
+                    client, {"session": self.session}, cmd)
+            if attempted:
+                hold()
+            return send(cmd)
+
+        def hand_back():
+            release.set()
+            return finish()
+
+        def stop():
+            result = self.session.stop_active_session()
+            # If the selector skipped the hand-off, let the stale decision
+            # finish right after recording release, before any Quit cleanup.
+            release.set()
+            self.assertTrue(done.wait(2))
+            return result
+
+        with mock.patch.object(self.rules, "_process_act_item", decide), \
+                mock.patch.object(self.rules, "finish_pending", hand_back), \
+                mock.patch.object(self.dispatcher, "_send", sending):
+            self.rules._on_fast_state(None)
+            self.assertTrue(waiting.wait(2))
+            select(label)
+            self.assertTrue(done.is_set(), "the selector admitted the next task too soon")
+            if tab.session_mode() == "phase3":
+                self._phase3_selected_and_armed()
+            else:
+                self.mode = tab.session_mode()
+            self.session._start_session()
+            self.assertTrue(self.session.is_active(), self.session._status_var.get())
+            if quit_rig:
+                self.assertTrue(experiment_control.shutdown_rig(
+                    [tab], lambda: None, stop_active_session=stop))
+            else:
+                self.assertTrue(stop())
+        self.assertEqual(len(self.sent), int(attempted))
+        self.assertEqual(len(self.rules._unbound_pulses), int(attempted))
+        if not quit_rig:
+            select("Rules Shaping")
+            self._ready()
+            self.assertTrue(self._fire())
+
+    def test_pre_start_quit_cancels_rules_reward_at_socket(self):
+        self._quit_with_rules_work(quit_rig=True)
+
+    def test_pre_start_window_close_cancels_rules_reward_at_socket(self):
+        self._quit_with_rules_work(quit_rig=False)
+
+    def test_rules_work_cannot_resume_on_failed_silence_retry(self):
+        self._quit_with_rules_work(quit_rig=True, retry=True)
+
+    def test_pre_start_quit_finishes_a_rules_send_already_on_the_wire(self):
+        self._quit_with_rules_work(quit_rig=True, attempted=True)
+
+    def _quit_with_rules_work(self, *, quit_rig, retry=False, attempted=False):
+        tab = TaskControlView(self.root, phase3_cls=_Child,
+                              rules_cls=lambda parent, **kw: self.rules)
+        tab._selector_var.set("Rules Shaping")
+        tab._on_select()
+        self._ready()
+        waiting, release = threading.Event(), threading.Event()
+        client = RigClient(self.root)
+        client._sock = sock = mock.Mock()
+        self.dispatcher._send = lambda cmd: experiment_control.send_task_command(
+            client, {"session": self.session}, cmd)
+
+        def hold(*args):
+            waiting.set()
+            release.wait(4)
+
+        if attempted:
+            sock.sendall.side_effect = hold
+        elif not retry:
+            lock = client._sock_lock
+
+            def acquire(timeout):
+                hold()
+                return lock.acquire(timeout=timeout)
+            client._sock_lock = mock.MagicMock(acquire=acquire, release=lock.release)
+
+        def decide(item, snap):
+            if retry:
+                hold()  # still deciding when Quit first attempts silence
+            self._fire()
+
+        def silence():
+            if retry and not release.is_set():
+                return False
+            release.set()
+            return True
+
+        tab.phase3.prepare_shutdown = silence
+        tab.phase3.is_stopping = lambda: retry and not release.is_set()
+        kill = mock.Mock()
+
+        def close():
+            return experiment_control.shutdown_rig(
+                [tab], client.stop, stop_active_session=self.session.stop_active_session,
+                kill_others=kill if quit_rig else None)
+
+        with mock.patch.object(self.rules, "_process_act_item", decide):
+            self.rules._on_fast_state(None)
+            self.assertTrue(waiting.wait(2))
+            if retry:
+                self.assertFalse(close())
+                kill.assert_not_called()
+                self.assertFalse(client._stop.is_set())
+                release.set()
+            self.assertTrue(close())
+        self.assertEqual(kill.call_count, int(quit_rig))
+        self.assertEqual(sock.sendall.call_count, int(attempted))
+        self.assertEqual(len(self.rules._unbound_pulses), int(attempted))
+        self.assertEqual(self.rules._send_fails, 0)
+
+    def test_socket_failure_during_stop_is_not_a_cancelled_reward(self):
+        self._fail_send_while_closing(quit_rig=False)
+
+    def test_quit_during_failed_send_finishes_before_disconnect(self):
+        self._fail_send_while_closing(quit_rig=True)
+
+    def _fail_send_while_closing(self, *, quit_rig):
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.session._start_session()
+        started, release = threading.Event(), threading.Event()
+
+        def fail_during_stop(data):
+            started.set()
+            release.wait(3)
+            raise OSError("simulated broker failure")
+
+        # Stop occupies Tk. Record any attempt to schedule work from the
+        # sender, which would wait for that same Stop callback to return.
+        root = mock.Mock()
+        callers, scheduled = [], []
+
+        def schedule(delay, callback, *args):
+            callers.append(threading.current_thread())
+            scheduled.append(lambda: callback(*args))
+            return "poll"
+
+        root.after.side_effect = schedule
+        client = RigClient(root)
+        statuses, disconnected = [], []
+
+        def disconnect():
+            disconnected.append(self.session._manifest.t_end)
+            client.stop()
+
+        client.on_status(statuses.append)
+        self.addCleanup(client.stop)
+        client._sock = sock = mock.Mock()
+        sock.sendall.side_effect = fail_during_stop
+        self.dispatcher._send = lambda cmd: experiment_control.send_task_command(
+            client, {"session": self.session}, cmd)
+        self.session._drain_serial = lambda cutoff: release.set()
+        with mock.patch.object(self.rules, "_process_act_item",
+                               side_effect=lambda item, snap: self._fire()), \
+                mock.patch("sys.stderr"):
+            self.rules._on_fast_state(None)
+            self.assertTrue(started.wait(3))
+            if quit_rig:
+                experiment_control.shutdown_rig(
+                    [self.rules, self.session], disconnect,
+                    stop_active_session=self.session.stop_active_session)
+            else:
+                self.session._stop_session()
+        self.assertEqual(callers, [threading.current_thread()])
+        self.assertFalse(self.session.is_active())
+        self.assertIsNotNone(self.session._manifest.t_end)
+        if quit_rig:
+            self.assertEqual(disconnected, [self.session._manifest.t_end])
+            root.after_cancel.assert_called_once_with("poll")
+        else:
+            scheduled[0]()  # Tk can now service the scheduled poll
+            self.assertEqual(statuses, ["Send failed: simulated broker failure"])
+        sock.sendall.assert_called_once_with(b"R21,300\n")
+        self.assertEqual(self.rules._send_fails, 1)
+        [row] = self._rules_csv()[1:]
+        self.assertEqual(row[3], "suppressed")
+        self.assertEqual(json.loads(row[7])["reason"], "send_failed")
+        self.assertEqual(self._summary()["estimated_water"]["pulses"], 0)
+        self.assertIn(session_notes.AUTO_SEND_FAILED, json.dumps(self._summary()["notes"]))
+
     def test_a_failed_reward_send_leaves_one_suppressed_row_and_shows_it(self):
         """A rule reward whose command does not reach the wire leaves one
         ``suppressed`` row in the session's rule-event file and is not counted
@@ -2077,7 +2461,7 @@ class SessionRulesWiringTest(unittest.TestCase):
                 else task_gate.gated_text(block) if block else "", msg=label)
         self.assertEqual(block, "")
 
-    def test_a_raising_stop_answer_still_finishes_with_a_note(self):
+    def test_a_raising_stop_answer_requires_retry_and_records_the_failure(self):
         def on_stop():
             raise RuntimeError("disarm broke")
 
@@ -2088,14 +2472,19 @@ class SessionRulesWiringTest(unittest.TestCase):
         with mock.patch.object(self.rules, "on_stop", on_stop), \
                 mock.patch("sys.stderr"):
             self.session._stop_session()
+        self.assertTrue(self.session.is_stopping())
+        self.assertIn("Stop incomplete", self.session._status_var.get())
+        self.assertIsNone(self.session._manifest.t_end)
+        self.session._stop_session()
         self.assertFalse(self.session.is_active())
-        self.assertNotIn("rules disarmed", self.session._status_var.get())
+        self.assertIn("rules disarmed", self.session._status_var.get())
         [err] = runtime_errors.entries()
         self.assertEqual((err.source, err.last_text),
                          ("rules_task", "on_stop: RuntimeError: disarm broke"))
         self.assertIn("rules_task: on_stop: RuntimeError: disarm broke",
                       json.dumps(self._summary()["notes"]))
-        self.rules.on_stop()                           # tidy the real tab
+        self.assertIsNone(self.rules.current_log_path())
+        self.assertFalse(self.rules.is_armed())
 
     def test_a_crashing_rules_check_refuses_start(self):
         self._ready()
@@ -2227,6 +2616,9 @@ class SessionRulesWiringTest(unittest.TestCase):
             json.dump(config, fh)
         self.rules._reload_rules()
         self._pick_profile(self._PHASE1_LABEL)
+        self._start_walk()
+
+    def _start_walk(self):
         from tests.test_well_reward import make_zone_map
         from tmaze.core.maze_state import MazeStateEstimator, MazeStateParams
         self._est = MazeStateEstimator(make_zone_map(),
@@ -2998,6 +3390,39 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertIn("CAP REACHED (45:00 min)", self.rules._status_var.get())
         self.assertFalse(self._fire())
 
+    def test_stop_retry_cannot_expire_a_live_shaping_budget(self):
+        self._check_limit_at_stop(44)
+
+    def test_stop_retry_keeps_a_limit_reached_before_the_last_poll(self):
+        self._check_limit_at_stop(45)
+
+    def _check_limit_at_stop(self, minutes):
+        self._use_limit(max_rewards=150, max_minutes=45)
+        self._ready()
+        self.session._start_session()
+        self._rule_reward()
+        self.rules._limit.t0_mono -= minutes * 60
+        with mock.patch.object(self.rules, "finish_pending", return_value=False):
+            self.session._stop_session()
+        cutoff = self.session._stopping_at
+        with mock.patch.object(rules_view, "time", wraps=time) as delayed:
+            delayed.monotonic.return_value = cutoff["mono"] + 120
+            self.rules._poll()
+            self.session._stop_session()
+        summary = self._summary()
+        self.assertEqual(summary["estimated_water"]["pulses"], 1)
+        hit = summary["session_limit"]["reached"]
+        rows = [r for r in self._rules_csv()[1:] if r[3] == "session_limit_reached"]
+        if minutes < 45:
+            self.assertIsNone(hit)
+            self.assertEqual(rows, [])
+        else:
+            self.assertEqual(hit["iso"], cutoff["iso"])
+            self.assertEqual(hit["elapsed_s"],
+                             round(cutoff["mono"] - self.rules._limit.t0_mono, 1))
+            self.assertEqual(len(rows), 1)
+            self.assertAlmostEqual(float(rows[0][1]), cutoff["wall"], places=5)
+
     def test_the_status_line_counts_down(self):
         self._use_limit(max_rewards=150, max_minutes=45)
         self._ready()
@@ -3177,6 +3602,15 @@ class _Child(task_interface.NoTask):
 
     def disarm(self):
         self.disarmed += 1
+
+    def begin_shutdown(self):
+        pass
+
+    def release_for_switch(self):
+        return True
+
+    def prepare_shutdown(self):
+        return True
 
 
 class TaskSelectorTest(unittest.TestCase):

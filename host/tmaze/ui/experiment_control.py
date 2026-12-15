@@ -125,7 +125,7 @@ except Exception as e:  # pragma: no cover
 # Phase 3), so a reward is handled identically whichever task drove it. Stdlib
 # only; guarded like the tabs above. See docs/decisions/0054 (FW-0019).
 try:
-    from tmaze.core.reward.reward_dispatcher import RewardDispatcher
+    from tmaze.core.reward.reward_dispatcher import RewardCancelled, RewardDispatcher
 except Exception:  # pragma: no cover
     RewardDispatcher = None  # type: ignore
     _TRACKER_ERR = _TRACKER_ERR or f"{type(e).__name__}: {e}"
@@ -364,6 +364,28 @@ def restart_phase3(p3, confirm=None, ask_cap=ask_restart_fresh_cap) -> bool:
 # tab's Controller selector the session mode (docs/decisions/0245). Kept as
 # module-level functions, outside main(), so a headless test can check them:
 # with either link missing, every session would be recorded as Phase 3.
+def send_task_command(client, session_ref: dict, cmd: str) -> bool:
+    """The socket may be busy when Stop overtakes a cue or reward (ADR-0287).
+
+    The check runs under the socket lock: read only the stopping flag, no Tk.
+    Silence and restoring the normal cue source must still get through.
+    """
+    def permitted():
+        # Both tasks still need the pre-Start shutdown check when the
+        # optional Session panel is unavailable.
+        owner = session_ref.get("session") or session_ref.get("task")
+        if owner is None or not owner.is_stopping():
+            return True
+        if cmd.startswith("R"):
+            # Distinguish cancellation here from a failed socket write.
+            raise RewardCancelled()
+        return False
+
+    if cmd in ("CUE_OFF", "CUE,BEAM"):
+        return client.send(cmd)
+    return client.send(cmd, may_send=permitted)
+
+
 def session_recording(session_ref: dict) -> bool:
     """Whether the Session panel in ``session_ref["session"]`` is recording.
     The Task tab asks this to lock its Controller selector; the panel is built
@@ -510,25 +532,33 @@ def build_mode_controls(parent: tk.Misc, client: RigClient,
 
 
 def shutdown_rig(modules, stop_client: Callable[[], None], *,
-                 stop_active_session: Optional[Callable[[], None]] = None,
-                 kill_others: Optional[Callable[[], None]] = None) -> None:
+                 stop_active_session: Optional[Callable[[], Optional[bool]]] = None,
+                 kill_others: Optional[Callable[[], None]] = None) -> bool:
     """Shut the rig down in the one safe order (docs/decisions/0239):
 
     1. stop a recording session (summary + end anchor while everything runs);
-    2. module closers (Phase 3 sends CUE_OFF / CUE,BEAM, the camera finalizes);
+    2. check for outstanding cue silence before closing any modules;
     3. disconnect from the broker - only now, so step 2's commands reach the Due;
     4. kill the other rig processes (Quit rig only).
 
-    A step that raises is reported and the next one still runs."""
+    If Stop or silence fails, keep everything available for a retry
+    (ADR-0287). Only after both succeed are remaining steps best effort."""
     def run(label, fn):
         try:
-            fn()
+            return fn() is not False
         except Exception as exc:
             print(f"[experiment_control] shutdown: {label} failed: {exc}",
                   file=sys.stderr, flush=True)
+            return False
 
-    if stop_active_session is not None:
-        run("stop session", stop_active_session)
+    if stop_active_session is not None and not run("stop session", stop_active_session):
+        return False
+    # Closing even the first module may disable the operator's recovery path.
+    modules = tuple(modules)
+    for module in modules:
+        prepare = getattr(module, "prepare_shutdown", None)
+        if callable(prepare) and not run("prepare shutdown", prepare):
+            return False
     for module in modules:
         closer = getattr(module, "close", None)
         if callable(closer):
@@ -536,6 +566,7 @@ def shutdown_rig(modules, stop_client: Callable[[], None], *,
     run("broker disconnect", stop_client)
     if kill_others is not None:
         run("kill rig processes", kill_others)
+    return True
 
 
 def fire_solenoid(send, port: int, sol: int, ms: int, *, reward_sol: int,
@@ -574,7 +605,7 @@ MANUAL_PULSE_MS = 365
 
 
 def build_solenoid_panel(parent: tk.Misc, client: RigClient,
-                         on_reward_fire=None, on_fire=None) -> None:
+                         on_reward_fire=None, on_fire=None, stopping=None) -> None:
     """Solenoid mapping helper: fire R<port><sol> and watch Rig view markers.
 
     ``on_reward_fire`` (callable(port, ms)) is notified whenever the operator
@@ -596,6 +627,9 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient,
     send_status_var = tk.StringVar(value="")
 
     def send_sol(port: int, sol: int) -> None:
+        if stopping is not None and stopping():
+            send_status_var.set("NOT SENT - Stop incomplete. Finish Stop first.")
+            return
         raw = pulse_var.get().strip()
         try:
             ms = int(raw)
@@ -966,7 +1000,10 @@ def main() -> int:
     def make_task(parent):
         # One shared reward dispatcher for both controllers (docs/decisions/0054).
         # The send closure resolves `client` at fire time (created below).
-        dispatcher = (RewardDispatcher(lambda cmd: client.send(cmd))
+        def task_send(cmd):
+            return send_task_command(client, session_ref, cmd)
+
+        dispatcher = (RewardDispatcher(task_send)
                       if RewardDispatcher is not None else None)
         dispatcher_ref["disp"] = dispatcher
 
@@ -975,7 +1012,7 @@ def main() -> int:
         # built later; resolve it through the shared holder at click time.
         tv = TaskControlView(
             parent, tracker=tracker, camera=camera_ref.get("cam"),
-            pipeline=pipeline, send=lambda cmd: client.send(cmd),
+            pipeline=pipeline, send=task_send,
             dispatcher=dispatcher,
             phase3_cls=Phase3ControlView, rules_cls=RulesControlView,
             session_active=lambda: session_recording(session_ref))
@@ -983,6 +1020,7 @@ def main() -> int:
         # Keep the cross-tab holder pointing at the live Phase 3 controller (the
         # Session panel + behavior readout reach it through here; ADR-0048/0050).
         phase3_ref["p3"] = tv.phase3
+        session_ref["task"] = tv
         return tv
 
     # Registered modules + the single fan-out/reset seam (docs/decisions/0056).
@@ -996,18 +1034,31 @@ def main() -> int:
         modules.append(module)
         router.add_module(module)
 
-    def stop_active_session() -> None:
+    def stop_active_session() -> bool:
         s = session_ref.get("session")
         if s is not None and hasattr(s, "stop_active_session"):
-            s.stop_active_session()
+            return s.stop_active_session()
+        return True
 
-    def on_close(kill_others=None) -> None:
+    def on_close(kill_others=None) -> bool:
         # Session stop, then module closers (CUE_OFF, recording finalized), and
         # only then the broker link and other rig processes (ADR-0239).
-        shutdown_rig(modules, client.stop,
-                     stop_active_session=stop_active_session,
-                     kill_others=kill_others)
+        if not shutdown_rig(modules, client.stop,
+                            stop_active_session=stop_active_session,
+                            kill_others=kill_others):
+            if session_recording(session_ref):
+                title = "Stop incomplete"
+                action = "Press Stop again before quitting."
+            else:
+                title = "Quit paused"
+                action = ("The cue may still be sounding. Check the broker connection "
+                          "and confirm silence before trying to quit again.")
+            messagebox.showerror(
+                title, f"Keep the rat off the maze. {action} If this persists, leave "
+                "the window open and contact the session lead.", parent=root)
+            return False
         root.destroy()
+        return True
 
     def quit_rig() -> None:
         """Close every window start_rig.bat opened, then this GUI itself."""
@@ -1255,7 +1306,9 @@ def main() -> int:
             s.note_operator_pulse(port, sol, ms, counted=counted)
     build_solenoid_panel(rig_controls_left, client,
                          on_reward_fire=on_operator_reward,
-                         on_fire=on_operator_pulse)
+                         on_fire=on_operator_pulse,
+                         stopping=lambda: ("session" in session_ref
+                                           and session_ref["session"].is_stopping()))
     build_cue_panel(rig_controls_left, client)
     build_reward_panel(rig_controls_left, reward_tally)
     build_lick_panel(rig_controls_left, lick_tally)
@@ -1393,6 +1446,8 @@ def main() -> int:
             phase3=phase3_ref.get("p3"), send=lambda cmd: client.send(cmd),
             recordings_root=recordings_root, animal_id=task_animal_id,
             behavior_summary=behavior_summary, config_inputs=config_inputs,
+            finish_behavior=getattr(behavior_ref.get("behavior"), "finish_phase3", None),
+            drain_serial=client.drain_through,
             dispatcher=dispatcher_ref.get("disp"),
             **session_task_wiring(task_ref.get("task")))
         session.widget().pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
@@ -1413,10 +1468,13 @@ def main() -> int:
                 "Experiment Control - settings files", text, parent=root)
     root.after(500, warn_config_problems)
 
-    try:
-        root.mainloop()
-    except KeyboardInterrupt:
-        on_close()
+    while True:
+        try:
+            root.mainloop()
+            break
+        except KeyboardInterrupt:
+            if on_close():
+                break
     return 0
 
 

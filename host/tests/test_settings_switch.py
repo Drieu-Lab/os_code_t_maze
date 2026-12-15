@@ -10,7 +10,7 @@ from tmaze.core.phase3 import phase3_config
 from tmaze.core.phase3.phase3_config import default_config
 from tmaze.core.session.settings_switch import (
     FILES, TAB, SwitchReset, boxes_editable, change_lines, config_changes,
-    fresh_arm, position_of, release_after_stop, release_on_untick,
+    fresh_arm, position_of, release_on_untick,
     switch_locked)
 from tmaze.paths import host_dir
 
@@ -78,10 +78,6 @@ class FreezeTest(unittest.TestCase):
     def test_an_untick_ends_the_run_only_outside_a_recording(self):
         self.assertTrue(release_on_untick(recording=False))
         self.assertFalse(release_on_untick(recording=True))
-
-    def test_a_stop_ends_the_run_only_once_unticked(self):
-        self.assertTrue(release_after_stop(armed=False))
-        self.assertFalse(release_after_stop(armed=True))
 
 
 def _rules_file() -> dict:

@@ -78,6 +78,11 @@ appear on screen.
      the stage is `Free`; the summary lists the hand-given water and the
      notes only (ADR-0284). Nothing else to set on the Task tab: go to the
      Session panel.
+
+   Before Start, switching controllers waits for the old controller to finish.
+   If **Controller switch stopped** appears, the selection has not changed.
+   Keep the rat off the maze, confirm silence, then use **Quit rig** and
+   relaunch (step 9). Do not start another recording in that window.
 3. **Phase 3 Cued:** check **Settings from** (next to Arm). It is on
    **Files** for every new rat, the normal case: the boxes then show, greyed,
    what the rat will get from `phase3.json`, its cued preset and its roster
@@ -102,7 +107,7 @@ appear on screen.
      **Reload** are greyed out, and the values taken at Arm hold until the
      recording ends: re-ticking Arm or a Restart inside the recording keeps
      them. To change a value: before Start, untick Arm, change it, tick Arm;
-     after Start, Stop, untick, change it and start a new session.
+     after Start, Stop, change it, arm again and start a new session.
    - **Probe this session** starts at the rat's default: its preset's probe
      on/off if the preset sets one, else `phase3.json`'s
      (`sequence.probe_blocks.enabled`). Ticked means an unrewarded probe
@@ -217,8 +222,17 @@ appear on screen.
 
 ### 7. Stop
 
-1. Press **Stop session** (or **STOP SESSION - cap reached**), then take the rat
-   out. Stop waits a few seconds for the video to finish writing.
+1. Take the rat out, then press **Stop session** (or **STOP SESSION - cap
+   reached**). Stop blocks automatic cues and rewards, finishes saving events
+   already received, unticks Arm and waits for video to finish. The Phase 3
+   results stay visible, read-only. Wait for **session ended**. If you see
+   **Stop incomplete**, keep the rat off the maze and press Stop again.
+   Start, Arm and **Solenoid test** are blocked until Stop finishes.
+   If the warning persists, leave the window open and contact the session lead.
+   If **CUE_OFF not sent** appears, keep the rat off the maze and check the
+   broker connection. The rig retries even without tracking. **Arm Phase 3**
+   is refused while the command still cannot be sent. Confirm the tone has
+   actually stopped before preparing another session or quitting.
 2. There is no summary pop-up. The water earned, the daily target and the
    supplement owed are written to `summary/session_summary_<id>.txt` in the
    session folder. They are also in the cap-reached note (for Rules Shaping,
@@ -228,33 +242,26 @@ appear on screen.
 ### 8. Next rat
 
 - Change **Animal ID**.
-- **Phase 3 Cued: arm again for every rat.** On the Task tab, untick **Arm
-  Phase 3**, then tick it again. **Sequence seed** shows a new number by
-  itself once the session is stopped and Arm unticked, so the new session
+- **Phase 3 Cued: arm again for every rat.** On the Task tab, check the
+  settings before ticking **Arm Phase 3**. **Sequence seed** shows a new
+  number at Stop, so the new session
   gets a new trial order (unless `phase3.json` pins the seed; then **New**
   draws one by hand). This gives the rat its own trial sequence, reward size, cue side and
   session cap. **Settings from** is back on Files and **Probe this session**
   back at the new rat's default; flip to Tab or change the tick again if this
   rat needs it. Check the red line, the reward box and the cap readout as in
   step 4.
-- Never start a new rat on the previous rat's arm: it would continue that
-  rat's trial sequence and session cap. Start refuses it ("Session - re-arm
-  Phase 3 for this rat").
+- If you change the Animal ID after arming, untick and re-tick Arm for
+  the new rat. Start refuses a mismatch ("Session - re-arm Phase 3 for this rat").
 - Recording the *same* rat again (for example after a camera problem) also
-  needs a re-arm: press Stop, untick and re-tick **Arm Phase 3**, then Start.
-  Start refuses until you do ("Session - re-arm Phase 3 for a new session"),
-  so no session file repeats another's trials or water. The new session gets
-  a new trial order (the seed is redrawn at the untick, as between rats) and
-  a fresh session limit, and **Probe this session**
-  goes back to the rat's default. To give the rat less this time, untick Arm,
-  flip **Settings from** to Tab, shorten the limit, then tick Arm. At Start a
+  needs a new Arm after Stop. Each recording gets its own trial order and
+  session limit, and **Probe this session** goes back to the rat's default.
+  To give the rat less this time, flip **Settings from** to Tab, shorten
+  the limit, then tick Arm. At Start a
   note on the timeline names the rat's earlier Phase 3 sessions today (since
   Experiment Control was opened), with their trials, task water and probe;
   each session's summary counts only its own water, so add the day's
   summaries together when you set the supplement.
-- After the last Stop of the day, untick **Arm Phase 3**: while it stays
-  ticked the rig keeps running trials and giving water that no session
-  records.
 - The **Restart** button during a recording starts the trial sequence again in
   a new file. If the session cap is on, a second pop-up asks what the cap
   does: **Yes** keeps counting (same clock from Start, same trials so far; the
@@ -274,9 +281,16 @@ appear on screen.
 ### 9. End of day
 
 In Experiment Control, click **Quit rig (close all windows)** and confirm. This
-stops any session, silences the cue, and closes the broker and Lick Tuner.
-Closing the window with its X also stops cleanly, but leaves the other two
-windows open.
+stops any session, requests cue silence, and closes the broker and Lick Tuner.
+The window's X also stops the session, but leaves the other two windows open.
+If either shows **Stop incomplete**, the windows stay open. Keep the rat off
+the maze and press **Stop** again. Wait for **session ended** before quitting
+again. If Stop still fails, leave the windows open and contact the session lead.
+If you see **Quit paused**, a cue may still be sounding, even before Start.
+Keep the rat off the maze and leave the windows open for the automatic silence
+retry. Changing controllers, arming and starting another recording are blocked.
+Check the broker connection, confirm silence and try quitting again. If it
+persists, contact the session lead. Relaunch before training.
 
 Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 
@@ -303,7 +317,6 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Session - rig not in Free Roam** | Rig view, click **Free Roam**, press Start again. |
 | **Session - re-arm Phase 3 first** | `animals.json`, `reward_calibration.csv` or (for a rat with a cued preset) `phase3_presets.json` changed since you armed. Untick and re-tick **Arm Phase 3**, check the Pulse and cue side, press Start. |
 | **Session - re-arm Phase 3 for this rat** | Phase 3 is still armed for another rat, or its reward was sized for another rat because the Animal ID changed after you ticked Arm (the message names both). Untick and re-tick **Arm Phase 3** (click **New** beside **Sequence seed** first if it has not changed since the last rat, as in step 8), press Start. The re-arm only takes effect with tracking on and the rig in Free Roam; turn them on first. If you just re-ticked it, wait a moment and press Start again. |
-| **Session - re-arm Phase 3 for a new session** | **Arm Phase 3** is still ticked from the session you stopped (the message names it). Untick and re-tick it, press Start. The new session starts a fresh trial sequence and limit; shorten the limit by hand under Tab first if the rat should get less. |
 | **Session - Phase 3 re-arm not applied yet** | You re-ticked **Arm Phase 3**, but the fresh run has not begun. It begins once the task can run: usually tracking on and the rig in Free Roam; the Phase 3 status line names what is missing. Fix it, wait a moment, press Start again. |
 | **Session - rules not armed** | Task tab, tick **Arm rules**, press Start again. For a recording with no rules, pick **Free Recording** instead. |
 | **Session - re-arm the rules for this rat** | The rules were armed for another rat (the message names both). Untick and re-tick **Arm rules**, check the reward line, press Start. |

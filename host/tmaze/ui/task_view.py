@@ -50,8 +50,10 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, List, Optional, Tuple
 
+from tmaze.core import runtime_errors
 from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 from tmaze.core.session.session_start import session_mode_label
+from tmaze.core.session.task_interface import shutdown_pending
 
 try:
     from tmaze.ui.tooltips import tip
@@ -183,6 +185,28 @@ class TaskControlView:
             except Exception:
                 pass
 
+    def is_stopping(self) -> bool:
+        """Both children share one sender, even without the Session panel."""
+        return shutdown_pending(self.phase3, self.rules)
+
+    def prepare_shutdown(self) -> bool:
+        """Withdraw both permissions before waiting for either worker (ADR-0287)."""
+        if self.rules is not None:
+            self.rules.begin_shutdown()
+        ready = False
+        try:
+            if self.phase3 is not None and not self.phase3.prepare_shutdown():
+                return False
+            ready = self.rules is None or self.rules.prepare_shutdown()
+            return ready
+        finally:
+            if not ready and self.phase3 is not None:
+                # A failed Quit blocks the shared sender. Leave only the
+                # closing panel visible and disarm any other controller.
+                label = session_mode_label(MODE_PHASE3)
+                self._selector_var.set(label)
+                self._show(label, recovery=True)
+
     def close(self) -> None:
         self._closed = True
         for _, module in self._panels:
@@ -225,7 +249,9 @@ class TaskControlView:
 
     def _on_select(self, _evt=None) -> None:
         label = self._selector_var.get()
-        if label != self._current_label and self._session_is_active():
+        if label == self._current_label:
+            return
+        if self._session_is_active():
             # The mode is fixed from Start to Stop: switching would disarm the
             # controller the session is recording (docs/decisions/0245).
             self._selector_var.set(self._current_label)
@@ -236,13 +262,34 @@ class TaskControlView:
                 "kind (Phase 3 Cued, Rules Shaping or Free Recording) from "
                 "Start to Stop.")
             return
+        if self.is_stopping():
+            self._selector_var.set(self._current_label)
+            messagebox.showinfo("Quit paused", "Confirm silence and retry Quit before training.")
+            return
         self._show(label)
 
-    def _show(self, label: str) -> None:
+    def _show(self, label: str, *, recovery=False) -> None:
         """Show the selected controller and disarm every other one (exclusive:
         only the visible controller may actuate; docs/decisions/0053)."""
         if label == self._current_label:
             return
+        # Hiding a panel is not enough: an earlier frame can still be
+        # deciding a reward. A failed Quit already owns both workers and
+        # only changes which panel is visible for recovery (ADR-0287).
+        if self._current_label and not recovery and self.session_mode() != MODE_FREE:
+            outgoing = dict(self._panels)[self._current_label]
+            try:
+                ready = outgoing.release_for_switch()
+            except Exception as exc:
+                runtime_errors.report("controller_switch", exc)
+                ready = False
+            if not ready:
+                self._selector_var.set(self._current_label)
+                messagebox.showerror(
+                    "Controller switch stopped",
+                    "The previous controller has not finished. Keep the rat off "
+                    "the maze, confirm silence and use Quit rig before training.")
+                return
         self._current_label = label
         for name, module in self._panels:
             widget = module.widget()

@@ -4,7 +4,7 @@ timeutil.py - one home for host wall-clock ISO stamps.
 Every host-side ISO 8601 timestamp the rig writes (manifest t0/t_end, trial +
 excursion ``*_iso`` columns, serial receipt stamps, sidecar ``session_t0_iso``,
 notes, the summary/config ``generated_iso``, and the records/registry stamps)
-goes through ``now_iso`` so they are all **offset-aware** - they carry the host's
+uses ``now_iso`` or ``receipt_iso`` so they are **offset-aware** - they carry the host's
 UTC offset, e.g. ``2026-09-19T13:12:00.123-04:00`` (review finding S9,
 docs/decisions/0182).
 
@@ -16,7 +16,7 @@ timezone. A bundle analysed on a machine in a different zone than the rig then
 mis-aligns by the offset. An offset in the string makes the instant unambiguous,
 so the reader's timezone no longer matters.
 
-Pure stdlib; no Tk/IO. Headless tests: python -m unittest test_timeutil (host/).
+Pure stdlib; no Tk/IO. Receipt checks: tests.test_session_day (host/).
 """
 
 from __future__ import annotations
@@ -33,3 +33,8 @@ def now_iso(timespec: str = "milliseconds") -> str:
     bundle streams; ``"seconds"`` for the records change log).
     """
     return _dt.datetime.now().astimezone().isoformat(timespec=timespec)
+
+
+def receipt_iso(wall: float) -> str:
+    """Use the same host receipt instant in serial and trial files (ADR-0287)."""
+    return _dt.datetime.fromtimestamp(wall).astimezone().isoformat(timespec="milliseconds")

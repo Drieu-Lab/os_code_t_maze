@@ -68,7 +68,7 @@ from tmaze.core import cue_calibration
 from tmaze.core import cue_command
 from tmaze.core.cue_command import CueStimulus
 from tmaze.core.records import animals, changed_since, stamp_files
-from tmaze.core.timeutil import now_iso
+from tmaze.core.timeutil import now_iso, receipt_iso
 from tmaze.core.cue_gate import CHOICE, RETURN, CueGate, CueParams
 from tmaze.core.phase3.alternation import AlternationBlockConfig
 from tmaze.core.phase3.debias import DebiasBlockConfig
@@ -99,6 +99,7 @@ from tmaze.core.session import task_summary
 from tmaze.core.session import session_start
 from tmaze.core.session import settings_switch
 from tmaze.core.session import settings_used as settings_used_record
+from tmaze.core.session.session_log import clock_snapshot
 from tmaze.core.session.session_meta import MODE_PHASE3
 from tmaze.core.session.task_interface import StartChecks, collect_parts
 from tmaze.core.session.session_notes import (
@@ -519,6 +520,8 @@ class Phase3ControlView(VisionActuator):
         # resends CUE_OFF BEFORE any new cue - the firmware ignores CUE_ON while a
         # tone plays. Actuation-thread only, like _active_cue.
         self._cue_off_pending: Optional[tuple] = None
+        self._stop_silenced_iso = None  # first successful Stop silence, across retries
+        self._quit_pending = False  # a failed Quit is for recovery only, not a new run
         # Operator controls (Rig-view buttons; docs/decisions/0058). ``_paused`` is
         # a plain Tk-thread bool (button + poll both run on the Tk thread) folded
         # into the atomic snapshot for the actuation thread. ``_restart_count``
@@ -528,16 +531,11 @@ class Phase3ControlView(VisionActuator):
         # Session cap state (docs/decisions/0190). ``_cap_reached`` is None while
         # running; once a limit is met it holds ``{reason, iso, trial_index,
         # completed, elapsed_s}`` and the actuation thread behaves as if paused
-        # (no cue, no reward) until a fresh arm / Restart lifts it - it
-        # deliberately SURVIVES Stop, so a capped rat still in the maze is not cued
-        # again by the still-armed task. ``_cap_base_done`` is the scored count when
-        # the cap anchor was taken, so the trial limit counts from the FIRST Start
-        # (like the clock), not from arm. The anchor (base + ``_cap_t0``) is taken
-        # ONCE at that first Start and PRESERVED across a stop->restart of the
-        # recording (docs/decisions/0198), so a codec-driven restart doesn't reset
-        # the budget; ``_cap_anchored`` guards it. A fresh arm clears it for the
-        # next Start to take; a Restart during a recording takes a fresh budget at
-        # once, from the Restart (docs/decisions/0262). Written ONLY on the actuation thread - the Start anchor is taken by
+        # (no cue, no reward). Stop disarms and keeps the final cap result
+        # for the summary. The next arm starts fresh (ADR-0287).
+        # ``_cap_base_done`` is the scored count at Start, so the trial
+        # limit counts from Start, not Arm. During a run only the actuation
+        # thread writes the cap state - the Start anchor is taken by
         # the rebind command, not on the Tk thread - and read by the cap check
         # directly, never through a snapshot copy that could still hold the
         # previous run's start (docs/decisions/0262). The Tk status poll reads it.
@@ -563,10 +561,6 @@ class Phase3ControlView(VisionActuator):
         self._armed_disarm_count = 0
         self._armed_settings: Optional[tuple] = None
         self._unapplied_settings = False
-        # ``(session_id, untick count)`` taken at a Stop that left Arm ticked:
-        # that session recorded the run, and Start refuses it until Arm is
-        # unticked again (docs/decisions/0285). Tk thread only.
-        self._recorded_run: Optional[Tuple[str, int]] = None
         # The center-well lick channel (reward-collection lick), from the shared
         # rig-config pin map (ADR-0021/0022); None if unavailable -> no lick times.
         self._center_lick = load_rig_config().lick_index_by_role.get("center")
@@ -682,8 +676,10 @@ class Phase3ControlView(VisionActuator):
 
         Reads the pre-parsed protocol.LineInfo (docs/decisions/0056). Also snoop
         center-well lick edges (the reward-collection lick) and hand them to the
-        actuation thread, which is the sole writer of the data log (this method
-        runs on the serial-reader thread; ADR-0043/0047)."""
+        actuation thread. Tk delivers receipts and takes over the stopped
+        log only after the worker has finished (ADR-0287)."""
+        if self._old_receipt(info) and info.mode is None and info.version is None:
+            return
         # A fresh PROTO handshake after we've already seen a running firmware clock
         # means the Due rebooted mid-session (S8, docs/decisions/0184). Hand it to
         # the actuation thread (sole actuator) to re-assert CUE,VISION + log it;
@@ -732,20 +728,61 @@ class Phase3ControlView(VisionActuator):
             index, rising = lick
             if rising and index == self._center_lick:
                 fw_ms = info.parsed.ms if info.parsed is not None else None
-                # Carry a monotonic stamp (same clock as the fast-view frames,
-                # ADR-0069) so the dispenser's lick freshness/top-up timing lines
-                # up with visit_tick; the ISO string stays for the data log.
-                self._enqueue_act(("lick", _now_iso(), fw_ms, time.monotonic()))
+                # Log the same instant as serial, even when Tk receives the
+                # batch at Stop. Leave the live dispenser clock unchanged.
+                wall = getattr(info, "recv_wall", None)
+                iso = receipt_iso(wall) if wall is not None else _now_iso()
+                self._enqueue_act(("lick", iso, fw_ms, time.monotonic()))
+
+    def is_stopping(self) -> bool:
+        """Socket-safe check, including Quit between Arm and Start (ADR-0287)."""
+        return self._closing or self._quit_pending
+
+    def release_for_switch(self) -> bool:
+        """Close pre-Start work without treating a switch as a recorded Stop."""
+        if not self.prepare_shutdown(switching=True):
+            return False
+        self._quit_pending = False  # the old worker stays sealed until Arm
+        return True
+
+    def prepare_shutdown(self, *, switching=False) -> bool:
+        """Keep the broker and Tk retries alive until silence is sent (ADR-0287)."""
+        self._quit_pending = True
+        if self._session_id:
+            return False  # the recording must finish first
+        # Until Arm is retired, a cue may also be playing before Start.
+        # Stop that worker's run once, just as for a recording.
+        if self._armed_at is not None and not self._withdrawn:
+            self.withdraw_permission(clock_snapshot())
+        if self._closing:
+            if not self.finish_pending():
+                self._enable_var.set(False)  # cannot Start while Quit waits
+                return False
+            self.on_stop()
+            if switching:
+                self._closing = False  # no new seed or settings reset on a switch
+            else:
+                self.after_stop()
+        if self._cue_off_pending and not self._cue_off():
+            return False
+        # Rules may still be finishing a send. Don't admit a new Arm while
+        # the shared shutdown can still pause on that worker.
+        return True
 
     def close(self) -> None:
         self._closed = True
         # Stop the actuation thread + unsubscribe (VisionActuator) before the
         # best-effort DAC restore below.
         self._stop_actuation()
-        # Best-effort: silence the tone + restore firmware autonomy.
+        # Quit can follow Stop without another poll. Restoring beam control
+        # does not silence an existing tone. Retry before broker disconnect,
+        # without stamping a closed trial file (ADR-0287).
+        if self._gate_was_open or self._cue_off_pending or self._active_cue:
+            if not self._cue_off() and self._cue_off_pending:
+                self._cue_off()
         if self._gate_was_open:
-            self._send_cmd("CUE_OFF")
             self._send_cmd("CUE,BEAM")
+        self._quit_pending = False
 
     # ----------------------------------------------- Session controller seams
     def is_armed(self) -> bool:
@@ -788,19 +825,7 @@ class Phase3ControlView(VisionActuator):
         else:
             self._edit_baseline = None
             self._edit_pending = None
-            # Stop released the context (docs/decisions/0060): the task stays armed
-            # and MUTED (``_cap_reached`` deliberately persists so a rat left in the
-            # maze is not re-cued, ADR-0190), but the Rig-view "remove rat, Stop
-            # session" banner is now stale. The actuation thread will NOT clear it
-            # on its own - a capped task is frozen (no rows change, so no republish)
-            # and the rebind below no-ops on an empty session_id - so drop the cap
-            # field from the already-published readers' snapshot right here. The
-            # session_id is cleared above, so any later republish also drops it; a
-            # frozen dataclasses.replace keeps every other field of the final table
-            # (docs/decisions/0192).
-            st = self._state
-            if st is not None and st.cap_reached is not None:
-                self._state = replace(st, cap_reached=None)
+            self._log_path = self._excursion_path = None
         # Publish the new context BEFORE asking for the rebind: the Tk poll would
         # otherwise be up to POLL_INTERVAL_MS behind, and the thread would rebind
         # using the PREVIOUS session's snapshot.
@@ -808,7 +833,8 @@ class Phase3ControlView(VisionActuator):
             self._publish_snapshot()
         except tk.TclError:
             return
-        self._enqueue_act(("cmd", "rebind"))
+        if session_id:
+            self._enqueue_act(("cmd", "rebind"))
 
     def arm(self, session_id: str = "", out_dir: str = "") -> None:
         """Arm Phase 3, recording an optional coordinated ``session_id`` / ``out_dir``
@@ -834,19 +860,20 @@ class Phase3ControlView(VisionActuator):
     def disarm(self) -> None:
         """Disarm Phase 3. No-op if tab unavailable.
 
-        The Session controller no longer calls this on Stop (Phase 3 keeps running
-        so the task + stats persist; docs/decisions/0060) - this remains for a
-        direct/programmatic disarm."""
+        Switching away also retires the final display. Session Stop itself
+        keeps the final results available (ADR-0287)."""
         if not hasattr(self, "_enable_var"):
             return
         self._enable_var.set(False)
+        if self._state is not None and self._state.finished:
+            self._state = None
+            self._status_text = "phase 3: off"
+            self._clear_cap_anchor()  # Stop handed the run back to Tk
+        else:
+            self._enqueue_act(("cmd", "cap_clear"))
         self._session_id = ""
         self._session_out_dir = ""
         self._session_t0 = None
-        # A direct disarm ends the run: drop the cap anchor so the next arm+Start
-        # re-anchors a fresh budget (docs/decisions/0198), on the actuation
-        # thread, the cap state's only writer (docs/decisions/0262).
-        self._enqueue_act(("cmd", "cap_clear"))
 
     def current_log_path(self) -> Optional[str]:
         """Path of the in-progress session data file, or None until the gate
@@ -900,11 +927,12 @@ class Phase3ControlView(VisionActuator):
 
     def set_paused(self, paused: bool) -> None:
         """Mute/unmute the cues (freezes trial progress without disarming)."""
-        self._paused = bool(paused)
+        if not self._withdrawn:
+            self._paused = bool(paused)
 
     def toggle_paused(self) -> bool:
         """Flip the pause state; return the new value (for the toggle button)."""
-        self._paused = not self._paused
+        self.set_paused(not self._paused)
         return self._paused
 
     def is_paused(self) -> bool:
@@ -994,6 +1022,16 @@ class Phase3ControlView(VisionActuator):
         """Sole caller of CueGate.step / TaskEvents.update / Phase3Task.update /
         self._send (ADR-0043). Called by the shared VisionActuator loop with the
         atomic snapshot; splits frames from routed center-well lick edges."""
+        # While finishing, retain received evidence and Start's pending
+        # file binding, never replay frames or edits as new trials (ADR-0287).
+        if self._withdrawn and (not self._session_id or item[0] == "frame"
+                                or (item[0] == "cmd" and item[1] != "rebind")):
+            return
+        if (self._state is not None and self._state.finished
+                and item[0] != "frame" and item != ("cmd", "version")):
+            # A fresh Arm may need VERSION to open the gate for noise cues.
+            # Nothing else should edit the previous table before that frame.
+            return
         if item[0] == "lick":
             self._process_lick(item[1], item[2], item[3])
         elif item[0] == "cmd":
@@ -1134,7 +1172,7 @@ class Phase3ControlView(VisionActuator):
             self._restart_session(snap, keep_cap=name == "restart_keep_cap")
             return
         if name == "rebind":
-            # Start or Stop: a new recording has none of the old one's runs.
+            # A new recording has none of the old one's runs.
             self._earlier_runs = ("", 0, 0.0, 0)
             self._take_cap_anchor(snap)
             self._rebind_session_output(snap)
@@ -1271,9 +1309,13 @@ class Phase3ControlView(VisionActuator):
         ``iso`` default to the current trial and now."""
         if trial_index is None:
             trial_index = self._task.index if self._task is not None else 0
-        if iso is None:
-            iso = _now_iso()
-        if self._send_cmd("CUE_OFF"):
+        # Stop can have silenced the tone before the worker released its log.
+        # Consume that success once, without re-sending or moving its stamp.
+        # For an unrecorded run also silence after the worker finishes.
+        # A standalone sender may already have accepted the cue.
+        sent_at = self._stop_silenced_iso if self._withdrawn and self._session_id else None
+        if sent_at is not None or self._send_cmd("CUE_OFF"):
+            iso = sent_at or iso or _now_iso()
             if log_stop:
                 if self._active_cue == CHOICE:
                     self._log_call(lambda: self._log.choice_cue_stopped(
@@ -1286,6 +1328,7 @@ class Phase3ControlView(VisionActuator):
             return True
         if self._active_cue is None:
             return False
+        iso = iso or _now_iso()
         if self._cue_off_pending is None:
             self._send_fails += 1
             runtime_errors.report(
@@ -1294,7 +1337,7 @@ class Phase3ControlView(VisionActuator):
             self._emit_intervention(
                 AUTO_SEND_FAILED,
                 f"CUE_OFF send failed (not on the wire) - {self._active_cue} "
-                "cue may still be sounding; retrying every frame",
+                "cue may still be sounding; retrying",
                 trial_index, iso)
             self._cue_off_pending = (trial_index, log_stop)
         elif log_stop:
@@ -1513,7 +1556,7 @@ class Phase3ControlView(VisionActuator):
         split the firmware ms timeline at the reboot, since its clock restarts at 0).
         """
         self._fw_resets += 1
-        if self._gate_was_open:
+        if self._gate_was_open and not self._withdrawn:
             self._silence_and_rearm()        # CUE_OFF + per-trip cue/gate/well reset
             self._send_cmd("CUE,VISION")     # host re-owns the DAC (a reboot cleared it)
             note = ("firmware reset detected mid-session - re-asserted CUE,VISION "
@@ -1535,10 +1578,13 @@ class Phase3ControlView(VisionActuator):
             else:
                 self._arm_session(snap)
         elif not snap.gate_open and self._gate_was_open:
+            closed = getattr(bundle, "mono_ts", None)
+            if closed is None:
+                closed = time.monotonic()
             self._cue_off()
             self._send_cmd("CUE,BEAM")       # restore firmware autonomy
             self._gate.reset()
-            self._publish_state(armed=False)  # keep the last table, mark disarmed
+            self._publish_state(armed=False, closed=closed)
         elif snap.gate_open and self._log is not None \
                 and snap.disarm_count != self._armed_disarm_count:
             # Untick + re-tick inside one Tk poll: the gate never looked closed,
@@ -1559,6 +1605,8 @@ class Phase3ControlView(VisionActuator):
             self._write_log()
             self._publish_state(armed=snap.gate_open)
 
+        if self._withdrawn:
+            return
         if not snap.gate_open or self._task is None or self._seq is None:
             self._publish_status(snap)
             return
@@ -1661,7 +1709,7 @@ class Phase3ControlView(VisionActuator):
                     # carry the relative cue-zone dwell (ADR-0108/0109).
                     self._choice_cue_on_iso = iso
                     self._log_call(lambda: self._log.choice_cue_started(idx, iso))
-                else:
+                elif not self._withdrawn:
                     self._note_send_failed("CHOICE", idx, iso)
                 changed = True
         elif d.started == RETURN:
@@ -1685,7 +1733,7 @@ class Phase3ControlView(VisionActuator):
                     self._pending_return_cue_ack_index = idx
                     self._log_call(lambda: self._log.return_cue_started(
                         idx, d.return_arm or "", cue, iso))
-                else:
+                elif not self._withdrawn:
                     self._note_send_failed("RETURN", idx, iso)
                 changed = True
         elif d.stopped:
@@ -1789,8 +1837,8 @@ class Phase3ControlView(VisionActuator):
         # runs out always finishes (the rat heard the cue; withholding its reward
         # would be an unearned punishment). The trial limit is naturally met on the
         # advance that completes the Nth trial. Only counts once a session has been
-        # Started (needs the cap anchor, preserved across a recording restart;
-        # docs/decisions/0198); a manual/unrecorded arm is uncapped. The anchor
+        # started (needs the cap anchor); a manual/unrecorded arm is uncapped.
+        # The anchor
         # is the run's own, not the snapshot's copy, which on the frame of a
         # re-arm still holds the previous rat's Start (docs/decisions/0262).
         # The actuation queue drops items when full, so a recording whose
@@ -1887,9 +1935,8 @@ class Phase3ControlView(VisionActuator):
 
     def _take_cap_anchor(self, snap: _Phase3Snapshot) -> None:
         """Session Start (the rebind command): anchor the cap budget at this
-        Start unless this run is already anchored, so a stop->restart of the
-        recording keeps one budget (docs/decisions/0198). Trials run between arm
-        and the first Start don't count (the base is the scored count now).
+        Start unless a frame already took it. Trials run between arm
+        and Start don't count (the base is the scored count now).
         Actuation thread only (docs/decisions/0262)."""
         if not snap.session_id or self._cap_anchored:
             return
@@ -1932,7 +1979,13 @@ class Phase3ControlView(VisionActuator):
         if mono is None:
             return 0.0
         try:
-            return max(0.0, time.monotonic() - float(mono))
+            # A frame already in progress may reach its limit check while
+            # Stop waits for it. Waiting time is not training (ADR-0287).
+            now = time.monotonic()
+            cutoff = self._stop_at
+            if cutoff is not None:
+                now = min(now, cutoff["mono"])
+            return max(0.0, now - float(mono))
         except (TypeError, ValueError):
             return 0.0
 
@@ -1971,7 +2024,7 @@ class Phase3ControlView(VisionActuator):
         changed = False
         if self._log is not None and self._log.lick(iso, fw_ms):
             changed = True
-        if self._well is not None and self._center_lick is not None:
+        if not self._withdrawn and self._well is not None and self._center_lick is not None:
             res = self._well.on_lick(self._center_lick, mono, credit_pending=False)
             for fire in res.actions:
                 if self._dispatch_fire(fire):
@@ -1985,7 +2038,7 @@ class Phase3ControlView(VisionActuator):
                     changed = True
         if changed:
             self._write_log()
-            self._publish_state(armed=True)
+            self._publish_state(armed=self._gate_was_open)
 
     def _process_cue_ack(self, fw_ms, seed=None) -> None:
         """Bind a firmware CHOICE cue-on echo's ms (and AM noise seed) to the
@@ -2031,7 +2084,7 @@ class Phase3ControlView(VisionActuator):
         if self._log is not None:
             fn()
 
-    def _publish_state(self, *, armed: bool) -> None:
+    def _publish_state(self, *, armed: bool, closed: Optional[float] = None) -> None:
         """Publish an immutable freeze of the table for cross-tab readers (P0,
         docs/decisions/0050). Called by the actuation thread whenever the table
         changes (and on arm/disarm), so readers on the Tk thread always see a
@@ -2043,16 +2096,16 @@ class Phase3ControlView(VisionActuator):
         idx = self._task.index if self._task is not None else 0
         # Pass the ADR-0190 cap record (a plain dict, copied) so the Rig-view
         # banner can alert off the published snapshot (docs/decisions/0190/0192).
-        # Gated on an ACTIVE recording session (``_session_id`` set): ``_cap_reached``
-        # deliberately SURVIVES Stop to keep the still-armed task muted (ADR-0190),
-        # but the "remove rat, Stop session" banner is stale once Stop was pressed,
-        # so it is only published while the capped session is still recording. It
-        # clears on the next Start (which also resets ``_cap_reached``).
+        # The final readout keeps the table but not the "Stop" banner.
         cap = (dict(self._cap_reached)
                if (self._cap_reached and self._session_id) else None)
         ex = self._excursion_log.rows if self._excursion_log is not None else ()
+        # Preserve the first closure instant across later log publications.
+        if not armed and closed is None and self._state is not None:
+            closed = self._state.gate_closed_mono
         self._state = log.snapshot(idx, armed=armed, cap_reached=cap,
-                                   excursions=ex)
+                                   excursions=ex, arm_mono=self._armed_at,
+                                   gate_closed_mono=closed)
 
     def _record_write_result(self, slot: str, path: Optional[str],
                              exc: Optional[OSError]) -> None:
@@ -2333,7 +2386,7 @@ class Phase3ControlView(VisionActuator):
         raised. Callers that log a command as done - the cue-onset stamps - gate
         that logging on this return so the trial CSV never records a cue that did
         not actually play."""
-        if self._send is None:
+        if self._send is None or (self._withdrawn and cmd not in ("CUE_OFF", "CUE,BEAM")):
             return False
         try:
             return bool(self._send(cmd))
@@ -2346,6 +2399,8 @@ class Phase3ControlView(VisionActuator):
         suppress it) and accumulate the dispensed volume. Falls back to a direct
         R<port> send (no backstop; fired only if the send reached the wire) if no
         dispatcher is wired. ADR-0054/0068/0238."""
+        if self._withdrawn:
+            return False
         if self._dispatcher is None:
             if not self._send_cmd(f"R{fire.port}1,{fire.ms}"):
                 self._note_reward_send_failed(fire)
@@ -2356,7 +2411,8 @@ class Phase3ControlView(VisionActuator):
             return True
         rec = self._dispatcher.fire(
             fire.port, fire.ms, reason=f"phase3_{fire.reason}", rule_id="phase3",
-            min_interval_ms=self._act_snapshot.reward_min_interval_ms)
+            min_interval_ms=self._act_snapshot.reward_min_interval_ms,
+            may_send=self._may_send)
         if rec.fired:
             self._reward_ul += rec.volume_ul
             self._reward_pulses += 1
@@ -4036,6 +4092,12 @@ class Phase3ControlView(VisionActuator):
         self._in_poll = True
         self._next_cache = None
         try:
+            if self._closing and not self._session_id:
+                # Quit before Start timed out. Until the worker hands back,
+                # only request silence; do not touch its cue or trial state.
+                self._request_stop_silence()
+            elif self._sealed and not self._session_id and self._cue_off_pending:
+                self._retry_cue_off()  # safety only; never stamp the closed file
             self._sync_probe_tick()
             if self._shown_settings_from() == FROM_FILES:
                 self._show_in_boxes(self._shown_values())
@@ -4108,6 +4170,19 @@ class Phase3ControlView(VisionActuator):
             return
         if self._refusing_arm:
             return                          # our own untick below; never armed
+        if armed and self._quit_pending:
+            self._refuse_arm("Quit paused. Confirm silence and retry Quit before training.")
+            return
+        if armed and self._closing:
+            self._refuse_arm("Stop incomplete. Finish Stop before arming again.")
+            return
+        if armed and self._sealed and self._cue_off_pending:
+            # The stopped run still belongs to Tk. Don't hand it back to
+            # frame-driven retries: tracking may be off indefinitely.
+            if not self._cue_off():
+                self._refuse_arm("CUE_OFF not sent. Check sound and the broker "
+                                 "connection before arming again.")
+                return
         if armed and self._config_error:
             self._refuse_arm(config_problems.arm_refusal_text(
                 os.path.basename(self._config_path), self._config_error,
@@ -4121,9 +4196,6 @@ class Phase3ControlView(VisionActuator):
                 # pauses it, and the run keeps its values (docs/decisions/0279),
                 # its preset (0275) and its probe tick (0276).
                 self._end_run_values()
-            if self._recorded_run is not None and not self._session_id:
-                self._recorded_run = None
-                self._new_seed_after_stop()
         else:
             if not self._was_armed:
                 fresh = settings_switch.fresh_arm(self._run is not None)
@@ -4153,10 +4225,17 @@ class Phase3ControlView(VisionActuator):
                     self._refresh_seq_info()
             if self._run is not None:
                 self._armed_reward = self._run.sizing
+                if not self._was_armed and not self._session_id:
+                    # A frame can arrive before the next screen refresh.
+                    # Replace the previous animal's settings before reopening
+                    # the worker after Stop or a controller switch (ADR-0287).
+                    if self._sealed:
+                        self._publish_snapshot()
+                    self._allow_new_run()
         self._was_armed = armed
 
     def _end_run_values(self) -> None:
-        """The run is over (an untick, a refusal or a Stop outside a
+        """The run is over (Stop, or an untick or refusal outside a
         recording): drop what it held, so the next tick takes everything
         afresh."""
         self._armed_preset = None
@@ -4303,44 +4382,65 @@ class Phase3ControlView(VisionActuator):
         return StartChecks(files_changed=list(self.files_changed_since_arm()),
                            rearm_pending=bool(self.rearm_pending()),
                            reward_sized_for=(armed.animal if armed is not None
-                                             else None),
-                           run_recorded_by=self.run_recorded_by())
+                                             else None))
 
-    def run_recorded_by(self) -> Optional[str]:
-        """The session whose Stop left Arm ticked, while Arm has not been
-        unticked since; else None. Start refuses meanwhile, so a bundle never
-        repeats another bundle's trials or water and the probe tick and
-        values reset first (docs/decisions/0285)."""
-        rec = self._recorded_run
-        if rec is None or not self.is_armed():
-            return None
-        session_id, untick_count = rec
-        return session_id if self._disarm_count == untick_count else None
+    def withdraw_permission(self, cutoff: dict) -> None:
+        self._stop_silenced_iso = None
+        super().withdraw_permission(cutoff)
+        # Silence before the serial/behavior drains or a potentially stalled
+        # worker. Only the worker owns the trial log until finish_pending.
+        self._request_stop_silence()
+
+    def _request_stop_silence(self) -> None:
+        if self._stop_silenced_iso is None and self._send_cmd("CUE_OFF"):
+            self._stop_silenced_iso = _now_iso()
+
+    def finish_pending(self) -> bool:
+        if not super().finish_pending():
+            self._request_stop_silence()
+            return False
+        # The worker has released the log. Record the earlier success or
+        # retry a failed send, independently of widget updates or on_stop.
+        had_cue = self._active_cue is not None
+        if self._gate_was_open or had_cue or self._cue_off_pending:
+            if self._cue_off_pending:
+                changed = self._retry_cue_off()
+            else:
+                changed = self._cue_off(log_stop=had_cue) and had_cue
+            if changed:
+                self._write_log()
+            self._send_cmd("CUE,BEAM")
+        self._gate_was_open = False
+        # Start's rebind can be dropped when the frame queue is full. A
+        # short recording may have no subsequent frame to recover it.
+        if self._log is not None and self._log_path is None and self._session_id:
+            self._rebind_session_output(self._act_snapshot)
+        return True
 
     def on_stop(self) -> Optional[str]:
-        # Phase 3 stays armed and running across a Stop (docs/decisions/0060).
-        return None
+        """Disarm and freeze the results after the worker hands back the run."""
+        self._enable_var.set(False)
+        self._paused = False
+        self._well = None
+        self._pending_cue_ack_index = self._pending_return_cue_ack_index = None
+        self._pending_reward_ack_index = None
+        self._publish_state(armed=False)
+        if self._state is not None:
+            self._state = replace(self._state, finished=True, cap_reached=None)
+        self._status_text = self._write_warn() + "Phase 3 stopped - final results"
+        if self._cue_off_pending:
+            self._cue_off_pending = (self._cue_off_pending[0], False)
+            return "CUE_OFF not sent - check sound and broker connection"
+        return "Phase 3 stopped"
 
     def after_stop(self) -> None:
-        """Release the session context once the bundle is written, so a
-        re-arm between animals cannot mint its data file inside the closed
-        session's task/ folder (docs/decisions/0066). A run paused by an
-        untick ends here, and with it its values (docs/decisions/0279), cued
-        preset (0275) and probe tick; once Arm is unticked the tick goes back
-        to the next rat's default and the switch back to Files
-        (docs/decisions/0276, 0279). A Stop that leaves Arm ticked is
-        remembered, so the next Start waits for an untick and re-tick, and
-        the seed is redrawn at that untick, or here when Arm is already
-        unticked, so the next session gets a new trial order
-        (docs/decisions/0285)."""
-        if self._session_id and self.is_armed():
-            self._recorded_run = (self._session_id, self._disarm_count)
-        elif self._session_id:
-            self._new_seed_after_stop()
+        """Release writers and prepare fresh defaults before the next click."""
         self.set_session_context()
+        self._end_run_values()
+        self._new_seed_after_stop()
         self._switch_reset.see_stop()
-        if settings_switch.release_after_stop(self.is_armed()):
-            self._end_run_values()
+        self._sync_probe_tick()
+        self._closing = False
 
     def stream_paths(self) -> dict:
         return collect_parts(MODE_PHASE3, [
@@ -4403,7 +4503,7 @@ class Phase3ControlView(VisionActuator):
 
     def current_trial_index(self) -> Optional[int]:
         snap = self.published_state()
-        return snap.current_index if snap is not None else None
+        return snap.current_index if snap is not None and not snap.finished else None
 
     def limit_reached(self) -> Optional[dict]:
         return self.cap_reached()

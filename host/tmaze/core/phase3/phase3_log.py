@@ -351,9 +351,7 @@ class Phase3StateSnapshot:
     # max_trials, max_minutes, iso, trial_index}) so cross-tab readers - the
     # Rig-view banner - can alert without reaching into the controller. None while
     # the cap has not been hit (or is disabled), AND once the recording session is
-    # Stopped: the controller keeps muting a still-armed task past Stop, but the
-    # "remove rat, Stop session" banner is stale then, so the publisher gates this
-    # on an active session (docs/decisions/0192).
+    # stopped: the "remove rat, Stop session" banner is stale then (ADR-0192).
     cap_reached: Optional[Dict[str, Any]] = None
     # The session's cue stimulus (tone or AM noise + its rates; docs/decisions/
     # 0222), so panels can show FAST / SLOW instead of HIGH / LOW.
@@ -366,6 +364,12 @@ class Phase3StateSnapshot:
     # Session Start can refuse a different rat on a run armed for another
     # (docs/decisions/0261).
     animal: str = ""
+    # Display the last result without enabling measurements or edits (ADR-0287).
+    finished: bool = False
+    # Ignore movement queued before this arm. In memory only, not a file field.
+    arm_mono: Optional[float] = None
+    # A closed gate still has observations waiting for the display to catch up.
+    gate_closed_mono: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -788,6 +792,8 @@ class Phase3Log:
     # ----------------------------------------------------------- snapshot
     def snapshot(self, current_index: int, *, armed: bool,
                  cap_reached: Optional[Dict[str, Any]] = None,
+                 arm_mono: Optional[float] = None,
+                 gate_closed_mono: Optional[float] = None,
                  excursions: Tuple[ExcursionRow, ...] = ()) -> Phase3StateSnapshot:
         """Immutable freeze of the whole table for cross-thread publishing
         (docs/decisions/0050). Copies each row by value, so the returned snapshot
@@ -849,7 +855,8 @@ class Phase3Log:
             probe_upcoming=seq.probe_upcoming(),
             uncued=uncued, superseded_rows=superseded_rows,
             cap_reached=cap_reached, stimulus=self.stimulus,
-            excursions=tuple(excursions), animal=self.animal)
+            excursions=tuple(excursions), animal=self.animal, arm_mono=arm_mono,
+            gate_closed_mono=gate_closed_mono)
 
     # ------------------------------------------------------------- render
     def _header_comment(self) -> List[str]:

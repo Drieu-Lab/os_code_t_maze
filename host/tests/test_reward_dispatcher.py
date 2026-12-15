@@ -53,6 +53,16 @@ def make(min_interval_ms: int = 500):
 
 
 class TestBackstop(unittest.TestCase):
+    def test_stop_at_last_check_skips_send_without_advancing_timer(self):
+        disp, sent, _clock = make()
+        rec = disp.fire(2, 300, reason="prime", rule_id="center",
+                        may_send=lambda: False)
+        self.assertFalse(rec.fired)
+        self.assertEqual(rec.suppressed_reason, "stopped")
+        self.assertEqual(rec.volume_ul, 0)
+        self.assertEqual(sent, [])
+        self.assertTrue(disp.fire(2, 300, reason="prime", rule_id="center").fired)
+
     def test_first_fire_sends_and_records_volume(self):
         disp, sent, _clock = make()
         rec = disp.fire(2, 300, reason="prime", rule_id="center")

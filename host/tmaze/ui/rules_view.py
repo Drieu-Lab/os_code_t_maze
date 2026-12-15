@@ -102,6 +102,7 @@ from tmaze.core.reward import arm_inputs, reward_volume, shaping_limit
 from tmaze.core.session import session_start, settings_switch, task_summary
 from tmaze.ui.settings_switch_view import build_switch, read_position
 from tmaze.core.session.bundle_audit import RULES_TASK_STREAM
+from tmaze.core.session.session_log import clock_snapshot
 from tmaze.core.session.session_meta import MODE_RULES
 from tmaze.core.session.task_interface import StartChecks
 from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID
@@ -385,7 +386,7 @@ class RulesControlView(VisionActuator):
             return
         if self._engine is None:
             return
-        if info.lick is None:
+        if info.lick is None or self._withdrawn or self._old_receipt(info):
             return
         if self._use_worker_actuation:
             self._enqueue_act(("lick", info.raw, time.monotonic()))
@@ -395,11 +396,41 @@ class RulesControlView(VisionActuator):
             if self._engine.enabled:
                 self._execute(self._engine.event(info.raw, time.monotonic()))
 
+    def is_stopping(self) -> bool:
+        """Also read under the socket lock; no widget or log access."""
+        return self._closing
+
+    def begin_shutdown(self) -> None:
+        """Cancel unsent Rules work before waiting on either tab (ADR-0287)."""
+        if not self._session_id and not self._withdrawn:
+            self.withdraw_permission(clock_snapshot())
+
+    def release_for_switch(self) -> bool:
+        """The new tab may send only once the old worker has handed back."""
+        if not self.prepare_shutdown():
+            return False
+        if self._closing and self._armed_at is not None:
+            self._retire_engine()
+        self._closing = False  # Rules stays withdrawn until a fresh Arm
+        return True
+
+    def prepare_shutdown(self) -> bool:
+        """Keep permission closed across retries, including before Start."""
+        if self._session_id:
+            return False
+        self.begin_shutdown()
+        if not self._closing:
+            return True  # the recording's Stop already finished this worker
+        finished = self.finish_pending()
+        self.disarm()
+        return finished
+
     def close(self) -> None:
         self._closed = True
         # Stop the actuation thread BEFORE closing the log it writes to.
         self._stop_actuation()
         self._stop_log()
+        self._closing = False
 
     def disarm(self) -> None:
         """Disarm the engine (clear the Arm checkbox). Called by the Task tab's
@@ -439,8 +470,8 @@ class RulesControlView(VisionActuator):
         count of reward pulses. The pulses sent before this moment, since the
         rules were armed, are set aside for ``pre_session_reward_pulses``.
         With no arguments: close the session's file and stop counting; the
-        count stays readable (``session_reward_pulses``) and later events go to
-        a loose ``track_logs/`` file as before.
+        count stays readable (``session_reward_pulses``). Only a fresh arm
+        can generate further automatic events.
 
         If the session's file cannot be opened, the next event falls back to a
         loose file, and ``current_log_path`` then names a file outside the
@@ -607,19 +638,29 @@ class RulesControlView(VisionActuator):
         water after Stop that no session counts (docs/decisions/0245). The
         count stays readable for the summary."""
         was_armed = self.is_armed()
+        # All sends are accounted for now. Use the original Stop, not the
+        # time a stalled worker finished or the operator pressed Stop again.
+        self._poll_limit(final=True)
         try:
             self.disarm()
         finally:
+            self._gate_was_open = False
             self.set_session_context()
         return "rules disarmed" if was_armed else None
 
     def after_stop(self) -> None:
-        """After the bundle is written: the switch goes back to Files at the
-        next unlocked moment, and the run's values are dropped (``on_stop``
-        has unticked Arm; docs/decisions/0281)."""
+        """Keep final counts but give the next animal fresh rules (ADR-0287)."""
         self._switch_reset.see_stop()
-        if settings_switch.release_after_stop(self.is_armed()):
-            self._end_run()
+        self._retire_engine()
+        self._sync_switch()
+        self._closing = False
+
+    def _retire_engine(self) -> None:
+        """After hand-off discard pending choices and top-ups, not pulse records."""
+        self._gate_was_open = False
+        self._run = None
+        if not self._load_error:
+            self._build_engine_for_active(rebuild_editor=False)
 
     def stream_paths(self) -> dict:
         return {RULES_TASK_STREAM: self.current_log_path()}
@@ -1490,6 +1531,10 @@ class RulesControlView(VisionActuator):
             if settings_switch.release_on_untick(self._recording()):
                 self._end_run()
             return
+        if self._closing:
+            self._enable_var.set(False)
+            messagebox.showinfo("Arm rules", "Stop incomplete. Finish Stop before arming again.")
+            return
         if not settings_switch.fresh_arm(self._run is not None):
             # A re-tick inside a recording resumes the run: same rules,
             # rewards and limit, nothing re-read (docs/decisions/0281).
@@ -1555,6 +1600,7 @@ class RulesControlView(VisionActuator):
             limit = None
         self._run = _RulesRun(settings_from=position, built_config=built,
                               rewards=tuple(self._armed_rewards), limit=limit)
+        self._allow_new_run()
         # Only an arm that succeeds starts a fresh count of the rewards given
         # outside a session (see pre_session_reward_pulses): a refused tick
         # must not drop rewards Start has not reported yet
@@ -1791,6 +1837,8 @@ class RulesControlView(VisionActuator):
         Once the recording's session limit is reached only the last reward's
         lick top-ups are sent; the first other reward is logged ``suppressed``
         with reason ``session_limit`` and the rules stop (docs/decisions/0273)."""
+        if self._withdrawn:
+            return
         owed = self._first_reward_owed()
         self._poll_limit()
         if self._limit_refuses(fire.reason):
@@ -1811,7 +1859,7 @@ class RulesControlView(VisionActuator):
             # backstop/volume record. A send that returns False or raises did
             # not reach the wire (RigClient.send), so it is not counted for the
             # session and is reported like a dispatcher send failure.
-            if self._send is None:
+            if self._send is None or self._withdrawn:
                 return
             try:
                 sent = self._send(f"R{fire.port}1,{fire.ms}") is not False
@@ -1825,7 +1873,10 @@ class RulesControlView(VisionActuator):
             return
         rec = self._dispatcher.fire(fire.port, fire.ms, reason=fire.reason,
                                     rule_id=fire.rule_id,
-                                    min_interval_ms=self._min_interval_ms)
+                                    min_interval_ms=self._min_interval_ms,
+                                    may_send=self._may_send)
+        if rec.suppressed_reason == "stopped":
+            return
         if rec.fired:
             # Counted for the recording session and logged in one step, so a
             # Stop landing in between can't count a pulse the session's file
@@ -1854,16 +1905,18 @@ class RulesControlView(VisionActuator):
         with self._log_lock:
             return bool(self._session_id) and self._limit.stopped
 
-    def _poll_limit(self) -> None:
+    def _poll_limit(self, *, final: bool = False) -> None:
         """Check the recording's session limit now (Tk poll and actuation
         thread). The first time it is reached: one ``session_limit_reached``
         row in the session's file and one ``auto:cap_reached`` note. Never
         raises: it runs on the actuation thread."""
-        now = time.monotonic()
         with self._log_lock:
-            if not self._session_id:
+            now = time.monotonic()
+            cutoff = self._stop_at
+            if not self._session_id or (cutoff is not None and not final):
                 return
-            hit = self._limit.check(now, now_iso())
+            hit = (self._limit.check(cutoff["mono"], cutoff["iso"]) if cutoff
+                   else self._limit.check(now, now_iso()))
             pulses = list(self._session_pulses) if hit else []
         if hit is None:
             return
@@ -1876,9 +1929,9 @@ class RulesControlView(VisionActuator):
         except Exception:
             pass
         self._log_event(LogEvent("session_limit_reached", "", dict(hit)),
-                        session_only=True)
+                        session_only=True, stamp=cutoff)
         self._emit_note(AUTO_CAP_REACHED,
-                        shaping_limit.reached_note_text(hit, earned))
+                        shaping_limit.reached_note_text(hit, earned), stamp=cutoff)
 
     def _limit_status(self) -> str:
         """The limit on the status line while recording: the countdown, or
@@ -1887,7 +1940,8 @@ class RulesControlView(VisionActuator):
             if not self._session_id:
                 return ""
             hit = self._limit.reached
-            countdown = self._limit.countdown(time.monotonic())
+            now = self._stop_at["mono"] if self._stop_at else time.monotonic()
+            countdown = self._limit.countdown(now)
         if hit:
             return (f"CAP REACHED ({shaping_limit.limit_text(hit)}) - "
                     "remove rat, Stop session")
@@ -1939,7 +1993,7 @@ class RulesControlView(VisionActuator):
                         reward_dispatcher.send_failed_note_text(
                             fire.reason, fire.port, fire.ms))
 
-    def _emit_note(self, tag: str, text: str) -> None:
+    def _emit_note(self, tag: str, text: str, *, stamp=None) -> None:
         """Hand one ``auto:`` note to the Session panel's enqueue-only sink;
         nothing without a sink, and a raising sink is ignored, so a note never
         disturbs the actuation thread (docs/decisions/0268)."""
@@ -1947,8 +2001,9 @@ class RulesControlView(VisionActuator):
         if cb is None:
             return
         try:
-            cb({"tag": tag, "text": text, "iso": now_iso(),
-                "mono": time.monotonic(), "trial_index": None})
+            cb({"tag": tag, "text": text, "trial_index": None,
+                "iso": stamp["iso"] if stamp else now_iso(),
+                "mono": stamp["mono"] if stamp else time.monotonic()})
         except Exception:
             pass
 
@@ -1958,7 +2013,7 @@ class RulesControlView(VisionActuator):
         by the shared VisionActuator loop with the atomic gate snapshot; drains
         frames + licks in arrival order so the engine stays single-threaded."""
         engine = self._engine
-        if engine is None:
+        if engine is None or self._withdrawn:
             return
         # Owed only while the gate is open, so a reopen re-checks where the
         # rat is (docs/decisions/0272).
@@ -2114,7 +2169,7 @@ class RulesControlView(VisionActuator):
             self._count_pulse_locked(port, ms, reason)
 
     def _log_event(self, ev: LogEvent, session_pulse=None,
-                   session_only: bool = False) -> None:
+                   session_only: bool = False, *, stamp=None) -> None:
         # Under the lock: callable from both the actuation thread (fires) and Tk
         # (the reward_sized rows at arm), so writes never interleave.
         # ``session_pulse`` is the (port, pulse_ms) of a reward that reached the
@@ -2132,8 +2187,9 @@ class RulesControlView(VisionActuator):
             port = detail.pop("port", "")
             pulse = detail.pop("pulse_ms", "")
             try:
+                wall = stamp["wall"] if stamp else time.time()
                 self._log_writer.writerow([
-                    self._log_idx, f"{time.time():.6f}", self._mode, ev.name,
+                    self._log_idx, f"{wall:.6f}", self._mode, ev.name,
                     ev.rule_id, port, pulse,
                     json.dumps(detail) if detail else ""])
                 self._log_file.flush()
@@ -2334,7 +2390,7 @@ class RulesControlView(VisionActuator):
         if not self._use_worker_actuation:
             # Legacy fallback (no pipeline): proximity-only rules tick on the Tk
             # poll off the freshest tracker result; task rules need the pipeline.
-            gate = self._gate_open()
+            gate = not self._withdrawn and self._gate_open()
             self._engine.enabled = gate
             if gate and not self._gate_was_open:
                 self._reset_state_pipeline()
@@ -2356,6 +2412,9 @@ class RulesControlView(VisionActuator):
                          f"(top-ups {st['topups']}/{st['max_topups']}, "
                          f"fires {st['fires']})")
         status = "  |  ".join(parts) if parts else "rules: none loaded"
+        if self._sealed and not self._recording():
+            status = ("Rules stopped - final reward pulses sent: "
+                      f"{len(self.session_reward_pulses())}")
         # Sends that never reached the wire (docs/decisions/0268); the
         # auto:send_failed notes carry the detail.
         fails = reward_dispatcher.send_fail_count_text(self._send_fails)

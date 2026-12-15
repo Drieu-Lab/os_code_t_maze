@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import queue
 import threading
 import unittest
 
@@ -39,6 +40,24 @@ class ActuationLoopTest(unittest.TestCase):
     def setUp(self):
         runtime_errors.clear()
         self.addCleanup(runtime_errors.clear)
+
+    def test_stop_keeps_receipts_in_order_even_with_a_full_frame_queue(self):
+        act = _Actuator()
+        act._act_queue = queue.Queue(maxsize=1)
+        act._enqueue_act(("cue_ack", 1))
+        act.withdraw_permission({"mono": 1.0})
+        act._enqueue_act(("frame", None))
+        act._enqueue_act(("cmd", "restart"))
+        act._enqueue_act(("reward_ack", 2))
+        self.assertFalse(act._may_send())
+        act._act_thread = threading.Thread(target=act._actuation_loop, daemon=True)
+        act._act_thread.start()
+        self.addCleanup(act._stop_actuation)
+        self.assertTrue(act.finish_pending())
+        act._enqueue_act(("reward_ack", 3))
+        self.assertTrue(act.finish_pending())
+        self.assertEqual(act.done, [("cue_ack", 1), ("reward_ack", 2)])
+        self.assertEqual(act._act_drops, 0)
 
     def test_a_failing_item_is_counted_and_the_thread_keeps_going(self):
         act = _Actuator()

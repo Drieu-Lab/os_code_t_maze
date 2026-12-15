@@ -49,6 +49,10 @@ from tmaze.core.reward.reward_volume import DEFAULT_REWARD_LIQUID, reward_volume
 DEFAULT_GLOBAL_MIN_INTERVAL_MS = 500
 
 
+class RewardCancelled(Exception):
+    """Stop refused a reward at the broker hand-off, before any write."""
+
+
 # A reward command that did not reach the wire, worded once for both task tabs
 # (docs/decisions/0238, 0255, 0268): the session note, the error-badge text and
 # the status-line counter.
@@ -71,8 +75,8 @@ class RewardRecord:
     """Immutable outcome of one ``RewardDispatcher.fire`` call.
 
     ``fired`` is True when the pulse was actually sent; when False the fire did
-    NOT reach the wire and ``suppressed_reason`` says why - either
-    ``"global_backstop"`` (dropped by the rate limiter) or ``"send_failed"``
+    NOT reach the wire and ``suppressed_reason`` says why - ``"stopped"``
+    (permission withdrawn), ``"global_backstop"`` (rate limit) or ``"send_failed"``
     (the serial send raised, so no reward was delivered; ADR-0122). ``volume_ul``
     is the calibrated dispensed volume for a fired pulse (0.0 when not fired).
     ``reason`` / ``rule_id`` describe what asked for the reward (e.g.
@@ -124,7 +128,8 @@ class RewardDispatcher:
         return self._active_liquid
 
     def fire(self, port: int, ms: int, *, reason: str, rule_id: str,
-             min_interval_ms: Optional[int] = None) -> RewardRecord:
+             min_interval_ms: Optional[int] = None,
+             may_send: Optional[Callable[[], bool]] = None) -> RewardRecord:
         """Dispense one reward pulse, subject to the global rate backstop.
 
         ``min_interval_ms`` is the calling task's own backstop; ``None`` uses
@@ -135,6 +140,7 @@ class RewardDispatcher:
         Returns a :class:`RewardRecord`. If the last accepted fire was less than
         that interval ago, the fire is suppressed (nothing is sent) and the
         record has ``fired=False`` + ``suppressed_reason="global_backstop"``.
+        ``may_send``, when provided, checks the task still permits the send.
         Otherwise ``R<port>1,<ms>`` is sent; on a successful send the timer
         advances and the record carries the calibrated ``volume_ul`` (ADR-0019).
         If the send itself raises (serial hiccup), NO reward was delivered, so
@@ -154,13 +160,19 @@ class RewardDispatcher:
                     fired=False, reason=reason, rule_id=rule_id, port=port,
                     pulse_ms=ms, volume_ul=0.0,
                     suppressed_reason="global_backstop")
-            # Send BEFORE advancing the timer so a failed send neither counts as
-            # a delivered reward nor blocks the next attempt (ADR-0122).
-            if not self._do_send(f"R{port}1,{ms}"):
+            # Stop can overtake work waiting for this lock. Check at the
+            # last hand-off, not just on entry to the task (ADR-0287).
+            if may_send is not None and not may_send():
                 return RewardRecord(
                     fired=False, reason=reason, rule_id=rule_id, port=port,
-                    pulse_ms=ms, volume_ul=0.0,
-                    suppressed_reason="send_failed")
+                    pulse_ms=ms, volume_ul=0.0, suppressed_reason="stopped")
+            # Send BEFORE advancing the timer so a failed send neither counts as
+            # a delivered reward nor blocks the next attempt (ADR-0122).
+            failure = self._send_failure(f"R{port}1,{ms}")
+            if failure:
+                return RewardRecord(
+                    fired=False, reason=reason, rule_id=rule_id, port=port,
+                    pulse_ms=ms, volume_ul=0.0, suppressed_reason=failure)
             self._last_fire_now = now
             return RewardRecord(
                 fired=True, reason=reason, rule_id=rule_id, port=port,
@@ -169,20 +181,17 @@ class RewardDispatcher:
                                            liquid=self._active_liquid),
                 suppressed_reason=None)
 
-    def _do_send(self, cmd: str) -> bool:
-        """Hand ``cmd`` to the injected serial send. Returns True when the pulse
-        reached the wire (or there is no wire configured - ``send is None`` is a
-        deliberate headless no-op that counts as delivered), and False when the
-        send raised OR returned ``False``. ``RigClient.send`` never raises on a
-        dropped socket - it returns False - so that return must be honoured too
-        (docs/decisions/0238). A send returning ``None`` (a fire-and-forget
-        callable) counts as delivered. A serial hiccup never propagates (it must
-        not break the actuation thread), but it IS reported so ``fire`` can record
-        the truth (ADR-0122)."""
+    def _send_failure(self, cmd: str) -> Optional[str]:
+        """Send once and return the reason if unsuccessful. Only the final
+        permission check knows a write was cancelled. Checking again *after*
+        a socket error would hide an attempted send that overlapped Stop.
+        Keep headless and fire-and-forget sends successful (ADR-0122/0238)."""
         if self._send is None:
-            return True
+            return None
         try:
             result = self._send(cmd)
+        except RewardCancelled:
+            return "stopped"
         except Exception:
-            return False
-        return result is not False
+            return "send_failed"
+        return "send_failed" if result is False else None

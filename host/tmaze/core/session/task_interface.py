@@ -11,11 +11,9 @@ checks "does this tab have a method of that name?" before each call
 ``{}``, ``[]``). :class:`NoTask` answers for a tab that is not there
 (headless use, or a window built without the Task tab).
 
-Where the tabs differ on purpose, the difference stays inside the tab's own
-answer: Rules is disarmed when Stop is pressed and Phase 3 stays armed
-(``on_stop``), Rules is tied to the recording right after the session file is
-made and Phase 3 after the camera starts (the panel calls
-``set_session_context`` at those two moments).
+Both tasks stop before the camera closes (ADR-0287). Rules is tied to the
+recording right after the session file is made and Phase 3 after the camera
+starts (the panel calls ``set_session_context`` at those two moments).
 
 Errors: an error raised inside a tab's answer at Start or Stop is caught by
 the panel, counted on the red error badge (``runtime_errors``) and noted on
@@ -42,21 +40,30 @@ TASK_ERROR_SOURCE = {MODE_PHASE3: "phase3_task", MODE_RULES: "rules_task",
                      MODE_FREE: "free_task"}
 
 
+def shutdown_pending(*tabs) -> bool:
+    """A closing tab blocks both tasks' shared sender, even before Start.
+
+    Also called at the socket: read only flags, never widgets or logs.
+    Missing panels have no worker to wait for (ADR-0287).
+    """
+    for tab in tabs:
+        stopping = getattr(tab, "is_stopping", None)
+        if stopping is not None and stopping() is True:
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class StartChecks:
     """What Start checks with the task before recording: the files read at
     arm that changed on disk since (docs/decisions/0248, 0263), whether a
     re-arm has not yet begun its fresh run (Phase 3 only, docs/decisions/0262),
     the Animal ID box as it was when the reward was sized at the tick of
-    Arm (Phase 3 only, docs/decisions/0270; None when not armed), and the
-    session that already recorded the run Start would take over when Arm was
-    not unticked since its Stop (Phase 3 only, docs/decisions/0285; None
-    otherwise).
+    Arm (Phase 3 only, docs/decisions/0270; None when not armed).
     """
     files_changed: List[str] = field(default_factory=list)
     rearm_pending: bool = False
     reward_sized_for: Optional[str] = None
-    run_recorded_by: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -98,9 +105,14 @@ class SessionTask(Protocol):
         """Tie the task's data file to a recording (``out_dir`` = the
         bundle's task/ folder), or release it (no arguments)."""
 
+    def withdraw_permission(self, cutoff: dict) -> None:
+        """Block new automatic actions and freeze time at Stop's clock snapshot."""
+
+    def finish_pending(self) -> bool:
+        """Seal task inputs and confirm all previously captured evidence is in."""
+
     def on_stop(self) -> Optional[str]:
-        """Called the moment Stop is pressed, before the camera closes; a
-        short status-line text, or None."""
+        """Silence and disarm before camera close; retain final summary inputs."""
 
     def after_stop(self) -> None:
         """Called once the bundle is written."""
@@ -152,7 +164,8 @@ class SessionTask(Protocol):
 # Every name of the list, in its order (tests check both tabs answer each).
 TASK_METHODS = (
     "is_armed", "armed_animal", "armed_registry", "start_checks",
-    "set_session_context", "on_stop", "after_stop", "stream_paths",
+    "set_session_context", "withdraw_permission", "finish_pending",
+    "on_stop", "after_stop", "stream_paths",
     "manifest_provenance", "config_copy", "config_files", "settings_used",
     "stage_label",
     "current_trial_index", "limit_reached", "pre_start_rewards",
@@ -183,6 +196,12 @@ class NoTask:
     def set_session_context(self, session_id: str = "", out_dir: str = "",
                             session_t0: Optional[dict] = None) -> None:
         return None
+
+    def withdraw_permission(self, cutoff: dict) -> None:
+        return None
+
+    def finish_pending(self) -> bool:
+        return True
 
     def on_stop(self) -> Optional[str]:
         return None

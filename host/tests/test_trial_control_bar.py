@@ -74,6 +74,13 @@ class TestTrialControlBarEnable(unittest.TestCase):
         self.assertEqual(self._btn_state("back"), "normal")
         self.assertEqual(self._btn_state("skip"), "normal")
 
+    def test_final_results_disable_every_edit_including_restart(self):
+        self._refresh_with(armed=False, finished=True, probe_enabled=True)
+        for name in self.bar._buttons:
+            self.assertEqual(self._btn_state(name), "disabled", name)
+        self._refresh_with(armed=False, finished=False)
+        self.assertEqual(self._btn_state("restart"), "normal")
+
     def test_closed_loop_generator_in_normal_still_allows_edits(self):
         # A closed-loop generator is SELECTED but no block is running: the edit is
         # still allowed (the ADR-0119 note covers the small bias-window drift).

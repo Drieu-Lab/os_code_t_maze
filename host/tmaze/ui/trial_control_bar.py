@@ -137,8 +137,8 @@ class TrialControlBar:
     def _refresh(self) -> None:
         """Enable/disable each button from the published snapshot and switch the
         Pause label. Skip/Repeat/Back/Extend/Pause need a live (armed) session;
-        Back additionally needs a trial to go back to; Restart only needs a
-        session to have been armed at least once (its rows persist while disarmed).
+        Back additionally needs a trial to go back to; Restart allows a
+        temporarily disarmed run but never a finished one (ADR-0287).
         Repeat/Back are additionally DISABLED while an intervention or probe block
         is running, so a re-scored trial can't change the block's length
         (docs/decisions/0187).
@@ -182,7 +182,7 @@ class TrialControlBar:
             "repeat": armed and not editing_locked,
             "back": armed and current > 0 and not editing_locked,
             "extend": armed,
-            "restart": has_state,
+            "restart": has_state and not getattr(state, "finished", False),
             "pause": armed,
             "debias": armed and debias_on,
             "alt": armed and alt_on,
