@@ -242,6 +242,18 @@ def prepare(selection: Selection, *, host: Path, roster: Path,
     return _prepare(_assignment(selection, roster), host, loaded, edits, _read)
 
 
+def replay(selection: Selection, *, animal: dict, roster_sha256: str, loaded: dict,
+           changes: dict, inputs: dict[str, bytes]) -> SessionPlan:
+    """Check a v3 record against supplied copies only (ADR-0292). Never
+    substitute this calculation for missing evidence in a report."""
+    registry = animals.AnimalRegistry([animal])
+    if registry.ids() != [selection.animal]:
+        raise ValueError("Recorded animal differs from selection")
+    assignment = selection, registry, roster_sha256
+    return _prepare(assignment, Path(), loaded, SessionEdits(selection, changes),
+                    lambda path: inputs[path.name])
+
+
 class InvalidAssignment(ValueError):
     """Cannot keep the draft: its animal or procedure is no longer confirmed."""
 
@@ -359,8 +371,12 @@ def _resolve(assignment, host, loaded, edits, read_file):
         dict(setting=p3.ROSTER_DAILY_WATER_ML, value=daily, source=p3.SOURCE_ROSTER),
         dict(setting=p3.ROSTER_REWARD_UL, value=legacy, source=p3.SOURCE_ROSTER, in_effect=False),
     ])
+    # Only this animal's inputs belong in a recording, not the full roster.
+    animal_inputs = dict(id=animal, daily_water_ml=daily, reward_ul=legacy)
+    if selected.task == MODE_PHASE3:
+        animal_inputs["high_tone_is_left"] = registry.high_tone_is_left(animal)
     result = dict(config=config, settings=rows, edits=changes, levels=levels,
-                  loaded=loaded, liquid=liquid)
+                  loaded=loaded, liquid=liquid, animal_inputs=animal_inputs)
     if pilot is not None:
         if not isinstance(pilot["label"], str) or not pilot["label"].strip():
             raise ValueError(f"{procedure} requires a nonempty label")

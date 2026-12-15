@@ -13,7 +13,7 @@ blank means "not captured for this session". Water is surfaced as **four separat
 provenance-labelled channels**, never summed (see the registry below).
 
 **Dev clarification ([ADR-0289](decisions/0289-prepare-one-session-plan.md)).**
-No settings-record version change yet. New Phase 3 sessions fill omitted
+The active writer still uses v2. New Phase 3 sessions fill omitted
 members of supported sequence blocks before recording effective rows. The
 loaded file copy stays byte-for-byte unchanged. Historical missing rows
 are not filled. For shaping, the checker rejects unsupported ports and
@@ -33,7 +33,7 @@ is a discrepancy. The in-memory preparation result is not a v2 record.
 | `rig_log.jsonl` | resources · `records/rig/` | Records Manager GUI (Rig log tab) or Experiment Control's **Rig note...** button (core `rig_log.py`) | 1 (first line) | 0235 |
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
 | `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 2 | 0079, 0244 |
-| `session_settings_used.json` | code · per-bundle `config/` (Phase 3, armed Rules Shaping, Free Recording) | `session_controller` at Start (core `settings_used.py`; rows from `phase3/settings_source.py` or `rules_settings.py`) | 2 | 0277, 0279, 0280, 0283, 0284, 0288 |
+| `session_settings_used.json` | code · per-bundle `config/` (Phase 3, armed Rules Shaping, Free Recording) | `session_controller` at Start (core `settings_used.py`; prepared training format in `plan_record.py` not connected yet) | 2; reader also supports 1 and 3 | 0277, 0279, 0280, 0283, 0284, 0288, 0292 |
 | `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 7 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244, 0283 |
 | `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 7 (comment line; tracks the registry's number) | 0081, 0157 |
 | `session_registry_cue_sets.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 7 (comment line; tracks the registry's number) | 0283 |
@@ -403,6 +403,44 @@ schema 12; only its `schema_version` reads 13.
 Schema 14 adds the `free` mode (above; ADR-0284). Phase 3 and Rules Shaping
 summaries have the same contents as in schema 13; only their
 `schema_version` reads 14.
+
+## `session_settings_used.json` (v3 prepared training plans)
+
+Reader and test format first ([ADR-0292](decisions/0292-record-prepared-plan.md)).
+No existing session is converted. Free keeps its explicit empty v2 list.
+The session identifiers and row convention below remain, with `settings_from:
+"plan"`. The following fields are required, even when empty or null:
+
+- `phase` is the selected shaping key or resolved cued preset key (blank
+  for the standard file); `procedure` is that key or `phase3.json`.
+  `stage` is display text only. `edits` maps changed paths to the proposed
+  values. `settings` records effective values, sources including `session`
+  and `reward_calibration.csv`, and inactive fields, including unused defaults.
+- `animal_inputs` holds just the selected ID, daily target, legacy reward
+  and (cued only) side assignment. `roster_sha256` identifies the source
+  roster without publishing it. `loaded` maps port numbers (JSON keys are
+  strings) to declared liquids. `levels` gives commanded tone frequencies
+  and gains by requested frequency, AM gain, or `{}` for shaping.
+- `input_sha256` gives a fingerprint of each original prepared file:
+  `reward_calibration.csv` plus `rules.json` for shaping, or `phase3.json`,
+  `cue_calibration.json` and, if selected, `phase3_presets.json` for cued.
+  Each copy and the record must be present and match the snapshot index.
+- `guidance` is null or the procedure's saved guidance, including intended
+  setup and applicable day guidance or benchmark. For example, Guided
+  and Independent start at 105 earned rewards in 45 training minutes.
+  A 30-minute session limit does not change that comparison window.
+- `initial_schedule` is null for shaping. Cued records keep the actual
+  `seed`, `provisional`, `probe_enabled`, `probe_windows`, `probe_draws`
+  and `trials` (number, correct arm, choice cue and both return cues).
+  The audit compares the trial header and available summary with this
+  plan; later adaptive rows are history, not the original preview.
+
+Verification uses the saved inputs only. Missing or conflicting settings
+are unknown, never filled from a current file, stage, summary or replay.
+Independent manifest fields, when present, must agree: shaping profile,
+limits and enabled rewards; cued preset name/file/hash, cap, mapping and
+reward policy (pulse source `reward_calibration.csv`). The plan is not
+proof of physical delivery or of reaching the benchmark.
 
 ## `session_settings_used.json` (v2)
 

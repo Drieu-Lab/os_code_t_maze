@@ -336,3 +336,4 @@ The chain of records is the audit trail.
 | [0289](0289-prepare-one-session-plan.md) | Prepare one experimental plan from a named procedure, animal, declared liquid and measured calibration; check shaping evidence | Accepted | 2026-12-15 |
 | [0290](0290-pilot-procedures.md) | Prepare five named pilot procedures with separate guidance, first-frame choice and one optional probe | Accepted | 2026-12-15 |
 | [0291](0291-preview-one-session.md) | Keep edits with one selection, preview the prepared schedule and reject nonpositive active shaping caps | Accepted | 2026-12-15 |
+| [0292](0292-record-prepared-plan.md) | Preserve prepared settings, original inputs and the initial schedule separately from adaptive trial history | Accepted | 2026-12-15 |

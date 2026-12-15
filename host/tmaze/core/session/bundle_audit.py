@@ -48,6 +48,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
+from tmaze.core.cue_command import format_rate
+from tmaze.core.reward.reward_calibration import normalize_port
 from tmaze.core.session.session_meta import (MODE_FREE, MODE_PASSIVE,
                                              MODE_PHASE3, MODE_RULES,
                                              SESSION_MODES,
@@ -140,6 +142,7 @@ class BundleInputs:
     manual_pulse_rows: Optional[List[dict]] = None   # None = no manual-pulse file
     settings_error: Optional[str] = None
     settings_unknown: bool = False  # no identifiable format (ADR-0288)
+    plan: Optional[dict] = None  # verified prepared settings only (ADR-0292)
 
     @property
     def tags(self) -> SessionTags:
@@ -245,11 +248,113 @@ def check_files(b: BundleInputs, sid: str) -> List[Issue]:
     return out
 
 
+def _check_summary_settings(summary, sid, plan, vals):
+    """Check duplicated settings only, not outcomes such as a cap firing."""
+    if not isinstance(summary, dict):
+        return []
+    out = []
+
+    def compare(section, data, expected):
+        if data is None:
+            return
+        if not isinstance(data, dict):
+            out.append(_issue("config", ERROR, sid, section, f"invalid summary {section}"))
+            return
+        for key, value in expected.items():
+            if key in data and (data[key] != value or isinstance(data[key], bool) != isinstance(value, bool)):
+                out.append(_issue("config", ERROR, sid, f"{section}:{key}",
+                                  f"summary {section}.{key} differs from plan"))
+
+    compare("session", summary, dict(session_id=sid, animal=plan["animal_inputs"]["id"],
+                                     session_mode=plan["session_mode"], reward_liquid=vals["protocol.reward_liquid"]))
+    daily = plan["animal_inputs"]["daily_water_ml"]
+    compare("water_target", summary.get("water_target"),
+            dict(daily_water_ml=None if daily is None else round(daily, 2)))
+    if plan["session_mode"] == MODE_RULES:
+        compare("session_limit", summary.get("session_limit"),
+                {k: vals.get("session_limit." + k) for k in ("max_rewards", "max_minutes")})
+    else:
+        compare("session", summary, dict(reward_port=normalize_port(vals["reward.port"])))
+        cap = {k: vals["session_cap." + k] for k in ("enabled", "max_minutes", "max_trials")}
+        compare("session_cap", summary.get("session_cap"), cap)
+        params = summary.get("task_params")
+        compare("task_params", params, dict(reward_incorrect=vals["reward.reward_incorrect"],
+                                            reward_pulse_ms=vals["reward.pulse_ms"],
+                                            max_topups=vals["reward.max_topups"]))
+        if isinstance(params, dict):
+            compare("task_params.session_cap", params.get("session_cap"), cap)
+    return out
+
+
+def _check_initial_plan(b: BundleInputs, sid: str) -> List[Issue]:
+    """Compare independent evidence, not the evolving trial rows. A probe
+    can change even the *future* rows of the final table (ADR-0292)."""
+    plan = b.plan
+    if not plan:
+        return []
+    initial = plan["initial_schedule"]
+    vals = {row["setting"]: row["value"] for row in plan["settings"]}
+    out = _check_summary_settings(b.summary, sid, plan, vals)
+    if initial is None:
+        return out
+    daily = plan["animal_inputs"]["daily_water_ml"]
+    sources = {row["setting"]: row["source"] for row in plan["settings"]}
+    mapping = dict(high_tone_is_left=vals["sequence.high_tone_is_left"],
+                   high_tone_is_left_source=sources["sequence.high_tone_is_left"],
+                   cue_stimulus=vals["cue.stimulus"])
+    expected = dict(session_id=sid, animal=plan["animal_inputs"]["id"],
+                    seed=initial["seed"], max_trials=len(initial["trials"]),
+                    **mapping, reward_pulse_ms=vals["reward.pulse_ms"],
+                    reward_incorrect=vals["reward.reward_incorrect"],
+                    max_topups=vals["reward.max_topups"],
+                    daily_water_ml="" if daily is None else f"{daily:g}",
+                    reward_pulse_source=sources["reward.pulse_ms"],
+                    session_cap_enabled=vals["session_cap.enabled"],
+                    session_cap_trials=vals["session_cap.max_trials"],
+                    session_cap_minutes=f"{vals['session_cap.max_minutes']:g}")
+    levels = plan["levels"]
+    if vals["cue.stimulus"] == "am_noise":
+        mapping.update(am_fast_hz=vals["cue.am_fast_hz"], am_slow_hz=vals["cue.am_slow_hz"])
+        expected.update(cue_am_fast_hz=format_rate(vals["cue.am_fast_hz"]),
+                        cue_am_slow_hz=format_rate(vals["cue.am_slow_hz"]),
+                        cue_am_gain_pct=levels["noise_gain_pct"])
+    else:
+        for pitch in ("high", "low"):
+            hz = vals[f"sequence.{pitch}_tone_hz"]
+            mapping[pitch + "_tone_hz"] = hz
+            expected[pitch + "_tone_hz"] = hz
+            expected[pitch + "_cmd_hz"] = levels[str(hz)]["commanded_hz"]
+            expected[pitch + "_gain_pct"] = levels[str(hz)]["gain_pct"]
+    if initial["probe_enabled"]:
+        expected.update(probe_enabled=True, probe_block_len=vals["sequence.probe_blocks.block_len"],
+                        probe_windows=",".join(f"{a}-{z}" for a, z in initial["probe_windows"]) or "none",
+                        probe_start_trials=",".join(map(str, initial["probe_draws"])) or "none",
+                        probe_start_rule="random_start")
+    if b.trial_header:
+        out.extend(_issue("config", ERROR, sid, key, f"trial header {key} missing or differs from plan")
+                   for key, value in expected.items() if b.trial_header.get(key) != str(value))
+    else:
+        out.append(_issue("config", ERROR, sid, "plan", "no trial header to verify the initial plan"))
+    if not initial["probe_enabled"] and any(k.startswith("probe_") for k in b.trial_header):
+        out.append(_issue("config", ERROR, sid, "probe", "trial header has a probe but plan is off"))
+    if b.summary is not None:
+        summary = b.summary if isinstance(b.summary, dict) else {}
+        seed = summary.get("seed")
+        if type(seed) is not int or seed != initial["seed"]:
+            out.append(_issue("config", ERROR, sid, "summary:seed", "summary seed missing or differs from plan"))
+        tones = summary.get("tones")
+        if (not isinstance(tones, dict) or type(tones.get("high_tone_is_left")) is not bool
+                or any(tones.get(key) != value for key, value in mapping.items())):
+            out.append(_issue("config", ERROR, sid, "summary:tones", "summary cues missing or differ from plan"))
+    return out
+
+
 def check_config(b: BundleInputs, sid: str) -> List[Issue]:
     out = []
     if b.settings_error:
         out.append(_issue("config", ERROR, sid, "settings",
                           f"settings used are unknown: {b.settings_error}"))
+    out += _check_initial_plan(b, sid)
     for f in (b.snapshot or {}).get("files", []):
         if not f.get("present") or not f.get("sha256"):
             continue

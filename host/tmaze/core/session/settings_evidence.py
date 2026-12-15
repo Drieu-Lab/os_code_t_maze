@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 from tmaze.core import rig_config, rules_defaults
@@ -224,7 +225,7 @@ def _check_copy(path, entries):
         raise ValueError(f"{path.name} missing, unverified or changed since Start")
 
 
-def _check_shaping_manifest(cfg, info):
+def _check_shaping_manifest(cfg, info, plan=None):
     """Compare only independent evidence. Old sparse rows need not name a
     port. Flat files and unlimited phases have no profile or limit rows.
     Both writers list enabled rewards in rule order (docs/decisions/0289).
@@ -252,6 +253,12 @@ def _check_shaping_manifest(cfg, info):
             if field in rule and (field not in reward or isinstance(reward[field], bool)
                                   or reward[field] != rule[field]):
                 raise ValueError(f"manifest and settings disagree on {key}.{field}")
+        if plan is not None:
+            for field, expected in (("animal", plan["animal_inputs"]["id"]),
+                                    ("liquid", cfg["protocol"]["reward_liquid"]),
+                                    ("source", "reward_calibration.csv")):
+                if field in reward and reward[field] != expected:
+                    raise ValueError(f"manifest and settings disagree on {key}.{field}")
 
 
 def _check_manifest(cfg, provenance, record):
@@ -265,6 +272,26 @@ def _check_manifest(cfg, provenance, record):
         for key in keys:
             if key in recorded and key in copied and recorded[key] != copied[key]:
                 raise ValueError(f"manifest and settings disagree on {key}")
+    if record and record["schema_version"] == settings_used.PLAN_VERSION:
+        mapping = provenance.get("cue_mapping", {})
+        source = next(r["source"] for r in record["settings"]
+                      if r["setting"] == "sequence.high_tone_is_left")
+        if not isinstance(mapping, dict) or mapping.get("source", source) != source:
+            raise ValueError("manifest and prepared settings disagree on cue mapping source")
+        for key, value in (("reward_ul", cfg["reward"]["reward_ul"]),
+                           ("daily_water_ml", cfg["animals"]["daily_water_ml"]),
+                           ("source", "reward_calibration.csv")):
+            if key in policy and policy[key] != value:
+                raise ValueError(f"manifest and prepared reward disagree on {key}")
+        preset = provenance.get("cued_preset")
+        if preset is not None:
+            filename = "phase3_presets.json"
+            if (not isinstance(preset, dict) or not record["phase"] or preset.get("name") != record["phase"]
+                    or preset.get("used", True) is not True
+                    or preset.get("file") != filename
+                    or preset.get("sha256") != record["input_sha256"][filename]):
+                raise ValueError("manifest and prepared settings disagree on cued preset")
+        return
     if "source" not in policy:
         return
     if record is None:
@@ -290,7 +317,7 @@ def _legacy_copy(path, entries, provenance, *, interrupted, summary_version):
     policy = provenance.get("reward_policy") or {}
     preset = provenance.get("cued_preset") or {}
     if (mapping.get("source") == "tab" or preset.get("used") is False
-            or policy.get("source") in ("tab:reward_ul", "phase3.json:reward_ul")):
+            or policy.get("source") in ("tab:reward_ul", "phase3.json:reward_ul", "reward_calibration.csv")):
         raise ValueError(f"missing {settings_used.FILE_NAME}")
     # Both the rebuilt-copy and the separate-record writers used v13
     # (ADR-0288). The same pulse markers can be present in either.
@@ -321,10 +348,43 @@ def _legacy_copy(path, entries, provenance, *, interrupted, summary_version):
     return cfg
 
 
+def _checked_plan(record, folder, mode, entries):
+    # Only v3 needs the preparation code. Older records never run through it.
+    from tmaze.core.session import plan_record
+
+    if entries is None:
+        raise ValueError("Prepared settings require a config snapshot")
+    stamps = record.get("input_sha256")
+    if not isinstance(stamps, dict):
+        raise ValueError("Missing prepared input fingerprints")
+    copies = {}
+    for name, stamp in stamps.items():
+        # Only read simple names already validated by read_snapshot.
+        if (name not in {"rules.json", "reward_calibration.csv", "cue_calibration.json",
+                         PHASE3_COPY, "phase3_presets.json"}
+                or name not in entries or entries[name].get("sha256") != stamp):
+            raise ValueError(f"{name} does not match the prepared input")
+        path = folder / CONFIG_SUBDIR / name
+        _check_copy(path, entries)
+        copies[name] = path.read_bytes()
+    return plan_record.verify(record, folder.name, mode, copies)
+
+
+@dataclass(frozen=True)
+class Evidence:
+    effective: dict | None
+    plan: dict | None = None  # verified v3 only; never infer from a stage label
+
+
 def read_effective(folder: Path, mode: str, index: dict | None, *, current=False) -> dict | None:
     """Verified settings ({} for Free), None for indeterminate history.
     Raise on damaged evidence or a missing required record. Current Stop
     knows the writer even when it failed before adding an index entry."""
+    return read_evidence(folder, mode, index, current=current).effective
+
+
+def read_evidence(folder: Path, mode: str, index: dict | None, *, current=False) -> Evidence:
+    """Same verification for Stop and audit; keep the v3 plan for comparisons."""
     cfg = folder / CONFIG_SUBDIR
     manifest = _optional_json(folder / f"session_{folder.name}.json") or {}
     provenance = manifest.get("provenance") or {}
@@ -338,12 +398,20 @@ def read_effective(folder: Path, mode: str, index: dict | None, *, current=False
     record = settings_used.read_record(cfg)
     if record is not None:
         _check_copy(cfg / name, entries)
-        used = _checked_record(record, folder.name, mode)
+        plan = None
+        if record.get("schema_version") == settings_used.PLAN_VERSION:
+            used = _checked_plan(record, folder, mode, entries)
+            for labels in (manifest, meta):
+                if "animal" in labels and labels["animal"] != record["animal_inputs"]["id"]:
+                    raise ValueError("animal differs from prepared settings")
+            plan = record
+        else:
+            used = _checked_record(record, folder.name, mode)
         if mode == MODE_PHASE3:
             _check_manifest(used, provenance, record)
         elif mode == MODE_RULES and "rules" in provenance:
-            _check_shaping_manifest(used, provenance["rules"])
-        return used
+            _check_shaping_manifest(used, provenance["rules"], plan)
+        return Evidence(used, plan)
     if current or mode == MODE_FREE or name in (entries or {}):
         raise ValueError(f"missing {name}")
     # Summary v14 (Free) postdates both task records; the snapshot version
@@ -358,6 +426,6 @@ def read_effective(folder: Path, mode: str, index: dict | None, *, current=False
         old_summary = (type(version) is int and 0 < version < 13
                        and summary.get("session_id") == folder.name
                        and summary.get("session_mode", MODE_PHASE3) == MODE_PHASE3)
-        return _legacy_copy(cfg / PHASE3_COPY, entries, provenance,
-                            interrupted=has_session and not old_summary, summary_version=version)
-    return None
+        return Evidence(_legacy_copy(cfg / PHASE3_COPY, entries, provenance,
+                                     interrupted=has_session and not old_summary, summary_version=version))
+    return Evidence(None)

@@ -106,6 +106,7 @@ def write_config_snapshot(dest_dir: str, *, session_id: str = "",
                           runtime_params: Optional[Mapping[str, Any]] = None,
                           format_manifest: Optional[Mapping[str, Any]] = None,
                           json_overrides: Optional[Mapping[str, Any]] = None,
+                          frozen_files: Optional[Mapping[str, bytes]] = None,
                           host_dir: str = _HOST) -> Dict[str, Any]:
     """Copy every existing config source into ``dest_dir`` and write the index.
 
@@ -126,6 +127,8 @@ def write_config_snapshot(dest_dir: str, *, session_id: str = "",
     is a file made for the session (e.g. ``session_settings_used.json``),
     indexed with ``source: null``. Its index entry keeps the source path,
     hashes the written file, and is marked ``rewritten: true``.
+    ``frozen_files`` are exact prepared inputs and their settings record
+    (ADR-0292). Never substitute the current disk file on a write failure.
     Best-effort per file: a missing/unreadable source is recorded ``present:
     false`` and never raises.
     """
@@ -139,6 +142,13 @@ def write_config_snapshot(dest_dir: str, *, session_id: str = "",
     for name in (json_overrides or {}):
         if name:
             sources.setdefault(name, None)
+    frozen = frozen_files or {}
+    for name, data in frozen.items():
+        if not name or name != os.path.basename(name) or name in (".", ".."):
+            raise ValueError("Expected a simple frozen filename")
+        if name in (json_overrides or {}) or not isinstance(data, bytes):
+            raise ValueError(f"Expected one frozen byte copy for {name}")
+        sources.setdefault(name, None)
 
     entries: List[Dict[str, Any]] = []
     for name in sorted(sources):
@@ -149,7 +159,7 @@ def write_config_snapshot(dest_dir: str, *, session_id: str = "",
         }
         dest = os.path.join(dest_dir, name)
         written = False
-        override = (json_overrides or {}).get(name)
+        override = frozen.get(name, (json_overrides or {}).get(name))
         if override is not None:
             try:
                 if isinstance(override, (bytes, bytearray)):
@@ -159,15 +169,16 @@ def write_config_snapshot(dest_dir: str, *, session_id: str = "",
                 entry["rewritten"] = True
                 written = True
             except (OSError, TypeError, ValueError):
-                pass                 # fall back to the verbatim copy below
+                pass                 # only legacy overrides may fall back
         try:
-            if not written and src and os.path.isfile(src):
+            if not written and name not in frozen and src and os.path.isfile(src):
                 shutil.copy2(src, dest)
                 written = True
             if written:
-                entry.update(present=True, filename=name,
-                             sha256=sha256_file(dest),
-                             bytes=os.path.getsize(dest))
+                digest = sha256_file(dest)
+                if name not in frozen or digest == hashlib.sha256(frozen[name]).hexdigest():
+                    entry.update(present=True, filename=name, sha256=digest,
+                                 bytes=os.path.getsize(dest))
         except OSError:
             pass
         entries.append(entry)

@@ -30,7 +30,9 @@ class Schedule:
     provisional: bool
 
 
-def _schedule(plan, values, seed):
+def initial_schedule(plan: SessionPlan, seed: int) -> Schedule:
+    """Same initial rows for preview and the archived-plan check (ADR-0292)."""
+    values = plan.values()
     cfg = values["config"]
     trials = p3.to_trial_config(cfg)
     sequence = TrialSequence(trials, seed=seed)
@@ -156,7 +158,7 @@ class SessionPreview:
             if self._seed is None or pin != self._pin:
                 self._pin = pin
                 self._seed = pin if pin is not None else self._draw_seed()
-            schedule = _schedule(proposed, values, self._seed)
+            schedule = initial_schedule(proposed, self._seed)
         # A redraw must also replace the callbacks bound to the older values.
         self._editor = object()
         self.current = Preview(usual, proposed, schedule, self._editor)

@@ -45,6 +45,8 @@ FILE_NAME = "session_settings_used.json"
 # Bump when the layout of this file changes, so an offline reader can branch.
 # 2: rows that had no effect carry IN_EFFECT False (docs/decisions/0283).
 SCHEMA_VERSION = 2
+# Separate until each controller consumes a prepared plan. Free stays v2.
+PLAN_VERSION = 3  # plan_record.py; docs/decisions/0292
 
 # The row field marking a setting that had no effect that session; absent
 # means in effect (owner: no reason field, docs/decisions/0283).

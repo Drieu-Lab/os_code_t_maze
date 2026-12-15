@@ -124,8 +124,17 @@ def load_inputs(bundle: str) -> BundleInputs:
     b.session_meta = meta if isinstance(meta, dict) else None
     try:
         b.snapshot = settings_evidence.read_snapshot(Path(bundle))
-        used = settings_evidence.read_effective(Path(bundle), b.tags.session_mode, b.snapshot)
-        b.settings_unknown = used is None   # Free's {} is positive evidence
+        evidence = settings_evidence.read_evidence(Path(bundle), b.tags.session_mode, b.snapshot)
+        b.settings_unknown = evidence.effective is None   # Free's {} is positive evidence
+        b.plan = evidence.plan
+        if b.plan and text and text.startswith("# phase3_session animal="):
+            # The general header reader splits on spaces. The two IDs in
+            # this fixed first line can themselves contain spaces (ADR-0075).
+            first = text.partition("\n")[0].removeprefix("# phase3_session animal=")
+            animal, marker, rest = first.partition(" session_id=")
+            session_id, seed_marker, _ = rest.partition(" seed=")
+            if marker and seed_marker:
+                b.trial_header.update(animal=animal, session_id=session_id)
     except Exception as exc:
         b.settings_error = str(exc) or "unreadable settings"
     for f in (b.snapshot or {}).get("files", []):
