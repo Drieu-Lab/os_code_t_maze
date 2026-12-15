@@ -62,6 +62,15 @@ class PreviewTests(PlanFiles):
             with self.assertRaises(ValueError):
                 self.draft.edit(edited, {key: 50})
 
+    def test_cap_off_drops_old_count_only(self):
+        who = Selection("600", "rules", "phase2b")
+        key = "rules.p2b_well_stem_bias.debias"
+        self.draft.edit(self.show(who), {key + ".mode": "fixed", key + ".n": 1,
+                                         "session_limit.max_minutes": 30})
+        self.draft.edit(self.refresh(), {key + ".mode": "none"})
+        self.assertEqual(self.refresh().proposed.values()["edits"],
+                         {key + ".mode": "none", "session_limit.max_minutes": 30})
+
     def test_cap_off_compares_absent_rows_and_a_real_null(self):
         who = Selection("600", "rules", "phase2b")
         key = "rules.p2b_well_stem_bias.debias"

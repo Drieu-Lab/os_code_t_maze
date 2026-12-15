@@ -121,7 +121,8 @@ from tmaze.core.records import note_tags
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
 from tmaze.core.reward import reward_volume
-from tmaze.core.reward.reward_calibration import KNOWN_LIQUIDS, liquid_label
+from tmaze.core.reward.reward_calibration import KNOWN_LIQUIDS, declared_liquid, liquid_label
+from tmaze.core.session import plan_record
 from tmaze.core.session import manual_pulse_log
 from tmaze.core.session import session_config
 from tmaze.core.session import session_meta
@@ -438,6 +439,7 @@ class SessionControlView:
             session_meta.load_defaults(SESSION_META_DEFAULTS_PATH))
         self._trainer_var = tk.StringVar(value=meta_defaults.trainer)
         self._reward_type_var = tk.StringVar(value=meta_defaults.reward_type)
+        self._prepared_liquid = None
         self._stage_var = tk.StringVar(value=self._derive_stage())
         self._stage_override_var = tk.StringVar(value="")
         # The stage written into this session's session_meta.json, repeated in
@@ -568,6 +570,10 @@ class SessionControlView:
         if self._active and info.sol is not None:
             self._pulse_echo(info)
 
+    def reward_declaration(self) -> tk.StringVar:
+        """Raw Session field shared with the preparation screen (ADR-0293)."""
+        return self._reward_type_var
+
     def _apply_active_liquid(self, *_args) -> None:
         """Push the "Reward" field's liquid to the shared dispatcher so per-fire
         volume accounting uses the matching calibration curve (docs/decisions/0091).
@@ -578,7 +584,7 @@ class SessionControlView:
         if self._dispatcher is None:
             return
         try:
-            self._dispatcher.set_active_liquid(self._reward_type_var.get())
+            self._dispatcher.set_active_liquid(self._prepared_liquid or self._reward_type_var.get())
         except Exception:
             pass
 
@@ -617,7 +623,7 @@ class SessionControlView:
         if counted:
             try:
                 ul = reward_volume.reward_volume_ul(
-                    ms, port=port, liquid=self._reward_type_var.get())
+                    ms, port=port, liquid=self._prepared_liquid or self._reward_type_var.get())
             except Exception:
                 ul = None
         trial = self._current_trial_index()
@@ -1111,9 +1117,9 @@ class SessionControlView:
         # Editable combobox pre-filled with the known reward liquids, but still
         # free-typeable so any log label is allowed; the value also drives volume
         # accounting via the dispatcher's active liquid (docs/decisions/0091).
-        ttk.Combobox(meta, textvariable=self._reward_type_var,
-                     values=[liquid_label(t) for t in KNOWN_LIQUIDS],
-                     width=12).pack(side="left", padx=(2, 8))
+        self._reward_box = ttk.Combobox(meta, textvariable=self._reward_type_var,
+                                        values=[liquid_label(t) for t in KNOWN_LIQUIDS], width=12)
+        self._reward_box.pack(side="left", padx=(2, 8))
         ttk.Label(meta, text="Stage",
                   font=("TkDefaultFont", 8)).pack(side="left")
         ttk.Label(meta, textvariable=self._stage_var,
@@ -1827,6 +1833,13 @@ class SessionControlView:
         task = self._task(mode or self._display_mode())
         return self._ask(task, task.stage_label, "")
 
+    def _session_metadata(self, session_id, tags, liquid):
+        return session_meta.build(
+            session_id, trainer=self._trainer_var.get(),
+            reward_type=liquid or self._reward_type_var.get(),
+            auto_stage=self._derive_stage(tags.session_mode),
+            stage_override=self._stage_override_var.get(), tags=tags)
+
     def _write_session_meta(self, config_dir: str) -> Optional[str]:
         """Write the sticky per-session metadata into config/session_meta.json and
         register it as its own manifest stream (docs/decisions/0079).
@@ -1837,13 +1850,7 @@ class SessionControlView:
         auto-derived from the active phase unless the operator picked an override.
         Best-effort: a write failure must not break a clean Start. Returns a short
         status note, or None."""
-        meta = session_meta.build(
-            self._session_id,
-            trainer=self._trainer_var.get(),
-            reward_type=self._reward_type_var.get(),
-            auto_stage=self._derive_stage(self._mode),
-            stage_override=self._stage_override_var.get(),
-            tags=self._session_tags)
+        meta = self._session_metadata(self._session_id, self._session_tags, self._prepared_liquid)
         self._session_stage = meta.stage
         path = os.path.join(config_dir, SESSION_META_FILENAME)
         try:
@@ -1859,7 +1866,7 @@ class SessionControlView:
         # machine-local prefs, so Start leaves git clean (docs/decisions/0243).
         # The stage is deliberately not persisted so a stale override can't
         # mislabel a later session (docs/decisions/0079).
-        paths.write_prefs(trainer=meta.trainer, reward_type=meta.reward_type)
+        paths.write_prefs(trainer=meta.trainer, reward_type=self._reward_type_var.get().strip())
         return None
 
     def _start_session(self) -> None:
@@ -1960,6 +1967,21 @@ class SessionControlView:
         if pre_state is ABORT_START:
             self._set_status("Start cancelled (no pre-session weight)")
             return
+        prepared = checks.prepared
+        if rules_mode:
+            # A modal prompt can process selection changes. Never substitute a
+            # different run or a legacy settings record (ADR-0293).
+            try:
+                latest = task.start_checks()
+                if (not prepared or not task.is_armed() or latest.prepared is not prepared
+                        or latest.files_changed or self._selected_mode() != mode
+                        or prepared.proposed.selection.animal != animal
+                        or self._animal_text() != raw_animal
+                        or declared_liquid(self._reward_type_var.get()) != prepared.proposed.values()["liquid"]):
+                    raise ValueError("Review the shaping preview and re-arm before Start.")
+            except Exception as exc:
+                self._show_refusal(session_start.check_failed_refusal(mode, exc))
+                return
         stamp = time.strftime("%Y%m%d_%H%M%S")
         session_id = f"{animal}_{stamp}"
         root = self._bench_root() if bench else self._recordings_root
@@ -1970,12 +1992,39 @@ class SessionControlView:
             self._show_refusal(session_start.storage_refusal(session_id, folder, exc))
             return
 
+        tags = session_meta.new_session_tags(session_id, session_mode=mode, test=bench)
+        snapshot = None
+        liquid = None
+        if prepared:
+            try:
+                liquid = prepared.proposed.values()["liquid"]
+                frozen = plan_record.frozen_files(
+                    prepared, session_id=session_id,
+                    stage=self._session_metadata(session_id, tags, liquid).stage)
+                snapshot = self._capture_config(os.path.join(folder, CONFIG_SUBDIR),
+                                                task, session_id, frozen)
+                missing = frozen.keys() - set(snapshot["present"])
+                if missing:
+                    raise OSError("Missing prepared evidence: " + ", ".join(sorted(missing)))
+                if not os.path.isfile(snapshot["snapshot_path"]):
+                    raise OSError("Missing config_snapshot.json")
+            except Exception as exc:
+                # Keep the partial directory for diagnosis. No task binding,
+                # timer, camera or successful Start has happened yet.
+                ready = self._ask(task, task.release_for_switch, False)
+                self._set_status(f"Start failed: {exc}. Partial folder retained: {folder}."
+                                 + ("" if ready else " Stop incomplete; use Quit rig."))
+                messagebox.showerror("Start failed", self._status_var.get())
+                return
+            self._reward_box.configure(state="disabled")
+        self._prepared_liquid = liquid
         self._session_id = session_id
         self._session_dir = folder
         self._mode = mode
         self._session_bench = bench
         self._session_date = session_date
         self._last_summary = None
+        self._session_tags = tags
         # Start the session clock now that the session is committed; its span
         # drives the Phase 3 stats panel's session line (docs/decisions/0060).
         self._session_timer.reset()
@@ -2010,8 +2059,6 @@ class SessionControlView:
         # The session labels go into both the manifest and session_meta.json
         # (docs/decisions/0244): a Phase 3 Cued or a Rules Shaping task session
         # (docs/decisions/0245), labelled ``test`` for a bench run (ADR-0254).
-        self._session_tags = session_meta.new_session_tags(
-            self._session_id, session_mode=mode, test=bench)
         self._manifest = SessionManifest(
             session_id=self._session_id, animal=animal, t0=clock_snapshot(),
             **self._session_tags.as_dict())
@@ -2118,7 +2165,7 @@ class SessionControlView:
         # The bundle's phase3.json is the file as the Phase 3 tab loaded it, with
         # the settings used beside it (docs/decisions/0277); host/phase3.json
         # itself is not written on Start (ADR-0243).
-        if not self._write_config_snapshot(config_dir):
+        if not self._write_config_snapshot(config_dir, snapshot):
             notes.append("config snapshot incomplete")
 
         self._mark_session_start(self._manifest.t0)
@@ -2218,6 +2265,10 @@ class SessionControlView:
 
         self._active = False
         self._stopping_at = None
+        if self._prepared_liquid:
+            self._prepared_liquid = None
+            self._reward_box.configure(state="normal")
+            self._apply_active_liquid()
         try:
             self._start_btn.configure(text="Start session")
         except tk.TclError:
@@ -2456,7 +2507,7 @@ class SessionControlView:
             self._serial_file = None
 
     # ------------------------------------------------------ config snapshot
-    def _write_config_snapshot(self, config_dir: str) -> bool:
+    def _capture_config(self, config_dir: str, task, session_id, frozen=None):
         """Copy the reproducibility-critical config into ``config/`` and record it
         in the manifest (docs/decisions/0072).
 
@@ -2472,9 +2523,8 @@ class SessionControlView:
         extras that aren't plain host files (the lens calibration JSON, the active
         rat and blocker models, a loaded .pfs, head_net.json) and the live scalars
         (camera transform + acquisition settings, tracker params, both maze-state
-        views; WP-3C4). Best-effort: any failure just
-        leaves the snapshot partial and returns False - never breaks Start.
-        Returns True when every expected source was captured.
+        views; WP-3C4). For prepared sessions, capture the required bytes
+        before binding the run. Legacy and Free retain best-effort capture.
         """
         extra_sources = None
         runtime_params = None
@@ -2495,11 +2545,10 @@ class SessionControlView:
         # file on disk may have been edited since; the profile in use is in
         # session_settings_used.json (docs/decisions/0282). Each mode leaves
         # the other mode's file as the plain copy.
-        task = self._session_task()
-        archived = self._ask(task, task.config_copy, None)
+        archived = None if frozen else self._ask(task, task.config_copy, None)
         json_overrides = ({} if archived is None
                           else {archived[0]: archived[1]})
-        used = self._ask(task, task.settings_used, None)
+        used = None if frozen else self._ask(task, task.settings_used, None)
         if used:
             json_overrides[settings_used.FILE_NAME] = settings_used.build_record(
                 session_id=self._session_id, session_mode=self._mode,
@@ -2511,14 +2560,17 @@ class SessionControlView:
         task_files = self._ask(task, task.config_files, {}) or {}
         if task_files:
             extra_sources = {**(extra_sources or {}), **task_files}
+        from tmaze.core.phase3 import bundle_format
+        return session_config.write_config_snapshot(
+            config_dir, session_id=session_id,
+            extra_sources=extra_sources, runtime_params=runtime_params,
+            format_manifest=bundle_format.format_manifest(firmware_proto=self._firmware_proto),
+            json_overrides=json_overrides or None, frozen_files=frozen)
+
+    def _write_config_snapshot(self, config_dir: str, result=None) -> bool:
         try:
-            from tmaze.core.phase3 import bundle_format
-            result = session_config.write_config_snapshot(
-                config_dir, session_id=self._session_id,
-                extra_sources=extra_sources, runtime_params=runtime_params,
-                format_manifest=bundle_format.format_manifest(
-                    firmware_proto=self._firmware_proto),
-                json_overrides=json_overrides or None)
+            if result is None:
+                result = self._capture_config(config_dir, self._session_task(), self._session_id)
         except Exception:
             return False
         self._format_path = result["format_path"]
@@ -2566,7 +2618,7 @@ class SessionControlView:
             summary = session_summary.build_summary(
                 session_id=self._session_id, animal=self._manifest.animal,
                 t0=self._manifest.t0, t_end=self._manifest.t_end,
-                notes=notes, reward_liquid=self._reward_type_var.get(),
+                notes=notes, reward_liquid=self._prepared_liquid or self._reward_type_var.get(),
                 manual_pulses=self._operator_pulses, **inputs)
             self._last_summary = summary
             summary_dir = os.path.join(self._session_dir, SUMMARY_SUBDIR)
@@ -2612,7 +2664,7 @@ class SessionControlView:
         pulses = list(self._ask(task, task.pre_start_rewards, []))
         if not pulses:
             return None
-        liquid = self._reward_type_var.get()
+        liquid = self._prepared_liquid or self._reward_type_var.get()
         total_ul = sum(reward_volume.reward_volume_ul(ms, port=port, liquid=liquid)
                        for port, ms in pulses)
         n = len(pulses)

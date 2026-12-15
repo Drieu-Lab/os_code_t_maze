@@ -1450,6 +1450,9 @@ def main() -> int:
             drain_serial=client.drain_through,
             dispatcher=dispatcher_ref.get("disp"),
             **session_task_wiring(task_ref.get("task")))
+        rules = getattr(task_ref.get("task"), "rules", None)
+        if rules is not None:
+            rules.bind_liquid(session.reward_declaration())
         session.widget().pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
         add_module(session)
         # Expose the session clock to the behavior panel's Phase 3 line (ADR-0060).

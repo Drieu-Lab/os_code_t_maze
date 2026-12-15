@@ -63,7 +63,7 @@ def _read(path: Path) -> bytes:
         raise ValueError(f"Cannot prepare without a fresh {path.name}: {exc}") from exc
 
 
-def _roster(data: bytes, animal: str):
+def _roster(data: bytes, animal: str, *, dry_run=False):
     raw = json.loads(data)
     records = raw.get("animals") if isinstance(raw, dict) else None
     if not isinstance(records, list):
@@ -74,6 +74,10 @@ def _roster(data: bytes, animal: str):
         raise ValueError(f"animals.json: {problems[0]}")
     registry = animals.AnimalRegistry(records)
     name = registry.normalize(animal)
+    if dry_run and animal == "000":
+        if name is not None:
+            raise ValueError("Dummy ID 000 conflicts with a roster entry")
+        return animals.AnimalRegistry([{"id": "000"}]), animal
     if not name or registry.is_retired(name):
         raise ValueError(f"Select an active roster animal, got {animal!r}")
     return registry, name
@@ -181,6 +185,54 @@ def _check_debias(rule, prefix, changes):
         raise ValueError(f"{prefix}.min exceeds max")
 
 
+def shaping_edits(usual, proposed):
+    """Translate the full shaping form to just the editable differences.
+    Never copy valve times, inactive cap counts or guidance (ADR-0293)."""
+    changes = {}
+    for field in shaping_limit.LIMIT_FIELDS:
+        value = (proposed.get("session_limit") or {}).get(field)
+        if value != (usual.get("session_limit") or {}).get(field):
+            changes["session_limit." + field] = value
+    for before, after in zip(usual["rules"], proposed["rules"], strict=True):
+        if before["id"] != after["id"]:
+            raise ValueError("Procedure changed; reload the rules")
+        prefix = f"rules.{before['id']}."
+        for field, _ in rules_tab.edit_fields(before):
+            if field != "pulse_ms" and before.get(field) != after.get(field):
+                changes[prefix + field] = after[field]
+        if before.get("debias") != after.get("debias"):
+            mode = rules_tab.debias_mode(after)
+            changes[prefix + "debias.mode"] = mode
+            for key in rules_tab.active_counts(mode):
+                changes[prefix + "debias." + key] = after["debias"][key]
+    return changes
+
+
+def prepared_rewards(plan: SessionPlan):
+    """The widths selected by preparation, in engine order. No re-sizing."""
+    values = plan.values()
+    profile = values["config"]["profiles"][plan.procedure]
+    return tuple(rules_engine.ResolvedReward(
+        r["id"], r["port"], r["pulse_ms"], "reward_calibration.csv",
+        r["reward_ul"], values["liquid"], plan.selection.animal)
+        for r in profile["rules"] if r["enabled"])
+
+
+def check_shared_shaping(raw, phase, calibration):
+    """Validate the candidate procedure, independent of any session draft,
+    roster assignment or physical setup. Use the same strict preparation."""
+    profile = raw["profiles"][phase]
+    if phase in rules_defaults.PILOT_PROFILES:
+        rules_defaults.pilot_guidance(phase, profile)
+    liquid = reward_calibration.declared_liquid(profile.get("reward_liquid"))
+    declared = {p: liquid for p in range(len(SOLENOID_PORTS))}
+    size = partial(_size, liquid=liquid, legacy_ul=None, loaded=declared,
+                   curves=reward_calibration.measured_curves(calibration))
+    _, rows, _ = _shaping(raw, phase, {}, size)
+    for row in rows:
+        settings_evidence.check_value(row["setting"], row["value"])
+
+
 def _shaping(raw, phase, changes, size):
     rules_defaults.check_unknown_keys(raw)
     config = rules_defaults.complete_rules_config(raw)
@@ -212,7 +264,10 @@ def _shaping(raw, phase, changes, size):
             raise ValueError(f"Not a shaping session setting: {path}")
         if field.startswith("debias."):
             if not rule.get("debias"):
-                raise ValueError("Select a debias procedure before changing its parameters")
+                mode = changes.get(f"rules.{parts[1]}.debias.mode")
+                if mode not in ("fixed", "uniform"):
+                    raise ValueError("Select a debias procedure before changing its parameters")
+                rule["debias"] = dict(rules_defaults.DEBIAS_TABLE, mode="none")
             _assign(rule["debias"], field.split(".")[1], value, path, changes)
         else:
             _assign(rule, field, value, path, changes)
@@ -258,10 +313,10 @@ class InvalidAssignment(ValueError):
     """Cannot keep the draft: its animal or procedure is no longer confirmed."""
 
 
-def _assignment(selection, roster):
+def _assignment(selection, roster, *, dry_run=False):
     try:
         data = _read(roster)
-        registry, animal = _roster(data, selection.animal)
+        registry, animal = _roster(data, selection.animal, dry_run=dry_run)
         phase = selection.phase
         if selection.task == MODE_PHASE3:
             # Even a legacy roster reassignment changes the edit key (ADR-0291).
@@ -272,10 +327,11 @@ def _assignment(selection, roster):
 
 
 def prepare_pair(selection: Selection, *, host: Path, roster: Path,
-                 loaded: dict[int, str], edits: SessionEdits | None) -> tuple[SessionPlan, SessionPlan]:
+                 loaded: dict[int, str], edits: SessionEdits | None,
+                 dry_run=False) -> tuple[SessionPlan, SessionPlan]:
     """Compare against the same bytes, even if a file changes between the
     two resolutions. Never keep the cache beyond this refresh (ADR-0291)."""
-    assignment = _assignment(selection, roster)
+    assignment = _assignment(selection, roster, dry_run=dry_run)
     selected, _, _ = assignment
     read_once = cache(_read)
     ports = dict(loaded)

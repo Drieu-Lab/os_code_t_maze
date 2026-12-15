@@ -84,6 +84,7 @@ import glob
 import io
 import json
 import os
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
@@ -91,7 +92,7 @@ from tmaze.core.cue_command import STIM_AM_NOISE, STIM_TONE
 from tmaze.core.phase3.trial_sequence import HIGH, LOW
 from tmaze.core.records import parse_commented_csv
 from tmaze.core.records.rig_log import RigLog
-from tmaze.core.session import session_meta, session_notes
+from tmaze.core.session import session_meta, session_notes, settings_evidence, settings_used
 
 # Bump when the registry CSV column set / semantics change so an offline reader
 # can branch on it (written as a leading `# schema_version=N` comment line, the
@@ -469,6 +470,17 @@ def bundle_row(bundle_dir: str, daily: Optional[Any] = None,
 
     tags = bundle_tags(bundle_dir, meta=meta)
     row["session_mode"] = tags.session_mode
+    # Never publish a conflicting liquid as fact. A damaged prepared
+    # recording stays in the registry; the audit explains the blank (0293).
+    folder = Path(bundle_dir)
+    record = _read_json(str(folder / "config" / settings_used.FILE_NAME))
+    if isinstance(record, dict) and record.get("schema_version") == settings_used.PLAN_VERSION:
+        try:
+            evidence = settings_evidence.read_evidence(
+                folder, tags.session_mode, settings_evidence.read_snapshot(folder))
+            row["reward_type"] = evidence.effective["protocol"]["reward_liquid"]
+        except (ValueError, OSError, KeyError, TypeError):
+            row["reward_type"] = None
     row["epoch"] = tags.epoch
     row["session_group"] = tags.session_group
     row["test"] = tags.test

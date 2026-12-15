@@ -6,7 +6,7 @@
       "profiles": "A 'profiles' map of named phases; 'active_profile' selects the default; the Rules tab exposes a Phase dropdown to switch. Each profile has a 'label', an optional 'defaults' override, an optional 'session_limit', and its own 'rules' list."
     },
     "profile_fields": {
-      "guidance": "Pilot preparation only (ADR-0290): intended setup and training guidance, not commands or observations. Keep profile keys stable when editing labels.",
+      "guidance": "Pilot setup and training guidance, not commands or observations. Keep profile keys stable when editing labels (ADR-0293).",
       "session_limit": "optional {max_rewards, max_minutes}: in a recorded session, once max_rewards rewards have reached the rat or max_minutes have passed since Session Start (whichever first), the last reward still gets its lick top-ups, then the next reward is refused and the rules stop for the rest of the recording; the Start/Stop button and the Rig view show CAP REACHED, and a session note is written; the operator still presses Stop. Counted: earned rewards and the first reward with its top-ups; NOT lick top-ups, manual presses or rewards before Start. Leave a side out for no limit of that kind; no block = no limit. A recording keeps the limit it started with. Editable in the Rules editor. See docs/decisions/0273."
     },
     "defaults": {
@@ -20,8 +20,8 @@
       "template": "'prime_and_lick_topup' (landmark+scale) or 'well_reward_with_excursion' (zone/loop)",
       "enabled": "true/false; disable a rule without deleting it",
       "port": "reward port to fire (0=left,1=right,2=center)",
-      "reward_ul": "the profile's reward volume (uL), used when the rat has no reward_ul in records/animal/animals.json (the rat's roster value wins). Sized into a valve time when Arm rules is ticked, through host/reward_calibration.csv for the liquid in the Session panel's Reward field; Arm is refused when that liquid has no measured curve at the port. Overrides pulse_ms. Lick top-ups give the same volume. See docs/decisions/0263.",
-      "pulse_ms": "reward valve open time (ms); used only when neither the rat's roster nor the rule gives a reward_ul",
+      "reward_ul": "Required procedure volume in uL. A conflicting legacy roster volume blocks preparation. The proposed volume uses the measured curve for the declared liquid at this port. Lick top-ups give the same volume (ADR-0293).",
+      "pulse_ms": "Legacy field; experimental shaping uses the valve time calculated from reward_ul, not a typed width.",
       "max_topups": "max lick-triggered top-ups per visit (after the prime)",
       "lick_debounce_ms": "ignore lick edges closer together than this (ms) - anti-chatter only",
       "topup_cooldown_ms": "override the default within-visit top-up cooldown (ms)",

@@ -4,19 +4,13 @@ docs/decisions/0281).
 
 The Rules tab's editor has one box per editable field of each rule of the
 active profile (``rules_engine.RULE_EDIT_FIELDS``), a debias sub-form on a
-well rule, and the profile's session limit. Two things read those boxes the
-same way:
-
-  - **Save to rules.json** writes them into a copy of the loaded rules;
-  - **Arm rules** under "Settings from: Tab" runs them without saving.
+well rule, and the profile's session limit. Session edits and a separate
+shared-procedure edit both use the same parser (ADR-0293).
 
 :func:`rule_from_boxes` turns one rule's boxes into a new rule dict,
 refusing a box the rig cannot use, so a Save that fails and an Arm that is
-refused change nothing. :func:`files_box_values` is what the boxes show under
-"Files": the rule as loaded, with the rat's roster volume in the reward box
-of an enabled rule, since that volume is what runs (owner). A flip to "Tab"
-starts from those values. :func:`has_box` says which settings of the record
-come from a box (source ``tab`` in a "Tab" record).
+refused change nothing. :func:`files_box_values` describes legacy Files
+values only. :func:`has_box` identifies the editable fields.
 
 Pure and stdlib-only. Headless tests: python -m unittest tests.test_rules_tab
 """
@@ -78,6 +72,10 @@ def debias_mode(rule: Mapping[str, Any]) -> str:
     return mode if mode in DEBIAS_MODES else DEBIAS_MODE_NONE
 
 
+def active_counts(mode):
+    return _DEBIAS_BOXES_BY_MODE.get(mode, ())
+
+
 def debias_numbers(rule: Mapping[str, Any]) -> Dict[str, Any]:
     """The three debias number boxes for ``rule`` (the table's values where
     the block has none, so the boxes are never blank)."""
@@ -132,9 +130,13 @@ def rule_from_boxes(rule: Mapping[str, Any], values: Mapping[str, Any],
         if mode not in DEBIAS_MODES:
             raise ValueError(f"rule {name}: unknown debias mode {mode!r}")
         numbers = dict(debias_numbers(out))
-        for key in _DEBIAS_BOXES_BY_MODE.get(mode, ()):
+        for key in active_counts(mode):
             numbers[key] = _coerce(name, f"debias {key}", "int",
                                    debias.get(key, ""))
+            if numbers[key] < 1:
+                raise ValueError(f"rule {name}: debias {key} must be at least 1; select none for no cap")
+        if mode == "uniform" and numbers["min"] > numbers["max"]:
+            raise ValueError(f"rule {name}: debias min exceeds max")
         set_rule_debias(out, mode, n=numbers["n"], lo=numbers["min"],
                         hi=numbers["max"])
     return out

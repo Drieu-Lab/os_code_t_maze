@@ -29,8 +29,10 @@ from tmaze.core.reward.reward_calibration import (
     DEFAULT_REWARD_LIQUID,
     default_calibration_path,
     liquid_label,
+    measured_curves,
     normalize_liquid,
     normalize_port,
+    points_from_lines,
     read_points_counted,
     to_lookup,
 )
@@ -39,7 +41,7 @@ from tmaze.core.reward.reward_calibration import (
 __all__ = [
     "DEFAULT_REWARD_LIQUID", "DEFAULT_REWARD_PULSE_MS", "PULSE_MS_STEP",
     "reward_volume_ul", "pulse_ms_for_volume", "round_pulse_ms",
-    "reload_calibration", "calibration_path", "format_volume",
+    "reload_calibration", "use_prepared_calibration", "calibration_path", "format_volume",
     "has_measured_curve", "VolumeWidth", "width_for_volume",
     "unmeasured_curve_text", "no_positive_width_text", "cannot_size_text",
 ]
@@ -96,6 +98,21 @@ def reload_calibration(path=None) -> int:
         pt for pt in points
         if pt.n_pulses > 0 or (pt.port, pt.liquid) not in _MEASURED)
     return skipped
+
+
+def use_prepared_calibration(data: bytes) -> None:
+    """Use the armed plan's bytes for all pulse estimates (ADR-0293).
+
+    The exclusive task updates this shared lookup only at fresh Arm, never
+    at preview. Keep the legacy seed-only fallback for unmeasured manual
+    ports; every measured curve comes from the same reader as preparation.
+    """
+    global _CALIBRATION, _MEASURED
+    measured = measured_curves(data)
+    points, _ = points_from_lines(data.decode("utf-8").splitlines())
+    seeds = to_lookup(p for p in points if p.n_pulses == 0)
+    _CALIBRATION = seeds | measured
+    _MEASURED = set(measured)
 
 
 def calibration_path():

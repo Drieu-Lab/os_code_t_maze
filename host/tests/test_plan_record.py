@@ -15,7 +15,8 @@ from tmaze.core.phase3.phase3_log import Phase3Log
 from tmaze.core.phase3.phase3_task import Phase3Task
 from tmaze.core.phase3.trial_sequence import TrialSequence
 from tmaze.core.session import (
-    bundle_audit, plan_record, session_config, settings_evidence, settings_used, task_summary,
+    bundle_audit, plan_record, session_config, session_registry, session_serial,
+    settings_evidence, settings_used, task_summary,
 )
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.core.session.session_plan import Selection
@@ -304,9 +305,35 @@ class PlanRecordTests(PlanFiles):
                 shown = self.preview(Selection("cage7", who.task, who.phase))
                 self.save(shown)
                 self.assertEqual(self.evidence().plan["animal_inputs"]["id"], name)
+                serial = self.folder / "serial" / session_serial.capture_filename(self.sid)
+                serial.parent.mkdir()
+                serial.write_text(f"# session_id={self.sid}\n", encoding="utf-8")
                 self.assertEqual(self.errors(), [])
+                self.assertEqual(bundle_audit.check_identity(load_inputs(self.folder), self.sid), [])
+                serial.write_text(f"# session_id=Other {self.sid}\n", encoding="utf-8")
+                self.assertTrue(bundle_audit.check_identity(load_inputs(self.folder), self.sid))
                 with self.assertRaises(ValueError):
                     plan_record.frozen_files(shown, session_id="cage7_20261215_110000", stage="")
+
+    def test_registry_and_audit_reject_conflicting_liquids(self):
+        for who in (GUIDED, AM):
+            self.save(self.preview(who))
+            meta = self.cfg / "session_meta.json"
+            summary = self.folder / "summary" / f"session_summary_{self.sid}.json"
+            summary.parent.mkdir(exist_ok=True)
+            base = json.loads(summary.read_bytes()) if summary.exists() else {}
+            for field, liquid, conflict in (("reward_type", "10% sucrose", False),
+                                            ("reward_type", "water", True),
+                                            ("reward_type", "sucrose", True),
+                                            ("reward_liquid", "water", True)):
+                with self.subTest(task=who.task, field=field, liquid=liquid):
+                    write_json(meta, dict(session_mode=who.task, reward_type=(
+                        liquid if field == "reward_type" else "10% sucrose")))
+                    write_json(summary, dict(base, reward_liquid=(
+                        liquid if field == "reward_liquid" else "sucrose_10pct")))
+                    self.assertEqual(bool(self.errors()), conflict, self.errors())
+                    row, _ = session_registry.bundle_row(str(self.folder))
+                    self.assertEqual(row["reward_type"], None if conflict else "sucrose_10pct")
 
     def test_cued_header_and_summary_reward_and_limits(self):
         self.save(self.preview(CUED, {"reward.reward_incorrect": True, "reward.max_topups": 2,

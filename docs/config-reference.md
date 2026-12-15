@@ -15,8 +15,9 @@ so the session records the settings it ran with.
 
 ## Experimental preparation in dev (WP-DC04)
 
-This is the new calculation under test, **not yet the screen or Start**.
-See [ADR-0289](decisions/0289-prepare-one-session-plan.md).
+The shaping preview, Arm and recording now use this calculation
+([ADR-0293](decisions/0293-shaping-preview.md)). The cued screen still
+uses its earlier controls. See [ADR-0289](decisions/0289-prepare-one-session-plan.md).
 
 - `host/phase3.json` declares `reward_liquid: "sucrose_10pct"`,
   `reward.reward_ul: 70` and `reward.port: 2`. In the current Files path
@@ -41,8 +42,8 @@ See [ADR-0289](decisions/0289-prepare-one-session-plan.md).
 
 ### Five pilot procedures (dev preparation only)
 
-These settings are for the new preview and Start workflow, **not legacy
-Arm**. See [ADR-0290](decisions/0290-pilot-procedures.md). In dev, edit
+The three shaping pilots are selectable in dev. The two cued pilots are
+still preparation-only. See [ADR-0290](decisions/0290-pilot-procedures.md). In dev, edit
 the named block between sessions for a lasting change. Keep its key;
 `label` is only what people read. Review the affected assignments, run
 the tests and verify the variant with `000` before experimental use.
@@ -105,17 +106,13 @@ to preparation, not written back to these files.
    session** is refused if either changed since (ADR-0248). The reward box
    says which file the reward came from.
 
-   **Rules Shaping**, decided for each enabled rule when **Arm rules** is
-   ticked (ADR-0263):
-   1. the rat's `reward_ul` in `animals.json`;
-   2. else the rule's `reward_ul` in `rules.json` (the shipped profiles: 70);
-   3. else the rule's `pulse_ms`, used as typed.
-
-   A volume is converted as for Phase 3, for the rule's port and the
-   **Reward** liquid, but only on a measured curve: there is no fallback, the
-   arm is refused instead. `daily_water_ml` is not used. Both files are
-   re-read at every arm, and **Start session** is refused if either changed
-   since, or if the Animal ID is not the rat the rules were armed for.
+   **Rules Shaping:** `reward_ul` in the selected rule (70 in the shipped
+   profiles), unless deliberately changed for this session. The liquid
+   reported in **Reward** and at each used port must match the procedure.
+   The measured calibration supplies `pulse_ms`. Neither a typed width nor
+   `daily_water_ml` sizes an experimental reward. A conflicting old roster
+   volume blocks preparation. Re-arm if the animal, rules, calibration or
+   roster changes before Start.
 2. **Which side the high tone means:** the rat's `high_tone_is_left` in
    `animals.json` when it is `true` or `false`; when it is `null`,
    `phase3.json` `sequence.high_tone_is_left`; under Tab, the tab's side
@@ -231,32 +228,20 @@ their roster cells name them.
   file cannot stop a Cohort 1 session.
 
 **`host/rules.json`** (tracked; in the bundle, as the rules that ran). The
-Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.
-- Edit: the Rules editor on the Task tab (**Save to rules.json**, which lists
-  the changes and asks first; greyed out while armed or recording) or by hand,
-  then **Reload rules.json**.
-- **Files or Tab:** the Rules tab's **Settings from** switch decides, for the
-  whole run, whether the shaping rules come from this file plus the rat's
-  roster `reward_ul` (**Files**, the default for every new rat) or from the
-  Rules editor's boxes, unsaved (**Tab**: the roster's reward is not used;
-  settings with no box, such as the `defaults` block, still come from this
-  file). Everything is taken at a fresh Arm outside a recording and kept for
-  the whole recording (ADR-0281).
-- What an armed shaping session ran with - the profile picked, its defaults,
-  the limit in force, each rule's fields and the reward sized at Arm, plus
-  under Files the rat's roster cells - is listed setting by setting, each with
-  its source (`tab` for a boxed value under Tab), in the bundle's
-  `config/session_settings_used.json` (ADR-0280, ADR-0281). Start needs the
-  rules armed, so every shaping bundle has one. The bundle's
-  `config/rules.json` is this file byte for byte as the Rules tab last loaded
-  or saved it (ADR-0282).
+Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
+- **Edit this session** changes the proposal only. The original file,
+  calibration and effective settings are saved separately in the recording
+  (v3, ADR-0293). A phase key identifies the procedure, even if labels match.
+- **Edit shared procedure** starts from the loaded file. **Save shared
+  changes** lists differences and potential users before confirmation.
+  There are no fixed shaping assignments in the roster. For hand edits,
+  use **Reload rules.json** before preparing another run.
 - Each rule type has one table of defaults in
   `host/tmaze/core/rules_defaults.py` (ADR-0282). At load, a field a rule
   leaves out is filled from it (some from the profile's `defaults` block,
   which is laid key by key over the top-level one), so the editor and the
-  settings record show the values that run. **Save to rules.json** writes
-  every field into every rule; the shipped file is already in that complete
-  form.
+  settings record show the values that run. Save completes the edited
+  profile only. Required pilot settings cannot be supplied by legacy defaults.
 - Strict: an unknown key is refused (it is usually a typo); the tab has no
   profiles, **Arm rules** is refused, and the start-up list names the file.
   The old names `cooldown_ms` and `prime_on_arrival` are refused too, with the
@@ -264,17 +249,13 @@ Phase 1 / 2a / 2b shaping profiles and the Rules minimum reward gap.
   `defaults`. Keys starting with `_` are notes and are allowed. A `debias`
   or `defaults` that is not a block `{...}` (e.g. `"debias": "uniform"`) is
   refused; an empty or `null` one means no cap / the file's defaults.
-- A rule's reward is `reward_ul` (uL, used when the rat has no roster volume)
-  or `pulse_ms` (ms, used only when neither the roster nor the rule gives a
-  volume). With both, `reward_ul` wins and the line under **Arm rules** says
-  a typed `pulse_ms` was ignored (not the rule type's own width: 300 ms for a
-  well rule, 150 ms for a landmark rule). A `reward_ul` that is not above 0
-  is refused on save (ADR-0263); an emptied `reward_ul` box saves `null`,
-  any other emptied number box is refused.
+- Enabled rules require a positive `reward_ul`. For legacy anti-bias
+  caps, use `none` in the editor (`null` on disk) to turn withholding off.
+  Active counts are positive integers; uniform requires `min <= max`.
 - `first_reward` on a well rule gives one reward per recording without an
   earned credit, on `first_reward_on` (`well_arrival` or `well_lick`), plus up
   to `first_reward_max_topups` lick top-ups (default 0). Shipped on for
-  Phase 1 only (ADR-0272).
+  Phase 1 and Habituation (ADR-0272, ADR-0290).
 - `session_limit` on a profile, `{"max_rewards": N, "max_minutes": M}`, stops
   the rules after N counted rewards (`prime`, `first_reward`,
   `first_reward_topup`; not top-ups or manual presses) or M minutes after

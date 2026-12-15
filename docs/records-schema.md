@@ -406,8 +406,11 @@ summaries have the same contents as in schema 13; only their
 
 ## `session_settings_used.json` (v3 prepared training plans)
 
-Reader and test format first ([ADR-0292](decisions/0292-record-prepared-plan.md)).
-No existing session is converted. Free keeps its explicit empty v2 list.
+The shaping writer uses [ADR-0292](decisions/0292-record-prepared-plan.md)
+as of [ADR-0293](decisions/0293-shaping-preview.md). Start requires all
+prepared copies and their index; a failed attempt leaves its partial folder
+and does not start a recording. Cued still writes v2. No existing session
+is converted. Free keeps its explicit empty v2 list.
 The session identifiers and row convention below remain, with `settings_from:
 "plan"`. The following fields are required, even when empty or null:
 
@@ -441,8 +444,12 @@ Independent manifest fields, when present, must agree: shaping profile,
 limits and enabled rewards; cued preset name/file/hash, cap, mapping and
 reward policy (pulse source `reward_calibration.csv`). The plan is not
 proof of physical delivery or of reaching the benchmark.
+For v3, `session_meta.reward_type` and the summary's `reward_liquid`,
+when present, must identify the prepared liquid. The registry reports the
+verified token, leaving it blank if the evidence disagrees. The serial
+capture's `# session_id=` line includes spaces in the animal ID.
 
-## `session_settings_used.json` (v2)
+## `session_settings_used.json` (v2, including historical shaping)
 
 The settings a session ran on, one row per setting, frozen into the bundle's
 `config/` at Start (ADR-0277): beside `config/phase3.json` for a Phase 3

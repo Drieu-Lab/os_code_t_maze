@@ -231,10 +231,15 @@ def _parse_points(path) -> Tuple[List[CalibrationPoint], int]:
     p = Path(path)
     if not p.exists():
         return [], 0
+    with p.open("r", encoding="utf-8", newline="") as fh:
+        return points_from_lines(fh)
+
+
+def points_from_lines(lines: Iterable[str]) -> Tuple[List[CalibrationPoint], int]:
+    """The same reporting reader for disk and already prepared bytes (ADR-0293)."""
     points: List[CalibrationPoint] = []
     skipped = 0
-    with p.open("r", encoding="utf-8", newline="") as fh:
-        rows = [ln for ln in fh if not ln.lstrip().startswith("#")]
+    rows = [ln for ln in lines if not ln.lstrip().startswith("#")]
     reader = csv.DictReader(rows)
     for row in reader:
         try:

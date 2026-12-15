@@ -14,6 +14,7 @@ from pathlib import Path
 from tmaze.core import rig_config, rules_defaults
 from tmaze.core.phase3 import phase3_config
 from tmaze.core.reward import first_reward, reward_dispenser, shaping_limit
+from tmaze.core.reward.reward_calibration import declared_liquid
 from tmaze.core.session import settings_used
 from tmaze.core.session.session_config import sha256_file
 from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
@@ -401,6 +402,10 @@ def read_evidence(folder: Path, mode: str, index: dict | None, *, current=False)
         plan = None
         if record.get("schema_version") == settings_used.PLAN_VERSION:
             used = _checked_plan(record, folder, mode, entries)
+            summary = _optional_json(folder / "summary" / f"session_summary_{folder.name}.json") or {}
+            for labels, key in ((meta, "reward_type"), (summary, "reward_liquid")):
+                if key in labels and declared_liquid(labels[key]) != used["protocol"]["reward_liquid"]:
+                    raise ValueError(f"{key} differs from prepared reward liquid")
             for labels in (manifest, meta):
                 if "animal" in labels and labels["animal"] != record["animal_inputs"]["id"]:
                     raise ValueError("animal differs from prepared settings")

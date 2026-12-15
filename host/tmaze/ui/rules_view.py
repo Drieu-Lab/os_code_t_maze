@@ -33,14 +33,10 @@ reads the count (``session_reward_pulses``), the file path
 Outside a session nothing changes: events go to a loose ``track_logs/`` file,
 opened on the first event.
 
-Settings from: Files / Tab (docs/decisions/0281), as on the Phase 3 tab. Under
-Files the rules come from rules.json and the reward from the rat's roster
-volume; the editor only shows them. Under Tab the editor's boxes run, without
-saving. Each fresh tick of Arm takes the values afresh and holds them (the
-"run") until an untick outside a recording or the end of the recording; a
-re-tick inside a recording resumes the run. The switch, the editor, Save,
-Reload and the Phase dropdown are locked while armed or recording, and Start
-needs the rules armed.
+The selected procedure and any differences for this session make one
+preview (docs/decisions/0293). Arm installs its calibrated widths. A
+re-tick inside a recording resumes the same run. Editing the shared
+procedure always starts separately from the loaded file.
 
 Safety (this actuates the reward hardware):
   - Disabled by default; explicit "Arm rules" checkbox.
@@ -73,6 +69,7 @@ import threading
 import time
 import tkinter as tk
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Optional
 
@@ -90,22 +87,22 @@ from tmaze.core.rules_engine import (
     DEBIAS_CREDENTIALS, FIRST_REWARD_REASONS, FIRST_REWARD_SKIPPED,
     FIRST_REWARD_SUBFIELDS, NONSTEM_CREDENTIALS, REASON_FIRST_REWARD,
     RULE_EDIT_FIELDS,
-    RULE_FIELD_CHOICES, EngineDefaults, FireReward, LogEvent, RewardSizeError,
+    RULE_FIELD_CHOICES, EngineDefaults, FireReward, LogEvent,
     RulesEngine, Scale, apply_rule_rewards,
-    describe_rule_rewards, resolve_landmark,
-    resolve_rule_rewards, save_rules_config,
+    resolve_landmark, save_rules_config,
     validate_profile_rules,
 )
-from tmaze.core import rules_defaults, rules_settings, rules_tab
+from tmaze.core import rules_defaults, rules_tab
 from tmaze.core.records import animals, changed_since, stamp_files
-from tmaze.core.reward import arm_inputs, reward_volume, shaping_limit
+from tmaze.core.reward import reward_volume, shaping_limit
 from tmaze.core.session import session_start, settings_switch, task_summary
-from tmaze.ui.settings_switch_view import build_switch, read_position
+from tmaze.core.session import session_plan, session_preview
+from tmaze.ui.session_preview_view import PreviewPanel, shaping_summary
 from tmaze.core.session.bundle_audit import RULES_TASK_STREAM
 from tmaze.core.session.session_log import clock_snapshot
 from tmaze.core.session.session_meta import MODE_RULES
 from tmaze.core.session.task_interface import StartChecks
-from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID
+from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID, declared_liquid
 
 # Task-event layer (pure stdlib; safe to import). Zone / loop rule templates need
 # the task-event context it produces from the shared pipeline's RatState stream.
@@ -149,9 +146,7 @@ POLL_INTERVAL_MS = 100        # gate-snapshot publish + status refresh (Tk)
 PREVIEW_INTERVAL_MS = 66      # ~15 fps live preview (only while the tab is visible)
 PREVIEW_MAX_W = 640
 
-# The reward line turns this colour when a reward is not the rat's roster
-# volume (the profile's default, a typed width, or a roster that could not be
-# read); the same orange as the gate line.
+# A blocked preparation uses the same orange as the gate line.
 REWARD_NOT_ROSTER_COLOUR = "#a05000"
 
 # How this tab is named in the shared "settings file blocks arming" wording
@@ -194,14 +189,8 @@ class _GateSnapshot:
 
 @dataclass(frozen=True)
 class _RulesRun:
-    """What one arm runs with, fixed at the tick that took it (a fresh arm):
-    where it came from ("files" / "tab"), the completed rules the engine was
-    built from, the sized rewards and the session limit. A re-tick inside a
-    recording keeps it; an untick outside one, or the end of the recording,
-    drops it (docs/decisions/0281)."""
-    settings_from: str
-    built_config: dict
-    rewards: tuple
+    """A pause inside a recording keeps the prepared run (ADR-0293)."""
+    prepared: session_preview.Preview
     limit: Optional[shaping_limit.ShapingLimitConfig]
 
 
@@ -217,10 +206,7 @@ class RulesControlView(VisionActuator):
                  send=None, dispatcher=None, animal_id=None,
                  animal_registry=None, animals_path=None):
         self._parent = parent
-        # The reward is sized from the roster reward_ul of the rat in the
-        # Task tab's Animal ID box when "Arm rules" is ticked
-        # (docs/decisions/0263). ``animal_id`` is that box's getter; the
-        # roster is re-read at each arm unless one is injected (tests).
+        # The roster identifies the animal; the procedure owns reward volume.
         self._animal_id = animal_id
         self._animal_registry = animal_registry
         self._registry_injected = animal_registry is not None
@@ -232,7 +218,6 @@ class RulesControlView(VisionActuator):
         self._rewards_sized = False
         self._armed_animal: Optional[str] = None
         self._arm_stamps: dict = {}
-        self._reward_note = ""
         self._tracker = tracker
         self._camera = camera
         # Shared maze-state pipeline (ADR-0041/0042). This tab consumes the pipeline's
@@ -302,19 +287,11 @@ class RulesControlView(VisionActuator):
         # the live profile selected (None after a failed load); the session's
         # settings record is built from it (docs/decisions/0280, 0282).
         self._built_config: Optional[dict] = None
-        # "Settings from: Files / Tab" (docs/decisions/0281). ``_run`` is what
-        # the current arm runs with (None between runs); the switch goes back
-        # to Files when the Animal ID changes or a session stops. Under Files
-        # the editor shows the loaded rules with the rat's roster volume;
-        # ``_files_shown`` is what it last filled in, so the poll refills it
-        # only when that changes. ``_preview_roster`` is the roster read for
-        # that, kept with its file stamp so it is re-read only on a change.
         self._run: Optional[_RulesRun] = None
-        self._switch_reset = settings_switch.SwitchReset()
-        self._settings_from_var: Optional[tk.StringVar] = None
-        self._switch_radios: list = []
-        self._files_shown = None
-        self._preview_roster = (None, None)   # ((path, stamp), registry)
+        self._draft = None
+        self._editing = None
+        self._owner_text = self._current_animal()
+        self._liquid_var = None
         # rules.json's bytes as last loaded or saved: the bundle's copy, so an
         # edit on disk without Reload cannot make it disagree with the run
         # (owner, docs/decisions/0282, as 0277 for phase3.json). None while no
@@ -412,6 +389,7 @@ class RulesControlView(VisionActuator):
         if self._closing and self._armed_at is not None:
             self._retire_engine()
         self._closing = False  # Rules stays withdrawn until a fresh Arm
+        self._reset_editor()
         return True
 
     def prepare_shutdown(self) -> bool:
@@ -601,17 +579,13 @@ class RulesControlView(VisionActuator):
         return cfg.as_dict() if cfg is not None else None
 
     def armed_animal(self) -> Optional[str]:
-        """The Animal ID box as it was when the rules were armed - the rat
-        whose roster volume the reward was sized from - or None when the rules
-        are not armed. Session Start refuses another rat
-        (docs/decisions/0263)."""
+        """Canonical animal from the prepared plan, or None while disarmed."""
         if not self.is_armed() or not self._rewards_sized:
             return None
         return self._armed_animal
 
     def files_changed_since_arm(self) -> list:
-        """Names of the files the reward was sized from at arm (animals.json,
-        reward_calibration.csv) that changed on disk since; empty when the
+        """Procedure, roster or calibration files changed since Arm; empty when the
         rules are not armed. Session Start refuses meanwhile, as it does for
         Phase 3 (docs/decisions/0263, 0248)."""
         if not self.is_armed() or not self._arm_stamps:
@@ -630,7 +604,8 @@ class RulesControlView(VisionActuator):
             return None
 
     def start_checks(self) -> StartChecks:
-        return StartChecks(files_changed=list(self.files_changed_since_arm()))
+        prepared = self._run.prepared if self._run else None
+        return StartChecks(files_changed=list(self.files_changed_since_arm()), prepared=prepared)
 
     def on_stop(self) -> Optional[str]:
         """Untick "Arm rules", then close the session's rule-event file and
@@ -650,10 +625,9 @@ class RulesControlView(VisionActuator):
 
     def after_stop(self) -> None:
         """Keep final counts but give the next animal fresh rules (ADR-0287)."""
-        self._switch_reset.see_stop()
         self._retire_engine()
-        self._sync_switch()
         self._closing = False
+        self._reset_editor()
 
     def _retire_engine(self) -> None:
         """After hand-off discard pending choices and top-ups, not pulse records."""
@@ -683,32 +657,10 @@ class RulesControlView(VisionActuator):
         return {}
 
     def settings_used(self):
-        """The shaping settings with their sources, for the bundle's
-        ``config/session_settings_used.json`` (docs/decisions/0280), or None
-        when rules.json did not load or the rules are not armed with their
-        rewards sized. Under "Settings from: Tab" every setting with a box
-        has source ``tab`` (docs/decisions/0281)."""
-        run = self._run
-        if self._built_config is None or run is None or not self.is_armed() \
-                or not self._rewards_sized:
-            return None
-        if run.settings_from == settings_switch.TAB:
-            return rules_settings.tab_settings(
-                run.built_config, rewards=list(run.rewards),
-                limit=self._limit_in_force_dict())
-        animal = self._armed_animal or ""
-        reg = self._animal_registry
-        roster_ul = daily_ml = None
-        if reg is not None and animal:
-            try:
-                roster_ul = reg.reward_ul(animal)
-                daily_ml = reg.daily_water_ml(animal)
-            except Exception:
-                roster_ul = daily_ml = None
-        return rules_settings.files_settings(
-            run.built_config, rewards=list(run.rewards),
-            limit=self._limit_in_force_dict(),
-            roster_reward_ul=roster_ul, roster_daily_water_ml=daily_ml)
+        """The prepared record travels as a whole through StartChecks."""
+        if self._run and self.is_armed():
+            return dict(settings_from="plan", settings=self._run.prepared.proposed.values()["settings"])
+        return None
 
     def stage_label(self) -> str:
         """"Phase 1" / "Phase 2a" / "Phase 2b" from the active profile's
@@ -828,18 +780,17 @@ class RulesControlView(VisionActuator):
             if not isinstance(raw, dict):
                 raise ValueError("rules.json must be a JSON object")
             rules_defaults.check_unknown_keys(raw)
-            self._config = rules_defaults.complete_rules_config(raw, legacy_editor=True)
+            self._config = rules_defaults.complete_rules_config(raw)
             self._config_bytes = data
             self._defaults = EngineDefaults.from_dict(self._config.get("defaults"))
-            self._profiles = rules_defaults.legacy_profiles(self._config)
+            self._profiles = self._config.get("profiles") or {}
             # A limit block the rig cannot read refuses arming like any
             # broken rules.json (docs/decisions/0273, 0267).
             shaping_limit.validate_profiles(self._profiles)
             if self._profiles:
-                # Pick the configured active profile (or the first defined).
-                want = self._config.get("active_profile")
+                want = self._active_profile or self._config.get("active_profile")
                 if want not in self._profiles:
-                    want = next(iter(self._profiles))
+                    want = ""
                 self._active_profile = want
             else:
                 self._active_profile = ""
@@ -903,9 +854,7 @@ class RulesControlView(VisionActuator):
         self._request_task_reset()
 
     def _build_engine_for_active(self, rebuild_editor: bool = True) -> None:
-        """(Re)build the engine from the loaded rules' active profile (or
-        top-level rules). ``rebuild_editor`` False keeps the editor's boxes
-        (the end of a "Tab" run, whose boxes the operator may arm again)."""
+        """Build a disabled engine until a fresh Arm installs the plan."""
         engine, built, defaults = self._engine_from(self._config)
         self._install_engine(engine, built, defaults)
         # A rebuilt engine has unsized rewards (a volume rule fires 0 ms) until
@@ -914,7 +863,7 @@ class RulesControlView(VisionActuator):
         self._armed_rewards = []
         self._set_reward_line(*self._idle_reward_line())
         if rebuild_editor:
-            self._rebuild_editor()
+            self._reset_editor()
 
     def _apply_fast_dwell(self) -> None:
         """Set the pipeline's FAST-view min_dwell (in camera frames) from the
@@ -938,8 +887,7 @@ class RulesControlView(VisionActuator):
     def _active_rule_dicts(self, config: Optional[dict] = None) -> list:
         """The rule dicts of the active profile (or the flat list) of
         ``config``, by default the loaded rules. They are the objects inside
-        that config: never edit the loaded ones in place (Save and a "Tab"
-        arm work on a copy, docs/decisions/0281)."""
+        that config: never edit the loaded ones in place."""
         config = self._config if config is None else config
         profiles = config.get("profiles") or {}
         if profiles:
@@ -949,8 +897,7 @@ class RulesControlView(VisionActuator):
 
     def _config_from_boxes(self) -> dict:
         """A copy of the loaded rules with the editor's boxes laid over the
-        active profile's rules and session limit, with ``active_profile`` set.
-        What Save writes and what a "Tab" arm runs. Raises ValueError naming
+        active profile's rules and session limit. Raises ValueError naming
         a box the rig cannot use; the loaded rules are not modified."""
         config = copy.deepcopy(self._config)
         rules = self._active_rule_dicts(config)
@@ -972,14 +919,19 @@ class RulesControlView(VisionActuator):
                 shaping_limit.set_session_limit(
                     prof, limit_vars["max_rewards"].get(),
                     limit_vars["max_minutes"].get(), self._active_profile)
-            config["active_profile"] = self._active_profile
+                # A pilot distinguishes an intentional blank from a missing
+                # required field. Legacy profiles still omit empty sides.
+                if self._active_profile in rules_defaults.PILOT_PROFILES:
+                    limits = prof.setdefault("session_limit", {})
+                    limits.setdefault("max_minutes", None)
+                    if self._active_profile != "pilot_habituation":
+                        limits.setdefault("max_rewards", None)
         else:
             config["rules"] = new_rules
         return config
 
     def _check_config(self, config: dict) -> None:
-        """Raise when ``config``'s active rules or session limit cannot run:
-        the checks a loaded file passes, for Save and a "Tab" arm."""
+        """Check the edited rules and session limit before a shared save."""
         validate_profile_rules(
             self._active_rule_dicts(config),
             rules_defaults.profile_defaults(config, self._active_profile or None))
@@ -998,7 +950,7 @@ class RulesControlView(VisionActuator):
         self._editor_rows = []
         self._limit_vars = None
         self._limit_widgets = []
-        if self._profiles:
+        if self._active_profile:
             self._build_limit_editor(body)
         rules = self._active_rule_dicts()
         if not rules:
@@ -1006,133 +958,154 @@ class RulesControlView(VisionActuator):
                 side=tk.TOP, anchor="w", padx=4, pady=2)
         for rule in rules:
             self._build_rule_editor(body, rule)
-        # Under either position a rebuilt editor starts from what Files runs
-        # (owner, docs/decisions/0281).
-        self._show_files_values(force=True)
+        for var in self._form_vars().values():
+            var.trace_add("write", self._form_changed)
 
-    # ------------------------------------- Settings from: Files / Tab (0281)
+    # ------------------------------------------ upcoming session (ADR-0293)
     def _recording(self) -> bool:
         with self._log_lock:
             return bool(self._session_id)
 
-    def _position(self) -> str:
-        return read_position(self._settings_from_var)
-
     def _locked(self) -> bool:
-        """The switch, the editor, Save, Reload and the Phase dropdown are
-        locked while armed or recording."""
-        return settings_switch.switch_locked(armed=self.is_armed(),
-                                             recording=self._recording())
+        return self.is_armed() or self._recording() or self._closing
 
     def _boxes_editable(self) -> bool:
-        return settings_switch.boxes_editable(
-            self._position(), armed=self.is_armed(),
-            recording=self._recording())
+        return bool(self._editing) and not self._locked()
 
-    def _preview_registry(self):
-        """The roster for the Files display before Arm: the injected one,
-        else animals.json, re-read only when its file stamp changes (the poll
-        asks ten times a second). None when it cannot be read."""
-        if self._registry_injected:
-            return self._animal_registry
-        try:
-            path = self._animals_path or animals.animals_json_path()
-        except Exception:
-            return None
-        stamp = stamp_files({arm_inputs.ROSTER_STAMP: path}).get(
-            arm_inputs.ROSTER_STAMP)
-        cached = self._preview_roster
-        if cached[0] is None or cached[0] != (path, stamp):
-            try:
-                reg = animals.load_registry(path)
-            except Exception:
-                reg = None
-            self._preview_roster = ((path, stamp), reg)
-        return self._preview_roster[1]
+    def _form_vars(self):
+        fields = {"session_limit." + k: v for k, v in (self._limit_vars or {}).items()}
+        for row in self._editor_rows:
+            prefix = f"rules.{row['rule'].get('id')}."
+            fields.update({prefix + k: v for k, v in row["vars"].items()})
+            if row["debias"]:
+                fields.update({prefix + "debias." + k: v
+                               for k, v in row["debias"]["vars"].items()})
+        return fields
 
-    def _files_roster_ul(self) -> Optional[float]:
-        """The roster volume of the rat in the Animal ID box, or None."""
-        animal = self._current_animal()
-        reg = self._preview_registry() if animal else None
-        if reg is None:
-            return None
-        try:
-            return reg.reward_ul(animal)
-        except Exception:
-            return None
+    def bind_liquid(self, variable):
+        """Use raw declarations; the dispatcher tolerates unknown spellings."""
+        self._liquid_var = variable
+        variable.trace_add("write", self._liquid_changed)
+        self._reset_editor()
 
-    def _show_files_values(self, force: bool = False) -> None:
-        """Fill the editor with what Files runs: the loaded rules, with the
-        rat's roster volume in an enabled rule's reward box, labelled "from
-        animals.json". Without ``force``, only when that changed since the
-        last fill (the poll calls it under Files)."""
-        rows = getattr(self, "_editor_rows", None)
-        if rows is None:
+    def _liquid_changed(self, *_):
+        if self._recording():
             return
-        roster_ul = self._files_roster_ul()
-        shown = (id(self._config), self._active_profile, roster_ul)
-        if not force and shown == self._files_shown:
-            return
-        self._files_shown = shown
-        files = self._position() == settings_switch.FILES
-        for row in rows:
-            rule = row["rule"]
-            values = rules_tab.files_box_values(rule, roster_ul)
-            from_roster = (roster_ul is not None
-                           and bool(rule.get("enabled", True)))
-            for key, var in row["vars"].items():
-                value = values.get(key)
-                if isinstance(var, tk.BooleanVar):
-                    var.set(bool(value))
-                elif key == rules_tab.REWARD_UL_FIELD and from_roster:
-                    var.set(f"{float(value):g}")
-                else:
-                    var.set(_box_text(value))
-            note = row.get("reward_note")
-            if note is not None:
-                note.set("from animals.json" if files and from_roster else "")
-            db = row.get("debias")
-            if db:
-                db["vars"]["mode"].set(rules_tab.debias_mode(rule))
-                for key, value in rules_tab.debias_numbers(rule).items():
-                    db["vars"][key].set(str(value))
-            self._sync_editor_enable(row)
-        limit_vars = getattr(self, "_limit_vars", None)
-        if limit_vars:
-            prof = self._profiles.get(self._active_profile, {})
-            block = prof.get(shaping_limit.SESSION_LIMIT_KEY)
-            block = block if isinstance(block, dict) else {}
-            for key, var in limit_vars.items():
-                var.set(_box_text(block.get(key)))
+        if self.is_armed():
+            self.release_for_switch()
+        else:
+            self._form_changed()
 
-    def _clear_reward_notes(self) -> None:
-        for row in getattr(self, "_editor_rows", []):
-            note = row.get("reward_note")
-            if note is not None:
-                note.set("")
-
-    def _on_settings_from_changed(self) -> None:
-        """A click on Files or Tab. Either way the editor starts from what
-        Files runs; under Tab it then takes typing (owner,
-        docs/decisions/0281)."""
-        if self._locked():
+    def animal_changed(self, *_):
+        """Called synchronously, including partial ID writes before a redraw."""
+        if self._recording() or self._current_animal() == self._owner_text:
             return
-        self._show_files_values(force=True)
-        if self._position() == settings_switch.TAB:
-            self._clear_reward_notes()
+        if self.is_armed():
+            self.release_for_switch()
+        else:
+            self._reset_editor()
+
+    def _reset_editor(self):
+        if not hasattr(self, "_panel"):
+            return
+        self._editing = None
+        self._owner_text = self._current_animal()
+        self._draft = None
+        self._shown = None
+        self._editor_token = None
+        self._rebuild_editor()
+        self._original = {key: v.get() for key, v in self._form_vars().items()}
+        self._form_changed()
         self._sync_settings_locks()
 
+    def _edit_session(self):
+        if self._locked():
+            return
+        if self._editing == "shared":
+            self._reset_editor()
+        if self._shown:
+            self._editing = "session"
+        self._sync_settings_locks()
+
+    def _edit_shared(self):
+        if self._locked():
+            return
+        self._reset_editor()
+        self._editing = "shared"
+        self._form_changed()
+        self._sync_settings_locks()
+
+    def _undo(self, shown, key):
+        if self._locked() or not shown or shown is not self._shown or self._editing != "session":
+            return
+        fields = self._form_vars()
+        if key.endswith(".debias"):
+            key += ".mode"
+        if key in fields:
+            fields[key].set(self._original[key])
+
+    def _form_changed(self, *_):
+        if self._locked():
+            return
+        if self._load_error:
+            self._panel.show(None, self._load_error)
+            self._set_reward_line(*self._idle_reward_line())
+            return
+        try:
+            self._prepare_form()
+        except Exception as exc:
+            self._shown = None
+            self._panel.show(None, f"Cannot prepare: {exc}")
+            self._set_reward_line(f"Reward not sized: {exc}", False)
+
+    def _prepare_form(self):
+        if not self._active_profile or self._load_error:
+            raise ValueError(self._load_error or "Select a shaping procedure")
+        if not self._liquid_var:
+            raise ValueError("Declare the loaded liquid in Session")
+        if self._editing == "shared":
+            self._panel.show(None, "Editing the shared procedure. Save or reset before arming.")
+            self._set_reward_line("Shared edit — not a session", False)
+            return
+        name = self._current_animal()
+        if self._draft is None:
+            self._draft = session_preview.SessionPreview(
+                host=Path(RULES_PATH).parent, dry_run=True,
+                roster=Path(self._animals_path or animals.animals_json_path()))
+        self._draft.select(session_plan.Selection(name, MODE_RULES, self._active_profile))
+        loaded = {2: self._liquid_var.get(), **{p: v.get() for p, v in self._ports.items()}}
+        previous = self._shown
+        if self._editing:
+            profile = self._config_from_boxes()["profiles"][self._active_profile]
+            changes = session_plan.shaping_edits(self._profiles[self._active_profile], profile)
+            # The token survives an invalid number, not a new assignment.
+            self._draft.edit(self._editor_token, changes, replace=True)
+        shown = self._draft.refresh(loaded=loaded)
+        plan = shown.proposed
+        if dict(plan.inputs)["rules.json"] != self._config_bytes:
+            raise ValueError("rules.json changed; reload before arming")
+        if self._editing and plan.selection != self._editor_token.proposed.selection:
+            raise ValueError("Animal assignment changed; reset session edits")
+        if declared_liquid(loaded[2]) != plan.values()["liquid"]:
+            raise ValueError("Session Reward differs from the procedure")
+        self._shown = self._editor_token = shown
+        if previous is not shown:
+            self._panel.show(shown, shaping_summary(plan))
+        rewards = session_plan.prepared_rewards(plan)
+        self._set_reward_line("\n".join(
+            f"Reward {r.reward_ul:g} uL = {r.pulse_ms} ms (port {r.port}, {r.liquid})"
+            for r in rewards) or "No enabled rewards", True)
+        return shown
+
     def _sync_settings_locks(self) -> None:
-        """Grey out what is locked while armed or recording, and the boxes
-        unless they take typing (Tab, unlocked)."""
+        if not hasattr(self, "_panel"):
+            return
         locked = self._locked()
         state = "disabled" if locked else "normal"
-        for w in self._switch_radios:
+        self._panel.lock(locked)
+        for w in self._port_boxes + [self._shared_btn, self._reload_btn]:
             _set_state(w, state)
-        for name in ("_reload_btn", "_save_rules_btn"):
-            w = getattr(self, name, None)
-            if w is not None:
-                _set_state(w, state)
+        _set_state(self._save_rules_btn, state if self._editing == "shared" else "disabled")
         cmb = getattr(self, "_profile_cmb", None)
         if cmb is not None:
             _set_state(cmb, "disabled" if locked else "readonly")
@@ -1142,27 +1115,10 @@ class RulesControlView(VisionActuator):
         for row in getattr(self, "_editor_rows", []):
             self._sync_editor_enable(row)
 
-    def _sync_switch(self) -> None:
-        """Each poll: reset the switch to Files once the Animal ID changed or
-        a session stopped (at the first unlocked moment), keep the Files
-        display current, and apply the locks."""
-        self._switch_reset.see_animal(self._current_animal())
-        locked = self._locked()
-        if self._switch_reset.take(locked):
-            if self._settings_from_var is not None:
-                self._settings_from_var.set(settings_switch.FILES)
-            self._show_files_values(force=True)
-        elif not locked and self._position() == settings_switch.FILES:
-            self._show_files_values()
-        self._sync_settings_locks()
-
     def _end_run(self) -> None:
-        """Drop the run's values (an untick outside a recording, or Stop).
-        After a "Tab" run the engine goes back to the loaded rules; the
-        editor keeps its boxes."""
+        """Outside recording, untick keeps this animal's draft only."""
         run, self._run = self._run, None
-        if run is not None and run.settings_from == settings_switch.TAB \
-                and not self._load_error:
+        if run is not None and not self._load_error:
             self._build_engine_for_active(rebuild_editor=False)
 
     def _build_limit_editor(self, parent: tk.Misc) -> None:
@@ -1194,6 +1150,8 @@ class RulesControlView(VisionActuator):
         grid = ttk.Frame(box)
         grid.pack(side=tk.TOP, fill=tk.X, padx=2, pady=2)
         for r, (key, kind) in enumerate(RULE_EDIT_FIELDS.get(template, [])):
+            if key == "pulse_ms":
+                continue  # derived, never an independent control
             row["kinds"][key] = kind
             ttk.Label(grid, text=key + ":").grid(
                 row=r, column=0, sticky="w", padx=(2, 4), pady=1)
@@ -1221,11 +1179,6 @@ class RulesControlView(VisionActuator):
             tip(w, f"rules.editor.field.{key}")
             row["vars"][key] = var
             row["widgets"][key] = w
-            if key == rules_tab.REWARD_UL_FIELD:
-                row["reward_note"] = tk.StringVar(value="")
-                ttk.Label(grid, textvariable=row["reward_note"],
-                          foreground="#606060").grid(
-                    row=r, column=2, sticky="w", padx=2, pady=1)
         if rules_tab.has_debias_form(rule):
             self._build_debias_editor(box, rule, row)
         self._editor_rows.append(row)
@@ -1256,9 +1209,7 @@ class RulesControlView(VisionActuator):
         row["debias"] = {"vars": variables, "widgets": widgets}
 
     def _sync_editor_enable(self, row: dict) -> None:
-        """Grey out every box unless the editor takes typing (Tab, unlocked;
-        docs/decisions/0281), and well fields that don't apply to the
-        selected credential."""
+        """Grey out locked settings and fields the selected rule ignores."""
         editable = self._boxes_editable()
         cred_var = row["vars"].get("credential")
         cred = cred_var.get() if cred_var is not None else ""
@@ -1274,7 +1225,8 @@ class RulesControlView(VisionActuator):
                        if on else "disabled")
         db = row.get("debias")
         if db:
-            applies = editable and cred in DEBIAS_CREDENTIALS
+            applies = (editable and cred in DEBIAS_CREDENTIALS
+                       and self._active_profile not in rules_defaults.PILOT_PROFILES)
             mode = db["vars"]["mode"].get()
             _set_state(db["widgets"]["mode"],
                        "readonly" if applies else "disabled")
@@ -1284,13 +1236,7 @@ class RulesControlView(VisionActuator):
                 _set_state(db["widgets"][key], "normal" if on else "disabled")
 
     def _save_rules(self) -> None:
-        """"Save to rules.json": write what the editor shows for the active
-        phase (under Files that includes the rat's roster volume) into
-        rules.json, with the phase selection. Works under Files and Tab;
-        lists the values that would change and asks first (owner,
-        docs/decisions/0281). Nothing is written, and the loaded rules stay
-        as they were, while locked, if a box cannot be read, or if the result
-        fails the checks a loaded file passes."""
+        """Save only a deliberately opened shared edit, never a draft."""
         title = "Save rules"
         if self._locked():
             messagebox.showinfo(title, "Nothing saved: untick Arm rules (and "
@@ -1302,15 +1248,18 @@ class RulesControlView(VisionActuator):
                        f"{self._load_error}\n\nFix the file, then press "
                        f"{RULES_RELOAD_LABEL}.")
             return
-        if not getattr(self, "_editor_rows", []):
-            messagebox.showinfo(title, "No editable rules in this phase.")
+        if self._editing != "shared" or not self._editor_rows:
+            messagebox.showinfo(title, "Nothing saved. Open Edit shared procedure first.")
             return
-        # Save rewrites every profile, including hidden pilots. Compare
+        # Save rewrites the file, including unrelated procedures. Compare
         # against the exact file the operator edited, even if another
         # editor saves while the confirmation is open (ADR-0290).
         loaded = self._config_bytes
+        editor = self._editor_rows
 
         def check_current_file():
+            if self._locked() or editor is not self._editor_rows or self._editing != "shared":
+                raise ValueError("Selection changed. Reopen the shared editor.")
             try:
                 with open(RULES_PATH, "rb") as fh:
                     if loaded is not None and fh.read() == loaded:
@@ -1326,6 +1275,20 @@ class RulesControlView(VisionActuator):
             config = self._config_from_boxes()
             self._check_config(config)
             rules_defaults.check_unknown_keys(config)
+            key = self._active_profile
+            raw = json.loads(loaded)
+            profile = config["profiles"][key]
+            if key in rules_defaults.PILOT_PROFILES:
+                rules_defaults.pilot_guidance(key, raw["profiles"][key])
+            # Preserve sparse and unrelated profiles. Never save the
+            # derived widths from preparation or change the startup phase.
+            raw["profiles"][key] = profile
+            session_plan.check_shared_shaping(
+                raw, key, Path(RULES_PATH).with_name("reward_calibration.csv").read_bytes())
+            roster = Path(self._animals_path or animals.animals_json_path())
+            roster_bytes = roster.read_bytes()
+            registry = animals.load_registry(roster)
+            users = ", ".join(a for a in registry.ids() if not registry.is_retired(a))
         except Exception as e:
             messagebox.showerror(title, f"Nothing saved:\n{e}")
             return
@@ -1338,22 +1301,18 @@ class RulesControlView(VisionActuator):
         if not messagebox.askokcancel(
                 title,
                 f"These rules.json values will change:\n{lines}\n\n"
-                "They apply to every rat from the next Arm under Files."):
+                f"Shared procedure {key}: affects any animal when selected. "
+                f"No fixed shaping assignments. Active animals: {users or 'none'}."):
             return
         try:
             check_current_file()
-            save_rules_config(RULES_PATH, config)
+            if self._config_from_boxes() != config or roster.read_bytes() != roster_bytes:
+                raise ValueError("Settings changed during confirmation. Review again.")
+            save_rules_config(RULES_PATH, raw)
         except Exception as e:
             messagebox.showerror(title, f"{type(e).__name__}: {e}")
             return
-        self._config = config
-        self._profiles = rules_defaults.legacy_profiles(config)
-        try:
-            with open(RULES_PATH, "rb") as fh:
-                self._config_bytes = fh.read()
-        except OSError:
-            self._config_bytes = None     # the bundle then copies the disk file
-        self._build_engine_for_active()
+        self._load_rules()
         messagebox.showinfo(
             title, f"Saved {len(changes)} value(s) to rules.json (phase: "
                    f"{self._active_profile or 'flat'}). They apply from the "
@@ -1395,9 +1354,6 @@ class RulesControlView(VisionActuator):
                                       command=self._reload_rules)
         self._reload_btn.pack(side=tk.LEFT, padx=4)
         tip(self._reload_btn, "rules.reload")
-        self._settings_from_var, self._switch_radios = build_switch(
-            top, command=self._on_settings_from_changed,
-            tip_key="rules.settings_from")
         self._reward_var = tk.StringVar(value=REWARD_LINE_IDLE)
         self._reward_lbl = ttk.Label(controls, textvariable=self._reward_var,
                                      anchor="w", justify="left",
@@ -1406,27 +1362,30 @@ class RulesControlView(VisionActuator):
         tip(self._reward_lbl, "rules.reward")
         self._set_reward_line(*self._idle_reward_line())
 
-        # Reward-shaping phase selector (only when rules.json defines profiles).
-        if self._profiles:
-            prow = ttk.Frame(controls)
-            prow.pack(side=tk.TOP, fill=tk.X, **pad)
-            ttk.Label(prow, text="Phase:").pack(side=tk.LEFT, padx=(4, 2))
-            self._profile_labels = {
-                (p.get("label") or name): name
-                for name, p in self._profiles.items()}
-            self._profile_var = tk.StringVar()
-            self._profile_cmb = ttk.Combobox(
-                prow, width=28, state="readonly",
-                values=list(self._profile_labels.keys()),
-                textvariable=self._profile_var)
-            # Preselect the active profile's label.
-            for label, name in self._profile_labels.items():
-                if name == self._active_profile:
-                    self._profile_var.set(label)
-                    break
-            self._profile_cmb.pack(side=tk.LEFT, padx=2)
-            self._profile_cmb.bind("<<ComboboxSelected>>", self._on_profile_change)
-            tip(self._profile_cmb, "rules.profile")
+        prow = ttk.Frame(controls)
+        prow.pack(side=tk.TOP, fill=tk.X, **pad)
+        ttk.Label(prow, text="Phase:").pack(side=tk.LEFT, padx=(4, 2))
+        self._profile_var = tk.StringVar()
+        self._profile_cmb = ttk.Combobox(
+            prow, width=39, state="readonly", textvariable=self._profile_var)
+        self._show_active_profile()
+        self._profile_cmb.pack(side=tk.LEFT, padx=2)
+        self._profile_cmb.bind("<<ComboboxSelected>>", self._on_profile_change)
+        tip(self._profile_cmb, "rules.profile")
+        ports = ttk.LabelFrame(controls, text="Loaded liquid (center = Session Reward)")
+        ports.pack(fill="x")
+        self._ports = {}
+        self._port_boxes = []
+        for port, label in enumerate(("Left", "Right")):
+            ttk.Label(ports, text=label).pack(side="left")
+            var = self._ports[port] = tk.StringVar()
+            var.trace_add("write", self._liquid_changed)
+            entry = ttk.Entry(ports, textvariable=var, width=12)
+            entry.pack(side="left")
+            self._port_boxes.append(entry)
+        self._panel = PreviewPanel(viewcol, edit=self._edit_session,
+                                   undo=self._undo, reset=self._reset_editor)
+        self._panel.pack(side="top", fill="x", before=self._preview)
 
         # Fast-view actuation dwell (ADR-0042): how many CAMERA FRAMES a zone must
         # be held before the actuation (fast) view commits it. Lower = snappier
@@ -1458,13 +1417,14 @@ class RulesControlView(VisionActuator):
         editor.pack(side=tk.TOP, fill=tk.X, **pad)
         self._editor_body = ttk.Frame(editor)
         self._editor_body.pack(side=tk.TOP, fill=tk.X)
-        self._save_rules_btn = ttk.Button(editor, text="Save to rules.json",
+        self._shared_btn = ttk.Button(editor, text="Edit shared procedure", command=self._edit_shared)
+        self._shared_btn.pack(side="left")
+        self._save_rules_btn = ttk.Button(editor, text="Save shared changes",
                                           command=self._save_rules)
-        self._save_rules_btn.pack(side=tk.TOP, anchor="w", padx=4, pady=(2, 4))
+        self._save_rules_btn.pack(side=tk.LEFT, anchor="w", padx=4, pady=(2, 4))
         tip(self._save_rules_btn, "rules.editor.save")
         self._editor_rows: list = []
-        self._rebuild_editor()
-        self._sync_settings_locks()
+        self._reset_editor()
 
         self._status_var = tk.StringVar(value="rules: idle")
         status_lbl = ttk.Label(controls, textvariable=self._status_var,
@@ -1522,27 +1482,24 @@ class RulesControlView(VisionActuator):
 
     # ---------------------------------------------------------- enable/reload
     def _on_profile_change(self, _evt=None) -> None:
-        """Switch the active reward-shaping phase and rebuild the engine. The
-        dropdown is locked while armed or recording; the switch stays where
-        it is and the editor refills with the new phase's Files values
-        (owner, docs/decisions/0281)."""
+        """Select by key, discarding even unapplied session edits."""
         if self._locked():
             self._show_active_profile()
             return
-        label = self._profile_var.get()
-        name = getattr(self, "_profile_labels", {}).get(label)
+        index = self._profile_cmb.current()
+        name = self._profile_keys[index] if index >= 0 else None
         if not name or name == self._active_profile:
             return
         self._active_profile = name
         self._build_engine_for_active()
-        if self._position() == settings_switch.TAB:
-            self._clear_reward_notes()
 
     def _show_active_profile(self) -> None:
-        for label, name in getattr(self, "_profile_labels", {}).items():
-            if name == self._active_profile:
-                self._profile_var.set(label)
-                break
+        self._profile_keys = list(self._profiles)
+        self._profile_cmb["values"] = [
+            f"{key}: {profile.get('label') or key}" for key, profile in self._profiles.items()]
+        self._profile_var.set("")
+        if self._active_profile in self._profile_keys:
+            self._profile_cmb.current(self._profile_keys.index(self._active_profile))
 
     def _on_enable(self) -> None:
         if not self._enable_var.get():
@@ -1572,23 +1529,38 @@ class RulesControlView(VisionActuator):
                     "rules.json", self._load_error, RULES_TASK_NAME,
                     RULES_RELOAD_LABEL))
             return
-        position = self._position()
-        if position == settings_switch.TAB:
-            try:
-                config = self._config_from_boxes()
-                self._check_config(config)
-                engine, built, defaults = self._engine_from(config)
-            except Exception as e:
-                self._enable_var.set(False)
-                messagebox.showerror(
-                    "Arm rules",
-                    f"The Rules tab holds a value the rig cannot use:\n{e}\n\n"
-                    "Correct it, or switch Settings from back to Files. The "
-                    "rules were not armed.")
+        self._enable_var.set(False)
+        try:
+            self.animal_changed()
+            if self._editing == "shared":
+                raise ValueError("Save or reset the shared edit first.")
+            roster = Path(self._animals_path or animals.animals_json_path())
+            host = Path(RULES_PATH).parent
+            stamps = stamp_files({"animals.json": roster, "rules.json": RULES_PATH,
+                                  "reward_calibration.csv": host / "reward_calibration.csv"})
+            previous = self._shown
+            shown = self._prepare_form()
+            plan = shown.proposed
+            if previous and (previous.proposed.inputs != plan.inputs
+                             or previous.proposed.values() != plan.values()):
+                messagebox.showinfo("Arm rules", "Inputs changed. Check the updated preview, then arm again.")
                 return
-        else:
-            config = None
-            engine, built, defaults = self._engine, self._built_config, None
+            registry = animals.load_registry(roster)
+            if changed_since(stamps):
+                raise ValueError("Inputs changed during preparation; review again.")
+            engine, built, defaults = self._engine_from(plan.values()["config"])
+            rewards = session_plan.prepared_rewards(plan)
+            # Building a volume rule intentionally leaves it at 0 ms.
+            # Install the previewed widths once before opening the gate.
+            apply_rule_rewards(engine, rewards)
+            limit = shaping_limit.parse_session_limit(
+                built["profiles"][plan.procedure], plan.procedure)
+        except Exception as exc:
+            self._shown = None
+            self._panel.show(None, str(exc))
+            self._set_reward_line(f"Reward not sized: {exc}", False)
+            messagebox.showerror("Arm rules", f"{exc}\nThe rules were not armed.")
+            return
         if self._needs_scale(engine) and not self._scale.valid():
             messagebox.showinfo(
                 "Arm rules",
@@ -1603,21 +1575,23 @@ class RulesControlView(VisionActuator):
                 "estimator. Define the zones in the Tracking tab first.")
             self._enable_var.set(False)
             return
-        tab = position == settings_switch.TAB
-        rules = self._active_rule_dicts(config)
-        if not self._size_rewards_at_arm(engine, rules, tab=tab):
-            self._enable_var.set(False)
-            return
-        if tab:
-            self._install_engine(engine, built, defaults)
-        prof = (built.get("profiles") or {}).get(self._active_profile)
+        # The dispatcher, cap note, manual pulse log and Stop summary
+        # share one reporting table. Refresh it from the same bytes that
+        # sized the command, after all gate checks and before enabling.
         try:
-            limit = shaping_limit.parse_session_limit(prof or {},
-                                                      self._active_profile)
-        except ValueError:
-            limit = None
-        self._run = _RulesRun(settings_from=position, built_config=built,
-                              rewards=tuple(self._armed_rewards), limit=limit)
+            reward_volume.use_prepared_calibration(dict(plan.inputs)["reward_calibration.csv"])
+        except Exception as exc:
+            messagebox.showerror("Arm rules", f"Cannot load prepared calibration: {exc}")
+            return
+        self._install_engine(engine, built, defaults)
+        self._armed_rewards = list(rewards)
+        self._animal_registry = registry
+        self._arm_stamps = stamps
+        self._armed_animal = plan.selection.animal
+        self._run = _RulesRun(shown, limit)
+        self._rewards_sized = True
+        self._enable_var.set(True)
+        self._sync_settings_locks()
         self._allow_new_run()
         # Only an arm that succeeds starts a fresh count of the rewards given
         # outside a session (see pre_session_reward_pulses): a refused tick
@@ -1644,84 +1618,6 @@ class RulesControlView(VisionActuator):
             return self._dispatcher.active_liquid
         return DEFAULT_REWARD_LIQUID
 
-    def _reload_reward_inputs(self, *, tab: bool = False) -> None:
-        """Re-read animals.json (unless a roster was injected) and
-        reward_calibration.csv, and stamp both, so this arm sizes the reward
-        from the files as they are now and Start can tell if they change.
-        A roster that exists but can't be read keeps the one read before,
-        with a note in the wording both tabs share (docs/decisions/0248,
-        0264), as do calibration rows that could not be used (0266). Under
-        "Settings from: Tab" (``tab``) the note says the typed reward is
-        used, since a Tab arm never uses the roster's (0281)."""
-        inputs = arm_inputs.read_arm_inputs(
-            read_roster=not self._registry_injected,
-            roster_path=self._animals_path or None,
-            previous_registry=self._animal_registry)
-        self._animal_registry = inputs.registry
-        self._arm_stamps = inputs.stamps
-        notes = arm_inputs.arm_input_notes(
-            inputs, no_roster_fallback=(
-                "the reward typed on the Rules tab is used" if tab
-                else "the profile's reward is used"))
-        self._reward_note = "\n".join(
-            n for n in (notes.roster, notes.calibration, notes.skipped_rows)
-            if n)
-
-    def _size_rewards_at_arm(self, engine, rules: list, *,
-                             tab: bool = False) -> bool:
-        """Size every enabled rule of ``rules`` (the rules ``engine`` was
-        built from) for the rat in the Animal ID box: its roster reward_ul,
-        else the rule's reward_ul, else the typed pulse_ms, a volume converted
-        through the measured calibration for the liquid in the line
-        (docs/decisions/0263). Under "Settings from: Tab" (``tab``) the roster
-        is not used: the reward box is what runs (docs/decisions/0281).
-        False, with a message, when it cannot be sized; the caller then
-        unticks Arm.
-
-        While a recording runs the files are not re-read: a re-arm inside a
-        session keeps the roster and curve the session started with."""
-        if arm_inputs.should_read_at_arm(
-                recording=bool(self._session_id),
-                read_at_arm_before=bool(self._arm_stamps)):
-            self._reload_reward_inputs(tab=tab)
-        animal = self._current_animal()
-        reg = self._animal_registry
-        roster_ul = None
-        label = animal
-        if reg is not None and animal:
-            try:
-                roster_ul = reg.reward_ul(animal)
-                label = reg.normalize(animal) or animal
-            except Exception:
-                roster_ul = None
-        if tab:
-            roster_ul = None
-        try:
-            rewards = resolve_rule_rewards(
-                rules, liquid=self._reward_liquid(),
-                roster_ul=roster_ul, animal=label)
-            apply_rule_rewards(engine, rewards)
-        except RewardSizeError as e:
-            self._rewards_sized = False
-            self._armed_rewards = []
-            self._set_reward_line(f"Reward not sized: {e}", False)
-            messagebox.showerror(
-                "Arm rules", f"{e}\n\nThe rules were not armed.")
-            return False
-        self._armed_rewards = rewards
-        self._armed_animal = animal
-        self._rewards_sized = True
-        text, from_roster = describe_rule_rewards(rewards, typed=tab)
-        if self._reward_note:
-            text += f"\n{self._reward_note}"
-        self._set_reward_line(text, from_roster and not self._reward_note)
-        for r in rewards:
-            self._log_event(LogEvent("reward_sized", r.rule_id, {
-                "port": r.port, "pulse_ms": r.pulse_ms,
-                "reward_ul": r.reward_ul, "source": r.source,
-                "liquid": r.liquid, "animal": r.animal}), session_only=True)
-        return True
-
     def _idle_reward_line(self):
         """``(text, plain)`` for the reward line before an arm: the lasting
         warning while rules.json could not be used (docs/decisions/0267),
@@ -1733,8 +1629,7 @@ class RulesControlView(VisionActuator):
         return (REWARD_LINE_IDLE, True)
 
     def _set_reward_line(self, text: str, plain: bool) -> None:
-        """Show the reward line under the Arm box: plain when every reward is
-        the rat's roster volume, orange otherwise."""
+        """Show the prepared reward, or a warning in orange."""
         var = getattr(self, "_reward_var", None)
         if var is None:
             return
@@ -1746,24 +1641,15 @@ class RulesControlView(VisionActuator):
             pass
 
     def _reload_rules(self) -> None:
-        """Re-read rules.json (Reload button; locked while armed or
-        recording). The editor refills with the file's values; the switch
-        stays where it is (owner, docs/decisions/0281)."""
+        """Reload by key and discard the draft. Never switch by label."""
         if self._locked():
             messagebox.showinfo("Reload rules", "Untick Arm rules (and Stop "
                                                 "any recording) first.")
             return
         self._load_zone_map()
         self._load_rules()
-        if self._position() == settings_switch.TAB:
-            self._clear_reward_notes()
-        # Refresh the phase dropdown to match the reloaded file.
-        if getattr(self, "_profile_cmb", None) is not None:
-            self._profile_labels = {
-                (p.get("label") or name): name
-                for name, p in self._profiles.items()}
-            self._profile_cmb["values"] = list(self._profile_labels.keys())
-            self._show_active_profile()
+        self._show_active_profile()
+        self._reset_editor()
         if self._load_error:
             messagebox.showerror("Reload rules", self._load_error)
         else:
@@ -2403,7 +2289,8 @@ class RulesControlView(VisionActuator):
         # due (docs/decisions/0273).
         self._poll_limit()
         self._publish_gate_snapshot()
-        self._sync_switch()
+        self.animal_changed()
+        self._sync_settings_locks()
         self._log_status.set(self._log_status_line())
         if not self._use_worker_actuation:
             # Legacy fallback (no pipeline): proximity-only rules tick on the Tk

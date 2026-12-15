@@ -273,26 +273,12 @@ TIPS: Dict[str, Entry] = {
     "rules.reload": "Reload rules.json from disk (pick up edits without "
                     "restarting the GUI). The editor refills with the file's "
                     "values. Locked while armed or recording.",
-    "rules.settings_from": "Where this session's shaping settings come from. "
-                           "Files (the usual): rules.json and the rat's "
-                           "reward_ul in animals.json; the editor below only "
-                           "shows those values. Tab: the editor's boxes decide, "
-                           "starting from the Files values; the roster's "
-                           "reward is not used. Read at Arm and fixed for the "
-                           "whole recording; back to Files for each new rat "
-                           "and after Stop (docs/decisions/0281).",
-    "rules.reward": "The reward this arm gives: the rat's reward_ul from the "
-                    "roster (Records Manager, Roster tab), else the profile's "
-                    "reward_ul, turned into a valve time through the reward "
-                    "calibration for the liquid in the Reward field. Orange = "
-                    "not the rat's roster volume, or a warning about a file "
-                    "(rules.json, the roster or the calibration). Re-arm for "
-                    "every rat.",
-    "rules.profile": "Reward-shaping phase (from rules.json profiles): Phase 1 "
-                     "(well + explore), Phase 2a (stem-gated choice, primed at "
-                     "the choice), Phase 2b (stem-gated choice + anti-bias, no "
-                     "top-ups). Locked while armed or recording; the editor "
-                     "refills with the new phase's rules.json values.",
+    "rules.reward": "The proposed volume and measured valve time for each enabled "
+                    "rule. Check the liquid and port before arming. Orange means "
+                    "the session is not ready.",
+    "rules.profile": "Select a named procedure by key. Changing animal, controller "
+                     "or procedure clears session edits, as does Stop. Locked "
+                     "while armed or recording.",
     "rules.log": "Rule events (prime/top-up/re-arm/suppressed) are written to a "
                  "rule_events CSV: the session's task folder while a Rules "
                  "Shaping session is recording, otherwise the recordings' "
@@ -305,12 +291,8 @@ TIPS: Dict[str, Entry] = {
                             "Lower = snappier reward, more jitter-sensitive; "
                             "independent of the debounced display view used by the "
                             "Maze state / Behavior tabs. Applied live.",
-    "rules.editor.save": "Write what the editor shows for the active phase to "
-                         "rules.json (under Files that includes the rat's "
-                         "roster reward). Lists the values that would change "
-                         "and asks first; nothing is saved if a value is "
-                         "invalid. Applies from the next Arm under Files. "
-                         "Locked while armed or recording.",
+    "rules.editor.save": "Review and save the shared procedure for anyone selecting "
+                         "it. Session-only changes cannot be saved here.",
     "rules.editor.debias": "Anti-bias cap on consecutive same-side runs "
                            "(choice_via_stem / clean_loop only). none = no cap; "
                            "fixed uses n; uniform redraws a cap in [min, max] on "
@@ -319,17 +301,9 @@ TIPS: Dict[str, Entry] = {
                                   "without deleting it from rules.json.",
     "rules.editor.field.port": "Reward port this rule fires (0 = left, 1 = "
                                "right, 2 = center well).",
-    "rules.editor.field.reward_ul": "The reward volume in uL. Under Files it "
-                                    "shows the rat's roster reward_ul when it "
-                                    "has one (\"from animals.json\"), else "
-                                    "this profile's. Under Tab the box is "
-                                    "what runs. Turned into "
-                                    "a valve time through the reward "
-                                    "calibration when Arm rules is ticked; "
-                                    "overrides pulse_ms.",
-    "rules.editor.field.pulse_ms": "Reward valve open time in milliseconds, "
-                                   "used only when neither the rat's roster "
-                                   "nor this rule gives a reward_ul.",
+    "rules.editor.field.reward_ul": "Positive reward volume in uL. The preview "
+                                    "calculates valve time using the measured "
+                                    "curve for this port and liquid.",
     "rules.editor.field.max_topups": "Maximum lick-triggered top-ups per visit, "
                                      "after the initial prime.",
     "rules.editor.field.lick_debounce_ms": "Ignore lick edges closer together "

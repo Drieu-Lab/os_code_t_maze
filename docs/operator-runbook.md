@@ -11,8 +11,8 @@ appear on screen.
 - Words like *arm*, *Free Roam*, *bundle*, *gate*: [`glossary.md`](glossary.md).
 
 **Dev only:** the [five pilot procedures](config-reference.md#five-pilot-procedures-dev-preparation-only)
-are for preparation tests. Do not assign them on the live rig. The current
-Rules dropdown omits them. For a cued pilot assignment, **Files** refuses
+are not approved for live training. The dev Rules dropdown includes the
+three shaping pilots. For a cued pilot assignment, **Files** refuses
 Arm; **Tab** ignores the assignment and runs its own settings.
 When piloting, use the session notes to record actual chocolate sprinkles,
 which return arms were blocked, and when that changed. The procedure
@@ -161,50 +161,38 @@ are not yet wired to Start. Do not rely on them for live training.
      change and asks first. Under Files that list can include this rat's
      roster reward or preset values; cancel if you did not mean to make them
      everyone's default. A save changes a tracked file: tell the developer.
-4. **Rules Shaping:** pick the **Phase:** profile, check **Settings from**
-   (next to **Arm rules**), then tick **Arm rules**. Start needs the rules
-   armed.
-   - **Settings from** is on **Files** for every new rat, the normal case: the
-     Rules editor shows, greyed, what the rat will get from `rules.json`, with
-     the rat's roster reward in the **reward_ul** box (labelled `from
-     animals.json`). To run this rat on other values without saving them,
-     click **Tab**: the boxes start from what Files showed and can be edited,
-     and the roster's reward is not used. Picking another phase or **Reload
-     rules.json** under Tab keeps Tab and refills the boxes with that phase's
-     file values. The switch goes back to Files when the Animal ID changes and
-     after each Stop (ADR-0281): **type the Animal ID first, then flip to
-     Tab.**
-   - **Everything is fixed for the recording.** While armed or recording, the
-     switch, the editor, **Phase**, **Save to rules.json** and **Reload
-     rules.json** are greyed out, and the values taken at Arm hold until the
-     recording ends: unticking and re-ticking Arm inside the recording keeps
-     them. To change a value: before Start, untick Arm, change it, tick Arm;
-     after Start, Stop and start a new session.
-   - **Save to rules.json** writes what the editor shows (under Files that
-     includes this rat's roster reward), lists every value that would change
-     and asks first; cancel if you did not mean to make it everyone's default.
-     A save changes a tracked file: tell the developer.
-   - The line under **Arm rules** gives the reward, e.g. `Reward 70 uL =
-     365 ms (roster, rat 600; ...)`. The volume is the rat's **reward (uL)** in
-     the Records Manager's Roster tab; change it there, not in the profile.
-   - An **orange** line means the reward is not the rat's roster volume: the
-     rat has none (the dummy rat `000`, a blank box), so the profile's default
-     is used. Fine for a test; for a real rat, set its volume in the Roster tab
-     and re-arm.
-   - If **Arm rules** unticks itself with "no measured curve", the **Reward**
-     liquid (Session panel, step 5) has no calibration. Set it to the liquid in
-     the reservoir (normally `10% sucrose`) and tick **Arm rules** again.
-   - **Phase 1** gives one free reward per session, the first time the rat
+4. **Rules Shaping (dev, [ADR-0293](decisions/0293-shaping-preview.md)):**
+   choose the Animal ID and **Phase** by its key. Set **Reward** in the
+   Session panel to the exact loaded liquid (normally `10% sucrose`).
+   For a side port also declare its contents under **Loaded liquid**.
+   Verify the physical setup; the software cannot inspect it.
+   - Compare **Usual** with **This session**. Check the volume, port and
+     calculated duration, e.g. 70 µL = 365 ms on today's center curve.
+     A conflicting roster volume, missing measurement or different liquid
+     blocks preparation. Resolve the discrepancy before arming.
+   - For a temporary change choose **Edit this session**. Select a changed
+     setting and click **Undo selected**, or **Reset session edits** for all.
+     Changing animal, controller or procedure, Reload and Stop discard edits.
+   - For a lasting change, **Edit shared procedure** starts from the file,
+     discarding temporary edits. **Save shared changes** lists the differences
+     and potential users. Cancel unless this is intended for everyone who
+     selects the procedure. Tell the developer about the tracked change.
+   - Check the preview, then tick **Arm rules**. Start still requires Arm.
+     Unticking and re-ticking inside a recording keeps the same run. Stop
+     before changing settings. If Start reports a partial folder, keep the
+     rat off the maze, retain the folder, check storage and confirm the task
+     is disarmed. If Stop is incomplete, use **Quit rig** before retrying.
+   - **Phase 1** and **Habituation** give one free reward the first time the rat
      reaches the well after **Start session**. A rat already at the well gets
      it after it leaves the hub and comes back. The Stop summary lists it as
      "incl. 1 first-reward pulse".
-   - Each shaping phase stops rewarding after **150 rewards or 45 minutes**
-     from **Start session**, whichever comes first. The status line under
+   - **Habituation** starts with a 20-minute limit only. Other shipped
+     shaping phases start with **150 rewards or 45 minutes** from **Start
+     session**, whichever comes first. The status line under
      **Arm rules** counts down (`cap: 87/150 · 22:10/45:00`). Lick top-ups
-     and your **Solenoid test** presses are not counted. To change the limit
-     for everyone, use the **Session limit** row in the Rules editor and
-     **Save**; for this rat only, type it under **Tab**. It applies from the
-     next Arm.
+     and your **Solenoid test** presses are not counted. The Guided and
+     Independent benchmark (105 earned in 45 training minutes) is separate
+     from both limits. It never moves the animal on automatically.
 
 ### 5. Session panel (Rig view, bottom right)
 

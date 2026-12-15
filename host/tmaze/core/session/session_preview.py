@@ -12,6 +12,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from tmaze.core import rules_tab
 from tmaze.core.phase3 import phase3_config as p3, settings_source
 from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
 from tmaze.core.phase3.trial_sequence import TrialSequence
@@ -79,9 +80,10 @@ class SessionPreview:
     """Temporary edits for one selection. Keep the original
     selector (blank means follow the roster), not the resolved preset name."""
 
-    def __init__(self, *, host: Path, roster: Path, draw_seed=_draw_seed):
+    def __init__(self, *, host: Path, roster: Path, draw_seed=_draw_seed, dry_run=False):
         self._host = host
         self._roster = roster
+        self._dry_run = dry_run
         self._draw_seed = draw_seed
         self._selection = None
         self.stop()
@@ -103,10 +105,20 @@ class SessionPreview:
         if shown._editor is not self._editor:
             raise ValueError("The selection or session changed; refresh before editing")
 
-    def edit(self, shown: Preview, changes: dict):
+    def edit(self, shown: Preview, changes: dict, *, replace=False):
         """Keep invalid draft values for correction, never the prior plan."""
         self._check_editor(shown)
         self.current = None
+        if replace:
+            # The shaping form submits all differences, including reversions.
+            self._changes.clear()
+        for path, mode in changes.items():
+            if path.startswith("rules.") and path.endswith(".debias.mode"):
+                # Drop earlier edits to now-hidden counts. An explicit
+                # contradictory batch still goes through validation (0293).
+                for key in rules_tab.DEBIAS_NUMBER_BOXES:
+                    if key not in rules_tab.active_counts(mode):
+                        self._changes.pop(path.removesuffix("mode") + key, None)
         self._changes.update(deepcopy(changes))
 
     def undo(self, shown: Preview, path: str):
@@ -138,7 +150,7 @@ class SessionPreview:
         edits = SessionEdits(self._owner, self._changes) if self._owner else None
         try:
             usual, proposed = prepare_pair(self._selection, host=self._host, roster=self._roster,
-                                           loaded=loaded, edits=edits)
+                                           loaded=loaded, edits=edits, dry_run=self._dry_run)
         except InvalidAssignment as exc:
             # Even an invalid intermediate assignment ends the previous draft.
             self.stop()

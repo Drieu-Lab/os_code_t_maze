@@ -106,6 +106,24 @@ class SessionBenchWiringTest(unittest.TestCase):
 
     # ------------------------------------------------------------- helpers
     def _run(self, bench):
+        if self.mode == "rules":
+            # Use an actual prepared dummy run, including for the shared
+            # destination-collision tests. No physical sender or live roster.
+            from tests.test_session_rules_wiring import _FakePipeline, _FakeTracker
+            from tmaze.ui.rules_view import RulesControlView
+            if self.session._rules is None:
+                roster = Path(self.base) / "animals.json"
+                roster.write_text('{"schema_version":5,"animals":[{"id":"600"}]}')
+                rules = self.session._rules = RulesControlView(
+                    self.root, tracker=_FakeTracker(), pipeline=_FakePipeline(),
+                    animal_id=lambda: self.animal, animals_path=roster, send=lambda _: True)
+                self.addCleanup(rules.close)
+                self.session._reward_type_var.set("10% sucrose")
+                rules.bind_liquid(self.session._reward_type_var)
+            rules = self.session._rules
+            rules._enable_var.set(True)
+            rules._on_enable()
+            self.assertTrue(rules.is_armed(), rules._reward_var.get())
         self.session._bench_var.set(bench)
         self.session._refresh_bench_banner()
         self.session._start_session()

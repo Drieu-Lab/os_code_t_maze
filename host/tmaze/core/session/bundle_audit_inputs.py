@@ -114,6 +114,12 @@ def load_inputs(bundle: str) -> BundleInputs:
     if serial:
         lines = serial.splitlines()
         b.serial_header = _parse_header("\n".join(l for l in lines if l.startswith("#")))
+        # The capture writer gives session_id a line of its own. Preserve
+        # spaces within the canonical animal ID (ADR-0293).
+        for line in lines:
+            if line.startswith("# session_id=") and "=" not in line.partition("=")[2]:
+                b.serial_header["session_id"] = line.partition("=")[2].strip()
+                break
         b.serial_rows = spans.parse_serial_csv(lines)
         b.serial_filtered = os.path.basename(capture) != session_serial.capture_filename(sid)
 
