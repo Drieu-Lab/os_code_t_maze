@@ -244,6 +244,17 @@ def _hms(iso: Optional[str]) -> str:
         return str(iso)
 
 
+def _reserve_session_folder(folder: str) -> None:
+    """Claim a new destination before any writer opens (docs/decisions/0286).
+
+    Creation itself decides who owns the folder, even for simultaneous Starts.
+    Never reuse or remove a partial recording, including on a subfolder error.
+    """
+    os.makedirs(folder, exist_ok=False)
+    for name in (VIDEO_SUBDIR, TASK_SUBDIR, SERIAL_SUBDIR, SUMMARY_SUBDIR, CONFIG_SUBDIR):
+        os.mkdir(os.path.join(folder, name))
+
+
 class SessionControlView:
     """Tk module: the Session panel - one-click start/stop + a shared manifest
     and a per-session folder tree (docs/decisions/0048, 0049)."""
@@ -1926,7 +1937,17 @@ class SessionControlView:
             self._set_status("Start cancelled (no pre-session weight)")
             return
         stamp = time.strftime("%Y%m%d_%H%M%S")
-        self._session_id = f"{animal}_{stamp}"
+        session_id = f"{animal}_{stamp}"
+        root = self._bench_root() if bench else self._recordings_root
+        folder = os.path.join(root, session_id)
+        try:
+            _reserve_session_folder(folder)
+        except OSError as exc:
+            self._show_refusal(session_start.storage_refusal(session_id, folder, exc))
+            return
+
+        self._session_id = session_id
+        self._session_dir = folder
         self._mode = mode
         self._session_bench = bench
         self._session_date = session_date
@@ -1955,22 +1976,12 @@ class SessionControlView:
         # in this one - perhaps another rat's (docs/decisions/0268).
         self._discard_interventions()
 
-        # Per-session folder tree: <root>/<session_id>/{video,task,serial}/ with the
-        # manifest at its root (docs/decisions/0049). Create it up front so every
-        # stream has a home even if one recorder doesn't start.
-        root = self._bench_root() if bench else self._recordings_root
-        self._session_dir = os.path.join(root, self._session_id)
         self._video_dir = os.path.join(self._session_dir, VIDEO_SUBDIR)
         task_dir = os.path.join(self._session_dir, TASK_SUBDIR)
         serial_dir = os.path.join(self._session_dir, SERIAL_SUBDIR)
         summary_dir = os.path.join(self._session_dir, SUMMARY_SUBDIR)
         config_dir = os.path.join(self._session_dir, CONFIG_SUBDIR)
         self._format_path = None
-        for d in (self._video_dir, task_dir, serial_dir, summary_dir, config_dir):
-            try:
-                os.makedirs(d, exist_ok=True)
-            except OSError:
-                pass
 
         # The session labels go into both the manifest and session_meta.json
         # (docs/decisions/0244): a Phase 3 Cued or a Rules Shaping task session

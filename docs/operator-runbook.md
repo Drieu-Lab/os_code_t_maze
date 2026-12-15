@@ -190,12 +190,18 @@ appear on screen.
 
 ### 6. Run the session
 
-1. Put the rat on the maze and press **Start session**.
+1. Press **Start session** with the rat **off the maze**.
 2. If no weight was entered today, a **Pre-session weight** box asks for it.
    Type the weight. Cancel asks "Start the session without a weight?". The
    session clock starts only after this box closes.
-3. The status line reads `ACTIVE <session id>`. Anything in `[...]` after it is
-   a warning (for example a retired rat).
+3. Wait for `ACTIVE <session id>`, check the ID and resolve any warnings in
+   `[...]` before placing the rat on the maze. If Start is refused, keep the
+   rat off the maze. **An armed task can still run without recording.**
+   If the rat was already on the maze or the task may have run, disarm the
+   task, remove the rat if present and **do not simply retry**. Note any
+   possible trials and rewards in the rig log and review them with the session
+   lead before preparing a fresh run. Activity can be missing from the record
+   or carried into a retry; do not assume zero water.
 4. **Notes...** for anything about this rat and session. **Rig note...** for
    things about the rig itself (see "Rig notes" below).
 5. Give hand rewards from **Solenoid test** only after Start. From then until
@@ -310,6 +316,8 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Arm Phase 3**: "phase3.json could not be used" | A typo or unknown key in `host/phase3.json`. Fix it, press **Reload phase3.json**, arm again. |
 | **Arm Phase 3**: "Rat ... task_preset cell ..." or "Preset '...' in ..." | The rat's cued preset can't be used (the message says why: unknown name, a setting a preset may not hold, a bad value, an uncalibrated tone, a blank cue side). Fix the rat's **cued preset** on the Records Manager's Roster tab or `host/phase3_presets.json` as it says, or clear the cell to run the rat on `phase3.json`, then arm again. |
 | **Controller** / **Switch training mode**: "Stop the session first." | You tried to change the controller or the firmware mode mid-session. Stop first. |
+| **Session - recording already exists** | Recording did **not** start. Leave the existing folder untouched, even if empty. If the rat was on the maze or activity was possible, follow step 6.3 before retrying. Otherwise keep the rat off the maze, check Animal ID, wait a second and press Start again. If this repeats, check the computer clock. |
+| **Session - cannot create recording folders** | Recording did **not** start. Disarm any task and keep the rat off the maze. If the rat was on the maze or activity was possible, follow step 6.3. Leave partial folders untouched. Check **Storage...**, drive availability, free space and write access before preparing a new session. |
 | **Storage**: "Can't change the recordings folder while a session is running." | Change it between sessions. |
 | Camera: "The video writer has stopped - not recording." | Stop the session, restart Experiment Control. |
 | Camera: "Stop the recording before loading a .pfs file." | Don't load camera settings while recording. |

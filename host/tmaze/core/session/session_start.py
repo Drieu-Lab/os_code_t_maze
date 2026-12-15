@@ -65,6 +65,32 @@ class Refusal(NamedTuple):
     message: str
 
 
+def storage_refusal(session_id: str, folder: str, error: OSError) -> Refusal:
+    """Only a collision at the session itself can be retried by waiting a second."""
+    # Until Start alone activates training (DC06), a retry can carry in trials
+    # from the unrecorded interval. Never suggest a blind retry in that case.
+    warning = (
+        "Recording did not start. Leave the folder untouched.\n"
+        "An armed task can still run. Keep the rat off the maze until ACTIVE.\n\n"
+        "Rat already on the maze or possible task activity? Disarm the task, "
+        "remove the rat if present and do not retry yet. Note any possible "
+        "trials or rewards and review them with the session lead before "
+        "preparing a fresh run.\n\n")
+    if isinstance(error, FileExistsError) and error.filename == folder:
+        return Refusal(
+            f"Start refused: {session_id} already exists",
+            "Session - recording already exists",
+            f"This destination already exists:\n{folder}\n\n{warning}"
+            "If no activity was possible, check the Animal ID, wait a second, "
+            "then press Start again. If this repeats, check the computer clock.")
+    return Refusal(
+        f"Start refused: cannot create recording folders for {session_id}",
+        "Session - cannot create recording folders",
+        f"Could not prepare:\n{folder}\n{error}\n\n{warning}"
+        "Disarm any task. Check Storage, free space and write access "
+        "before preparing a new session.")
+
+
 def is_free_roam(firmware_mode: Optional[str]) -> bool:
     """True when the last ``MODE`` the firmware reported is Free Roam. A mode
     never reported (None / blank) is not Free Roam."""

@@ -3116,8 +3116,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3._correct + self.phase3._incorrect, 3)
         self.assertIsNone(self.phase3.cap_reached())
 
-    def _run_correct_trial(self):
-        """One full trial where the rat picks the planned-CORRECT arm. The side is
+    def _run_correct_trial(self, *, return_home=True):
+        """A correct choice, optionally interrupted before the return. The side is
         read after the stem departure, once the trial is committed."""
         self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
         self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM, entered=CENTRAL_STEM,
@@ -3125,6 +3125,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         arm = self.phase3._seq.correct_arm(self.phase3._task.index)
         zone, side = (LEFT_CHOICE, "left") if arm == 0 else (RIGHT_CHOICE, "right")
         self._feed(RatState(zone=zone, entered=zone, valid=True, confidence=1.0))
+        if not return_home:
+            return
         self._feed(RatState(zone=HUB, substate=IN_WELL, entered=HUB, exited=zone,
                             loop_completed=True, loop_side=side, valid=True,
                             confidence=1.0))

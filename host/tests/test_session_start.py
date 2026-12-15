@@ -20,6 +20,29 @@ from tmaze.core.session.session_start import (
     session_mode_label, start_refusal)
 
 
+class TestStorageRefusal(unittest.TestCase):
+    def test_both_refusals_warn_about_activity_before_a_retry(self):
+        for error in (FileExistsError(17, "exists", "folder"), PermissionError()):
+            with self.subTest(error=error):
+                message = session_start.storage_refusal("id", "folder", error).message
+                self.assertIn("off the maze until ACTIVE", message)
+                self.assertIn("do not retry yet", message)
+                self.assertIn("trials or rewards", message)
+
+    def test_collision_names_the_destination_and_retry(self):
+        folder = "recordings/000_20261214_100000"
+        refusal = session_start.storage_refusal(
+            "000_20261214_100000", folder, FileExistsError(17, "exists", folder))
+        self.assertIn(folder, refusal.message)
+        self.assertIn("wait a second", refusal.message)
+
+    def test_blocked_parent_is_not_a_timestamp_collision(self):
+        refusal = session_start.storage_refusal(
+            "id", "parent/id", FileExistsError(17, "exists", "parent"))
+        self.assertIn("write access", refusal.message)
+        self.assertNotIn("wait a second", refusal.message)
+
+
 class TestPhase3Start(unittest.TestCase):
     def test_armed_phase3_may_start_in_any_firmware_mode(self):
         for fw in ("FREEROAM", "FULLTASK", "", None):

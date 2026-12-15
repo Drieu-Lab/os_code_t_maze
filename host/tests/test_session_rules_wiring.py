@@ -31,6 +31,7 @@ import unittest.mock as mock
 from pathlib import Path
 from types import SimpleNamespace
 
+from tests.test_session_day import at_second
 from tmaze.core import protocol
 from tmaze.core import rules_defaults, runtime_errors, task_gate
 from tmaze.core.records.animals import AnimalRegistry
@@ -1482,17 +1483,10 @@ class SessionRulesWiringTest(unittest.TestCase):
         first = self.session._session_dir
         self._rule_reward()
         self.session._stop_session()
-        # A later second, so the two sessions get different ids.
-        real = time.strftime
-
-        def later(fmt, *args):
-            return ("20990101_000000" if fmt == "%Y%m%d_%H%M%S"
-                    else real(fmt, *args))
-
         # Stop unticked "Arm rules"; the operator ticks it again for this rat.
         self.assertEqual(self.asked, [])
         self.rules._enable_var.set(True)
-        with mock.patch("time.strftime", side_effect=later):
+        with at_second("20990101_000000"):
             self.session._start_session()
         self.assertEqual(self.asked, [])
         self.assertNotEqual(self.session._session_dir, first)
@@ -2310,9 +2304,11 @@ class SessionRulesWiringTest(unittest.TestCase):
 
     def test_the_next_recording_gets_its_own_first_reward(self):
         self._use_first_reward()
-        for _ in range(2):
+        for stamp in ("20261214_110000", "20261214_110001"):
             self._arm()
-            self.session._start_session()
+            with at_second(stamp):
+                self.session._start_session()
+            self.assertTrue(self.session.is_active())
             self._visit()
             self.session._stop_session()
             self.assertEqual(self._events(), ["first_reward"])
@@ -2738,6 +2734,31 @@ class SessionRulesWiringTest(unittest.TestCase):
                   row["widgets"]["max_topups"]):
             self.assertEqual(str(w.cget("state")), "normal")
 
+    def _day_switch_animal(self, *, refresh_first):
+        """R1: leave A's 50 uL edit on screen, select B, then prepare B."""
+        self._write_roster({"600": None, "601": None})
+        self.rules._poll()
+        self._flip("tab")
+        self._editor_vars()["reward_ul"].set("50")
+        self.animal = "601"
+        if refresh_first:
+            self.rules._poll()
+        self._ready()
+        self.rules._poll()
+        self.assertEqual(self.rules.armed_animal(), "601")
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        [reward] = self._manifest()["provenance"]["rules"]["rewards"]
+        self.assertEqual(self._armed_widths(), [reward["pulse_ms"]])
+        return reward["pulse_ms"]
+
+    def test_day_shaping_switch_after_refresh(self):
+        self.assertEqual(self._day_switch_animal(refresh_first=True), 300)
+
+    def test_day_shaping_switch_before_refresh(self):
+        # DC04–06 will require the same width as the refreshed control.
+        self._day_switch_animal(refresh_first=False)
+
     def test_an_animal_change_resets_the_switch_once_unlocked(self):
         self.rules._poll()
         self._flip("tab")
@@ -2949,9 +2970,11 @@ class SessionRulesWiringTest(unittest.TestCase):
 
     def test_a_new_recording_starts_a_fresh_limit(self):
         self._use_limit(max_rewards=1)
-        for _ in range(2):
+        for stamp in ("20261214_110000", "20261214_110001"):
             self._ready()
-            self.session._start_session()
+            with at_second(stamp):
+                self.session._start_session()
+            self.assertTrue(self.session.is_active())
             self._rule_reward()
             self.assertFalse(self._fire())
             self.session._stop_session()
