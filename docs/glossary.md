@@ -557,7 +557,7 @@ trigger trial is always correct by construction, so it is kept out of the probe
 accuracy read-out (but still shown as a probe trial). There is no manual start, but a
 single control-bar toggle can turn probes **off** (and back on) mid-session: off stops
 any further window from firing and aborts a running block, so the experimenter can call
-off probes after a session has started (a Restart re-arms). Each probe is marked by the
+off probes after a session has started (Stop, then Start re-arms). Each probe is marked by the
 `probe` column in the log and excluded from reinforced accuracy everywhere; a
 mid-session disable is recorded in the session notes and flagged in the CSV header so
 the saved data shows it. See

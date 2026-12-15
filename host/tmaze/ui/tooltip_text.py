@@ -503,9 +503,6 @@ TIPS: Dict[str, Entry] = {
     "phase3.extend": "Append one more balanced block of trials to the plan, for "
                      "when the rat runs past the planned count. Append-only: the "
                      "trials already run are untouched (docs/decisions/0059).",
-    "phase3.restart": "Restart the session at trial 1 from the same seed. The "
-                      "current run's progress is discarded (its data file is kept); "
-                      "asks for confirmation first.",
     "phase3.pause": "Mute the cues and freeze trial progress WITHOUT disarming; "
                     "press again (Resume) to continue. The next cue re-arms from a "
                     "fresh hub->stem run.",
@@ -603,7 +600,7 @@ TIPS: Dict[str, Entry] = {
                            "counterbalanced unrewarded block on the following trials. "
                            "There is no manual start; this toggle DISABLES the trigger "
                            "(no window will fire, and any running block is aborted) or "
-                           "re-ENABLES it. Restart re-arms. Works under any generator "
+                           "re-ENABLES it. Works under any generator "
                            "(see docs/decisions/0115-probe, 0134, 0137, 0233).",
 
     # ---- phase3_traces_view.py: Metrics tab (live rolling traces) ----

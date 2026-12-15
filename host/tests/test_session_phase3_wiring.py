@@ -2142,147 +2142,57 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIn("re-arm not applied", status)
         self.assertNotIn("armed for 600", status)
 
-    def test_restart_outside_a_recording_leaves_the_clock_to_start(self):
-        """Not recording, Restart clears the budget and the next Start takes
-        it, as before ADR-0262."""
-        self._cap(enabled=True, max_trials=2, max_minutes=45.0)
-        self._arm()
-        self._run_full_trial("left")
-        self.phase3.restart_session()
-        self._settle()
-        self.assertFalse(self.phase3._cap_anchored)
-        self.assertIsNone(self.phase3._cap_t0)
-        self._start_session()
-        self.assertTrue(self.phase3._cap_anchored)
-        self.assertEqual(self.phase3._cap_t0, self.phase3._session_t0)
-
-    def test_restart_keeping_the_limit_counts_on(self):
-        """Owner, 2026-12-09: the operator may keep the current limit at a
-        Restart; the clock and the trials so far carry over."""
+    # ------------------------------ Restart is retired (DC06c, ADR-0298)
+    def test_restart_is_gone_and_a_stray_command_changes_nothing(self):
+        """A recording is one Start to one Stop: no Restart entry point, and a
+        leftover queued 'restart' neither re-arms nor opens a second file."""
         self._cap(enabled=True, max_trials=2, max_minutes=45.0)
         self._arm()
         self._start_session()
         self._run_full_trial("left")
-        t0, base = self.phase3._cap_t0, self.phase3._cap_base_done
-        self.phase3.restart_session(fresh_cap=False)
-        self._settle()
-        self.assertEqual(self.phase3._restart_count, 1)        # it did restart
+        for name in ("restart_session", "restart_asks_about_cap",
+                     "restart_water", "_restart_session",
+                     "_carry_restart_water"):
+            self.assertFalse(hasattr(self.phase3, name), name)
+        log, t0, base = (self.phase3._log, self.phase3._cap_t0,
+                         self.phase3._cap_base_done)
+        correct = self.phase3._correct
+        for stray in ("restart", "restart_keep_cap"):
+            self.phase3._process_act_item(("cmd", stray),
+                                          self.phase3._act_snapshot)
+        self.assertIs(self.phase3._log, log)
         self.assertEqual(self.phase3._cap_t0, t0)
         self.assertEqual(self.phase3._cap_base_done, base)
-        self._run_full_trial("left")                           # the 2nd overall
-        hit = self.phase3.cap_reached()
-        self.assertIsNotNone(hit)
-        self.assertEqual(hit["completed"], 2)
+        self.assertEqual(self.phase3._correct, correct)
+        task_dir = os.path.join(self.session._session_dir, "task")
+        self.assertEqual(
+            [n for n in os.listdir(task_dir) if "_r1" in n], [])
 
-    def test_restart_keeping_a_spent_limit_stays_silent(self):
+    def test_stop_then_start_is_the_fresh_run_with_no_run_tag(self):
+        """The replacement for Restart: Stop, re-arm, Start gives a fresh
+        schedule, a fresh limit and an untagged file in its own recording."""
         self._cap(enabled=True, max_trials=1, max_minutes=45.0)
+        self._two_rats()
         self._arm()
-        self._start_session()
+        self._start_at(0)
+        first_dir = self.session._session_dir
         self._run_full_trial("left")
         self.assertIsNotNone(self.phase3.cap_reached())
-        self.phase3.restart_session(fresh_cap=False)
-        self._settle()
-        self.assertIsNotNone(self.phase3.cap_reached())
-
-    def test_restart_asks_about_the_limit_only_while_recording(self):
-        self._cap(enabled=True, max_trials=2, max_minutes=45.0)
-        self._arm()
-        self.assertFalse(self.phase3.restart_asks_about_cap())
-        self._start_session()
-        self.assertTrue(self.phase3.restart_asks_about_cap())
-        self._cap(enabled=False)
-        self.assertTrue(self.phase3.restart_asks_about_cap())  # this recording is frozen
-        self._stop_and_settle()
-        self._arm()
-        self._start_at(1)
-        self.assertFalse(self.phase3.restart_asks_about_cap())
-
-    def _restart_with_earlier_water(self, fresh_cap):
-        """A recording, one trial, 420 uL / 6 pulses more on that run, then a
-        Restart; returns the ended run's water."""
-        self._arm()
-        self._start_session()
-        self._run_full_trial("left")
-        self.phase3._reward_ul += 420.0
-        self.phase3._reward_pulses += 6
-        ended = (self.phase3._reward_ul, self.phase3._reward_pulses)
-        self.phase3.restart_session(fresh_cap=fresh_cap)
-        self._settle()
-        return ended
-
-    def _assert_cap_note_counts_the_earlier_water(self, fresh_cap):
-        """Owner, 2026-12-09: the cap note's water is the whole recording's,
-        whichever limit choice was made at the Restart."""
-        from tmaze.core.reward.reward_volume import format_volume
-        self._cap(enabled=True, max_trials=2, max_minutes=45.0)
-        events = []
-        self.phase3._on_intervention = events.append
-        ended_ul, _ = self._restart_with_earlier_water(fresh_cap)
-        for _ in range(3):
-            self._run_full_trial("left")
-        self.assertIsNotNone(self.phase3.cap_reached())
-        total = ended_ul + self.phase3._reward_ul
-        note = self._cap_notes(events)[-1]
-        self.assertIn(f"earned {format_volume(total)}", note["text"])
-
-    def test_cap_note_after_keep_counting_counts_the_earlier_water(self):
-        self._assert_cap_note_counts_the_earlier_water(fresh_cap=False)
-
-    def test_cap_note_after_a_fresh_limit_counts_the_earlier_water(self):
-        self._assert_cap_note_counts_the_earlier_water(fresh_cap=True)
-
-    def test_restart_water_is_the_runs_a_restart_ended(self):
-        self._cap(enabled=True, max_trials=50, max_minutes=45.0)
-        self.assertIsNone(self.phase3.restart_water())
-        ended_ul, ended_pulses = self._restart_with_earlier_water(False)
-        self.assertEqual(self.phase3.restart_water(),
-                         {"runs": 1, "ul": round(ended_ul, 1),
-                          "pulses": ended_pulses})
-        # Earlier runs are recorded to 0.1 µL. The measured curve gives
-        # 69.966... µL for 365 ms, unlike the old exact pulse fixture.
-        self.assertAlmostEqual(
-            self.phase3._recording_water_ul(self.phase3._session_id),
-            round(ended_ul, 1) + self.phase3._reward_ul)
-
-    def test_summary_and_water_target_count_the_runs_before_a_restart(self):
-        self._cap(enabled=True, max_trials=50, max_minutes=45.0)
-        self._roster_file(
-            [{"id": "600", "daily_water_ml": 8.0, "reward_ul": 70}])
-        ended_ul, ended_pulses = self._restart_with_earlier_water(False)
-        target = self.phase3.water_target()
-        self.assertAlmostEqual(target["earned_ml"],
-                               (ended_ul + self.phase3._reward_ul) / 1000.0,
-                               places=2)
-        self.session._write_session_summary()
-        path = os.path.join(self.session._session_dir, "summary",
-                            f"session_summary_{self.session._session_id}.json")
-        with open(path, encoding="utf-8") as fh:
-            summary = json.load(fh)
-        earlier = summary["estimated_water"]["earlier_runs"]
-        self.assertEqual(earlier, {"runs": 1, "ul": round(ended_ul, 1),
-                                   "pulses": ended_pulses})
-
-    def test_restart_outside_a_recording_carries_no_water(self):
-        self._cap(enabled=True, max_trials=50, max_minutes=45.0)
-        self._arm()
-        self._run_full_trial("left")
-        self.phase3._reward_ul += 420.0
-        self.phase3.restart_session()
-        self._settle()
-        self._start_session()
-        self.assertIsNone(self.phase3.restart_water())
-
-    def test_the_next_recording_does_not_inherit_the_earlier_runs(self):
-        self._cap(enabled=True, max_trials=50, max_minutes=45.0)
-        self._restart_with_earlier_water(False)
+        old_log = self.phase3._log
         self.session._stop_session()
-        self.assertIsNone(self.phase3.restart_water())
-        self._start_session()                  # same rat, same armed run
-        self.assertIsNone(self.phase3.restart_water())
-        self.assertAlmostEqual(
-            self.phase3._recording_water_ul(self.phase3._session_id),
-            self.phase3._reward_ul)
-
+        self._settle()
+        self._rearm()
+        self._hub()
+        self.assertIsNot(self.phase3._log, old_log)
+        self.assertIsNone(self.phase3.cap_reached())
+        self._start_at(1)
+        self.assertNotEqual(self.session._session_dir, first_dir)
+        self._run_full_trial("left")
+        self.assertEqual(self.phase3._correct + self.phase3._incorrect, 1)
+        for folder in (first_dir, self.session._session_dir):
+            names = os.listdir(os.path.join(folder, "task"))
+            self.assertTrue(names)
+            self.assertEqual([n for n in names if "_r1" in n], [])
     def test_countdown_follows_the_run_not_the_previous_rat(self):
         """The status-line countdown reads the run's own clock: none on the
         frame of a re-arm, then counting from the new rat's Start."""
@@ -2339,26 +2249,6 @@ class SessionPhase3WiringTest(unittest.TestCase):
         hit = self.phase3.cap_reached()
         self.assertIsNotNone(hit)
         self.assertEqual(hit["completed"], 3)
-
-    def test_restart_during_a_recording_starts_a_fresh_budget(self):
-        """Owner, 2026-12-08/09: Restart mid-recording, with "fresh limit"
-        chosen, starts a fresh limit (trials and minutes) from the Restart."""
-        self._cap(enabled=True, max_trials=2, max_minutes=45.0)
-        self._arm()
-        self._start_session()
-        self._run_full_trial("left")
-        self._age_cap_anchor(40 * 60)          # 5 min left on the old clock
-        self.phase3.restart_session(fresh_cap=True)
-        self._settle()
-        self.assertTrue(self.phase3._cap_anchored)
-        self.assertIsNone(self.phase3.cap_reached())
-        self.assertLess(
-            time.monotonic() - float(self.phase3._cap_t0["mono"]), 60.0)
-        for _ in range(3):                     # 3 attempts > the 2-trial cap
-            self._run_full_trial("left")
-        hit = self.phase3.cap_reached()
-        self.assertIsNotNone(hit)
-        self.assertEqual(hit["completed"], 2)
 
     # ------------------------------------ prepared experimental reward (ADR-0289)
     def _last_error(self):

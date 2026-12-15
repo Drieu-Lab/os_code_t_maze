@@ -1099,7 +1099,7 @@ class SessionDay(presets._Harness):
         with mock.patch.object(p3, "_process_reward_ack", held_ack):
             p3.apply(protocol.classify("10000,REWARD,2,MANUAL,365"))
             self.assertTrue(started.wait(3))
-            p3.restart_session()
+            p3.skip_current_trial()
             p3._on_fast_state(wiring._Bundle(RatState(zone=HUB, valid=True)))
             self.session._stop_session()
         self.assertIn("10000", self._played_rows(folder)[0])
@@ -1318,7 +1318,7 @@ class SessionDay(presets._Harness):
         self.commands.clear()
         self.phase3._enable_var.set(True)
         self.phase3._enqueue_act(("cmd", "version"))
-        self.phase3.restart_session()
+        self.phase3.skip_current_trial()
         self._settle()
         self.assertEqual(self.commands, ["VERSION"])
         self.assertTrue(self.phase3.published_state().finished)
@@ -1352,7 +1352,6 @@ class SessionDay(presets._Harness):
         self.phase3.repeat_current_trial()
         self.phase3.step_back_trial()
         self.phase3.extend_trials()
-        self.phase3.restart_session()
         self._settle()
         self.assertEqual(self.commands, [])
         self.assertEqual(contents(folder), before)
@@ -1508,22 +1507,30 @@ class SessionDay(presets._Harness):
         self._stop()
         self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
 
-    def test_two_correct_choices_across_restart(self):
-        self._arm()
-        folder = self._start_session()
-        self._run_correct_trial()
-        self._echo("10000,REWARD,2,MANUAL,365")
-        self.phase3.restart_session(fresh_cap=False)
-        self._settle()
-        self._run_correct_trial()
-        self._echo("15000,REWARD,2,MANUAL,365")
-        self._stop()
-        self.assertEqual(self._summary_of(folder)["estimated_water"]["pulses"], 2)
-        report = bundle_audit.audit_bundle(load_inputs(folder))
-        self.assertNotIn("rewards", report.not_checked)
-        self.assertEqual(session_registry.bundle_row(folder)[0]["session_id"],
-                         Path(folder).name)
-
+    def test_two_correct_choices_in_two_recordings_after_stop_and_start(self):
+        """DC06c replaces the old Restart case (R6): Stop then Start gives two
+        recordings with one correct choice and one pulse each, both audited."""
+        folders = []
+        for n, pulse_ms in enumerate(("10000", "15000")):
+            if n:
+                self._rearm()
+                self._hub()
+            else:
+                self._arm()
+            with at_second(f"20261214_1015{n:02d}"):
+                folder = self._start_session()
+            self._run_correct_trial()
+            self._echo(f"{pulse_ms},REWARD,2,MANUAL,365")
+            self._stop()
+            folders.append(folder)
+            self.assertEqual(self._summary_of(folder)["estimated_water"]["pulses"], 1)
+            self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
+            self.assertEqual(len(list(Path(folder, "task").glob("*_r*.csv"))), 0)
+            report = bundle_audit.audit_bundle(load_inputs(folder))
+            self.assertNotIn("rewards", report.not_checked)
+            self.assertEqual(session_registry.bundle_row(folder)[0]["session_id"],
+                             Path(folder).name)
+        self.assertNotEqual(*folders)
     def test_missing_settings_in_a_copy(self):
         self._cohort()
         self._use_tab()

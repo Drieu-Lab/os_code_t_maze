@@ -955,7 +955,7 @@ class ProbeTickTest(_Harness):
         self._poll()
         self.assertTrue(p3._probe_tick_var.get())        # shows the run's
 
-    def test_a_paused_recording_and_a_restart_keep_the_first_arms_value(self):
+    def test_a_paused_recording_keeps_the_first_arms_value(self):
         p3 = self.phase3
         self._cohort()
         self._poll()
@@ -972,7 +972,6 @@ class ProbeTickTest(_Harness):
         self.assertTrue(p3._prepared.schedule.state.probe_enabled)
         self.assertIsNotNone(p3._current_trial_config().probe)
         p3._publish_snapshot()
-        p3.restart_session()
         self._settle()
         self.assertTrue(p3._seq.cfg.probe.enabled)
 

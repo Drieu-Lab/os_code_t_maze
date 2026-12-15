@@ -1,4 +1,4 @@
-﻿"""One cued preview replaces the two Files/Tab paths (ADR-0294).
+"""One cued preview replaces the two Files/Tab paths (ADR-0294).
 
 Run from host/: python -m unittest tests.test_phase3_settings_from_wiring
 """
@@ -75,7 +75,7 @@ class PreviewTest(_Harness):
                   p._procedure_box, p._new_btn, p._reload_btn, p._probe_tick_box):
             self.assertTrue(w.instate(["disabled"]), w)
 
-    def test_restart_and_paused_retick_keep_every_setting_locked(self):
+    def test_a_stray_restart_command_and_paused_retick_keep_every_setting_locked(self):
         p = self.p
         p._edit_session()
         p._cap_trials_var.set("90")

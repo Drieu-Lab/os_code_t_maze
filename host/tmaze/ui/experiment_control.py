@@ -152,7 +152,7 @@ try:
     from tmaze.ui.trial_ribbon_view import TrialRibbonView
 except Exception:  # pragma: no cover
     TrialRibbonView = None  # type: ignore
-# Trial-control buttons (Skip / Repeat / Back / +Trials / Restart / Pause): the
+# Trial-control buttons (Skip / Repeat / Back / +Trials / Pause): the
 # operator's steering controls for a live Phase 3 run, in the empty area beside
 # the ribbon + live-stats panels on the Rig view. Wired to the live Phase 3
 # controller. Optional; guarded like the tabs above. See docs/decisions/0058.
@@ -310,54 +310,6 @@ def mode_switch_allowed(session_active: Callable[[], bool]) -> bool:
         return not session_active()
     except Exception:
         return True
-
-
-def ask_restart_fresh_cap(cap: dict, ask=None) -> Optional[bool]:
-    """Ask, at a Restart during a recording, what the session limit does next
-    (owner, 2026-12-09; docs/decisions/0262). True = a fresh limit from the
-    Restart, False = keep counting the current one, None = don't restart.
-    The default button keeps counting: a fresh limit allows more trials and so
-    more water in one recording. ``ask`` stands in for the dialog in tests."""
-    trials = int(cap.get("max_trials", 0))
-    minutes = f"{float(cap.get('max_minutes', 0.0)):g}"
-    message = (
-        f"This session's limit is {trials} normal trials or {minutes} minutes.\n\n"
-        "Yes - keep counting it: the trials and minutes so far still count.\n"
-        f"No - start a fresh limit from now: up to {trials} more trials and "
-        f"{minutes} more minutes, so more water this session.\n"
-        "Cancel - don't restart.")
-    if ask is None:
-        def ask(title, text):
-            return messagebox.askyesnocancel(title, text, default=messagebox.YES)
-    keep = ask("Restart - session limit", message)
-    if keep is None:
-        return None
-    return not keep
-
-
-def restart_phase3(p3, confirm=None, ask_cap=ask_restart_fresh_cap) -> bool:
-    """The Phase 3 Restart button: confirm, ask about the session limit when
-    a recording is running with the limit on (docs/decisions/0262), then
-    restart. Returns whether it restarted. ``confirm`` and ``ask_cap`` stand
-    in for the dialogs in tests."""
-    if p3 is None:
-        return False
-    if confirm is None:
-        def confirm():
-            return messagebox.askyesno(
-                "Restart session",
-                "Restart this session at trial 1?\n\nThe current run's "
-                "progress is discarded (its data file is kept); a fresh "
-                "plan is generated from the same seed.")
-    if not confirm():
-        return False
-    fresh_cap = False
-    if p3.restart_asks_about_cap():
-        fresh_cap = ask_cap(p3.resolved_session_cap())
-        if fresh_cap is None:
-            return False
-    p3.restart_session(fresh_cap=fresh_cap)
-    return True
 
 
 # The two links between the Task tab and the Session panel that make the Task
@@ -1370,8 +1322,8 @@ def main() -> int:
         behavior_ref["behavior"] = behavior
         # Operator trial-control buttons on the RIGHT, wired to the live Phase 3
         # controller through the shared holder (each call null-safe if the Phase 3
-        # tab is absent). Restart confirms first (it discards the current run's
-        # progress). Registered as a module so its self-poll is cancelled on exit.
+        # tab is absent). There is no Restart: Stop, then Start begins again
+        # (docs/decisions/0298). Registered as a module so its self-poll is cancelled on exit.
         if TrialControlBar is not None:
             def _p3_call(method_name):
                 def call():
@@ -1380,9 +1332,6 @@ def main() -> int:
                     if fn is not None:
                         return fn()
                 return call
-
-            def _restart():
-                restart_phase3(phase3_ref.get("p3"))
 
             def _toggle_pause():
                 p3 = phase3_ref.get("p3")
@@ -1398,7 +1347,6 @@ def main() -> int:
                 "repeat": _p3_call("repeat_current_trial"),
                 "back": _p3_call("step_back_trial"),
                 "extend": _p3_call("extend_trials"),
-                "restart": _restart,
                 "pause": _toggle_pause,
                 # Manual override of the closed-loop debias scheduler (no-op unless
                 # the debias_blocks / intervention_blocks generator is active). See

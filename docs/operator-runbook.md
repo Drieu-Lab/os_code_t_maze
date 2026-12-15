@@ -148,8 +148,8 @@ required and can activate the task before Start.**
    - Resolve any warning, check **This session**, then tick **Arm Phase 3**.
      Arm fixes the settings, seed, sound calibration and reward duration.
      Before Start, untick Arm to make changes, then recheck and re-arm.
-     During recording, re-ticking resumes the same run; **Restart** also
-     keeps the settings. Stop before changing them. If Start reports a
+     During recording, re-ticking resumes the same run, with the same
+     settings. Stop before changing them. If Start reports a
      partial folder, keep it, check storage and confirm the task is disarmed.
 4. **Rules Shaping (dev, [ADR-0293](decisions/0293-shaping-preview.md)):**
    choose the Animal ID and **Phase** by its key. Set **Reward** in the
@@ -262,16 +262,12 @@ required and can activate the task before Start.**
   Experiment Control was opened), with their trials, task water and probe;
   each session's summary counts only its own water, so add the day's
   summaries together when you set the supplement.
-- The **Restart** button during a recording starts the trial sequence again in
-  a new file. If the session cap is on, a second pop-up asks what the cap
-  does: **Yes** keeps counting (same clock from Start, same trials so far; the
-  default), **No** gives the rat a fresh cap, trials and minutes, from that
-  moment, **Cancel** does not restart. A fresh cap means the rat can earn up to
-  twice its usual water in that recording. If the rat had already reached its
-  cap, **Yes** leaves it reached: the new run stays silent and the "remove rat,
-  Stop session" banner stays up. Either way, the cap note and the
-  end-of-session summary count all the water the rat earned in the recording,
-  before and after the Restart, so the supplement they give is right.
+- There is no **Restart** button (ADR-0298). To begin again, even for the same
+  rat, click **Stop**, re-arm and click **Start**: the new recording gets its
+  own folder, a fresh trial order and a fresh session limit, so a rat can never
+  earn a second cap's worth of water inside one recording. Old recordings that
+  used Restart (files ending `_r1`) still open and report their earlier runs'
+  water as before.
 - Rules Shaping: Stop unticks **Arm rules**; tick it again **after** changing
   the Animal ID and checking the preview. Start refuses a rat the rules were not armed for ("Session - re-arm
   the rules for this rat").

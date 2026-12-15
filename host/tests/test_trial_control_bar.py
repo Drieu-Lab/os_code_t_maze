@@ -54,7 +54,7 @@ class TestTrialControlBarEnable(unittest.TestCase):
         self.bar = TrialControlBar(
             self.root,
             callbacks={k: (lambda: None) for k in
-                       ("skip", "repeat", "back", "extend", "restart",
+                       ("skip", "repeat", "back", "extend",
                         "pause", "debias", "alt", "probe")},
             state_getter=lambda: self._snap,
             paused_getter=lambda: False,
@@ -74,12 +74,14 @@ class TestTrialControlBarEnable(unittest.TestCase):
         self.assertEqual(self._btn_state("back"), "normal")
         self.assertEqual(self._btn_state("skip"), "normal")
 
-    def test_final_results_disable_every_edit_including_restart(self):
+    def test_final_results_disable_every_edit(self):
         self._refresh_with(armed=False, finished=True, probe_enabled=True)
         for name in self.bar._buttons:
             self.assertEqual(self._btn_state(name), "disabled", name)
-        self._refresh_with(armed=False, finished=False)
-        self.assertEqual(self._btn_state("restart"), "normal")
+
+    def test_there_is_no_restart_button(self):
+        """DC06c (docs/decisions/0298): Stop then Start replaces Restart."""
+        self.assertNotIn("restart", self.bar._buttons)
 
     def test_closed_loop_generator_in_normal_still_allows_edits(self):
         # A closed-loop generator is SELECTED but no block is running: the edit is

@@ -3,7 +3,7 @@ trial_control_bar.py - operator trial-control buttons for the Rig view.
 
 A small Tk widget: a vertical column of buttons the operator uses to steer a live
 host-owned Phase 3 run (docs/decisions/0046) without leaving the Rig view - Skip,
-Repeat, Back, +Trials, Restart, and Pause/Resume. It fills the empty right-hand
+Repeat, Back, +Trials, and Pause/Resume (no Restart: Stop, then Start). It fills the empty right-hand
 area beside the trial ribbon and the live-stats panel (docs/decisions/0058).
 
 It owns no task state: each button calls a callback wired to the live Phase 3
@@ -43,7 +43,6 @@ _BUTTONS = (
     ("repeat", "Repeat trial", "phase3.repeat"),
     ("back", "Back", "phase3.back"),
     ("extend", "+Trials", "phase3.extend"),
-    ("restart", "Restart", "phase3.restart"),
     ("pause", "Pause", "phase3.pause"),
     # Manual override of the closed-loop debias scheduler (debias_blocks /
     # intervention_blocks generators): toggles a side-bias corrective block on/off.
@@ -139,8 +138,7 @@ class TrialControlBar:
     def _refresh(self) -> None:
         """Enable/disable each button from the published snapshot and switch the
         Pause label. Skip/Repeat/Back/Extend/Pause need a live (armed) session;
-        Back additionally needs a trial to go back to; Restart allows a
-        temporarily disarmed run but never a finished one (ADR-0287).
+        Back additionally needs a trial to go back to.
         Repeat/Back are additionally DISABLED while an intervention or probe block
         is running, so a re-scored trial can't change the block's length
         (docs/decisions/0187).
@@ -181,7 +179,6 @@ class TrialControlBar:
             "repeat": armed and not editing_locked,
             "back": armed and current > 0 and not editing_locked,
             "extend": armed,
-            "restart": has_state and not getattr(state, "finished", False),
             "pause": armed,
             "debias": armed and debias_on,
             "alt": armed and alt_on,
