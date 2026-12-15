@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
-from functools import partial
+from functools import cache, partial
 from hashlib import sha256
 from pathlib import Path
 
@@ -173,6 +173,10 @@ def _check_debias(rule, prefix, changes):
     for key in rules_tab.DEBIAS_NUMBER_BOXES:
         if type(block[key]) is not int:
             raise ValueError(f"{prefix}.{key} must be a whole number")
+    # Zero in an active cap withholds even the first reward (ADR-0291).
+    for key in (("n",) if mode == "fixed" else ("min", "max")):
+        if block[key] < 1:
+            raise ValueError(f"{prefix}.{key} must be at least 1; use no cap to disable it")
     if mode == "uniform" and block["min"] > block["max"]:
         raise ValueError(f"{prefix}.min exceeds max")
 
@@ -235,30 +239,63 @@ def prepare(selection: Selection, *, host: Path, roster: Path,
             loaded: dict[int, str], edits: SessionEdits | None = None) -> SessionPlan:
     """Resolve from files and raw port declarations. Refuse unusable inputs;
     never take the dispatcher's normalized liquid or a previous roster."""
+    return _prepare(_assignment(selection, roster), host, loaded, edits, _read)
+
+
+class InvalidAssignment(ValueError):
+    """Cannot keep the draft: its animal or procedure is no longer confirmed."""
+
+
+def _assignment(selection, roster):
+    try:
+        data = _read(roster)
+        registry, animal = _roster(data, selection.animal)
+        phase = selection.phase
+        if selection.task == MODE_PHASE3:
+            # Even a legacy roster reassignment changes the edit key (ADR-0291).
+            phase = phase or registry.task_preset(animal) or ""
+        return Selection(animal, selection.task, phase), registry, sha256(data).hexdigest()
+    except (ValueError, AttributeError, KeyError, TypeError, OverflowError, IndexError) as exc:
+        raise InvalidAssignment(f"Invalid animal assignment: {exc}") from exc
+
+
+def prepare_pair(selection: Selection, *, host: Path, roster: Path,
+                 loaded: dict[int, str], edits: SessionEdits | None) -> tuple[SessionPlan, SessionPlan]:
+    """Compare against the same bytes, even if a file changes between the
+    two resolutions. Never keep the cache beyond this refresh (ADR-0291)."""
+    assignment = _assignment(selection, roster)
+    selected, _, _ = assignment
+    read_once = cache(_read)
+    ports = dict(loaded)
+    try:
+        usual = _prepare(assignment, host, ports, None, read_once)
+    except ValueError as exc:
+        if edits and edits.selection != selected:
+            raise InvalidAssignment(str(exc)) from exc
+        raise
+    if not edits or not edits.changes or edits.selection != selected:
+        return usual, usual
+    return usual, _prepare(assignment, host, ports, edits, read_once)
+
+
+def _prepare(assignment, host, loaded, edits, read_file):
     if any(type(port) is not int or not 0 <= port < len(SOLENOID_PORTS) for port in loaded):
         raise ValueError("Invalid port declaration")
     try:
-        return _resolve(selection, host, roster, loaded, edits)
+        return _resolve(assignment, host, loaded, edits, read_file)
     except (AttributeError, KeyError, TypeError, OverflowError, IndexError) as exc:
         raise ValueError(f"Invalid procedure or calibration: {exc}") from exc
 
 
-def _resolve(selection, host, roster, loaded, edits):
+def _resolve(assignment, host, loaded, edits, read_file):
     inputs = {}
 
     def read(name):
-        inputs[name] = _read(host / name)
+        inputs[name] = read_file(host / name)
         return inputs[name]
 
-    roster_data = _read(roster)
-    registry, animal = _roster(roster_data, selection.animal)
-    phase = selection.phase
-    if selection.task == MODE_PHASE3:
-        preset_name = phase or registry.task_preset(animal)
-        if preset_name in cued_presets.PILOT_STIMULI:
-            # A changed assignment must not inherit another pilot's edits.
-            phase = preset_name
-    selected = Selection(animal, selection.task, phase)
+    selected, registry, roster_sha256 = assignment
+    animal = selected.animal
     # Looking up an old alias again could transfer A's edits to B.
     if edits and edits.selection.animal not in registry.ids():
         raise ValueError("Key session edits to the prepared animal ID, not an alias")
@@ -274,7 +311,7 @@ def _resolve(selection, host, roster, loaded, edits):
     if selected.task == MODE_PHASE3:
         cfg = p3.config_from_bytes(read(p3.SOURCE_FILE), prepare=True)
         p3.validate_phase3_config(cfg, strict_keys=True)
-        name = preset_name
+        name = selected.phase
         procedure = name or p3.SOURCE_FILE
         preset = {}
         if name:
@@ -328,5 +365,5 @@ def _resolve(selection, host, roster, loaded, edits):
         if not isinstance(pilot["label"], str) or not pilot["label"].strip():
             raise ValueError(f"{procedure} requires a nonempty label")
         result.update(pilot)
-    return SessionPlan(selected, procedure, daily, sha256(roster_data).hexdigest(), tuple(inputs.items()),
+    return SessionPlan(selected, procedure, daily, roster_sha256, tuple(inputs.items()),
                        json.dumps(result, allow_nan=False).encode())

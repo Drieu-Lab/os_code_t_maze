@@ -8,7 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tests.test_well_reward import (
-    Harness, LEFT_LAP, P_HUB, P_STEM, P_JUNCTION, P_LCHOICE, P_LRETURN, P_RCHOICE, fires)
+    Harness, LEFT_LAP, P_HUB, P_STEM, P_JUNCTION, P_LCHOICE, P_LRETURN, P_RCHOICE,
+    P_RRETURN, fires)
 from tmaze.core import rules_defaults, rules_engine, rules_settings
 from tmaze.core.phase3 import cued_presets, phase3_config, session_cap, settings_source
 from tmaze.core.phase3.phase3_task import Phase3Task
@@ -115,7 +116,8 @@ class Preparation(PlanFiles):
     def test_animal_task_and_phase_switch_do_not_need_refresh(self):
         self.animals[0]["task_preset"] = "template_tones"
         self.save_roster()
-        edits = SessionEdits(CUED, {"session_cap.max_trials": 93, "session_cap.max_minutes": 40})
+        edits = SessionEdits(self.plan().selection, {"session_cap.max_trials": 93,
+                                                    "session_cap.max_minutes": 40})
         self.assertEqual(self.plan(edits=edits).values()["config"]["session_cap"]["max_trials"], 93)
         b = Selection("601", "phase3")
         self.assertEqual(self.plan(b, edits), self.plan(b))
@@ -129,6 +131,15 @@ class Preparation(PlanFiles):
         for other in (Selection("601", "rules", "phase1"), Selection("600", "rules", "phase2b"), CUED):
             self.assertEqual(self.plan(other, edits), self.plan(other))
         self.assertEqual(self.plan(Selection("Rat 600", "phase3")), self.plan())
+
+    def test_implicit_legacy_assignment_is_part_of_the_prepared_key(self):
+        for name in ("template_tones", "template_am_noise", ""):
+            before = self.plan()
+            edits = SessionEdits(before.selection, {"session_cap.max_trials": 93})
+            self.assertEqual(self.plan(edits=edits).values()["edits"], edits.changes)
+            self.animals[0]["task_preset"] = name
+            self.save_roster()
+            self.assertEqual(self.plan(edits=edits), self.plan())
 
     def test_edits_belong_to_the_prepared_id_not_reassignable_text(self):
         for base, key, limit in ((CUED, "reward.", "session_cap.max_trials"),
@@ -166,7 +177,7 @@ class Preparation(PlanFiles):
         self.save_roster()
         self.assertEqual(len(self.plan().values()["levels"]), 2)
         with self.assertRaisesRegex(ValueError, "distinct"):
-            self.plan(edits=SessionEdits(CUED, {"sequence.low_tone_hz": 8000}))
+            self.plan(edits=SessionEdits(self.plan().selection, {"sequence.low_tone_hz": 8000}))
         cal = self.read("cue_calibration.json")
         cal["commanded_hz"]["8000"] = 4000
         self.write("cue_calibration.json", cal)
@@ -199,6 +210,50 @@ class Preparation(PlanFiles):
             self.write("rules.json", cfg)
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "debias"):
                 self.plan(who)
+
+    def test_active_cap_requires_positive_counts_in_file_and_session(self):
+        who = Selection("600", "rules", "phase2b")
+        prefix = "rules.p2b_well_stem_bias.debias."
+        cfg = self.read("rules.json")
+        rule = cfg["profiles"]["phase2b"]["rules"][0]
+        original = rule["debias"]
+        self.assertEqual((original["mode"], original["min"], original["max"]), ("uniform", 3, 5))
+        for values in (dict(mode="fixed", n=1), dict(mode="uniform", min=1, max=1)):
+            edit = SessionEdits(who, {prefix + k: v for k, v in values.items()})
+            used = rows(self.plan(who, edit).values()["settings"])
+            for key, value in values.items():
+                self.assertEqual(used[prefix + key]["value"], value)
+        for mode, field in (("fixed", "n"), ("uniform", "min"), ("uniform", "max")):
+            for count in (-1, 0):
+                with self.subTest(mode=mode, field=field, count=count):
+                    values = dict(mode=mode, **{field: count})
+                    edit = SessionEdits(who, {prefix + k: v for k, v in values.items()})
+                    with self.assertRaisesRegex(ValueError, "debias." + field):
+                        self.plan(who, edit)
+                    rule["debias"] = dict(original, **values)
+                    self.write("rules.json", cfg)
+                    with self.assertRaisesRegex(ValueError, "debias." + field):
+                        self.plan(who)
+                    rule["debias"] = original
+                    self.write("rules.json", cfg)
+
+    def test_active_one_or_off_and_return_on_the_other_side(self):
+        who = Selection("600", "rules", "phase2b")
+        cfg = self.read("rules.json")
+        rule = cfg["profiles"]["phase2b"]["rules"][0]
+        path = LEFT_LAP * 6 + [P_HUB, P_STEM, P_JUNCTION, P_RCHOICE, P_RRETURN, P_HUB]
+        for block, expected in ((dict(mode="fixed", n=1, min=0, max=0), 2),
+                                (dict(mode="uniform", n=0, min=1, max=1), 2),
+                                (dict(mode="fixed", n=3), 4),
+                                (None, 7), (False, 7), (0, 7), ([], 7), ({}, 7)):
+            with self.subTest(block=block):
+                rule["debias"] = block
+                self.write("rules.json", cfg)
+                prepared = self.plan(who).values()["config"]["profiles"]["phase2b"]["rules"][0]
+                sim = Harness(prepared)
+                sim.eng.rules[0].set_pulse_ms(prepared["pulse_ms"])
+                requests = [r for pt in path for r in fires(sim.step(pt))]
+                self.assertEqual([r.ms for r in requests], [365] * expected)
 
     def test_no_silent_truncation_of_intervention_counts(self):
         for block, field in (("debias_blocks", "window"), ("debias_blocks", "min_errors"),
@@ -273,7 +328,7 @@ class Preparation(PlanFiles):
                 self.assertEqual(self.plan().values()["levels"]["noise_gain_pct"], 46)
                 changes["cue.stimulus"] = "tone"
             with self.assertRaisesRegex(ValueError, "8000"):
-                self.plan(edits=SessionEdits(CUED, changes))
+                self.plan(edits=SessionEdits(Selection("600", "phase3", name), changes))
 
     def test_refuse_ambiguous_declarations_and_seed_only_curve(self):
         for selection in (CUED, SHAPING):
@@ -317,7 +372,7 @@ class Preparation(PlanFiles):
         used = rows(variant.values()["settings"])
         self.assertEqual(used["reward.reward_ul"]["source"], "preset:pilot")
         self.assertEqual(used["reward.pulse_ms"]["value"], 275)
-        edit = SessionEdits(b, {"session_cap.max_minutes": 45, "reward.reward_ul": 50})
+        edit = SessionEdits(variant.selection, {"session_cap.max_minutes": 45, "reward.reward_ul": 50})
         once = self.plan(b, edit)
         self.assertEqual(once.values()["edits"], {"session_cap.max_minutes": 45})
         self.assertEqual(self.plan(b), variant)
