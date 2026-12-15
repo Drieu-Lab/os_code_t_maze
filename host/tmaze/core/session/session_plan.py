@@ -3,7 +3,7 @@
 The named procedure is phase3.json (optionally with a named preset) or the
 explicitly selected rules.json profile. Re-read inputs on every preparation.
 Only differences belong to a session; never use the last screen as input.
-This is the comparison stage, before switching the writers (ADR-0289).
+The same plan supplies both controllers and the recording (ADR-0293/0294).
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ class Selection:
     animal: str
     task: str
     phase: str = ""
+    dry_run_side: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -117,8 +118,10 @@ def _size(reward, original_ul, *, legacy_ul, liquid, loaded, curves):
     reward["pulse_ms"] = reward_volume.measured_width(reward["reward_ul"], curve)
 
 
-def _cued(cfg, preset_name, keys, side, changes, size, cue_data):
-    if side is not None:
+def _cued(cfg, preset_name, keys, side, changes, size, cue_data, *, family, dry_run_side):
+    if dry_run_side is not None:
+        cfg["sequence"]["high_tone_is_left"] = dry_run_side
+    elif side is not None:
         cfg["sequence"]["high_tone_is_left"] = side
     elif preset_name:
         raise ValueError(f"Set the animal's cue side for {preset_name}")
@@ -143,10 +146,18 @@ def _cued(cfg, preset_name, keys, side, changes, size, cue_data):
         raise ValueError("Trial limit exceeds schedule length")
     tones = () if p3.to_cue_stimulus(cfg).is_am else (trials.high_tone_hz, trials.low_tone_hz)
     levels = cue_calibration.experimental_levels(cue_data, tones)
-    if preset_name in cued_presets.PILOT_STIMULI:
-        cued_presets.check_pilot(preset_name, cfg, trials, levels)
+    if tones:
+        # Reversing the physical pitches would reverse the rewarded mapping
+        # even though the trial table still says HIGH and LOW (ADR-0294).
+        high, low = tones
+        if high <= low or levels[str(high)]["commanded_hz"] <= levels[str(low)]["commanded_hz"]:
+            raise ValueError("HIGH must be higher than LOW before and after tone calibration")
+    if family:
+        cued_presets.check_pilot(family, cfg, trials)
 
     def source(path):
+        if path == settings_source.SIDE_KEY and dry_run_side is not None:
+            return "dry_run"
         if path == settings_source.SIDE_KEY and side is not None:
             return p3.SOURCE_ROSTER
         return p3.preset_source(preset_name) if path in keys else p3.SOURCE_FILE
@@ -294,7 +305,7 @@ def prepare(selection: Selection, *, host: Path, roster: Path,
             loaded: dict[int, str], edits: SessionEdits | None = None) -> SessionPlan:
     """Resolve from files and raw port declarations. Refuse unusable inputs;
     never take the dispatcher's normalized liquid or a previous roster."""
-    return _prepare(_assignment(selection, roster), host, loaded, edits, _read)
+    return _prepare(resolve_assignment(selection, roster), host, loaded, edits, _read)
 
 
 def replay(selection: Selection, *, animal: dict, roster_sha256: str, loaded: dict,
@@ -304,6 +315,9 @@ def replay(selection: Selection, *, animal: dict, roster_sha256: str, loaded: di
     registry = animals.AnimalRegistry([animal])
     if registry.ids() != [selection.animal]:
         raise ValueError("Recorded animal differs from selection")
+    if "dry_run_side" in animal:
+        selection = Selection(selection.animal, selection.task, selection.phase,
+                              animal["dry_run_side"])
     assignment = selection, registry, roster_sha256
     return _prepare(assignment, Path(), loaded, SessionEdits(selection, changes),
                     lambda path: inputs[path.name])
@@ -313,25 +327,26 @@ class InvalidAssignment(ValueError):
     """Cannot keep the draft: its animal or procedure is no longer confirmed."""
 
 
-def _assignment(selection, roster, *, dry_run=False):
+def resolve_assignment(selection, roster, *, dry_run=False):
+    """Resolve the ID and procedure against one validated roster snapshot."""
     try:
         data = _read(roster)
         registry, animal = _roster(data, selection.animal, dry_run=dry_run)
+        if selection.dry_run_side is not None and not (dry_run and selection.animal == "000"):
+            raise ValueError("A dry-run side is only for dummy 000")
         phase = selection.phase
         if selection.task == MODE_PHASE3:
             # Even a legacy roster reassignment changes the edit key (ADR-0291).
             phase = phase or registry.task_preset(animal) or ""
-        return Selection(animal, selection.task, phase), registry, sha256(data).hexdigest()
+        return Selection(animal, selection.task, phase, selection.dry_run_side), registry, sha256(data).hexdigest()
     except (ValueError, AttributeError, KeyError, TypeError, OverflowError, IndexError) as exc:
         raise InvalidAssignment(f"Invalid animal assignment: {exc}") from exc
 
 
-def prepare_pair(selection: Selection, *, host: Path, roster: Path,
-                 loaded: dict[int, str], edits: SessionEdits | None,
-                 dry_run=False) -> tuple[SessionPlan, SessionPlan]:
+def prepare_pair(assignment, *, host: Path, loaded: dict[int, str],
+                 edits: SessionEdits | None) -> tuple[SessionPlan, SessionPlan]:
     """Compare against the same bytes, even if a file changes between the
     two resolutions. Never keep the cache beyond this refresh (ADR-0291)."""
-    assignment = _assignment(selection, roster, dry_run=dry_run)
     selected, _, _ = assignment
     read_once = cache(_read)
     ports = dict(loaded)
@@ -344,6 +359,63 @@ def prepare_pair(selection: Selection, *, host: Path, roster: Path,
     if not edits or not edits.changes or edits.selection != selected:
         return usual, usual
     return usual, _prepare(assignment, host, ports, edits, read_once)
+
+
+def shared_cued_config(inputs, name):
+    """Start a shared edit from the procedure, never an animal or draft."""
+    base = p3.config_from_bytes(inputs[p3.SOURCE_FILE], prepare=True)
+    p3.validate_phase3_config(base, strict_keys=True)
+    if not name:
+        return base
+    presets = cued_presets.presets_from(json.loads(inputs[cued_presets.PRESETS_FILE_NAME]))
+    preset, _, _ = cued_presets.prepared_preset(name, presets)
+    return cued_presets.apply_preset(base, preset)[0]
+
+
+def shared_cued_change(inputs, name, changes):
+    """Build a candidate and check every affected assignment before Save.
+
+    A shared edit must not copy inherited settings into a preset. Validate
+    from the candidate bytes, independent of what is currently in the rig.
+    """
+    filename = cued_presets.PRESETS_FILE_NAME if name else p3.SOURCE_FILE
+    raw = json.loads(inputs[filename])
+    target = raw["presets"][name] if name else raw
+    for path, value in changes.items():
+        *parents, key = path.split(".")
+        node = target
+        for parent in parents:
+            node = node.setdefault(parent, {})
+        node[key] = value
+    data = (json.dumps(raw, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+    candidate = {**inputs, filename: data}
+    records = animals.normalize_records(json.loads(inputs["animals.json"])["animals"])
+    problems = animals.validate_records(records)
+    if problems:
+        raise ValueError(f"animals.json: {problems[0]}")
+    registry = animals.AnimalRegistry(records)
+    affected = []
+
+    def check(procedure, animal):
+        cfg = shared_cued_config(candidate, procedure)
+        replay(Selection(animal["id"], MODE_PHASE3, procedure), animal=animal,
+               roster_sha256="", loaded={cfg["reward"]["port"]: cfg["reward_liquid"]},
+               changes={}, inputs=candidate)
+
+    # Validate the procedure itself even if nobody is assigned yet.
+    check(name, {"id": "000", "high_tone_is_left": True})
+    for animal in registry.ids():
+        assigned = registry.task_preset(animal)
+        if registry.is_retired(animal) or (name and assigned != name):
+            continue
+        # A preset can mask every changed field of the base procedure.
+        if not name and assigned and (
+                shared_cued_config(inputs, assigned) == shared_cued_config(candidate, assigned)):
+            continue
+        affected.append(animal)
+        check(assigned, dict(id=animal, high_tone_is_left=registry.high_tone_is_left(animal),
+                             reward_ul=registry.reward_ul(animal)))
+    return filename, data, affected
 
 
 def _prepare(assignment, host, loaded, edits, read_file):
@@ -364,6 +436,10 @@ def _resolve(assignment, host, loaded, edits, read_file):
 
     selected, registry, roster_sha256 = assignment
     animal = selected.animal
+    if selected.dry_run_side is not None and (
+            selected.task != MODE_PHASE3 or animal != "000" or type(selected.dry_run_side) is not bool
+            or registry.high_tone_is_left(animal) is not None):
+        raise ValueError("Invalid dummy cue mapping")
     # Looking up an old alias again could transfer A's edits to B.
     if edits and edits.selection.animal not in registry.ids():
         raise ValueError("Key session edits to the prepared animal ID, not an alias")
@@ -382,20 +458,17 @@ def _resolve(assignment, host, loaded, edits, read_file):
         name = selected.phase
         procedure = name or p3.SOURCE_FILE
         preset = {}
+        family = None
         if name:
             presets = cued_presets.presets_from(json.loads(read(cued_presets.PRESETS_FILE_NAME)))
-            if presets.problem or name not in presets.presets:
-                raise ValueError(presets.problem or f"Unknown cued procedure {name!r}")
-            preset = presets.presets[name]
-            if name in cued_presets.PILOT_STIMULI:
-                pilot = {"label": preset.pop("label")}
-            problem = cued_presets.preset_problem(name, preset, presets.path, preparing=True)
-            if problem:
-                raise ValueError(problem)
+            preset, family, label = cued_presets.prepared_preset(name, presets)
+            if family:
+                pilot = {"label": label}
         cfg, keys = cued_presets.apply_preset(cfg, preset)
         liquid = reward_calibration.declared_liquid(cfg.get("reward_liquid"))
         config, rows, levels = _cued(cfg, name, keys, registry.high_tone_is_left(animal),
-                                     changes, partial(size, liquid=liquid), read("cue_calibration.json"))
+                                     changes, partial(size, liquid=liquid), read("cue_calibration.json"),
+                                     family=family, dry_run_side=selected.dry_run_side)
         origin = p3.preset_source(name) if "reward_liquid" in keys else p3.SOURCE_FILE
     elif selected.task == MODE_RULES and selected.phase:
         procedure = selected.phase
@@ -431,6 +504,8 @@ def _resolve(assignment, host, loaded, edits, read_file):
     animal_inputs = dict(id=animal, daily_water_ml=daily, reward_ul=legacy)
     if selected.task == MODE_PHASE3:
         animal_inputs["high_tone_is_left"] = registry.high_tone_is_left(animal)
+        if selected.dry_run_side is not None:
+            animal_inputs["dry_run_side"] = selected.dry_run_side
     result = dict(config=config, settings=rows, edits=changes, levels=levels,
                   loaded=loaded, liquid=liquid, animal_inputs=animal_inputs)
     if pilot is not None:

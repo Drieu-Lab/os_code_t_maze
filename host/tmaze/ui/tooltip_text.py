@@ -387,88 +387,48 @@ TIPS: Dict[str, Entry] = {
                        "session is recording.",
 
     # ---- phase3_controller.py: Phase 3 tab (host-owned cued task) ----
-    "phase3.arm": "Arm the HOST-owned Phase 3 cued task (OFF by default). The "
-                  "firmware must be in Free Roam (its trial FSM off): the host "
-                  "owns the trial sequence, cue identity, scoring, and reward, "
-                  "and the Due only plays tones, pulses reward, and fires the "
-                  "Open Ephys TTLs. Disarming cuts the tone and restores firmware "
-                  "autonomy (CUE,BEAM). Re-arming with no recording running "
-                  "starts a fresh run from the current seed and settings; "
-                  "during a recording it resumes the same run (use Restart to "
-                  "apply edits). Ticking it re-reads animals.json and "
-                  "reward_calibration.csv; if either changes after that, Start "
-                  "asks you to re-arm. See docs/decisions/0046, 0210, 0248.",
+    "phase3.arm": "Check This session before arming. In Free Roam the task can "
+                  "run before recording starts. Keep the rat off the maze until "
+                  "Start succeeds. Arm fixes the seed, settings, sound calibration "
+                  "and reward duration. Before Start, disarm to edit. During a "
+                  "recording, re-arming resumes the same run; Stop before changing "
+                  "settings (docs/decisions/0294).",
     "phase3.cue_stimulus": "What the choice and return cues sound like this "
                            "session: pure tones (HIGH / LOW frequency) or white "
                            "noise whose loudness swells FAST or SLOW (rates from "
                            "the Noise fast / slow boxes). FAST takes the HIGH "
                            "tone's side, and the data file still says HIGH / LOW. "
                            "AM noise needs firmware protocol 11 - Phase 3 won't "
-                           "arm on older firmware. Under Settings from: Files this "
-                           "shows phase3.json's choice, or the rat's cued preset's "
-                           "(named beside the buttons); under Tab you pick it. "
-                           "Locked while armed or recording.",
-    "phase3.cued_preset": "The rat's cued preset (its task_preset cell in "
-                          "animals.json names one in host/phase3_presets.json). "
-                          "Before Arm this previews what the next arm will use; "
-                          "once armed it shows what the run uses. The preset "
-                          "replaces phase3.json's sound, probe window and session "
-                          "limit for that rat only; a rat with a blank cell runs "
-                          "on phase3.json. Phase 3 refuses to arm when the preset "
-                          "is missing or unusable, or the rat's cue side is blank "
-                          "(docs/decisions/0275). Under Settings from: Tab the "
-                          "preset is not used; the line says so and the bundle "
-                          "still names it (docs/decisions/0279).",
-    "phase3.probe_tick": "Tick on a probe day, BEFORE ticking Arm: this "
-                         "session gets the unrewarded probe block (window and "
-                         "length from the rat's preset or phase3.json, or the "
-                         "Probe boxes under Tab). Unticked = no probe. It starts "
-                         "at the rat's default (its preset's probe on/off, else "
-                         "phase3.json's), is read at Arm and locked while armed "
-                         "or recording, and goes back to that default when the "
-                         "Animal ID changes or a session stops. Forgot it before "
-                         "Start? It cannot be added to that recording; Stop, "
-                         "tick it, re-arm and Start again (docs/decisions/0276, "
-                         "0279).",
-    "phase3.settings_from": "Where this session's settings come from. Files "
-                            "(the usual): phase3.json, the rat's cued preset "
-                            "and its reward and side in animals.json; the boxes "
-                            "below only show those values, and only the seed "
-                            "and the probe tick can be changed. Tab: the boxes "
-                            "below decide everything, starting from the Files "
-                            "values; the preset and the roster's reward and "
-                            "side are not used. Read at Arm and fixed for the "
-                            "whole recording; back to Files for each new rat "
-                            "and after Stop (docs/decisions/0278, 0279).",
-    "phase3.reward_by_ul": "Give the reward as a volume (uL). The rig turns it "
-                           "into a valve time through the reward calibration "
-                           "for this port and liquid, and refuses to arm if "
-                           "there is no measured curve for it.",
-    "phase3.reward_ul": "The reward volume (uL) per correct choice. Under Files "
-                        "it shows the rat's reward_ul (or daily water) from "
-                        "animals.json, or phase3.json's default volume.",
-    "phase3.reward_by_ms": "Give the reward as a valve open time (ms), used as "
-                           "it is.",
+                           "arm on older firmware. Each auditory pilot requires "
+                           "its own sound type and a measured, nonzero volume.",
+    "phase3.cued_preset": "Procedure selects a key, not a display label. Leave "
+                          "blank to use the animal's cued preset, or phase3.json "
+                          "if the roster is blank too. Named procedures need a "
+                          "roster cue mapping. Only dummy 000 can choose a side "
+                          "here. Compare Usual with This session before Arm.",
+    "phase3.probe_tick": "Before Arm, change the probe for this run without "
+                         "unlocking other settings. Untick for no probe. The "
+                         "drawn start is the earliest eligible trial, not a "
+                         "guaranteed trigger. Stop restores the procedure's "
+                         "default, even for the same animal.",
+    "phase3.reward_ul": "Volume per reward in µL. Edit this session changes it "
+                        "for one run. The measured curve for the port and loaded "
+                        "liquid sets the valve time, not the daily water target. "
+                        "Disarm before changing it; Stop if already recording.",
     "phase3.am_fast_hz": "Noise swell rate (Hz) for the FAST cue, which takes "
                          "the HIGH tone's side (1-128 Hz, above the slow rate).",
     "phase3.am_slow_hz": "Noise swell rate (Hz) for the SLOW cue, which takes "
                          "the LOW tone's side (1-128 Hz, below the fast rate).",
-    "phase3.high_tone_hz": "Pitch (Hz) of the HIGH tone. It needs a volume "
-                           "entry in cue_calibration.json (Setup tab), or Tab "
-                           "refuses to arm.",
-    "phase3.low_tone_hz": "Pitch (Hz) of the LOW tone. It needs a volume entry "
-                          "in cue_calibration.json (Setup tab), or Tab refuses "
-                          "to arm.",
-    "phase3.side": "Which arm the FAST noise / HIGH tone points to. Under Files "
-                   "it shows the rat's side from animals.json, else "
-                   "phase3.json's. Under Tab a rat with no side in animals.json "
-                   "starts with neither picked, and Arm and Save refuse until "
-                   "you pick one.",
-    "phase3.probe_windows": "Trial ranges a probe block may start in, typed "
-                            "like 40-100 (several: 40-100, 150-200). Used only "
-                            "when Probe this session is ticked.",
-    "phase3.probe_block_len": "How many unrewarded probe trials one probe "
-                              "block has.",
+    "phase3.high_tone_hz": "Pitch (Hz) of the HIGH tone. When using tones, "
+                           "check both pitches in Setup → Cue calibration.",
+    "phase3.low_tone_hz": "Pitch (Hz) of the LOW tone. When using tones, "
+                          "check both pitches in Setup → Cue calibration.",
+    "phase3.probe_windows": "Range for the drawn start, e.g. 40-100. The first "
+                            "eligible correct choice at or after it triggers the "
+                            "probe. Auditory pilots require one range, even when "
+                            "Probe this session is off.",
+    "phase3.probe_block_len": "Number of unrewarded trials after the unrewarded "
+                              "correct choice that triggers the probe.",
     "phase3.cap_enabled": "Stop cueing and rewarding after the trial or minute "
                           "limit, whichever comes first (docs/decisions/0190). "
                           "Fixed at Arm.",
@@ -497,13 +457,6 @@ TIPS: Dict[str, Entry] = {
     "phase3.reward_incorrect": "Shaping aid: dispense reward at the central well "
                                "even on an INCORRECT choice (otherwise only "
                                "correct choices are rewarded).",
-    "phase3.reward_pulse_ms": "Reward valve open time (ms) for the correct-choice "
-                              "prime pulse at the central well; the calibrated "
-                              "dispensed volume is shown below (ADR-0019). Applied "
-                              "when you arm. Under Settings from: Files it shows "
-                              "the width the run will use: phase3.json's, or the "
-                              "one sized from a volume (ADR-0191, "
-                              "docs/decisions/0279).",
     "phase3.max_topups": "How many extra reward pulses the rat can earn by licking "
                          "at the central well after the prime (0 = none). Uses the "
                          "same shared dispenser as the reward-shaping phases "
@@ -513,35 +466,24 @@ TIPS: Dict[str, Entry] = {
                               "schedule length, block balancing and optional "
                               "pinned seed are edited in phase3.json only "
                               "(FW-0024/ADR-0070); use Reload after editing.",
-    "phase3.save_settings": "Write every box on this tab, and the reward unit, "
-                            "to phase3.json as the defaults for every rat whose "
-                            "roster and preset leave them to it. Lists what "
-                            "would change and asks first; refuses while no side "
-                            "is picked or a value is invalid. Never writes "
-                            "animals.json, the presets file, the seed or the "
-                            "probe tick. Locked while armed or recording "
-                            "(docs/decisions/0279).",
-    "phase3.reload_config": "Re-read phase3.json from disk into the tab (e.g. after "
-                            "hand-editing the schedule or pinning a seed). "
-                            "Applies on the next arm. Locked while armed or "
-                            "recording.",
     "phase3.min_confidence": "Extra track-confidence floor for a cue onset, on top "
                              "of the estimator's own validity threshold (0..1; 0 "
                              "defers entirely to the estimator).",
-    "phase3.seed": "PRNG seed for the balanced L/R trial sequence (32-bit). The "
-                   "same seed reproduces the same schedule; applied when you arm.",
-    "phase3.new_seed": "Draw a fresh random seed (takes effect on the next arm).",
+    "phase3.seed": "This number and the schedule settings give the initial "
+                   "trial order and probe draws. Refreshing or changing reward "
+                   "keeps the seed.",
+    "phase3.new_seed": "Draw a new seed before Arm. Check the updated trial "
+                       "ribbons, Planned trials and any probe draw.",
     "phase3.ribbon": "The current trial flanked by the last few resolved trials "
                      "and the next few upcoming ones. Each cell shows the choice "
                      "cue and the arm it means (e.g. HIGH->L), the two planned "
                      "return-arm cues (ret L:_ R:_), and, once scored, the arm the "
-                     "rat chose with OK/X. The current trial is highlighted; blank "
-                     "until you arm.",
-    "phase3.sequence": "The whole planned trial sequence for this session (from "
-                       "the seed): choice cue -> correct arm and the two return-arm "
-                       "cues per trial, with the rat's choice + OK/X filled in as "
-                       "trials resolve. The current trial is highlighted and kept "
-                       "scrolled into view.",
+                     "rat chose with OK/X. Before Arm both ribbons preview the "
+                     "same schedule as Planned trials.",
+    "phase3.sequence": "Scroll through the planned cues and correct arms before "
+                       "Arm. Provisional means probes or corrections can change "
+                       "later trials. During a run the list follows the current "
+                       "trial and shows choices and scores.",
 
     # ---- trial_control_bar.py: Rig-view operator buttons (ADR-0058) ----
     "phase3.controls": "Operator controls for the live Phase 3 run - steer the "

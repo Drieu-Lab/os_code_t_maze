@@ -457,6 +457,10 @@ class SessionControlView:
         # (on every edit) and from the restored sticky value (docs/decisions/0091).
         self._reward_type_var.trace_add("write", self._apply_active_liquid)
         self._apply_active_liquid()
+        if hasattr(self._phase3, "bind_liquid"):
+            # An empty or ambiguous declaration must reach preparation as-is,
+            # not as the dispatcher's default liquid (ADR-0289).
+            self._phase3.bind_liquid(self.reward_declaration())
 
         self._build_ui()
         # Standalone slow poll of the recordings drive's free space; runs whether
@@ -1946,10 +1950,7 @@ class SessionControlView:
             self._show_refusal(refusal)
             return
 
-        # Make sure the dispatcher's active liquid matches the "Reward" field at
-        # the moment the session begins (docs/decisions/0091).
-        self._apply_active_liquid()
-
+        raw_liquid = self._reward_type_var.get()
         raw_animal = (self._animal_text() or self._learned_animal or "").strip()
         animal, id_warning = self._resolve_animal_id(raw_animal)
         # Bench / Test Run (docs/decisions/0254): fixed here until Stop. A
@@ -1968,17 +1969,25 @@ class SessionControlView:
             self._set_status("Start cancelled (no pre-session weight)")
             return
         prepared = checks.prepared
-        if rules_mode:
-            # A modal prompt can process selection changes. Never substitute a
-            # different run or a legacy settings record (ADR-0293).
+        # Both preparation screens bind the raw declaration. A standalone
+        # Session panel or a Free Recording has no cued preview to require.
+        if rules_mode or hasattr(task, "bind_liquid") or prepared is not None:
+            # A modal prompt can process selection changes. Never substitute
+            # a different run or a legacy settings record (ADR-0293).
             try:
                 latest = task.start_checks()
-                if (not prepared or not task.is_armed() or latest.prepared is not prepared
-                        or latest.files_changed or self._selected_mode() != mode
+                if (prepared is None or latest.prepared is not prepared
+                        or self._active or self.is_stopping() or not task.is_armed()
+                        or latest.files_changed or latest.rearm_pending
+                        or self._selected_mode() != mode or self._display_bench() != bench
+                        or prepared.proposed.selection.task != mode
+                        or (not rules_mode and prepared.schedule is None)
                         or prepared.proposed.selection.animal != animal
                         or self._animal_text() != raw_animal
-                        or declared_liquid(self._reward_type_var.get()) != prepared.proposed.values()["liquid"]):
-                    raise ValueError("Review the shaping preview and re-arm before Start.")
+                        or self._reward_type_var.get() != raw_liquid
+                        or declared_liquid(raw_liquid) != prepared.proposed.values()["liquid"]):
+                    raise ValueError(f"Review the {session_start.tab_name(mode)} preview "
+                                     "and re-arm before Start.")
             except Exception as exc:
                 self._show_refusal(session_start.check_failed_refusal(mode, exc))
                 return
@@ -2018,6 +2027,7 @@ class SessionControlView:
                 return
             self._reward_box.configure(state="disabled")
         self._prepared_liquid = liquid
+        self._apply_active_liquid()
         self._session_id = session_id
         self._session_dir = folder
         self._mode = mode

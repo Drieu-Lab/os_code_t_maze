@@ -2,7 +2,7 @@
 
 Every settings file the rig reads: what it controls, how to change it, what
 happens when it is broken, and which file wins when two disagree. This describes
-the code as of Gate 1b (December 2026). For the daily procedure see
+the dev checkout (December 2026), not approval for live use. For the daily procedure see
 [`operator-runbook.md`](operator-runbook.md); for the records files' columns and
 schema versions see [`records-schema.md`](records-schema.md).
 
@@ -15,18 +15,15 @@ so the session records the settings it ran with.
 
 ## Experimental preparation in dev (WP-DC04)
 
-The shaping preview, Arm and recording now use this calculation
-([ADR-0293](decisions/0293-shaping-preview.md)). The cued screen still
-uses its earlier controls. See [ADR-0289](decisions/0289-prepare-one-session-plan.md).
+Both [shaping](decisions/0293-shaping-preview.md) and
+[cued](decisions/0294-prepared-cued-session.md) use the same prepared
+settings for preview, Arm and recording. Arm is still required.
 
 - `host/phase3.json` declares `reward_liquid: "sucrose_10pct"`,
-  `reward.reward_ul: 70` and `reward.port: 2`. In the current Files path
-  that explicit default also takes priority over deriving a volume from a
-  daily target when the roster volume is blank.
-- A blank `task_preset` uses the base procedure. A named cued procedure
-  overlays it. Preparation also understands `reward_liquid`, `reward.port`
-  and `reward.reward_ul` in a named variant. **Do not add these variant
-  fields to an Arm installation:** its older checker refuses them.
+  `reward.reward_ul: 70` and `reward.port: 2` (center).
+- **Procedure** selects a stable key in `host/phase3_presets.json`.
+  Blank follows the animal's `task_preset`; if both are blank, use
+  `phase3.json` alone. An unknown key is an error, not a blank assignment.
 - Select the shaping phase explicitly. Each `host/rules.json` profile
   declares `reward_liquid`; each enabled rule supplies its volume and port.
 - The prepared plan keeps the roster side and target through edits. The
@@ -42,8 +39,8 @@ uses its earlier controls. See [ADR-0289](decisions/0289-prepare-one-session-pla
 
 ### Five pilot procedures (dev preparation only)
 
-The three shaping pilots are selectable in dev. The two cued pilots are
-still preparation-only. See [ADR-0290](decisions/0290-pilot-procedures.md). In dev, edit
+All five pilots are selectable in dev. See
+[ADR-0290](decisions/0290-pilot-procedures.md). In dev, edit
 the named block between sessions for a lasting change. Keep its key;
 `label` is only what people read. Review the affected assignments, run
 the tests and verify the variant with `000` before experimental use.
@@ -71,59 +68,45 @@ to preparation, not written back to these files.
   trials **after** the unrewarded correct trigger. No correction blocks,
   return cue or reward on errors. The animal's side mapping is required.
 
+**To keep two versions of an auditory pilot:** in `phase3_presets.json`,
+copy the **whole** pilot block under `presets` to a new, unique key
+(e.g. `am_short`). Give it a nonempty `label` and add
+`"pilot_type": "pilot_auditory_am"` for the AM copy or
+`"pilot_type": "pilot_auditory_tones"` for tones. Change only the intended
+values, e.g. `session_cap.max_minutes`. `pilot_type` selects the checks,
+not a link to the original. Keep the original unchanged. Reload, select the
+new key with `000` and check both sides. To make it one animal's usual
+procedure, choose that key in **Records Manager → Roster → cued preset**,
+set its cue mapping and save. Leave **Procedure** blank to follow the roster.
+
 ## How safe is an edit?
 
 | Level | Files | Before the next live rat |
 |---|---|---|
-| **Safe any time** (through the GUI where one exists) | `resources:records/animal/animals.json` (Roster tab), `host/operators.json`, `host/note_tags.json`, `host/session_ignore.json`, `host/rig_log_categories.json`; in `host/phase3.json`: `session_cap`, `reward.max_topups`, `cue.stimulus`, `probe_blocks.windows`; geometry and cue calibration through their Setup tabs (`zones.json`, `roi_polygon.json`, `landmarks.json`, `rig_scale.json`, `cue_calibration.json`) | Nothing extra. Arm again so the rig re-reads the roster. |
-| **Test first** | `host/phase3.json` (`sequence.*`, `debias_blocks`, `alternation_blocks`, tone / AM rates: re-calibrate the speakers if a frequency changes), `host/rules.json`, `host/reward_calibration.csv` (measure with `reward_calibrate`), `host/dlc_head.json`, `host/recordings_roots.json`, `host/derivatives_root.json` | Run `host\run_tests.bat`, then a short session with animal `000` on the empty maze. |
+| **Between sessions** (through the GUI where one exists) | `resources:records/animal/animals.json` (Roster tab), `host/operators.json`, `host/note_tags.json`, `host/session_ignore.json`, `host/rig_log_categories.json`; geometry and cue calibration through their Setup tabs (`zones.json`, `roi_polygon.json`, `landmarks.json`, `rig_scale.json`, `cue_calibration.json`) | Check the preview and arm again. |
+| **Test first** | `host/phase3.json`, `host/phase3_presets.json` (re-calibrate the speakers if a frequency changes), `host/rules.json`, `host/reward_calibration.csv` (measure with `reward_calibrate`), `host/dlc_head.json`, `host/recordings_roots.json`, `host/derivatives_root.json` | Run `host\run_tests.bat`, then a short session with animal `000` on the empty maze. |
 | **Developer review** | `firmware/common/rig_config.h` and the firmware, `host/led_board_layout.json`, `host/dlc_offline.json`, any Python file | A code change with review, then a gate (see [`../AGENTS.md`](../AGENTS.md)). |
 
 ## Which setting wins
 
-0. **Files or Tab (Phase 3; the Rules tab has the same switch for
-   `rules.json`, see below):** the Phase 3 tab's **Settings from** switch
-   decides, for the whole run, whether the values below come from the files
-   (**Files**, the default for every new rat) or from the tab's boxes
-   (**Tab**: no preset, no roster reward or side, no daily water target).
-   Every value is taken at a fresh Arm outside a recording and kept for the
-   whole recording; only `reward.min_interval_ms` is read at once (ADR-0279).
-   The rest of this list describes Files.
-1. **Reward size (pulse width, ms)**, decided when Phase 3 is armed:
-   1. the rat's `reward_ul` in `animals.json`, converted to a pulse width with
-      the calibration curve;
-   2. else `phase3.json` `reward.reward_ul` (the default volume; `null` = not
-      set), converted the same way (ADR-0279);
-   3. else the rat's `daily_water_ml`, spread over the session cap
-      (ADR-0191);
-   4. else `phase3.json` `reward.pulse_ms`.
-
-   Under Tab: the tab's **uL** box (converted the same way) or its **Pulse
-   (ms)** box, whichever the toggle picks. The curve used is the one for
-   `phase3.json` `reward.port` and the Session panel's **Reward** liquid; a
-   volume with no measured curve refuses the arm (ADR-0270). `animals.json`
-   and `reward_calibration.csv` are re-read at every arm, and **Start
-   session** is refused if either changed since (ADR-0248). The reward box
-   says which file the reward came from.
-
-   **Rules Shaping:** `reward_ul` in the selected rule (70 in the shipped
-   profiles), unless deliberately changed for this session. The liquid
-   reported in **Reward** and at each used port must match the procedure.
-   The measured calibration supplies `pulse_ms`. Neither a typed width nor
-   `daily_water_ml` sizes an experimental reward. A conflicting old roster
-   volume blocks preparation. Re-arm if the animal, rules, calibration or
-   roster changes before Start.
-2. **Which side the high tone means:** the rat's `high_tone_is_left` in
-   `animals.json` when it is `true` or `false`; when it is `null`,
-   `phase3.json` `sequence.high_tone_is_left`; under Tab, the tab's side
-   buttons (Arm is refused with neither selected). Read at arm. The bundle's
-   `config/session_settings_used.json` records the value used and where it
-   came from (ADR-0277).
-3. **The sound sent to the speaker:** the tone frequencies or AM rates in
-   `phase3.json`, then `cue_calibration.json` (the frequency actually commanded
-   and the volume per tone), then the firmware's limits in `rig_config.h`
-   (500-20000 Hz, gain 0-100 %, AM 1-128 Hz). A tone missing from the
-   calibration plays at full volume and is named on the red arm line.
+1. **Reward:** the selected shaping rule or cued procedure supplies the
+   usual `reward_ul`. An old roster volume must match that **usual** value,
+   even if **Edit this session** changes today's volume. The measured
+   curve for the port and declared liquid supplies `pulse_ms` (70 µL gives
+   365 ms on the supplied center sucrose curve). Never use a typed width,
+   `daily_water_ml` or `water_at_chance_fraction` to size a prepared reward.
+   Check **Reward** and each used port against what is physically loaded.
+   Changing a field or calibration after Arm cannot resize a running reward.
+2. **HIGH tone / FAST noise side:** `animals.json` `high_tone_is_left`
+   wins. A named procedure requires that mapping. Only the base procedure
+   can fall back to `phase3.json` `sequence.high_tone_is_left` when unset.
+   The explicit left/right choice is for dummy `000` only, never an
+   override for a real animal.
+3. **Sound:** start with `phase3.json`, apply the selected preset, then
+   permitted session edits. `cue_calibration.json` supplies the commanded
+   frequencies and gains for tones or the AM gain. Arm keeps these values
+   with the prepared schedule through Stop. Missing active calibration
+   blocks preparation; there is no full-volume fallback.
 4. **Minimum gap between rewards:** Phase 3 uses `phase3.json`
    `reward.min_interval_ms` (500 ms when absent). Rules Shaping uses
    `rules.json` (`defaults.global_min_interval_ms` or the profile's own value).
@@ -150,8 +133,8 @@ silently:
 - A broken or mistyped `host/phase3.json` (an unknown key is a typo) stops
   Phase 3 from arming and saving. The Phase 3 tab says why. The same holds
   for `host/rules.json` and the Rules tab (ADR-0282).
-- The red line on the Phase 3 tab names an unreadable `animals.json` (the rig
-  keeps the roster it had) or `reward_calibration.csv`, and any skipped rows.
+- A failed read of the roster or a required calibration blocks preparation.
+  Restore the input and check the preview before arming.
 - A file that is simply missing usually means "use the defaults" (noted in each
   entry below).
 
@@ -161,71 +144,48 @@ silently:
 
 **`host/phase3.json`** (tracked; in the bundle). The Phase 3 cued task: reward,
 cues, trial sequence, session cap.
-- Edit: on the Phase 3 tab, **Save to phase3 defaults** (unarmed only) writes
-  every box as shown - reward (uL into `reward.reward_ul`, or ms into
-  `reward.pulse_ms` with `reward_ul` set to `null`), top-ups,
-  reward-incorrect, cue switches, cue type, AM rates, tone pitches, side
-  (`high_tone_is_left`), generator and block settings, probe windows and
-  length, session limit - after listing the changes and asking (ADR-0279).
-  The rest (`reward.port`, `reward.min_interval_ms`, `sequence.*` limits,
-  `seed`, `probe_blocks.enabled`) by hand, then **Reload phase3.json** and arm
-  again.
+- **Edit this session** unlocks the inline controls. Only differences
+  from **Usual** go into the session edits. **Probe this session** is
+  a shortcut; it starts at `sequence.probe_blocks.enabled` after applying
+  the preset. **New** redraws the seed; refreshing or editing reward does
+  not. Edit the schedule length, balancing constraints or pinned seed in
+  the file between sessions, then **Reload**.
+- **Edit shared procedure** opens the resolved base or named procedure
+  from disk, never the rat's preview. **Save shared** lists the
+  differences and roster assignments before writing. A base change can
+  affect every animal, including presets inheriting that setting. A named
+  change writes just the edited settings in that preset. The save checks
+  for changed inputs again after confirmation. **Reload** cancels the
+  shared edit; if a save is refused, reload and review the changes afresh.
 - Strict: unknown keys are refused (they are usually typos). Bundles made
   before WP-4M8a may hold extra `<key>_field` / `<key>_source` keys in their
   copy (ADR-0223 / 0275 / 0276); they are allowed only there.
-- `sequence.probe_blocks.enabled` does not decide whether the probe runs:
-  the Phase 3 tab's **Probe this session** tick does, for every rat (owner,
-  ADR-0276). It is the tick's default for a rat whose preset does not set
-  one (ADR-0278, 0279). The probe's window and length still come from this
-  file or the rat's preset (or the boxes, under Tab).
-- Start never rewrites this file. The bundle's `config/phase3.json` is this
-  file as the Phase 3 tab last loaded it (at launch, **Reload** or **Save to
-  phase3 defaults**), byte for byte, so a hand edit not yet reloaded is not in
-  it. What the session actually ran on - under Files this file, the rat's
-  reward and cue side from `animals.json` and its cued preset; under Tab the
-  boxes (unsaved ones included); and the probe tick - is listed setting by
-  setting, each with its source, in `config/session_settings_used.json`
-  (ADR-0277), with `settings_from` saying which (ADR-0279). A change of this
-  file during a session is logged as an `auto:config_edit` note saying it
-  applies only at the next Arm outside a recording.
+- Start saves the original prepared files separately from the
+  [effective settings and initial schedule](records-schema.md#session_settings_usedjson-v3-prepared-training-plans).
+  It never writes session edits back to the shared files.
 - A missing settings record does not mean the defaults ran. Stop and the
   bundle checker use the session's own evidence. Only an identifiable
   [older effective copy](records-schema.md#session_settings_usedjson-v2)
   can supply historical values (ADR-0288).
-- `reward.reward_ul` (uL, or `null`): the default reward volume for a rat
-  whose roster has no `reward_ul` (ADR-0279); `null` uses `reward.pulse_ms`.
-- `reward.port` other than center is untested: the lick top-ups only watch the
-  center port.
+- The cued panel declares the center port (`2`) only. A side port cannot
+  borrow that declaration. Lick top-ups watch the center port.
 
 **`host/phase3_presets.json`** (tracked; in the bundle only for a session with
-a preset). Named
-[cued presets](glossary.md#preset-cued): for a rat whose roster `task_preset`
-cell names one, its values replace the matching `phase3.json` values for that
-rat's sessions only. A preset may hold only `cue.stimulus`, `cue.am_fast_hz` /
+a preset). A named [cued preset](glossary.md#preset-cued) replaces matching
+`phase3.json` values. Supported differences are `reward_liquid`, `reward.port`,
+`reward.reward_ul`, `cue.stimulus`, `cue.am_fast_hz` /
 `am_slow_hz`, `sequence.high_tone_hz` / `low_tone_hz`,
 `sequence.probe_blocks.windows` / `block_len` / `enabled` and
-`session_cap.enabled` / `max_trials` / `max_minutes`; anything else is refused.
-`probe_blocks.enabled` (true / false) is only where the **Probe this session**
-tick starts for that rat; the tick decides (ADR-0278). Ships two templates,
+`session_cap.enabled` / `max_trials` / `max_minutes`. Auditory pilots
+also require `reward.max_topups` and the complete declarations above.
+Ships two templates,
 `template_tones` (8000 / 4000 Hz) and `template_am_noise` (32 / 2 Hz), both with
 probe on, 40-100 / 10 trials and limit 120 trials / 45 min, and one preset each
 for rats `600` and `601` (AM noise 32 / 2 Hz, probe on, 40-100 / 10 trials,
 limit 120 trials / 60 min: their settings of 2026-12-04 to 12-09), used once
 their roster cells name them.
-- Edit: by hand. Copy a template, rename it (e.g. after the rat), change its
-  values, and dry-run it with animal `000`.
-- Read at every Phase 3 arm, with the roster, and checked for the rat in the
-  Animal ID box; a problem undoes the tick (refusals: ADR-0274). The preset
-  then holds for the run, also through a Reload of `phase3.json`. Under
-  Files its values show, greyed, in the tab's boxes; under Tab it is not used
-  (the manifest's `cued_preset` says `"used": false`, and the file is still
-  copied into the bundle; an edit after Arm then does not block Start;
-  ADR-0279).
-- An edit after Arm blocks Start until Phase 3 is re-armed, only for a rat
-  whose preset is used (Settings from: Files). The tab's preset line previews the next arm and re-reads the
-  file when it changes.
-- A rat with a blank cell never depends on this file, so a missing or broken
-  file cannot stop a Cohort 1 session.
+- Only a session using a named procedure depends on this file. After a
+  change to a required input, recheck the preview and arm again.
 
 **`host/rules.json`** (tracked; in the bundle, as the rules that ran). The
 Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
@@ -270,8 +230,8 @@ Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
 **`host/cue_calibration.json`** (tracked; in the bundle). Per-tone volume
 (`gain_pct`) and the frequency actually commanded, plus the noise volume.
 - Edit: Setup tab, **Cue calibration**.
-- Missing: every tone at 100 % and its nominal frequency. Broken: the last good
-  values are kept and the file is listed at start-up.
+- Required for cued preparation. Check the active sounds in Setup; a
+  missing or unreadable file cannot be replaced with a previous reading.
 
 **`host/reward_calibration.csv`** (tracked; in the bundle from WP-3C4, beside
 the resolved pulse width and its source). Measured dispensed volume per
@@ -283,7 +243,7 @@ pulse width, per port and liquid.
 the rat's resolved values go into `config/animal_state.json` and the trial file
 header). The roster: ids and aliases, date of birth, cohort, `active` (untick
 when retired: hidden from daily alarms and dropdowns), per-rat cue side
-(`high_tone_is_left`), `daily_water_ml`, `reward_ul`; `implanted` and
+(`high_tone_is_left`), `daily_water_ml`, legacy `reward_ul`; `implanted` and
 `tracker_profile` are reserved for the ephys work; `task_preset` names the rat's
 cued preset (blank = none; the Roster tab's "cued preset" drop-down). Schema v6 (the live file is upgraded at Gate 4-I),
 columns in [`records-schema.md`](records-schema.md).

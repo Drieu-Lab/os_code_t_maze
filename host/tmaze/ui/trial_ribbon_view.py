@@ -7,9 +7,9 @@ upcoming trials ahead of it (docs/decisions/0051). It is the "how to draw it"
 half; ``phase3_ribbon.py`` is the "what to show" half.
 
 It was lifted out of ``phase3_controller.py`` so the same strip can appear both
-on the Phase 3 tab and on the Rig view (the default experiment view), reading the
-one immutable ``Phase3StateSnapshot`` the Phase 3 controller publishes for
-cross-tab readers (docs/decisions/0050). See docs/decisions/0057.
+on the Phase 3 tab and on the Rig view (the default experiment view), reading
+the same immutable ``Phase3StateSnapshot`` from the preview or the live run
+(docs/decisions/0050, 0057, 0291).
 
 Two drive modes:
   - push: the owner already polls and calls ``render(state)`` on each tick (the
@@ -78,10 +78,15 @@ def progress_signature(state: Optional[Phase3StateSnapshot]):
 
     Lets a poll skip redrawing the ribbon (and, for the Phase 3 tab, the
     planned-trial list) unless the table actually changed - so a steady session
-    doesn't churn widgets every 100 ms (docs/decisions/0051). ``None`` when there
-    is nothing armed yet (itself a valid, distinct signature)."""
+    doesn't churn widgets every 100 ms (docs/decisions/0051). ``None`` when
+    there is no table to display."""
     if state is None:
         return None
+    if not state.armed:
+        # Same seed and progress can hide a new animal, mapping, stimulus or
+        # schedule. The preview reuses one immutable snapshot between edits;
+        # tuple comparison skips its contents when that object is unchanged.
+        return (state,)
     return (state.seed, state.total, state.current_index, state.armed,
             sum(1 for r in state.rows if r.outcome is not None),
             # so a NORMAL<->INTERVENTION toggle (incl. an operator override) redraws
@@ -95,6 +100,15 @@ def progress_signature(state: Optional[Phase3StateSnapshot]):
             # its sched_state is still INTERVENTION, or a probe running down
             getattr(state, "intervention_next", False),
             getattr(state, "probe_upcoming", 0))
+
+
+def _ribbon_hint(state: Optional[Phase3StateSnapshot]) -> str:
+    if state is None or not state.rows:
+        return "No trial plan to display."
+    if state.armed or state.finished or state.arm_mono is not None:
+        return ""
+    adaptive = state.debias_enabled or state.alt_enabled or state.probe_enabled
+    return f"Preview: {state.animal}" + (" — provisional trials" if adaptive else "")
 
 
 class TrialRibbonView:
@@ -198,6 +212,7 @@ class TrialRibbonView:
     # ---------------------------------------------------------------- render
     def render(self, state: Optional[Phase3StateSnapshot]) -> None:
         """Redraw every cell from ``state`` (the caller decides when to call)."""
+        self._hint.configure(text=_ribbon_hint(state))
         if self._scrollable:
             self._render_scrollable(state)
             return
@@ -208,8 +223,6 @@ class TrialRibbonView:
                 cell["frame"].grid()
             else:
                 cell["frame"].grid_remove()
-        self._hint.configure(
-            text="" if rows else "Not armed - arm to generate the trial plan.")
 
     def _render_scrollable(self, state: Optional[Phase3StateSnapshot]) -> None:
         """Redraw the full-plan scrollable strip (docs/decisions/0135)."""
@@ -225,8 +238,6 @@ class TrialRibbonView:
             else:
                 cell["frame"].grid_remove()
         self._current_col = current_col
-        self._hint.configure(
-            text="" if rows else "Not armed - arm to generate the trial plan.")
         try:
             self._canvas.update_idletasks()
             self._canvas.configure(scrollregion=self._canvas.bbox("all"))

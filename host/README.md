@@ -109,8 +109,8 @@ and Tk. Each module's docstring has the details.
 | `trial_sequence.py` | Seeded trial schedule and cue identity, a port of the firmware's generator (ADR-0046, 0047). |
 | `phase3_task.py` | The Phase 3 trial state machine: scoring, reward, advancing (ADR-0046). |
 | `phase3_config.py` | Reads and checks `host/phase3.json`. |
-| `cued_presets.py` | Per-rat cued presets from `host/phase3_presets.json`: reads them, lays one over `phase3.json` in memory, says why one cannot be armed (ADR-0274), and words the Phase 3 tab's preset line (ADR-0275). |
-| `settings_source.py` | Every Phase 3 setting with its source for "Settings from: Files" (`phase3.json` + preset + roster) or "Tab" (the tab's boxes), as rows for `session_settings_used.json`, plus the "Tab" Arm refusals (ADR-0278). |
+| `cued_presets.py` | Reads named cued procedures, applies one over `phase3.json` in memory and checks auditory pilots and their explicitly typed variants (ADR-0294). |
+| `settings_source.py` | Cued form values, probe window text and inactive fields; historical Files / Tab settings (ADR-0278). |
 | `phase3_log.py`, `phase3_log_reader.py` | The per-session trial table, and rebuilding it from a recorded CSV (ADR-0047, 0117). |
 | `excursion_log.py` | One row per outbound trip, stem and non-stem (ADR-0109). |
 | `debias.py`, `alternation.py`, `probe_blocks.py`, `intervention_stack.py` | Closed-loop side-bias and alternation corrections, unrewarded probe blocks, and how they combine (ADR-0115, 0134). |
@@ -123,9 +123,9 @@ and Tk. Each module's docstring has the details.
 | `session_log.py` | The session manifest `session_<id>.json` (ADR-0048). |
 | `session_config.py`, `session_meta.py` | The per-session config snapshot and sticky metadata (ADR-0079; trainer / reward type remembered in `rig_prefs.json`, ADR-0243). |
 | `session_start.py` | What Session Start checks in each session mode (Phase 3 armed, or Free Roam for Rules Shaping), and the stage name of a Rules session (ADR-0245). |
-| `settings_used.py`, `settings_switch.py` | The bundle's settings record, cued Files / Tab controls, shared Arm lifetime and Save change list (rules matched by `id`). |
+| `settings_used.py`, `settings_switch.py` | Settings record, historical Files / Tab conventions, Arm lifetime and Save change list (rules matched by `id`). |
 | `settings_evidence.py` | Checks which settings a recording can prove, including older Phase 3 copies, for Stop, the earlier-session note and the bundle checker (ADR-0288). |
-| `session_plan.py` | Prepares one experimental plan for comparison from the procedure, animal assignment, port contents, calibration and session differences; no activation or writing (ADR-0289). |
+| `session_plan.py` | Prepares the plan for preview, execution and recording from the procedure, animal assignment, port contents, calibration and session differences; checks shared edits separately (ADR-0289, 0293–0294). |
 | `session_preview.py` | Owns temporary edits, usual/proposed values and the upcoming cued schedule for both views; clears the draft on selection change or Stop (ADR-0291). |
 | `plan_record.py` | Packages one preview and its exact inputs for recording; checks a saved v3 plan against its own copies, independently of later trial changes (ADR-0292). |
 | `session_limit.py` | The task-neutral session-limit check (a count or minutes, either may be blank), the `m:ss` clock text and the countdown token (ADR-0190, 0264). |
@@ -193,8 +193,7 @@ and Tk. Each module's docstring has the details.
 | `session_controller.py`, `rig_note_dialog.py` | The Session panel (start/stop the bundle) and the Rig note... popup. |
 | `tracker_view.py`, `maze_state_view.py`, `cue_calibration_view.py` | Setup sub-tabs. |
 | `task_view.py`, `rules_view.py`, `phase3_controller.py`, `trial_ribbon_view.py` | Task tab: the controller selector, the Rules and Phase 3 controllers, the trial ribbon. |
-| `settings_switch_view.py` | The remaining cued "Settings from: Files / Tab" radio buttons. |
-| `session_preview_view.py` | Shared usual/proposed comparison, session edit actions and shaping setup guidance (ADR-0293). |
+| `session_preview_view.py` | Shared usual/proposed comparison, session edit actions, shaping setup guidance and cued schedule summary (ADR-0293–0294). |
 | `phase3_traces_view.py`, `phase3_choice_raster_view.py`, `metrics_style.py` | Metrics tab. |
 | `records_manager.py`, `rig_log_tab.py` | Records Manager and its Rig log tab. |
 | `offline_workbench.py` | Offline tracker workbench window. |

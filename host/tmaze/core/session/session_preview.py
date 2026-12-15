@@ -16,9 +16,10 @@ from tmaze.core import rules_tab
 from tmaze.core.phase3 import phase3_config as p3, settings_source
 from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
 from tmaze.core.phase3.trial_sequence import TrialSequence
+from tmaze.core.session import session_plan
 from tmaze.core.session.session_meta import MODE_PHASE3
 from tmaze.core.session.session_plan import (
-    InvalidAssignment, Selection, SessionEdits, SessionPlan, prepare_pair,
+    InvalidAssignment, Selection, SessionEdits, SessionPlan,
 )
 
 
@@ -86,6 +87,7 @@ class SessionPreview:
         self._dry_run = dry_run
         self._draw_seed = draw_seed
         self._selection = None
+        self._procedure_animal = None
         self.stop()
 
     def stop(self):
@@ -100,6 +102,7 @@ class SessionPreview:
         if selection != self._selection:
             self.stop()
             self._selection = selection
+            self._procedure_animal = None
 
     def _check_editor(self, shown):
         if shown._editor is not self._editor:
@@ -149,12 +152,22 @@ class SessionPreview:
             raise ValueError("Select an animal and task")
         edits = SessionEdits(self._owner, self._changes) if self._owner else None
         try:
-            usual, proposed = prepare_pair(self._selection, host=self._host, roster=self._roster,
-                                           loaded=loaded, edits=edits, dry_run=self._dry_run)
+            assignment = session_plan.resolve_assignment(
+                self._selection, self._roster, dry_run=self._dry_run)
+            if self._selection.task == MODE_PHASE3 and self._selection.phase:
+                # A repeat keeps the explicit procedure, not the session edits.
+                # Bind it before other checks: even a failed preview must not
+                # transfer it when an alias changes animals (ADR-0294).
+                resolved, _, _ = assignment
+                if self._procedure_animal not in (None, resolved.animal):
+                    raise InvalidAssignment("Animal changed; clear the explicit procedure")
+                self._procedure_animal = resolved.animal
+            usual, proposed = session_plan.prepare_pair(
+                assignment, host=self._host, loaded=loaded, edits=edits)
         except InvalidAssignment as exc:
             # Even an invalid intermediate assignment ends the previous draft.
             self.stop()
-            raise ValueError(f"{exc}; session edits cleared") from exc
+            raise InvalidAssignment(f"{exc}; session edits cleared") from exc
         if previous is not None and previous.proposed == proposed and previous.usual == usual:
             self.current = previous
             return previous

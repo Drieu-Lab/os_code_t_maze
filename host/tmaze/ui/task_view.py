@@ -135,13 +135,15 @@ class TaskControlView:
                 self._body, camera=camera, pipeline=pipeline, send=send,
                 dispatcher=dispatcher, animal_id=self.animal_id)
             self._add_panel(MODE_PHASE3, self.phase3)
+            if hasattr(self.phase3, "selection_changed"):
+                # A -> B -> A must discard A's edits even between polls (ADR-0291).
+                self._animal_var.trace_add("write", lambda *_: self.phase3.selection_changed())
         if rules_cls is not None:
             self.rules = rules_cls(
                 self._body, tracker=tracker, camera=camera, pipeline=pipeline,
                 send=send, dispatcher=dispatcher, animal_id=self.animal_id)
             self._add_panel(MODE_RULES, self.rules)
             if hasattr(self.rules, "animal_changed"):
-                # Even an intermediate ID counts; a poll misses A -> B -> A.
                 self._animal_var.trace_add("write", self.rules.animal_changed)
         # A Free Recording needs no controller, so it is always offered; picking
         # it disarms both tabs above (docs/decisions/0284).

@@ -45,11 +45,13 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from tmaze.core.cue_command import format_rate
+from tmaze.core.phase3.phase3_config import to_trial_config
 from tmaze.core.reward.reward_calibration import normalize_port
+from tmaze.core.session.settings_used import rows_to_nested
 from tmaze.core.session.session_meta import (MODE_FREE, MODE_PASSIVE,
                                              MODE_PHASE3, MODE_RULES,
                                              SESSION_MODES,
@@ -122,7 +124,7 @@ class BundleInputs:
     folder_id: str
     manifest: Optional[dict] = None
     streams: List[StreamFile] = field(default_factory=list)
-    trial_header: Dict[str, str] = field(default_factory=dict)
+    trial_header: dict = field(default_factory=dict)
     trial_rows: List[dict] = field(default_factory=list)
     serial_header: Dict[str, str] = field(default_factory=dict)
     serial_rows: List[Tuple[int, str, str]] = field(default_factory=list)   # (line_no, wall_iso, fw_line)
@@ -278,7 +280,16 @@ def _check_summary_settings(summary, sid, plan, vals):
         cap = {k: vals["session_cap." + k] for k in ("enabled", "max_minutes", "max_trials")}
         compare("session_cap", summary.get("session_cap"), cap)
         params = summary.get("task_params")
-        compare("task_params", params, dict(reward_incorrect=vals["reward.reward_incorrect"],
+        seq = rows_to_nested(plan["settings"])["sequence"]
+        compare("task_params", params, dict(generator=seq["generator"],
+                                            block_size=seq["block_size"],
+                                            max_same_run=seq["max_same_run"],
+                                            max_alt_run=seq["max_alt_run"],
+                                            debias_blocks=seq.get("debias_blocks"),
+                                            alternation_blocks=seq.get("alternation_blocks"),
+                                            require_up_stem=vals["cue.require_up_stem"],
+                                            min_confidence=vals["cue.min_confidence"],
+                                            reward_incorrect=vals["reward.reward_incorrect"],
                                             reward_pulse_ms=vals["reward.pulse_ms"],
                                             max_topups=vals["reward.max_topups"]))
         if isinstance(params, dict):
@@ -331,6 +342,22 @@ def _check_initial_plan(b: BundleInputs, sid: str) -> List[Issue]:
                         probe_start_trials=",".join(map(str, initial["probe_draws"])) or "none",
                         probe_start_rule="random_start")
     if b.trial_header:
+        # Only compare the original prefix for a non-adaptive schedule.
+        # Extensions add rows; repeats retain superseded attempts (ADR-0294).
+        cfg = to_trial_config(rows_to_nested(plan["settings"]))
+        for key in ("generator", "block_size", "max_same_run", "max_alt_run"):
+            expected[key] = getattr(cfg, key)
+        for key, block in (("debias_blocks", cfg.debias), ("alternation_blocks", cfg.alternation)):
+            wanted = None if block is None else {k: str(v) for k, v in asdict(block).items()}
+            if b.trial_header.get(key) != wanted:
+                out.append(_issue("config", ERROR, sid, key, f"trial header {key} differs from plan"))
+        if not initial["provisional"]:
+            planned = initial["trials"]
+            actual = live_rows(b.trial_rows)
+            if len(actual) < len(planned) or any(
+                    row.get(k) != str(v) for row, original in zip(actual, planned)
+                    for k, v in original.items()):
+                out.append(_issue("config", ERROR, sid, "schedule", "initial trials differ from plan"))
         out.extend(_issue("config", ERROR, sid, key, f"trial header {key} missing or differs from plan")
                    for key, value in expected.items() if b.trial_header.get(key) != str(value))
     else:

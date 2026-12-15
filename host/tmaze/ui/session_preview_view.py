@@ -66,6 +66,38 @@ class PreviewPanel(ttk.Frame):
             self.table.column(column, minwidth=width)
 
 
+def cued_summary(preview):
+    """Describe exactly the active stimulus and the *threshold*, not an onset."""
+    schedule = preview.schedule
+    values = preview.proposed.values()
+    cfg, levels = values["config"], values["levels"]
+    cue, seq, cap = cfg["cue"], cfg["sequence"], cfg["session_cap"]
+    side = "left" if seq["high_tone_is_left"] else "right"
+    if cue["stimulus"] == "am_noise":
+        sound = (f"AM {cue['am_slow_hz']:g}/{cue['am_fast_hz']:g} Hz · FAST → {side}"
+                 f" · gain {levels['noise_gain_pct']}%")
+    else:
+        tones = []
+        for pitch in ("low", "high"):
+            hz = seq[pitch + "_tone_hz"]
+            level = levels[str(hz)]
+            tones.append(f"{hz} Hz (send {level['commanded_hz']} Hz, {level['gain_pct']}%)")
+        sound = " / ".join(tones) + f" · HIGH → {side}"
+    limit = (f"{cap['max_trials']} normal trials or {cap['max_minutes']:g} min"
+             if cap["enabled"] else "no session limit")
+    lines = [sound, limit]
+    if values.get("label"):
+        lines.append("Reward: first valid choice-zone entry via the stem, correct reinforced trials only.")
+    if schedule.probe_windows:
+        draws = ", ".join(f"{a}–{b}: {t}" for (a, b), t in zip(
+            schedule.probe_windows, schedule.state.probe_start_trials, strict=True))
+        lines.append(f"Probe threshold ({draws}). Omit on first eligible correct trial "
+                     f"at or after threshold, then {seq['probe_blocks']['block_len']} more.")
+    if schedule.provisional:
+        lines.append("Provisional order: later trials may change.")
+    return "\n".join(lines)
+
+
 def shaping_summary(plan):
     values = plan.values()
     profile = values["config"]["profiles"][plan.procedure]

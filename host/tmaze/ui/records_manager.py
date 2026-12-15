@@ -264,7 +264,7 @@ _StepResult = records_edits.StepResult
 _ChainOutcome = records_edits.GenerateResult
 
 # Human labels for the tri-state per-animal cue->side mapping (animals.json v3,
-# ADR-0186). "(default)" == unset (None) -> the rig uses phase3.json's value.
+# ADR-0186). "(default)" == unset (None); named cued procedures need a side.
 _CUE_DEFAULT = "(default)"
 _CUE_HIGH_LEFT = "high -> left"
 _CUE_HIGH_RIGHT = "high -> right"
@@ -302,14 +302,13 @@ def _preset_note(name: str, names, problem: str = "") -> str:
     """The grey line under the drop-down: what the rat's cell means to the
     rig at Arm."""
     if not name:
-        return "blank = Phase 3 runs on phase3.json"
+        return "Blank: phase3.json unless a Procedure is selected."
     if problem:
         return f"phase3_presets.json cannot be used: {problem}"
     if name not in names:
         return "not in phase3_presets.json: Phase 3 will refuse to arm"
-    if name in cued_presets.PILOT_STIMULI:
-        return "Pilot preparation only: Files refuses Arm; Tab ignores presets"
-    return "laid over phase3.json when Phase 3 is armed"
+    return ("Usual procedure: laid over phase3.json when Procedure is blank. "
+            "Set the cue mapping above.")
 
 
 def _num_label(value) -> str:
@@ -2059,39 +2058,31 @@ class RecordsManager:
                                                                   sticky="w")
         ttk.Label(right, text="YYYY-MM-DD, blank if unknown",
                   foreground="#555").grid(row=3, column=1, sticky="w")
-        # Per-animal cue->side mapping (animals.json v3, ADR-0186): a tri-state
-        # dropdown. "(default)" leaves it unset so the rig uses phase3.json; the
-        # two explicit options pin HIGH tone to a side for THIS animal.
+        # The base procedure alone can supply an unset side (docs/decisions/0294).
         ttk.Label(right, text="cue mapping").grid(row=4, column=0, sticky="e",
                                                   pady=3)
         self.r_cue = tk.StringVar(value=_CUE_DEFAULT)
         ttk.Combobox(right, textvariable=self.r_cue, width=16, state="readonly",
                      values=[_CUE_DEFAULT, _CUE_HIGH_LEFT, _CUE_HIGH_RIGHT]).grid(
             row=4, column=1, sticky="w")
-        ttk.Label(right, text="high tone -> which arm (blank = rig default)",
+        ttk.Label(right, text="HIGH tone / FAST noise; required for a cued preset",
                   foreground="#555").grid(row=5, column=1, sticky="w")
-        # Water budget (animals.json v4, ADR-0191). The daily target is what the
-        # Stop summary measures earned water + supplement against, and what the
-        # rig derives the per-correct-trial reward from under the session cap
-        # (ADR-0190) when no explicit uL is set; an explicit uL pins the reward
-        # magnitude; both blank = the rig keeps phase3.json's pulse width.
+        # Keep legacy reward entries visible so conflicts can be resolved.
         ttk.Label(right, text="daily water (mL)").grid(row=6, column=0, sticky="e",
                                                        pady=3)
         self.r_water = tk.StringVar()
         ttk.Entry(right, textvariable=self.r_water, width=14).grid(
             row=6, column=1, sticky="w")
-        ttk.Label(right, text="daily target for the supplement readout "
-                              "(and uL/reward if none below)",
+        ttk.Label(right, text="daily target for the supplement readout only",
                   foreground="#555").grid(row=7, column=1, sticky="w")
         ttk.Label(right, text="reward (uL)").grid(row=8, column=0, sticky="e",
                                                   pady=3)
         self.r_reward = tk.StringVar()
         ttk.Entry(right, textvariable=self.r_reward, width=14).grid(
             row=8, column=1, sticky="w")
-        ttk.Label(right, text="explicit per-reward volume; overrides the derived one",
+        ttk.Label(right, text="legacy; leave blank or match the usual procedure",
                   foreground="#555").grid(row=9, column=1, sticky="w")
-        # Cued preset (animals.json v6, docs/decisions/0274, 0275): one of the
-        # names in host/phase3_presets.json, or blank for phase3.json alone.
+        # Assign a stable procedure key, not its display label.
         ttk.Label(right, text="cued preset").grid(row=10, column=0, sticky="e",
                                                   pady=3)
         self.r_preset = tk.StringVar(value="")

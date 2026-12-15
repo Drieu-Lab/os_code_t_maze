@@ -11,26 +11,26 @@ appear on screen.
 - Words like *arm*, *Free Roam*, *bundle*, *gate*: [`glossary.md`](glossary.md).
 
 **Dev only:** the [five pilot procedures](config-reference.md#five-pilot-procedures-dev-preparation-only)
-are not approved for live training. The dev Rules dropdown includes the
-three shaping pilots. For a cued pilot assignment, **Files** refuses
-Arm; **Tab** ignores the assignment and runs its own settings.
+are selectable in dev, not approved for live training. For daily sessions
+use the runbook from the running checkout. For dev checks use only the
+isolated dev launcher with the live GUI closed, an empty maze and ID `000`.
 When piloting, use the session notes to record actual chocolate sprinkles,
 which return arms were blocked, and when that changed. The procedure
 describes the intended setup; it cannot detect what was done.
 
-If **Save rules** reports that `rules.json` changed, note your unsaved
-edits, press **Reload rules.json**, then reapply only the changes you
-still want. Save checks the file again after you confirm. If experimental
+If a shared save reports that inputs changed, note your unsaved edits,
+reload and reapply only the changes you still want. Save checks again
+after you confirm. If experimental
 preparation reports a muted cue, check the selected tone or AM noise in
 cue calibration and verify the sound on the empty rig before use.
 
 ## Before you start
 
-**Dev only (WP-DC04):** the standard cued reward is now explicitly 70 µL
-of 10% sucrose at center (365 ms with the supplied calibration). In Files,
-a blank roster reward now uses that volume before the daily target. The
-new [preparation checks](config-reference.md#experimental-preparation-in-dev-wp-dc04)
-are not yet wired to Start. Do not rely on them for live training.
+**Dev:** the standard cued reward is 70 µL of 10% sucrose at center
+(365 ms with the supplied calibration). Check the physical setup before
+arming. The [preparation checks](config-reference.md#experimental-preparation-in-dev-wp-dc04)
+can compare your declarations, not inspect a reservoir. **Arm is still
+required and can activate the task before Start.**
 
 - The rig PC is on, the Due is plugged in, and the camera is powered.
 - No rat is on the maze until the checklist says so.
@@ -103,64 +103,51 @@ are not yet wired to Start. Do not rely on them for live training.
    If **Controller switch stopped** appears, the selection has not changed.
    Keep the rat off the maze, confirm silence, then use **Quit rig** and
    relaunch (step 9). Do not start another recording in that window.
-3. **Phase 3 Cued:** check **Settings from** (next to Arm). It is on
-   **Files** for every new rat, the normal case: the boxes then show, greyed,
-   what the rat will get from `phase3.json`, its cued preset and its roster
-   reward and side (labels say `from animals.json` / `from phase3.json`).
-   Only the seed and **Probe this session** can be changed. To run this rat
-   on other values, click **Tab**: the boxes start from what Files showed and
-   can be edited, and the preset and the roster's reward and side are not used
-   (no daily water target either). Under Tab a side button (FAST/HIGH = LEFT
-   or RIGHT) must be selected; a rat with no side in the roster starts with
-   none. The switch goes back to Files when the Animal ID changes and after
-   each Stop (ADR-0279), and the Tab edits are lost: **type the Animal ID
-   first, then flip to Tab.**
-
-   Then read the blue preset line under the cue row. "Next arm: no preset
-   (phase3.json)" is the normal Cohort 1 case. A rat with a cued preset shows
-   its name, sound, probe and limit, and the Tone / AM noise badge says "will
-   be set by preset ...". Under Tab it says the preset is not used. A line
-   starting "⚠ Next arm will be refused" (or "⚠ Arm would be refused" in the
-   sequence line) says what to fix. Then tick **Arm Phase 3**.
-   - **Everything is fixed for the recording.** While armed or recording,
-     every box, the switch, the seed, **Save to phase3 defaults** and
-     **Reload** are greyed out, and the values taken at Arm hold until the
-     recording ends: re-ticking Arm or a Restart inside the recording keeps
-     them. To change a value: before Start, untick Arm, change it, tick Arm;
-     after Start, Stop, change it, arm again and start a new session.
-   - **Probe this session** starts at the rat's default: its preset's probe
-     on/off if the preset sets one, else `phase3.json`'s
-     (`sequence.probe_blocks.enabled`). Ticked means an unrewarded probe
-     block (ADR-0276). It is read at Arm, greyed out while armed or
-     recording, and goes back to the default when the Animal ID changes or a
-     session stops (a Reload leaves it). The probe-start line says
-     "Probe: off (Probe this session is not ticked)" or shows the drawn start
-     trial.
-   - Wrong tick? Before Start: untick Arm, change the tick, tick Arm. After
-     Start it cannot change for that recording; Stop, change it, re-arm and
-     start a new session if needed.
-   - Once armed, the line says "Preset 'name' (applied at arm): ..." or
-     "Preset: none (phase3.json)". If the preset is wrong, untick, fix the
-     roster cell or the presets file, and tick again.
-   - Unticking during a recording pauses the run; the line then says the
-     preset is "kept for this recording". Re-ticking checks the preset again;
-     if it is refused (for example after `phase3.json` was edited), the task
-     stays off until you fix what the message names.
-   - Read the red line under the controls, if there is one. It names any file
-     that could not be read (`phase3.json`, `animals.json`,
-     `reward_calibration.csv`) or a tone with no speaker calibration. Fix it
-     before the rat goes in.
-   - The reward box says where the reward comes from: `from animals.json`
-     (the rat's roster entry) or `from phase3.json`, with the volume and
-     valve time on the line beside it. Under Tab, pick **uL** or **Pulse
-     (ms)**; only the chosen box is used.
-   - Check the cap readout (`cap N normal trials / M min`).
-   - **Save to phase3 defaults** (unarmed only) writes every box as shown,
-     the reward (uL or ms) and the side to `host/phase3.json`, the defaults
-     for every rat without a preset or roster value. It lists what will
-     change and asks first. Under Files that list can include this rat's
-     roster reward or preset values; cancel if you did not mean to make them
-     everyone's default. A save changes a tracked file: tell the developer.
+3. **Phase 3 Cued (dev, [ADR-0294](decisions/0294-prepared-cued-session.md)):**
+   on **Procedure and preview**, leave **Procedure** blank for the animal's **cued preset** on the
+   Roster tab. If that too is blank, the rig uses `phase3.json`. To select
+   a different procedure, choose its key after entering the animal ID. This
+   does not change the roster. A repeat for the same animal keeps the selected
+   procedure but drops session edits. Changing or clearing **Animal ID**
+   clears the procedure selection and the dummy side. So does removing an
+   alias from the roster or moving it to a different animal while it is selected.
+   - Check **Reward** in the Session panel against the actual center-port
+     liquid. Compare **Usual** with **This session**:
+     sound pair, HIGH/FAST side, reward volume and calculated valve time,
+     top-ups, trial and minute limits, probe window and drawn start.
+     For tones, HIGH must exceed LOW both in the requested pitches and in
+     the calibrated commands. If refused, check both pairs before arming.
+     Only dummy `000` lets you explicitly pick left or right. For a real
+     animal with a missing or wrong side, correct the Roster, not the preview.
+   - For one run, **Edit this session** unlocks the controls on the tab.
+     Change reward in µL, not milliseconds. For example, under **Settings
+     and sources**, shorten the limit from 60 to 45 minutes, then untick
+     **Probe this session** on **Procedure and preview**. The mapping and
+     daily target stay put. Select an edited row and click **Undo selected**
+     to revert it, or **Reset session edits** to revert all. Changing the
+     animal, controller or procedure discards edits even if you switch back.
+   - **Probe this session** is a shortcut before Arm; no need to unlock
+     the other controls. Unticked means no probe. In the auditory pilots
+     the drawn trial is the earliest possible trigger: the first eligible
+     correct choice at or after it goes unrewarded, then the next ten
+     trials do too at the supplied settings. The session may end sooner.
+   - Check both trial ribbons (Rig and Task) and scroll **Planned trials**
+     before arming. They show the same initial order. **Provisional** means
+     probes or corrections can change later trials. Refreshing or editing
+     the reward keeps the seed; **New** deliberately redraws it.
+   - For a lasting change, open **Settings and sources → Edit shared
+     procedure**. This starts with the base or named preset on disk, not
+     the animal's settings or today's edits.
+     **Save shared** asks you to confirm the differences and lists
+     affected roster assignments. A base change can affect everyone.
+     **Reload** cancels the shared edit. If only some animals need a lasting
+     difference, [create and assign a separate variant](config-reference.md#five-pilot-procedures-dev-preparation-only).
+   - Resolve any warning, check **This session**, then tick **Arm Phase 3**.
+     Arm fixes the settings, seed, sound calibration and reward duration.
+     Before Start, untick Arm to make changes, then recheck and re-arm.
+     During recording, re-ticking resumes the same run; **Restart** also
+     keeps the settings. Stop before changing them. If Start reports a
+     partial folder, keep it, check storage and confirm the task is disarmed.
 4. **Rules Shaping (dev, [ADR-0293](decisions/0293-shaping-preview.md)):**
    choose the Animal ID and **Phase** by its key. Set **Reward** in the
    Session panel to the exact loaded liquid (normally `10% sucrose`).
@@ -197,7 +184,8 @@ are not yet wired to Start. Do not rely on them for live training.
 ### 5. Session panel (Rig view, bottom right)
 
 1. **Trainer:** your initials. **Reward:** the liquid in the reservoir
-   (`10% sucrose` or `water`). The reward volume calculation uses this value.
+   (`10% sucrose` or `water`). It must match the prepared procedure.
+   If it is wrong, disarm before correcting it and preparing again.
 2. Check the bold **Mode:** readout matches what you picked on the Task tab.
 3. Check **Disk: ... GB free** is not red.
 
@@ -250,22 +238,16 @@ are not yet wired to Start. Do not rely on them for live training.
 ### 8. Next rat
 
 - Change **Animal ID**.
-- **Phase 3 Cued: arm again for every rat.** On the Task tab, check the
-  settings before ticking **Arm Phase 3**. **Sequence seed** shows a new
-  number at Stop, so the new session
-  gets a new trial order (unless `phase3.json` pins the seed; then **New**
-  draws one by hand). This gives the rat its own trial sequence, reward size, cue side and
-  session cap. **Settings from** is back on Files and **Probe this session**
-  back at the new rat's default; flip to Tab or change the tick again if this
-  rat needs it. Check the red line, the reward box and the cap readout as in
-  step 4.
-- If you change the Animal ID after arming, untick and re-tick Arm for
-  the new rat. Start refuses a mismatch ("Session - re-arm Phase 3 for this rat").
+- **Phase 3 Cued: arm again for every rat.** Stop clears session edits.
+  Check the procedure, cue side, reward, limits, probe and new schedule as
+  in step 4. A pinned seed can repeat the order; **New** draws a fresh one.
+- Changing Animal ID before Start disarms Phase 3. Check the new
+  preview before re-arming.
 - Recording the *same* rat again (for example after a camera problem) also
   needs a new Arm after Stop. Each recording gets its own trial order and
   session limit, and **Probe this session** goes back to the rat's default.
-  To give the rat less this time, flip **Settings from** to Tab, shorten
-  the limit, then tick Arm. At Start a
+  To shorten only this run, click **Edit this session**, change the
+  limit, check the preview, then tick Arm. At Start a
   note on the timeline names the rat's earlier Phase 3 sessions today (since
   Experiment Control was opened), with their trials, task water and probe;
   each session's summary counts only its own water, so add the day's
@@ -281,8 +263,7 @@ are not yet wired to Start. Do not rely on them for live training.
   end-of-session summary count all the water the rat earned in the recording,
   before and after the Restart, so the supplement they give is right.
 - Rules Shaping: Stop unticks **Arm rules**; tick it again **after** changing
-  the Animal ID, so the reward is that rat's. **Settings from** is back on
-  Files. Start refuses a rat the rules were not armed for ("Session - re-arm
+  the Animal ID and checking the preview. Start refuses a rat the rules were not armed for ("Session - re-arm
   the rules for this rat").
 - Repeat from step 5.
 
@@ -323,19 +304,19 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 |---|---|
 | **Session - Phase 3 not armed** | Task tab, tick **Arm Phase 3**, press Start again. |
 | **Session - rig not in Free Roam** | Rig view, click **Free Roam**, press Start again. |
-| **Session - re-arm Phase 3 first** | `animals.json`, `reward_calibration.csv` or (for a rat with a cued preset) `phase3_presets.json` changed since you armed. Untick and re-tick **Arm Phase 3**, check the Pulse and cue side, press Start. |
-| **Session - re-arm Phase 3 for this rat** | Phase 3 is still armed for another rat, or its reward was sized for another rat because the Animal ID changed after you ticked Arm (the message names both). Untick and re-tick **Arm Phase 3** (click **New** beside **Sequence seed** first if it has not changed since the last rat, as in step 8), press Start. The re-arm only takes effect with tracking on and the rig in Free Roam; turn them on first. If you just re-ticked it, wait a moment and press Start again. |
+| **Session - re-arm Phase 3 first** | A prepared input changed after Arm. Untick **Arm Phase 3**, verify the procedure, liquid, reward, calibration and mapping, then re-arm before Start. |
+| **Session - re-arm Phase 3 for this rat** | Disarm, check the Animal ID, procedure and preview, then arm for the correct animal. Confirm tracking is on and the rig is in Free Roam before Start. |
 | **Session - Phase 3 re-arm not applied yet** | You re-ticked **Arm Phase 3**, but the fresh run has not begun. It begins once the task can run: usually tracking on and the rig in Free Roam; the Phase 3 status line names what is missing. Fix it, wait a moment, press Start again. |
 | **Session - rules not armed** | Task tab, tick **Arm rules**, press Start again. For a recording with no rules, pick **Free Recording** instead. |
 | **Session - re-arm the rules for this rat** | The rules were armed for another rat (the message names both). Untick and re-tick **Arm rules**, check the reward line, press Start. |
 | **Session - re-arm the rules first** | `animals.json` or `reward_calibration.csv` changed since you armed the rules. Untick and re-tick **Arm rules**, check the reward line, press Start. |
 | **Session - check failed** | The task tab hit an error while checking its settings (the message names the tab and the error). Untick and re-tick **Arm Phase 3** or **Arm rules**, press Start. If it shows again, stop and report it with the message text. |
 | Session summary note: "the ... tab's task data could not be read" | The summary has no trials, task water or water target. Count the rewards by hand (the file in the session's `task` folder lists them) before setting the supplement, and report it. |
-| **Arm rules** or **Arm Phase 3**: "no measured curve" | The **Reward** liquid has no calibration for that port. Set the Session panel's **Reward** to the liquid in the reservoir and arm again. |
-| Phase 3 reward line: "The Reward field now says ..." | You changed the **Reward** liquid after arming; the reward still uses the liquid it was armed with. Untick and re-tick **Arm Phase 3** to size it again. |
+| **Arm rules** or **Arm Phase 3**: "no measured curve" | Check the actual port and liquid against the declaration and procedure. If the measurement is missing, stop and ask for calibration. Do not choose a different liquid to get past the warning. |
+| **Reward** changed after Arm | Before Start this disarms Phase 3. Check the actual liquid and prepare again. During recording it cannot change the armed duration; Stop before changing the setup. |
 | **Pre-session weight** | Enter today's weight, or confirm starting without one. |
-| **Arm Phase 3**: "phase3.json could not be used" | A typo or unknown key in `host/phase3.json`. Fix it, press **Reload phase3.json**, arm again. |
-| **Arm Phase 3**: "Rat ... task_preset cell ..." or "Preset '...' in ..." | The rat's cued preset can't be used (the message says why: unknown name, a setting a preset may not hold, a bad value, an uncalibrated tone, a blank cue side). Fix the rat's **cued preset** on the Records Manager's Roster tab or `host/phase3_presets.json` as it says, or clear the cell to run the rat on `phase3.json`, then arm again. |
+| **Arm Phase 3**: "phase3.json could not be used" | Check `host/phase3.json` for a typo or unknown key. Fix it, press **Reload**, check the preview and arm again. |
+| **Phase 3**: unknown procedure or missing side | Verify **Procedure**, then the Roster's **cued preset** key and **cue mapping**. Check the named block in `host/phase3_presets.json`. Do not clear an assignment just to bypass a refusal. |
 | **Controller** / **Switch training mode**: "Stop the session first." | You tried to change the controller or the firmware mode mid-session. Stop first. |
 | **Session - recording already exists** | Recording did **not** start. Leave the existing folder untouched, even if empty. If the rat was on the maze or activity was possible, follow step 6.3 before retrying. Otherwise keep the rat off the maze, check Animal ID, wait a second and press Start again. If this repeats, check the computer clock. |
 | **Session - cannot create recording folders** | Recording did **not** start. Disarm any task and keep the rat off the maze. If the rat was on the maze or activity was possible, follow step 6.3. Leave partial folders untouched. Check **Storage...**, drive availability, free space and write access before preparing a new session. |
@@ -400,7 +381,7 @@ git diff host/phase3.json
 git checkout -- host/phase3.json
 ```
 
-Then press **Reload phase3.json** (or restart the rig). Which files are safe to
+Then press **Reload** (or restart the rig). Which files are safe to
 edit is in [`config-reference.md`](config-reference.md#how-safe-is-an-edit).
 
 ### Re-flash or roll back the firmware

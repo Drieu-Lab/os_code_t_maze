@@ -51,43 +51,39 @@ the gate closes the tone is cut and firmware autonomy is restored.
 
 from __future__ import annotations
 
-import copy
 import json
 import math
 import os
-import random
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import time
 import tkinter as tk
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from tkinter import messagebox, ttk
-from typing import Callable, Optional, Tuple
+from typing import Callable, Optional
 
 from tmaze.core import protocol
-from tmaze.core import cue_calibration
+from tmaze.core.session import session_plan, session_preview
+from tmaze.ui.session_preview_view import PreviewPanel, cued_summary
 from tmaze.core import cue_command
 from tmaze.core.cue_command import CueStimulus
-from tmaze.core.records import animals, changed_since, stamp_files
+from tmaze.core.records import animals
 from tmaze.core.timeutil import now_iso, receipt_iso
 from tmaze.core.cue_gate import CHOICE, RETURN, CueGate, CueParams
 from tmaze.core.phase3.alternation import AlternationBlockConfig
 from tmaze.core.phase3.debias import DebiasBlockConfig
-from tmaze.core import config_problems
-from tmaze.core import runtime_errors
+from tmaze.core import config_problems, runtime_errors
 from tmaze.core.phase3.phase3_config import (
-    DEFAULT_MAX_TOPUPS, LIVE_APPLIED_KEYS, PROBE_ENABLED_KEY, config_changes,
-    config_from_bytes, default_config, default_reward_ul, resolve_seed,
-    reward_max_topups, reward_min_interval_ms, save_phase3_config,
-    to_cue_params, to_cue_stimulus, to_session_cap_config, to_trial_config,
-    validate_phase3_config)
+    DEFAULT_MAX_TOPUPS, PROBE_ENABLED_KEY, config_from_bytes, default_config,
+    reward_min_interval_ms, to_cue_params, to_cue_stimulus,
+    to_session_cap_config, to_trial_config)
 from tmaze.core.phase3.settings_source import (
-    NO_SIDE_TEXT, SIDE_KEY, UsedSettings, defaults_to_save, files_settings,
-    format_probe_windows, parse_probe_windows, tab_arm_problem, tab_settings,
-    tab_values_from)
+    SIDE_KEY, format_probe_windows, parse_probe_windows, tab_values_from)
 from tmaze.core.phase3 import cued_presets
 from tmaze.core.reward import reward_dispatcher
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
-from tmaze.core.phase3.probe_blocks import probe_start_trials
 from tmaze.core.phase3 import session_cap
 from tmaze.core.phase3.session_cap import SessionCapConfig
 from tmaze.core.phase3.trial_sequence import (
@@ -96,14 +92,11 @@ from tmaze.core.phase3.excursion_log import (
     ExcursionLog, OUTCOME_SCORED, classify as classify_excursion)
 from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
 from tmaze.core.session import task_summary
-from tmaze.core.session import session_start
-from tmaze.core.session import settings_switch
-from tmaze.core.session import settings_used as settings_used_record
 from tmaze.core.session.session_log import clock_snapshot
 from tmaze.core.session.session_meta import MODE_PHASE3
 from tmaze.core.session.task_interface import StartChecks, collect_parts
 from tmaze.core.session.session_notes import (
-    AUTO_ALT_END, AUTO_ALT_START, AUTO_BACK, AUTO_CAP_REACHED, AUTO_CONFIG_EDIT,
+    AUTO_ALT_END, AUTO_ALT_START, AUTO_BACK, AUTO_CAP_REACHED,
     AUTO_DEBIAS_END,
     AUTO_DEBIAS_START, AUTO_FIRMWARE_RESET, AUTO_PROBE_DISABLED,
     AUTO_PROBE_ENABLED, AUTO_PROBE_END, AUTO_PROBE_START, AUTO_REPEAT,
@@ -112,14 +105,10 @@ from tmaze.core import task_gate
 from tmaze.core.phase3.phase3_task import (
     ABANDONED, CORRECT, INCORRECT, UNCUED, Phase3Config, Phase3Task)
 from tmaze.core.reward.reward_dispenser import WellDispenser
-from tmaze.core.reward import arm_inputs
-from tmaze.core.reward.reward_calibration import liquid_label, normalize_liquid
 from tmaze.core.reward.reward_volume import (
-    DEFAULT_REWARD_LIQUID, cannot_size_text, format_volume, reward_volume_ul,
-    width_for_volume)
+    format_volume, reward_volume_ul, use_prepared_calibration)
 from tmaze.core.rig_config import load_rig_config
 from tmaze.paths import host_dir
-from tmaze.ui import settings_switch_view
 from tmaze.ui.trial_ribbon_view import (
     _ARM_SHORT, _CELL_CURRENT_BG, _UNSET, TrialRibbonView,
     progress_signature)
@@ -139,8 +128,6 @@ except Exception:  # pragma: no cover
 
 POLL_INTERVAL_MS = 100          # snapshot publish + status refresh (Tk)
 VERSION_QUERY_INTERVAL_S = 5.0  # re-ask VERSION while an AM run waits on the board
-SEED_MASK = 0xFFFFFFFF          # normalise a pinned seed to a stable 32-bit range
-                                # (the sequence PRNG accepts any int; see ADR-0140)
 
 # Reward top-ups at the central well after the correct-choice prime (ADR-0069),
 # delivered via the SAME shared WellDispenser the reward-shaping phases use
@@ -157,15 +144,8 @@ PHASE3_LICK_DEBOUNCE_MS = 150
 # the drain and rinse, which never carry reward (docs/decisions/0256).
 REWARD_SOLS = (0, 1, 2)
 
-# Versioned config file for the config-driven Phase 3 reward/cue/sequence params
-# (FW-0024, ADR-0070); absent -> built-in defaults. Same host/ location + pattern
-# as rules.json (docs/decisions/0031).
+# Preparation requires fresh originals. There is no fallback run (ADR-0294).
 PHASE3_PATH = os.path.join(str(host_dir()), "phase3.json")
-
-# How this tab is named in the shared "settings file blocks arming" wording
-# (core/config_problems.py, docs/decisions/0267). The button reads "Reload
-# phase3.json"; the message keeps its earlier "Reload" so Phase 3's text is
-# unchanged.
 PHASE3_TASK_NAME = "Phase 3"
 PHASE3_RELOAD_LABEL = "Reload"
 
@@ -177,26 +157,9 @@ PRESETS_STAMP = cued_presets.PRESETS_FILE_NAME
 _STIM_TEXT = {cue_command.STIM_TONE: "Tone",
               cue_command.STIM_AM_NOISE: "AM noise"}
 
-# The two positions of the "Settings from" switch (docs/decisions/0278,
-# 0279), the reward box's two units, and the side buttons' values ("" = no
-# side picked, a blank roster side under Tab).
-FROM_FILES = settings_used_record.SETTINGS_FROM_FILES
-FROM_TAB = settings_used_record.SETTINGS_FROM_TAB
-REWARD_BY_UL = "ul"
-REWARD_BY_MS = "ms"
 SIDE_LEFT = "left"
 SIDE_RIGHT = "right"
 _SIDE_VALUE = {SIDE_LEFT: True, SIDE_RIGHT: False}
-# The reward sources whose width was sized from a volume, so the reward box
-# shows the volume (docs/decisions/0191, 0279).
-_VOLUME_SOURCES = (session_cap.SOURCE_REWARD_UL, session_cap.SOURCE_DAILY_WATER,
-                   session_cap.SOURCE_CONFIG_UL, session_cap.SOURCE_TAB_UL)
-
-# A mid-session edit of a Phase 3 tab field is noted once it has stayed the
-# same this long, so typing "150" leaves one note, not three
-# (docs/decisions/0243).
-CONFIG_EDIT_SETTLE_S = 2.0
-
 # Phase 3 writes its trial + excursion CSVs ONLY into a live session's task/
 # folder (docs/decisions/0049); when armed WITHOUT a session it keeps the planned
 # matrix in memory until Start binds a folder (Increment 4b, docs/decisions/0177)
@@ -224,78 +187,43 @@ def _now_iso() -> str:
     return now_iso()
 
 
-@dataclass(frozen=True)
-class _RewardSizing:
-    """The reward for one rat, as sized now or kept from the last arm
-    (docs/decisions/0191, 0270). ``source`` "config" = a width in ms
-    (phase3.json's, or the tab's Pulse box under Tab). ``animal`` is the
-    Animal ID box it was sized for. ``refusal`` is the operator text when a
-    volume cannot be sized; ``pulse_ms`` is then phase3.json's width, never
-    armed. ``volume_ul`` is the volume the width was sized from, whatever
-    its source (None for a width in ms)."""
-    pulse_ms: int
-    source: str
-    daily_water_ml: Optional[float]
-    reward_ul: Optional[float]
-    liquid: str
-    animal: str
-    refusal: Optional[str] = None
-    volume_ul: Optional[float] = None
+def _trial_basename(session_id):
+    """Match the bundle name, including spaces in a canonical ID (ADR-0294).
 
-
-@dataclass(frozen=True)
-class _ArmedPreset:
-    """The cued preset applied at the last tick of Arm (docs/decisions/0275):
-    its name, its block from the presets file, the file and its SHA-256 as
-    read at that arm. Kept for the run, so a Reload or a paused recording
-    cannot put the rat back on phase3.json's values."""
-    name: str
-    preset: dict
-    path: str
-    sha256: Optional[str]
-
-    def sets(self, key: str) -> bool:
-        return key in cued_presets.preset_values(self.preset)
+    Keep manual callers from supplying a path instead of one name.
+    """
+    if any(c in session_id for c in '/\\:*?"<>|'):
+        session_id = protocol.sanitize_animal_id(session_id)
+    return f"phase3_{session_id}"
 
 
 @dataclass(frozen=True)
 class _RunValues:
-    """Every Phase 3 value one run uses, from one position of "Settings
-    from" (docs/decisions/0278, 0279). Taken at a fresh tick of Arm outside
-    a recording and kept until the run ends, so a Restart or a re-tick in
-    the recording runs on the same values. Unarmed, the same is worked out
-    at each poll as what the next Arm would use. ``problem`` is why Arm
-    would refuse these values ("" when it would not)."""
-    used: UsedSettings
-    sizing: _RewardSizing
+    """Controller adapters only. No second choice of settings (ADR-0294)."""
+    config: dict
+    animal: str
     params: CueParams
     trial_config: TrialConfig
     stimulus: CueStimulus
     session_cap: SessionCapConfig
-    max_topups: int
-    reward_incorrect: bool
     seed: int
     cue_source: str
     cue_overrides: bool
-    problem: str = ""
+    levels: dict
+    liquid: str
+    daily_water_ml: Optional[float]
 
-    @property
-    def settings_from(self) -> str:
-        return self.used.settings_from
-
-    @property
-    def high_tone_is_left(self) -> bool:
-        return bool(self.used.config["sequence"].get("high_tone_is_left"))
-
-
-def _with_probe_on(config: dict, probe_on: bool) -> dict:
-    """A copy of ``config`` whose ``sequence.probe_blocks.enabled`` is the
-    "Probe this session" tick (docs/decisions/0276); ``config`` is not
-    modified."""
-    seq = dict(config.get("sequence") or {})
-    seq["probe_blocks"] = {**(seq.get("probe_blocks") or {}),
-                           "enabled": bool(probe_on)}
-    return {**config, "sequence": seq}
+    @classmethod
+    def from_preview(cls, shown):
+        plan = shown.proposed
+        values = plan.values()
+        cfg = values["config"]
+        side = next(r for r in values["settings"] if r["setting"] == SIDE_KEY)
+        base = config_from_bytes(dict(plan.inputs)["phase3.json"])
+        overrides = side["value"] != base["sequence"]["high_tone_is_left"]
+        return cls(cfg, plan.selection.animal, to_cue_params(cfg), to_trial_config(cfg),
+                   to_cue_stimulus(cfg), to_session_cap_config(cfg), shown.schedule.state.seed,
+                   side["source"], overrides, values["levels"], values["liquid"], plan.daily_water_ml)
 
 
 @dataclass(frozen=True)
@@ -306,6 +234,8 @@ class _Phase3Snapshot:
     the tunables the thread needs so it never touches Tk state.
     """
     gate_open: bool = False
+    levels: dict = field(default_factory=dict)
+    liquid: str = ""
     params: CueParams = field(default_factory=CueParams)
     seed: int = 0
     reward_incorrect: bool = False
@@ -375,8 +305,7 @@ class Phase3ControlView(VisionActuator):
     def __init__(self, parent: tk.Misc, camera=None, pipeline=None, send=None,
                  dispatcher=None,
                  animal_id: Optional[Callable[[], str]] = None,
-                 animal_registry=None, animals_path: Optional[str] = None,
-                 presets_path: Optional[str] = None):
+                 roster_path=None):
         self._parent = parent
         self._camera = camera
         self._pipeline = pipeline
@@ -390,64 +319,17 @@ class Phase3ControlView(VisionActuator):
         # The single host-side animal-id source (the Task tab's shared field;
         # docs/decisions/0053). None -> no id (manual arms fall back to "unknown").
         self._animal_id = animal_id
-        # Canonical animal registry, for the per-animal cue->side mapping (schema
-        # v3, ADR-0186). Loaded lazily+cached on first resolve (best-effort: an
-        # absent resources repo yields an empty registry, so the rig falls back to
-        # phase3.json). A test may inject one; None means "load the real one".
-        self._animal_registry = animal_registry
-        # The roster and the reward calibration are re-read each time the Arm
-        # box is ticked, and stamped, so Start can refuse a run whose files
-        # changed after the trial header was sized from them (ADR-0248). An
-        # injected registry is never replaced. ``animals_path`` None = the
-        # resources repo's animals.json.
-        self._registry_injected = animal_registry is not None
-        self._animals_path = animals_path
-        self._arm_stamps: dict = {}
+        self._host = Path(PHASE3_PATH).parent
+        self._roster_path = Path(roster_path or animals.animals_json_path())
+        self._preview = session_preview.SessionPreview(
+            host=self._host, roster=self._roster_path, dry_run=True)
+        self._selection = self._token = self._prepared = None
+        self._run = self._next = None
+        self._animal_registry = self._liquid_var = None
+        self._editing = self._shared = None
+        self._dirty = self._filling = False
+        self._stamp = None
         self._was_armed = False
-        # The reward sized when Arm was last ticked, kept until it is unticked
-        # (docs/decisions/0270); None while unarmed.
-        self._armed_reward: Optional[_RewardSizing] = None
-        # Per-rat cued presets (docs/decisions/0274, 0275). The presets file is
-        # read with the roster when Arm is ticked; the rat's preset is applied
-        # then and kept for the run (until the next tick, an untick outside a
-        # recording, or the session's end). ``presets_path`` None = the
-        # code repo's host/phase3_presets.json.
-        self._presets_path = presets_path or cued_presets.default_presets_path()
-        self._preset_file: Optional[cued_presets.PresetFile] = None
-        self._preset_stamp = None
-        self._armed_preset: Optional[_ArmedPreset] = None
-        # A preset rat armed under "Settings from: Tab": its preset is not
-        # used, but the bundle still names it (with "used": false) and keeps
-        # the presets file (owner, docs/decisions/0279).
-        self._unused_preset: Optional[_ArmedPreset] = None
-        # The preview of the next arm's preset, worked out again when the
-        # Animal ID or either file changes (owner, docs/decisions/0275):
-        # (what it depends on, text, cue-type badge, the preset as an
-        # _ArmedPreset or None, its name or "").
-        self._preset_preview: Optional[tuple] = None
-        # Every value of the run, taken at a fresh tick of Arm and kept for
-        # the whole recording (owner, docs/decisions/0279); None while no
-        # run holds them. Same lifetime as ``_armed_probe_on``.
-        self._run: Optional[_RunValues] = None
-        # What the next Arm would use, worked out once per Tk poll (None
-        # outside a poll, so a direct call always reads the boxes as they
-        # are).
-        self._next_cache: Optional[_RunValues] = None
-        self._in_poll = False
-        # What the boxes last showed under Files, so the poll only rewrites
-        # them when the Files values change.
-        self._boxes_shown: Optional[tuple] = None
-        # The "Probe this session" tick decides the probe for every rat
-        # (owner, docs/decisions/0276). Its value is taken at a fresh arm and
-        # kept for the run (a resume or a Restart in the recording keeps it);
-        # None while no run holds one. The tick goes back to the rat's default,
-        # and the switch to Files, when the Animal ID changes or a session
-        # stops, once nothing locks them.
-        self._armed_probe_on: Optional[bool] = None
-        self._switch_reset = settings_switch.SwitchReset()
-        # Set at arm when animals.json / reward_calibration.csv is unreadable.
-        self._roster_error = ""
-        self._calib_error = ""
         # Auto-event sink (docs/decisions/0111): a thread-safe callable(event: dict)
         # the Session controller attaches (set_intervention_sink) to receive an
         # operator-intervention record whenever a trial-control override fires on
@@ -608,24 +490,10 @@ class Phase3ControlView(VisionActuator):
         # (mirrors the _snapshot Tk<->thread hand-off, ADR-0043). None until armed.
         self._state: Optional[Phase3StateSnapshot] = None
 
-        # Config-driven reward/cue/sequence params from host/phase3.json (FW-0024,
-        # ADR-0070): loaded once here to seed the tab, re-loadable via the Reload
-        # button, and persisted (reward + cue) by the Save button. A malformed or
-        # mistyped file shows built-in defaults in the tab but blocks arming until
-        # it is fixed and reloaded (docs/decisions/0243).
+        # Widget construction only; a failed preparation never runs defaults.
         self._config_path = PHASE3_PATH
         self._config = default_config()
-        self._config_error = ""
-        # True while a bad Reload during an arm left the last good config in
-        # place (docs/decisions/0243).
-        self._config_kept = False
-        # phase3.json's bytes as last loaded or saved: the bundle's copy
-        # (docs/decisions/0277). None while no good file is loaded.
-        self._config_bytes: Optional[bytes] = None
-        # Mid-session edit watcher (docs/decisions/0243): the tab's config as it
-        # was at Start (None outside a session), and the change waiting to settle.
-        self._edit_baseline: Optional[dict] = None
-        self._edit_pending: Optional[tuple] = None
+        self._report_base_problem()
         self._refusing_arm = False
         # Disk-write failures we could not persist (slot -> failing file name). A
         # failed atomic write of the trial CSV or the excursion log means data is
@@ -634,7 +502,6 @@ class Phase3ControlView(VisionActuator):
         # the operator notices, and clear a slot once its next write succeeds
         # (docs/decisions/0121). Actuation-thread-only, like the log itself.
         self._write_errors: dict = {}
-        self._load_config()
 
         # --- actuation thread (ADR-0043 skeleton, shared via VisionActuator) ---
         self._init_actuator(thread_name="phase3-actuation")
@@ -742,6 +609,9 @@ class Phase3ControlView(VisionActuator):
         """Close pre-Start work without treating a switch as a recorded Stop."""
         if not self.prepare_shutdown(switching=True):
             return False
+        if hasattr(self, "_enable_var"):
+            self.disarm()
+            self._reset_draft()
         self._quit_pending = False  # the old worker stays sealed until Arm
         return True
 
@@ -820,11 +690,7 @@ class Phase3ControlView(VisionActuator):
         self._session_id = session_id or ""
         self._session_out_dir = out_dir or ""
         self._session_t0 = session_t0
-        if session_id:
-            self._start_edit_watch()
-        else:
-            self._edit_baseline = None
-            self._edit_pending = None
+        if not session_id:
             self._log_path = self._excursion_path = None
         # Publish the new context BEFORE asking for the rebind: the Tk poll would
         # otherwise be up to POLL_INTERVAL_MS behind, and the thread would rebind
@@ -885,7 +751,7 @@ class Phase3ControlView(VisionActuator):
         stats panel + trial ribbon), or None until a session is armed. Thread-safe:
         the actuation thread publishes a fresh immutable snapshot by atomic
         reference assignment; this getter just returns the current reference
-        (docs/decisions/0050; mirrors         the _snapshot hand-off, ADR-0043)."""
+        (docs/decisions/0050; mirrors the _snapshot hand-off, ADR-0043)."""
         return self._state
 
     # ------------------------------------------------ operator button seams
@@ -1077,6 +943,8 @@ class Phase3ControlView(VisionActuator):
             default_topup_cooldown_ms=PHASE3_TOPUP_COOLDOWN_MS, rule_id="phase3")
         self._reward_trial_index = None
         self._stimulus = snap.stimulus
+        self._levels = snap.levels
+        self._run_liquid = snap.liquid
         self._active_seed = snap.seed
         self._armed_disarm_count = snap.disarm_count
         self._armed_settings = self._plan_settings(snap)
@@ -1110,7 +978,7 @@ class Phase3ControlView(VisionActuator):
         # otherwise fall back to <animal>_<stamp> (docs/decisions/0048).
         animal = snap.animal or "unknown"
         if snap.session_id:
-            base = f"phase3_{protocol.sanitize_animal_id(snap.session_id)}"
+            base = _trial_basename(snap.session_id)
         else:
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             base = f"phase3_{protocol.sanitize_animal_id(animal)}_{stamp}"
@@ -1129,7 +997,7 @@ class Phase3ControlView(VisionActuator):
                               reward_pulse_source=snap.reward_pulse_source,
                               daily_water_ml=snap.daily_water_ml,
                               stimulus=snap.stimulus,
-                              noise_gain_pct=cue_calibration.noise_gain_pct(),
+                              noise_gain_pct=self._levels.get("noise_gain_pct"),
                               position_source=snap.position_source)
         # Bind + write into the session's task/ folder ONLY when armed via a
         # session (docs/decisions/0049). When armed WITHOUT one (the ADR-0060
@@ -1440,7 +1308,7 @@ class Phase3ControlView(VisionActuator):
         # without clobbering this file, exactly as ADR-0058 intends.
         new_path = os.path.join(
             snap.session_out_dir,
-            f"phase3_{protocol.sanitize_animal_id(snap.session_id)}.csv")
+            _trial_basename(snap.session_id) + ".csv")
         if new_path == self._log_path:
             # Path already correct (unusual in the ADR-0060 flow). Still stamp the
             # canonical anchor if it only just arrived, then re-render (ADR-0124).
@@ -2125,20 +1993,6 @@ class Phase3ControlView(VisionActuator):
                                   prefix=f"{name}: ",
                                   kind=runtime_errors.KIND_WRITE)
 
-    def _resolve_cue_calibration(self) -> dict:
-        """The tones AS PLAYED this run: commanded Hz + gain % for the HIGH and LOW
-        tones, resolved from cue_calibration.json (P3, docs/decisions/0182). Sent
-        into the trial-log header so the file records the played tones, not just
-        the raw calibration snapshot. Falls back to identity/full-volume for an
-        un-calibrated tone (the module's own defaults)."""
-        cfg = self._seq.cfg
-        high_hz, low_hz = cfg.high_tone_hz, cfg.low_tone_hz
-        return {
-            "high_cmd_hz": cue_calibration.commanded_hz_for(high_hz),
-            "high_gain_pct": cue_calibration.gain_pct_for(high_hz),
-            "low_cmd_hz": cue_calibration.commanded_hz_for(low_hz),
-            "low_gain_pct": cue_calibration.gain_pct_for(low_hz),
-        }
 
     def _write_log(self) -> None:
         """Atomically persist the whole table (temp file + os.replace), so a crash
@@ -2329,7 +2183,7 @@ class Phase3ControlView(VisionActuator):
         # Per-animal cue->side mapping (ADR-0186): when animals.json set this
         # animal's mapping, show it - with a "!" when it DISAGREED with phase3.json
         # - so the operator sees which convention the rig is actually running under.
-        if snap.cue_mapping_source in ("animals.json", "tab"):
+        if snap.cue_mapping_source in ("animals.json", "dry_run"):
             side = "L" if snap.trial_config.high_tone_is_left else "R"
             flag = "!" if snap.cue_mapping_overrides else ""
             hi = "FAST" if self._stimulus.is_am else "H"
@@ -2362,6 +2216,16 @@ class Phase3ControlView(VisionActuator):
             f"rewards:{self._reward_count} ({format_volume(self._reward_ul)}){probe}  "
             f"{self._last_fw_cue}{extra}")
 
+    def _resolve_cue_calibration(self):
+        header = {}
+        if not self._stimulus.is_am:
+            cfg = self._seq.cfg
+            for key, hz in (("high", cfg.high_tone_hz), ("low", cfg.low_tone_hz)):
+                tone = self._levels[str(hz)]
+                header[key + "_cmd_hz"] = tone["commanded_hz"]
+                header[key + "_gain_pct"] = tone["gain_pct"]
+        return header
+
     def _cue_cmd(self, kind: str, label: Optional[str],
                  freq: Optional[int]) -> Optional[str]:
         """The ``CUE_ON`` line for this run's stimulus, or None (no cue to play).
@@ -2372,11 +2236,10 @@ class Phase3ControlView(VisionActuator):
         noise level (docs/decisions/0222)."""
         if freq is None:
             return None
+        tone = {} if self._stimulus.is_am else self._levels[str(freq)]
         return cue_command.cue_on_command(
-            kind, label, self._stimulus,
-            tone_commanded_hz=cue_calibration.commanded_hz_for(freq),
-            tone_gain_pct=cue_calibration.gain_pct_for(freq),
-            noise_gain_pct=cue_calibration.noise_gain_pct())
+            kind, label, self._stimulus, tone_commanded_hz=tone.get("commanded_hz"),
+            tone_gain_pct=tone.get("gain_pct"), noise_gain_pct=self._levels.get("noise_gain_pct"))
 
     def _send_cmd(self, cmd: str) -> bool:
         """Send one command to the broker; return whether it reached the wire.
@@ -2406,7 +2269,7 @@ class Phase3ControlView(VisionActuator):
                 self._note_reward_send_failed(fire)
                 return False
             self._reward_ul += reward_volume_ul(
-                fire.ms, port=fire.port, liquid=self._reward_liquid())
+                fire.ms, port=fire.port, liquid=self._run_liquid)
             self._reward_pulses += 1
             return True
         rec = self._dispatcher.fire(
@@ -2461,19 +2324,14 @@ class Phase3ControlView(VisionActuator):
             tracking_on=self._tracking_running(),
             firmware_mode=self._mode)
 
-    def _config_unusable(self) -> bool:
-        """phase3.json could not be used and no good config is kept in its
-        place (docs/decisions/0243)."""
-        return bool(self._config_error) and not self._config_kept
-
     def _gate_block(self) -> Optional[str]:
         """Why the task may not run now, or None when it may: the one list
         behind both the yes/no and the status text, in the order the status
         line names them (docs/decisions/0265)."""
         if not self._enable_var.get():
             return "not armed"
-        if self._config_unusable():
-            return "phase3.json could not be used - fix it and press Reload"
+        if self._run is None:
+            return "no prepared procedure"
         return self._stimulus_block() or self._shared_gate_block()
 
     def _gate_open(self) -> bool:
@@ -2491,147 +2349,18 @@ class Phase3ControlView(VisionActuator):
         return self._shown_values().params
 
     def _effective_config(self) -> dict:
-        """The config the run uses (or the next Arm would use), in
-        phase3.json's layout: under Files phase3.json with the rat's preset,
-        roster reward and side and the probe tick; under Tab the tab's
-        boxes (docs/decisions/0278, 0279). Not to be written back."""
-        return self._shown_values().used.config
+        return self._shown_values().config
 
-    # ------------------------------------------ "Settings from" + run values
-    def _settings_from(self) -> str:
-        """The switch as it stands: "files" or "tab" (docs/decisions/0279)."""
-        return settings_switch_view.read_position(
-            getattr(self, "_settings_from_var", None))
+    def _shown_values(self):
+        return self._run or self._next
 
-    def _shown_settings_from(self) -> str:
-        """The position the run was armed under while a run holds its
-        values, else the switch."""
-        return self._run.settings_from if self._run is not None \
-            else self._settings_from()
+    def _current_seed(self):
+        return self._shown_values().seed
 
-    def _shown_values(self) -> _RunValues:
-        """The run's values while a run holds them (from a fresh tick of Arm
-        until the run ends; owner, docs/decisions/0279), else what the next
-        Arm would use now."""
-        if self._run is not None:
-            return self._run
-        return self._next_values()
-
-    def _next_values(self) -> _RunValues:
-        """What a fresh tick of Arm would use now, under the switch's
-        position. Worked out once per Tk poll."""
-        if self._next_cache is not None:
-            return self._next_cache
-        values = self._build_values(self._settings_from(),
-                                    self._next_preset())
-        if self._in_poll:
-            self._next_cache = values
-        return values
-
-    def _next_preset(self) -> Optional["_ArmedPreset"]:
-        """The rat's preset as the next Arm would apply it: the previewed
-        one (None when the rat has none or it would be refused; Arm reads
-        and checks it again)."""
-        return self._preset_preview_now()[3]
-
-    def _build_values(self, mode: str,
-                      preset: Optional["_ArmedPreset"]) -> _RunValues:
-        """The run values for ``mode``. A Tab box the rig cannot read (e.g.
-        a blank Pulse box) gives the Files values with that problem, so the
-        tab still shows something and Arm refuses."""
-        if mode == FROM_TAB:
-            try:
-                return self._tab_values()
-            except ValueError as e:
-                files = self._files_values(preset)
-                return replace(files, problem=(
-                    f"The Phase 3 tab holds a value the rig cannot use: {e}. "
-                    "Correct it on the Phase 3 tab, or switch Settings from "
-                    "back to Files."))
-        return self._files_values(preset)
-
-    def _files_values(self, preset: Optional["_ArmedPreset"]) -> _RunValues:
-        """The run values under Files: phase3.json, the rat's preset, its
-        roster reward (sized now) and side, and the probe tick
-        (docs/decisions/0278)."""
-        sizing = self._size_reward(preset)
-        side, cue_source, overrides = self._roster_cue_mapping()
-        sized = sizing.refusal is None
-        used = files_settings(
-            self._config, probe_on=self._probe_on(),
-            preset_name=preset.name if preset is not None else "",
-            preset=preset.preset if preset is not None else None,
-            pulse_ms=sizing.pulse_ms if sized else None,
-            pulse_source=(sizing.source if sized
-                          else session_cap.SOURCE_CONFIG),
-            roster_high_tone_is_left=(side if cue_source == "animals.json"
-                                      else None),
-            reward_ul=sizing.reward_ul, daily_water_ml=sizing.daily_water_ml)
-        return self._values_from(used, sizing, cue_source, overrides,
-                                 sizing.refusal or "", strict=False)
-
-    def _tab_values(self) -> _RunValues:
-        """The run values under Tab: every box on the tab, the probe tick,
-        and phase3.json for what has no box; no preset and no roster cells
-        (owner, docs/decisions/0278). A microlitre reward is turned into a
-        width through the reward calibration. Raises ``ValueError`` when a
-        box cannot be read."""
-        values = self._tab_box_values()
-        port = self.reward_port()
-        liquid = normalize_liquid(self._reward_liquid())
-        reward_ul, width, refusal = None, None, None
-        if self._reward_by() == REWARD_BY_UL:
-            reward_ul = self._number(self._reward_ul_var, "Reward (uL)")
-            if reward_ul > 0:
-                width = width_for_volume(reward_ul, port=port, liquid=liquid)
-                refusal = cannot_size_text(width, reward_ul, port, liquid,
-                                           "reward typed on the Phase 3 tab")
-                if width.pulse_ms is not None and not refusal:
-                    values["reward.pulse_ms"] = int(width.pulse_ms)
-        used = tab_settings(self._config, tab_values=values,
-                            probe_on=self._probe_on(), reward_ul=reward_ul)
-        problem = tab_arm_problem(
-            used.config, tone_gains=cue_calibration.tone_gains(),
-            firmware_proto=self._fw_proto, reward_width=width, port=port,
-            liquid=liquid)
-        sizing = _RewardSizing(
-            int(used.config["reward"]["pulse_ms"]),
-            (session_cap.SOURCE_TAB_UL if reward_ul is not None
-             else session_cap.SOURCE_CONFIG),
-            None, reward_ul, liquid, self._current_animal(),
-            refusal=refusal, volume_ul=reward_ul)
-        return self._values_from(used, sizing, "tab", False, problem,
-                                 strict=True)
-
-    def _values_from(self, used: UsedSettings, sizing: _RewardSizing,
-                     cue_source: str, cue_overrides: bool, problem: str, *,
-                     strict: bool) -> _RunValues:
-        """Turn ``used`` into the values the actuation thread runs with. A
-        value that cannot be turned into its setting raises ``ValueError``
-        when ``strict`` (the Tab boxes), else falls back to the built-in
-        default (phase3.json and the preset are checked on load and at
-        arm, so the poll never crashes)."""
-        cfg = used.config
-
-        def get(build, default):
-            try:
-                return build(cfg)
-            except (TypeError, ValueError, KeyError) as e:
-                if strict:
-                    raise ValueError(str(e)) from e
-                return default
-
-        return _RunValues(
-            used=used, sizing=sizing,
-            params=get(to_cue_params, CueParams()),
-            trial_config=get(to_trial_config, TrialConfig()),
-            stimulus=get(to_cue_stimulus, CueStimulus()),
-            session_cap=get(to_session_cap_config, SessionCapConfig()),
-            max_topups=get(reward_max_topups, DEFAULT_MAX_TOPUPS),
-            reward_incorrect=bool(
-                cfg.get("reward", {}).get("reward_incorrect", False)),
-            seed=self._seed_box(), cue_source=cue_source,
-            cue_overrides=cue_overrides, problem=problem)
+    def _new_seed(self):
+        if not self._locked() and self._preview.current and not self._shared:
+            self._preview.new_seed(self._preview.current)
+            self._refresh_preview()
 
     @staticmethod
     def _number(var, label: str) -> float:
@@ -2650,23 +2379,12 @@ class Phase3ControlView(VisionActuator):
             raise ValueError(f"{label} is not a whole number")
         return int(value)
 
-    def _reward_by(self) -> str:
-        var = getattr(self, "_reward_by_var", None)
-        return REWARD_BY_UL if var is not None and var.get() == REWARD_BY_UL \
-            else REWARD_BY_MS
-
     def _tab_box_values(self) -> dict:
-        """Every Tab box's value, keyed by its phase3.json path (exactly
-        ``settings_source.TAB_BOX_KEYS``). Raises ``ValueError`` naming a
-        box that does not hold a number. Under the uL unit the Pulse box is
-        not read: the width comes from the volume."""
-        cfg = self._config
+        """Only operator inputs. Never copy a computed width or roster side."""
         whole, number = self._whole, self._number
-        pulse = (whole(self._pulse_var, "Pulse (ms)")
-                 if self._reward_by() == REWARD_BY_MS
-                 else int(cfg["reward"]["pulse_ms"]))
         values = {
-            "reward.pulse_ms": pulse,
+            PROBE_ENABLED_KEY: bool(self._probe_tick_var.get()),
+            "reward.reward_ul": number(self._reward_ul_var, "Reward (µL)"),
             "reward.max_topups": whole(self._topups_var, "Max top-ups"),
             "reward.reward_incorrect": bool(self._reward_incorrect_var.get()),
             "cue.choice_enabled": bool(self._choice_var.get()),
@@ -2678,7 +2396,6 @@ class Phase3ControlView(VisionActuator):
             "cue.am_slow_hz": number(self._am_slow_var, "Noise slow (Hz)"),
             "sequence.high_tone_hz": whole(self._high_hz_var, "Tone high (Hz)"),
             "sequence.low_tone_hz": whole(self._low_hz_var, "Tone low (Hz)"),
-            SIDE_KEY: _SIDE_VALUE.get(self._side_var.get()),
             "sequence.generator": self._gen_var.get(),
             "sequence.probe_blocks.windows": parse_probe_windows(
                 self._probe_windows_var.get()),
@@ -2696,30 +2413,17 @@ class Phase3ControlView(VisionActuator):
             values[f"sequence.alternation_blocks.{key}"] = value
         return values
 
-    def _boxes_editable(self) -> bool:
-        """The boxes can be typed in only under Tab, and never while Phase 3
-        is armed or a recording runs (owner, docs/decisions/0279)."""
-        return settings_switch.boxes_editable(
-            self._settings_from(), armed=bool(self._enable_var.get()),
-            recording=bool(self._session_id))
 
-    def _show_in_boxes(self, values: _RunValues, *, force: bool = False) -> None:
-        """Show ``values`` (the Files values) in the boxes, so the operator
-        sees what will run and "Tab" starts from it (owner,
-        docs/decisions/0279). Rewrites the boxes only when the values
-        changed (or with ``force``)."""
-        if not hasattr(self, "_side_var"):
-            return
-        boxes = tab_values_from(values.used.config)
-        sizing = values.sizing
-        by_ul = sizing.source in _VOLUME_SOURCES and sizing.volume_ul is not None
-        side_source = ("animals.json" if values.cue_source == "animals.json"
-                       else "phase3.json")
-        sig = (repr(sorted(boxes.items())), by_ul, sizing.volume_ul,
-               side_source)
-        if not force and sig == self._boxes_shown:
-            return
-        self._boxes_shown = sig
+    def _show_config(self, cfg, side_source):
+        self._filling = True
+        try:
+            self._fill_boxes(cfg, side_source)
+        finally:
+            self._filling = False
+        self._dirty = False
+
+    def _fill_boxes(self, cfg, side_source):
+        boxes = tab_values_from(cfg)
 
         def put(var, value):
             # Short form only when it reads back as the same number, so a
@@ -2734,7 +2438,8 @@ class Phase3ControlView(VisionActuator):
             if var.get() != text:
                 var.set(text)
 
-        put(self._pulse_var, boxes["reward.pulse_ms"])
+        put(self._reward_ul_var, cfg["reward"]["reward_ul"])
+        put(self._probe_tick_var, cfg["sequence"]["probe_blocks"]["enabled"])
         put(self._topups_var, boxes["reward.max_topups"])
         put(self._reward_incorrect_var, bool(boxes["reward.reward_incorrect"]))
         put(self._choice_var, bool(boxes["cue.choice_enabled"]))
@@ -2761,108 +2466,6 @@ class Phase3ControlView(VisionActuator):
             for key, var in names.items():
                 value = boxes[prefix + key]
                 put(var, bool(value) if key == "enabled" else value)
-        put(self._reward_by_var, REWARD_BY_UL if by_ul else REWARD_BY_MS)
-        put(self._reward_ul_var, sizing.volume_ul if by_ul else None)
-
-    def _start_tab_from_files(self) -> None:
-        """Fill the boxes with the Files values for this rat, so a flip to
-        Tab starts from what Files would run; a rat with no side in the
-        roster gets no side selected, so the operator must pick one (owner,
-        docs/decisions/0279)."""
-        files = self._files_values(self._next_preset())
-        self._show_in_boxes(files, force=True)
-        if files.cue_source != "animals.json":
-            self._side_var.set("")
-            self._side_source_var.set("(no side in animals.json: pick one)")
-        else:
-            self._side_source_var.set("")
-
-    def _on_settings_from_changed(self) -> None:
-        """The switch was flipped (only possible while unarmed and no
-        recording runs)."""
-        self._next_cache = None
-        if self._settings_from() == FROM_TAB:
-            self._start_tab_from_files()
-        else:
-            self._boxes_shown = None
-            self._show_in_boxes(self._files_values(self._next_preset()))
-        self._sync_settings_locks()
-        self._refresh_seq_info()
-
-    def _probe_on(self) -> bool:
-        """Whether the probe runs: the "Probe this session" tick as taken at
-        arm while a run holds it, else the tick as it stands now (the next
-        arm's value; docs/decisions/0276)."""
-        if self._armed_probe_on is not None:
-            return self._armed_probe_on
-        var = getattr(self, "_probe_tick_var", None)
-        if var is None:
-            return False
-        try:
-            return bool(var.get())
-        except tk.TclError:
-            return False
-
-    def _probe_tick_locked(self) -> bool:
-        """The tick is fixed while Phase 3 is armed and while a recording runs:
-        the bundle's record of the settings used is written at Start
-        (docs/decisions/0276, 0277)."""
-        return settings_switch.switch_locked(
-            armed=bool(self._enable_var.get()),
-            recording=bool(self._session_id))
-
-    def _probe_default(self) -> bool:
-        """The tick's default for the rat in the Animal ID box: its preset's
-        probe on/off when the preset sets one, else phase3.json's (owner,
-        docs/decisions/0279; was always unticked under 0276)."""
-        preset = self._next_preset()
-        if preset is not None:
-            values = cued_presets.preset_values(preset.preset)
-            if PROBE_ENABLED_KEY in values:
-                return bool(values[PROBE_ENABLED_KEY])
-        probe = self._config.get("sequence", {}).get("probe_blocks") or {}
-        return bool(probe.get("enabled", False))
-
-    @property
-    def _probe_tick_animal(self) -> Optional[str]:
-        """The Animal ID the reset last saw (None: the next ID seen resets)."""
-        return self._switch_reset.animal
-
-    @_probe_tick_animal.setter
-    def _probe_tick_animal(self, animal: Optional[str]) -> None:
-        self._switch_reset.animal = animal
-
-    def _sync_probe_tick(self) -> None:
-        """Tk poll: grey the tick out while it is locked, showing the run's
-        value; once unlocked, if the Animal ID changed or a session stopped
-        meanwhile, put the tick back to the rat's default and the switch
-        back to Files, so neither carries over to the next rat (owner,
-        docs/decisions/0276, 0279)."""
-        var = getattr(self, "_probe_tick_var", None)
-        if var is None:
-            return
-        self._switch_reset.see_animal(self._current_animal())
-        locked = self._probe_tick_locked()
-        if locked:
-            if self._armed_probe_on is not None \
-                    and bool(var.get()) != self._armed_probe_on:
-                var.set(self._armed_probe_on)
-        elif self._switch_reset.take(locked):
-            self._preset_preview = None
-            self._next_cache = None
-            default = self._probe_default()
-            if bool(var.get()) != default:
-                var.set(default)
-                self._preset_preview = None
-            if self._settings_from() != FROM_FILES:
-                self._settings_from_var.set(FROM_FILES)
-            self._boxes_shown = None
-            self._next_cache = None
-            self._refresh_seq_info()
-        state = "disabled" if locked else "normal"
-        box = getattr(self, "_probe_tick_box", None)
-        if box is not None and str(box.cget("state")) != state:
-            box.configure(state=state)
 
     def _current_stimulus(self) -> CueStimulus:
         """The cue stimulus the run uses, or the next Arm would use
@@ -2881,47 +2484,10 @@ class Phase3ControlView(VisionActuator):
         self._version_asked_mono = now
         self._enqueue_act(("cmd", "version"))
 
-    def _current_seed(self) -> int:
-        """The run's seed while a run holds its values, else the box's."""
-        if self._run is not None:
-            return self._run.seed
-        return self._seed_box()
-
-    def _seed_box(self) -> int:
-        var = getattr(self, "_seed_var", None)     # None while the tab is built
-        try:
-            return int(var.get()) & SEED_MASK if var is not None else 0
-        except (tk.TclError, ValueError):
-            return 0
-
-    def _new_seed(self) -> None:
-        """Draw a fresh random seed into the field (takes effect on next arm)."""
-        self._seed_var.set(str(random.randint(1, SEED_MASK)))
-
-    def _new_seed_after_stop(self) -> None:
-        """A session ended: the next arm gets a new trial order, unless
-        phase3.json pins the seed (docs/decisions/0285)."""
-        if resolve_seed(self._config) is None:
-            self._new_seed()
-
-    def _current_pulse_ms(self) -> int:
-        """Reward prime pulse width (ms) from the field; falls back to the default
-        on a blank/malformed entry, and is floored at 1 ms."""
-        try:
-            return max(1, int(float(self._pulse_var.get())))
-        except (tk.TclError, ValueError):
-            return Phase3Config().reward_pulse_ms
 
     def _current_max_topups(self) -> int:
         """Max lick top-ups the run uses, or the next Arm would use."""
-        return self._shown_values().max_topups
-
-    def _box_max_topups(self) -> int:
-        """Max lick top-ups from the box; 0 (no top-ups) on a blank/bad entry."""
-        try:
-            return max(0, int(float(self._topups_var.get())))
-        except (tk.TclError, ValueError):
-            return 0
+        return self._effective_config()["reward"]["max_topups"]
 
     # ---------------------------------------------- debias (closed-loop) fields
     def _debias_vars(self) -> dict:
@@ -3005,217 +2571,288 @@ class Phase3ControlView(VisionActuator):
                                     "De-alternation max block length")}
 
     def _current_trial_config(self) -> TrialConfig:
-        """The schedule the run uses, or the next Arm would use: the cue side
-        from the roster (ADR-0186) or the side buttons, the generator and
-        intervention blocks from phase3.json / the preset or the Tab boxes
-        (docs/decisions/0279)."""
+        """The schedule prepared for this run."""
         return self._shown_values().trial_config
 
-    # -------------------------------------------------- phase3.json config
-    def _load_config(self, *, keep_on_error: bool = False) -> None:
-        """(Re)load host/phase3.json into ``self._config``, validating it,
-        including a check for keys the code does not know (a typo). A missing,
-        malformed or mistyped file records the error in ``self._config_error``,
-        which blocks arming, shows on the red warning line and is listed in
-        the start-up warning, so the rig never runs a rat on defaults unseen
-        (docs/decisions/0243; a missing file since 0271). The tab then shows
-        the defaults, or with ``keep_on_error`` (a Reload while armed) keeps
-        the last good config so the running arm carries on unchanged
-        (``self._config_kept``). Pure read - the caller re-seeds the Tk vars
-        (see :meth:`_apply_config_to_vars`)."""
-        name = os.path.basename(self._config_path)
+    # -------------------------------------------------- prepared session (ADR-0294)
+    def _report_base_problem(self):
+        """Keep the launch warning even before an animal or liquid is entered."""
+        path = Path(self._config_path)
         try:
-            # A missing file is refused here (load_phase3_config would give
-            # defaults, which archived bundles rely on). The bytes read are kept
-            # for the bundle's copy (docs/decisions/0277).
-            with open(self._config_path, "rb") as fh:
-                data = fh.read()
-            cfg = config_from_bytes(data, prepare=True)
-            validate_phase3_config(cfg, strict_keys=True)
-            self._config = cfg
-            self._config_bytes = data
-            self._config_error = ""
-            self._config_kept = False
-            config_problems.resolve(name)
-        except Exception as e:                # malformed JSON, bad value or typo
-            # Keep only a config that was itself good (or already kept).
-            self._config_kept = keep_on_error and (
-                not self._config_error or self._config_kept)
-            if not self._config_kept:
-                self._config = default_config()
-                self._config_bytes = None
-            self._config_error = (
-                f"{type(e).__name__}: {e}" if os.path.exists(self._config_path)
-                else config_problems.missing_file_text(name))
-            config_problems.report(
-                name, self._config_path,
-                config_problems.will_not_arm_note(self._config_error,
-                                                  PHASE3_TASK_NAME))
-
-    def _apply_config_to_vars(self) -> None:
-        """Refill the tab from the loaded config (Reload). The seed follows
-        the optional-seed policy: a pinned integer is shown; ``null`` draws a
-        fresh random seed (as at launch). While no run holds its values the
-        boxes show the Files values again (under Tab too, so Tab starts from
-        them again; docs/decisions/0279). The probe tick is left as it is
-        (owner)."""
-        seed = resolve_seed(self._config)
-        self._seed_var.set(str(seed) if seed is not None
-                           else str(random.randint(1, SEED_MASK)))
-        self._next_cache = None
-        self._preset_preview = None
-        if self._run is None:
-            if self._settings_from() == FROM_TAB:
-                self._start_tab_from_files()
-            else:
-                self._show_in_boxes(self._files_values(self._next_preset()),
-                                    force=True)
-        self._sync_debias_enabled()
-
-    def _collect_live_config(self) -> dict:
-        """A copy of the loaded config with the boxes that existed before
-        WP-4M8c folded in, for the mid-session edit watcher
-        (docs/decisions/0243). Save writes every box through
-        ``settings_source.defaults_to_save`` instead (docs/decisions/0279).
-        ``self._config`` itself is not changed. Does NOT validate or write -
-        callers do that."""
-        cfg = copy.deepcopy(self._config)
-        try:
-            conf = float(self._conf_var.get())
-        except (tk.TclError, ValueError):
-            conf = 0.0
-        cfg["reward"]["pulse_ms"] = self._current_pulse_ms()
-        cfg["reward"]["max_topups"] = self._box_max_topups()
-        cfg["reward"]["reward_incorrect"] = bool(self._reward_incorrect_var.get())
-        cfg["cue"]["choice_enabled"] = bool(self._choice_var.get())
-        cfg["cue"]["return_enabled"] = bool(self._return_var.get())
-        cfg["cue"]["require_up_stem"] = bool(self._up_stem_var.get())
-        cfg["cue"]["min_confidence"] = conf
-        cfg["cue"]["stimulus"] = self._stimulus_var.get()
-        cfg["sequence"]["generator"] = self._gen_var.get()
-        cfg["sequence"].setdefault("debias_blocks", {}).update(
-            self._current_debias_dict())
-        cfg["sequence"].setdefault("alternation_blocks", {}).update(
-            self._current_alternation_dict())
-        return cfg
-
-    def _save_settings(self) -> None:
-        """"Save to phase3 defaults": write every box on the tab, and the
-        reward unit (``reward.reward_ul``, null for ms), to phase3.json
-        (owner, docs/decisions/0279). Works under Files and Tab and writes
-        what the boxes show, a roster reward or side included. Lists the
-        defaults that would change and asks first. Never writes the roster,
-        the presets file, the seed or the probe tick.
-
-        Nothing is written while no side is selected, if a box cannot be
-        read or the result fails validation, or if the file on disk could
-        not be used: saving then would replace the hand-edited schedule with
-        the built-in defaults shown in the tab (docs/decisions/0243)."""
-        title = "Save to phase3 defaults"
-        if self._probe_tick_locked():
-            messagebox.showinfo(title, "Nothing saved: untick Arm (and Stop "
-                                       "any recording) first.")
-            return
-        if self._config_error:
-            messagebox.showerror(
-                title,
-                "phase3.json could not be used, so nothing was saved (saving now "
-                "would overwrite the file with built-in defaults):\n"
-                f"{self._config_error}\n\nFix the file, then press Reload.")
-            return
-        try:
-            values = self._tab_box_values()
-            reward_ul = (self._number(self._reward_ul_var, "Reward (uL)")
-                         if self._reward_by() == REWARD_BY_UL else None)
-            if values[SIDE_KEY] is None:
-                raise ValueError(NO_SIDE_TEXT)
-            cfg = defaults_to_save(self._config, tab_values=values,
-                                   reward_ul=reward_ul)
-            validate_phase3_config(cfg, strict_keys=True)
-        except Exception as e:
-            messagebox.showerror(title, f"Nothing saved:\n{e}")
-            return
-        changes = config_changes(self._config, cfg)
-        if not changes:
-            messagebox.showinfo(title, "phase3.json already holds these "
-                                       "values; nothing to save.")
-            return
-        lines = settings_switch.change_lines(changes)
-        if not messagebox.askokcancel(
-                title,
-                f"These phase3.json defaults will change:\n{lines}\n\n"
-                "They apply to every rat whose roster and preset leave them "
-                "to phase3.json, from the next Arm."):
-            return
-        try:
-            save_phase3_config(self._config_path, cfg)
-        except OSError as e:
-            messagebox.showerror(title, f"{type(e).__name__}: {e}")
-            return
-        self._config = cfg
-        try:
-            with open(self._config_path, "rb") as fh:
-                self._config_bytes = fh.read()
-        except OSError:
-            self._config_bytes = None       # the bundle then copies the disk file
-        self._next_cache = None
-        self._preset_preview = None
-        self._boxes_shown = None
-        self._refresh_seq_info()
-        messagebox.showinfo(
-            title, f"Saved {len(changes)} default(s) to phase3.json. They "
-                   "apply from the next Arm.")
-
-    def _reload_settings(self) -> None:
-        """Re-read phase3.json from disk into the tab (Reload button), e.g. after
-        hand-editing the sequence/tones. Re-seeds the reward/cue/seed vars and the
-        read-only sequence readout; applies on the next arm. A file that cannot
-        be used while armed leaves the running arm on its last good settings
-        (the tab is not re-seeded), notes it in the session, and blocks only
-        the next arm until the file is fixed and reloaded (docs/decisions/0243)."""
-        self._load_config(keep_on_error=bool(self._enable_var.get()))
-        if not self._config_kept:
-            self._apply_config_to_vars()
-        self._preset_preview = None             # previewed against the new file
-        self._refresh_seq_info()
-        if self._config_error:
-            kept = ""
-            if self._config_kept:
-                kept = ("\n\nPhase 3 keeps running on the settings it had "
-                        "before this Reload, but will not arm again until the "
-                        "file is fixed and reloaded.")
-                if self._session_id:
-                    self._emit_intervention(
-                        AUTO_CONFIG_EDIT,
-                        f"phase3.json Reload failed ({self._config_error}); "
-                        "still running on the previous settings",
-                        self._intervention_trial_index(), _now_iso())
-            messagebox.showerror("Reload phase3.json",
-                                 f"{self._config_error}{kept}")
+            session_plan.shared_cued_config({path.name: path.read_bytes()}, "")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+            error = (config_problems.missing_file_text(path.name)
+                     if isinstance(exc, FileNotFoundError) else str(exc))
+            config_problems.report(path.name, path, config_problems.will_not_arm_note(
+                error, PHASE3_TASK_NAME))
         else:
-            messagebox.showinfo(
-                "Reload phase3.json",
-                "Reloaded reward/cue/sequence from phase3.json. Applies on the "
-                "next arm.")
+            config_problems.resolve(path.name)
+
+    def bind_liquid(self, variable):
+        self._liquid_var = variable
+        variable.trace_add("write", self._liquid_changed)
+        self._refresh_preview()
+
+    def _liquid_changed(self, *_):
+        if self._session_id:
+            return
+        if self.is_armed():
+            self._enable_var.set(False)
+        self._refresh_preview()
+
+    def _locked(self):
+        return bool(self._run or self._session_id or self._closing)
+
+    def _boxes_editable(self):
+        return bool(self._editing and not self._locked())
+
+    def _selection_now(self):
+        animal = self._current_animal()
+        side = _SIDE_VALUE.get(self._dummy_side_var.get()) if animal == "000" else None
+        return session_plan.Selection(animal, MODE_PHASE3, self._procedure_var.get(), side)
+
+    def selection_changed(self, *_):
+        """Every ID/selector event counts, even A -> B -> A inside a poll."""
+        if not hasattr(self, "_panel") or self._session_id or self._filling:
+            return
+        if self._selection_now() != self._selection:
+            if self.is_armed():
+                self._enable_var.set(False)
+            self._refresh_preview()
+
+    def _reset_draft(self):
+        self._preview.stop()
+        self._token = self._shared = self._editing = self._next = None
+        self._dirty = False
+        self._stamp = None
+        self._refresh_preview()
+
+    def _edit_session(self):
+        if not self._locked() and self._token and self._shared is None:
+            self._editing = "session"
+            self._pages.select(1)
+            self._sync_settings_locks()
+
+    def _field_changed(self, *_):
+        if not self._filling and not self._locked():
+            self._dirty = True
+
+    def _undo(self, shown, path):
+        if not self._locked() and shown and path and self._shared is None:
+            if self._dirty:
+                self._refresh_preview()
+                shown = self._preview.current
+                if not shown:
+                    return
+            self._preview.undo(shown, path)
+            self._dirty = False
+            self._refresh_preview()
+
+    def _reset_edits(self):
+        if self._locked():
+            return
+        if self._token:
+            self._preview.reset(self._token)
+        else:
+            self._preview.stop()
+        self._token = None
+        self._reload_settings()
+
+    def _reload_settings(self):
+        if not self._locked():
+            self._report_base_problem()
+            if self._shared:
+                self._next = None  # redraw even on Cancel or a no-op Save
+            self._shared = self._editing = None
+            self._dirty = False
+            self._stamp = None
+            self._refresh_preview()
+
+    def _differences(self, cfg):
+        usual = tab_values_from(cfg)
+        usual[PROBE_ENABLED_KEY] = cfg["sequence"]["probe_blocks"]["enabled"]
+        usual["reward.reward_ul"] = cfg["reward"]["reward_ul"]
+        return {k: v for k, v in self._tab_box_values().items() if v != usual[k]}
+
+    def _paths(self):
+        return {"animals.json": self._roster_path, **{name: self._host / name for name in (
+            "phase3.json", PRESETS_STAMP, "cue_calibration.json", "reward_calibration.csv")}}
+
+    def _file_stamp(self):
+        def stamp(path):
+            try:
+                stat = path.stat()
+                return stat.st_mtime_ns, stat.st_size
+            except OSError:
+                return None
+        return tuple(map(stamp, self._paths().values()))
+
+    def _clear_animal_choices(self):
+        """Reset both controls together, without preparing an intermediate selection."""
+        self._filling = True
+        try:
+            self._procedure_var.set("")
+            self._dummy_side_var.set("")
+        finally:
+            self._filling = False
+
+    def _refresh_preview(self):
+        """Poll for file changes, but always read fresh bytes on Arm."""
+        if not hasattr(self, "_panel") or self._locked():
+            return
+        # An explicit key outranks the roster. Never carry it (or the
+        # dummy side) to another ID, even between two polls (ADR-0294).
+        if self._selection and self._current_animal() != self._selection.animal:
+            self._clear_animal_choices()
+        selection = self._selection_now()
+        if selection != self._selection:
+            self._preview.select(selection)
+            self._selection = selection
+            self._token = self._editing = self._shared = None
+            self._dirty = False
+        if self._shared:
+            return
+        stamp = self._file_stamp()
+        if stamp != self._stamp:
+            if self._stamp is not None:
+                self._report_base_problem()
+            presets = cued_presets.load_presets(str(self._host / PRESETS_STAMP))
+            self._procedure_box.configure(values=("", *presets.presets))
+            self._stamp = stamp
+        previous = self._token
+        preserve_text = self._dirty and previous is not None
+        try:
+            if self._dirty and self._token:
+                cfg = self._token.usual.values()["config"]
+                changes = self._differences(cfg)
+                self._preview.edit(self._token, changes, replace=True)
+                self._dirty = False
+            if self._liquid_var is None:
+                raise ValueError("Declare the loaded liquid in Session")
+            shown = self._preview.refresh(loaded={2: self._liquid_var.get()})
+        except ValueError as exc:
+            self._next = None
+            if isinstance(exc, session_plan.InvalidAssignment):
+                self._editing = self._token = None
+                if selection.phase or selection.dry_run_side is not None:
+                    # Same text, different or missing animal. Retry once with
+                    # the blank selector; never retry a bad procedure itself.
+                    self._clear_animal_choices()
+                    return self._refresh_preview()
+            self._preview.current = None
+            self._problem = str(exc)
+            self._panel.show(None, self._problem)
+            self._preset_var.set(self._problem)
+            self._seq_info_var.set("")
+            self._probe_start_var.set("")
+            self._seed_var.set("")
+            self._sync_settings_locks()
+            self._refresh_progress()
+            return
+        self._problem = ""
+        if self._token is not shown or not self._next:
+            self._next = _RunValues.from_preview(shown)
+            plan = shown.proposed
+            if previous and previous.proposed.selection != plan.selection:
+                self._editing = None
+            self._token = shown
+            values = plan.values()
+            reward = values["config"]["reward"]
+            label = f" · {values['label']}" if "label" in values else ""
+            text = (f"{plan.selection.animal} · {plan.procedure}{label} · "
+                    f"{reward['reward_ul']:g} µL {values['liquid']} at center port "
+                    f"({reward['pulse_ms']} ms)")
+            if plan.daily_water_ml is not None:
+                text += f" · daily {plan.daily_water_ml:g} mL"
+            self._preset_var.set(text)
+            self._panel.show(shown, cued_summary(shown))
+        self._seed_var.set(str(self._next.seed))
+        if not preserve_text or self._editing != "session" or previous.usual != shown.usual:
+            self._show_config(self._next.config, self._next.cue_source)
+        self._sync_settings_locks()
+        self._refresh_seq_info()
+        self._refresh_progress()
+
+    def _edit_shared(self):
+        if self._locked() or self._shared:
+            return
+        self._refresh_preview()
+        if not self._next:
+            messagebox.showerror("Shared procedure", self._problem)
+            return
+        name = self._token.proposed.selection.phase
+        try:
+            inputs = {k: p.read_bytes() for k, p in self._paths().items()}
+            cfg = session_plan.shared_cued_config(inputs, name)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            messagebox.showerror("Shared procedure", str(exc))
+            return
+        self._editing = "shared"
+        self._shared = name, inputs, cfg
+        self._show_config(cfg, "procedure")
+        notice = f"Editing shared {name or 'phase3.json'} — Save shared or Reload to cancel"
+        self._panel.show(None, notice)
+        self._preset_var.set(notice)
+        self._seed_var.set("")
+        self._seq_info_var.set("")
+        self._probe_start_var.set("")
+        self._sync_settings_locks()
+        self._refresh_progress()
+
+    def _save_settings(self):
+        if self._locked() or not self._shared:
+            return
+        editor = self._shared
+        name, inputs, cfg = editor
+        paths = self._paths()
+
+        def check():
+            if self._locked() or self._shared is not editor or self._selection_now() != self._selection:
+                raise ValueError("Selection changed; reopen the shared procedure")
+            for key, path in paths.items():
+                if path.read_bytes() != inputs[key]:
+                    raise ValueError(f"{key} changed; Reload before editing")
+
+        try:
+            check()
+            changes = self._differences(cfg)
+            if not changes:
+                self._reload_settings()
+                return
+            key, data, affected = session_plan.shared_cued_change(inputs, name, changes)
+            old = tab_values_from(cfg)
+            old.update({PROBE_ENABLED_KEY: cfg["sequence"]["probe_blocks"]["enabled"],
+                        "reward.reward_ul": cfg["reward"]["reward_ul"]})
+            lines = [f"{k}: {old[k]} → {v}" for k, v in changes.items()]
+            if not messagebox.askokcancel("Save shared procedure?",
+                    f"{name or key} — affects assignments: {', '.join(affected) or 'none'}"
+                    "\nAlso applies when selected explicitly.\n" + "\n".join(lines)):
+                return
+            with NamedTemporaryFile(dir=self._host, delete=False) as temporary:
+                temporary.write(data)
+            tmp = Path(temporary.name)
+            try:
+                check()  # The confirmation runs a nested Tk event loop.
+                tmp.replace(paths[key])
+            finally:
+                tmp.unlink(missing_ok=True)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            messagebox.showerror("Shared procedure not saved", str(exc))
+            return
+        self._reload_settings()
 
     def _refresh_seq_info(self) -> None:
         """Update the read-only summary of what the run uses (or the next Arm
         would use), with the reason Arm would refuse it, if any
         (docs/decisions/0275, 0279). Runs on every poll; the label is only
         rewritten when the text changes."""
-        if not hasattr(self, "_seq_info_var"):
+        if not self._shown_values() or self._shared or not hasattr(self, "_seq_info_var"):
             return
         values = self._shown_values()
-        s = values.used.config["sequence"]
+        s = values.config["sequence"]
         side = s.get("high_tone_is_left")
         left = "?" if side is None else ("L" if side else "R")
-        seed = s.get("seed")
-        seed_txt = "random each launch" if seed is None else str(seed)
-        # Read-only probe-block summary (params are file-only per ADR-0070, like the
-        # tones/seed; the only live control is the Rig-view abort button). A random
-        # start trial is drawn in each window at arm from the seed (docs/decisions/
-        # 0233; superseding the first-correct-in-window trigger of 0134). The
-        # session's drawn start is shown on the next line by _refresh_probe_start.
+        seed_txt = str(values.seed)
         pb = s.get("probe_blocks", {})
         if pb.get("enabled", False):
             windows = pb.get("windows", []) or []
@@ -3244,8 +2881,6 @@ class Phase3ControlView(VisionActuator):
             f"max-run {s['max_same_run']} \u00b7 {cue_txt} \u00b7 seed {seed_txt}"
             f"{probe_txt}{cap_txt} \u00b7 reward gap "
             f"{self._current_reward_min_interval_ms()} ms")
-        if values.problem and self._run is None:
-            text += f"\n\u26a0 Arm would be refused: {values.problem}"
         if self._seq_info_var.get() != text:
             self._seq_info_var.set(text)
         self._refresh_probe_start()
@@ -3274,7 +2909,7 @@ class Phase3ControlView(VisionActuator):
         win_txt = ", ".join(f"{a}-{b}" for a, b in windows)
         pinned = ( "  [seed pinned in phase3.json - same start every session]"
                    if s.get("seed") is not None else "")
-        st = self._state
+        st = self.ribbon_state()
         if st is not None and st.armed and getattr(st, "probe_enabled", False):
             if not getattr(st, "probe_armed", True):
                 var.set("Probe: disabled by operator")
@@ -3291,37 +2926,13 @@ class Phase3ControlView(VisionActuator):
             if parts:
                 var.set("Probe start: " + "; ".join(parts) + pinned)
                 return
-        starts = probe_start_trials(windows, self._current_seed())
+        starts = self._token.schedule.state.probe_start_trials
         start_txt = ", ".join(f"trial {t}" for t in starts)
-        var.set(f"Probe start: {start_txt} (window {win_txt}; preview from seed){pinned}")
-
-    def _sync_stimulus_lock(self) -> None:
-        """Tk poll: under Files, label the cue-type buttons when the rat's
-        cued preset sets the cue type, for the run or the next Arm
-        (docs/decisions/0275). Whether the buttons can be clicked is
-        :meth:`_sync_settings_locks`' job."""
-        badge = ""
-        if self._shown_settings_from() == FROM_FILES:
-            if self._run is not None:
-                p = self._armed_preset
-                if p is not None and p.sets("cue.stimulus"):
-                    badge = (f"set by preset '{p.name}': "
-                             f"{_STIM_TEXT.get(self._current_stimulus().kind, '?')}")
-            elif self._preset_preview is not None:
-                badge = self._preset_preview[2]
-        var = getattr(self, "_stimulus_badge_var", None)
-        if var is not None and var.get() != badge:
-            var.set(badge)
+        var.set(f"Probe threshold: {start_txt} (window {win_txt}; first correct at or after){pinned}")
 
     def _sync_settings_locks(self) -> None:
-        """Tk poll: under Files only the seed and the probe tick can be
-        changed; under Tab every box. While Phase 3 is armed or a recording
-        runs, nothing can: not the boxes, the switch, the seed, Save or
-        Reload (owner, docs/decisions/0279). The probe tick has its own lock
-        (:meth:`_sync_probe_tick`)."""
-        if not hasattr(self, "_tab_widgets"):
-            return
-        locked = self._probe_tick_locked()
+        locked = self._locked()
+        shared = self._shared is not None
         editable = self._boxes_editable()
 
         def set_state(widget, on, on_state="normal"):
@@ -3335,128 +2946,16 @@ class Phase3ControlView(VisionActuator):
         for w in self._tab_widgets:
             set_state(w, editable)
         set_state(self._gen_combo, editable, "readonly")
-        by_ul = self._reward_by() == REWARD_BY_UL
-        set_state(self._reward_ul_entry, editable and by_ul)
-        set_state(self._pulse_spin, editable and not by_ul)
-        for w in self._unlocked_widgets:
-            set_state(w, not locked)
+        set_state(self._procedure_box, not locked, "readonly")
+        set_state(self._dummy_box, not locked and self._current_animal() == "000", "readonly")
+        set_state(self._probe_tick_box, not locked and bool(self._token))
+        set_state(self._save_btn, not locked and shared)
+        set_state(self._edit_shared_btn, not locked and not shared)
+        set_state(self._reload_btn, not locked)
+        set_state(self._new_btn, not locked and not shared and bool(self._next))
+        self._panel.lock(locked or shared)
         self._sync_debias_enabled()
 
-    def _preview_key(self, animal: str) -> tuple:
-        """What the preset preview depends on: the Animal ID, when the
-        presets file and the roster were last written, and the probe tick."""
-        def mtime(path):
-            try:
-                return os.path.getmtime(path)
-            except (OSError, TypeError, ValueError):
-                return None
-        try:
-            roster = (None if self._registry_injected
-                      else self._animals_path or animals.animals_json_path())
-        except Exception:
-            roster = None
-        return animal, mtime(self._presets_path), mtime(roster), self._probe_on()
-
-    def _preset_preview_now(self) -> tuple:
-        """The preview for the Animal ID in the box, worked out again when
-        the ID, the presets file, the roster or the probe tick changed:
-        ``(key, text, cue-type badge, preset or None, preset name or "")``."""
-        animal = self._current_animal()
-        key = self._preview_key(animal)
-        if self._preset_preview is None or self._preset_preview[0] != key:
-            try:
-                text, badge, preset, name = self._preview_preset(animal)
-            except Exception as e:           # a preview never breaks the poll
-                text, badge, preset, name = (
-                    f"Next arm: preset preview failed ({e})", "", None, "")
-            self._preset_preview = (key, text, badge, preset, name)
-        return self._preset_preview
-
-    def _preview_preset(self, animal: str) -> tuple:
-        """``(text, cue-type badge, preset, name)`` previewing the preset the
-        next arm would apply for ``animal`` under Files (owner,
-        docs/decisions/0275); ``preset`` is None when the rat has none or it
-        would be refused. Re-reads the roster (unless one was injected) and
-        the presets file, without stamping them; the arm reads them again."""
-        reg = (self._animal_registry if self._registry_injected
-               else animals.load_registry(self._animals_path))
-        name = reg.task_preset(animal) if reg is not None else ""
-        if not name:
-            return "Next arm: no preset (phase3.json)", "", None, ""
-        presets = cued_presets.load_presets(self._presets_path)
-        config = self._config
-        high_left = reg.high_tone_is_left(animal)
-        problem = cued_presets.preset_arm_problem(
-            animal=animal, preset_name=name, presets=presets, config=config,
-            high_tone_is_left=high_left, tone_gains=cue_calibration.tone_gains())
-        if problem:
-            return f"\u26a0 Next arm will be refused: {problem}", "", None, name
-        preset = presets.presets[name]
-        merged, _keys = cued_presets.apply_preset(config, preset)
-        merged = _with_probe_on(merged, self._probe_on())
-        stimulus = to_cue_stimulus(merged)
-        side = (bool(high_left) if high_left is not None
-                else bool(config["sequence"].get("high_tone_is_left", True)))
-        text = (f"Next arm: preset '{name}': " + cued_presets.describe_settings(
-            merged, stimulus=stimulus, high_tone_is_left=side))
-        # A reward sized from daily water depends on the preset's trial limit,
-        # so say what it will be before Arm (owner, docs/decisions/0275).
-        daily = reg.daily_water_ml(animal)
-        try:
-            ul, source = session_cap.resolve_reward_ul(
-                daily, reg.reward_ul(animal), to_session_cap_config(merged),
-                default_ul=default_reward_ul(config))
-        except ValueError:
-            ul, source = None, ""
-        if ul is not None and source == session_cap.SOURCE_DAILY_WATER:
-            text += (f" \u00b7 reward {format_volume(ul)} (daily water "
-                     f"{daily:g} mL under this limit)")
-        badge = ""
-        if "cue.stimulus" in cued_presets.preset_values(preset):
-            badge = (f"will be set by preset '{name}': "
-                     f"{_STIM_TEXT.get(stimulus.kind, '?')}")
-        armed = _ArmedPreset(name=name, preset=copy.deepcopy(preset),
-                             path=presets.path, sha256=None)
-        return text, badge, armed, name
-
-    def _refresh_preset_line(self) -> None:
-        """Tk poll: the preset line under the cue row (docs/decisions/0275).
-        While a run holds its values: the run's preset and the values it
-        uses, "none", or under Tab that the preset is not used
-        (docs/decisions/0279). Otherwise a preview for the Animal ID in the
-        box, worked out again when the ID, the presets file or the roster
-        changes."""
-        var = getattr(self, "_preset_var", None)
-        if var is None:
-            return
-        armed = bool(self._enable_var.get())
-        run = self._run
-        if run is not None and run.settings_from == FROM_TAB:
-            up = self._unused_preset
-            text = (f"Preset '{up.name}' not used (Settings from: Tab)"
-                    if up is not None else "Preset: none (Settings from: Tab)")
-        elif run is not None:
-            p = self._armed_preset
-            if p is None:
-                text = "Preset: none (phase3.json)"
-            else:
-                try:
-                    values = cued_presets.describe_settings(
-                        run.used.config, stimulus=run.stimulus,
-                        high_tone_is_left=run.high_tone_is_left)
-                except (TypeError, ValueError) as e:
-                    values = f"(cannot be shown: {e})"
-                how = ("applied at arm" if armed
-                       else "kept for this recording; re-tick Arm to resume")
-                text = f"Preset '{p.name}' ({how}): {values}"
-        else:
-            _key, text, _badge, _preset, name = self._preset_preview_now()
-            if self._settings_from() == FROM_TAB:
-                text = (f"Next arm: preset '{name}' not used (Settings from: "
-                        "Tab)" if name
-                        else "Next arm: no preset (Settings from: Tab)")
-        if var.get() != text:
-            var.set(text)
 
     def _sync_debias_enabled(self) -> None:
         """Enable each intervention's controls to match the generator + its enable
@@ -3506,85 +3005,45 @@ class Phase3ControlView(VisionActuator):
             "intervention block can't push the animal. Turn it off for the block "
             "to work." if on else "")
 
-    def _refresh_arm_warnings(self) -> None:
-        """The red line under the cue row (Tk poll + arm). Names an
-        animals.json or reward_calibration.csv that could not be read at the
-        last arm, and any cue tone with no gain entry in cue_calibration.json
-        (it would play at the uncalibrated full volume; tone runs only, the AM
-        noise cue has its own single level). Non-blocking (ADR-0248). Also a
-        phase3.json that could not be used (which does block arming) and a
-        cue_calibration.json that could not be read (docs/decisions/0243)."""
-        if not hasattr(self, "_arm_warn_var"):
-            return
-        lines = []
-        if self._config_error:
-            # Rules never keeps settings after a failed Reload (it always
-            # unticks), so this variant is Phase 3's own (docs/decisions/0267).
-            now = ("Running on the settings from before the Reload; Phase 3 "
-                   "will not arm again" if self._config_kept else None)
-            lines.append(config_problems.arm_blocked_line(
-                os.path.basename(self._config_path), self._config_error,
-                PHASE3_TASK_NAME, PHASE3_RELOAD_LABEL, now=now))
-        lines += [e for e in (self._roster_error, self._calib_error) if e]
-        cue_cal_error = cue_calibration.load_error()
-        if cue_cal_error:
-            lines.append(
-                f"\u26a0 cue_calibration.json could not be read ({cue_cal_error}). "
-                "Fix it in Setup or by hand.")
-        elif not self._current_stimulus().is_am:
-            s = self._effective_config().get("sequence", {})
-            missing = cue_calibration.uncalibrated_tones(
-                [s.get("high_tone_hz"), s.get("low_tone_hz")])
-            if missing:
-                hz = " and ".join(f"{f} Hz" for f in missing)
-                lines.append(
-                    f"\u26a0 No volume calibration for {hz} in "
-                    "cue_calibration.json: the tone plays at full volume. "
-                    "Calibrate it in Setup.")
-        text = "\n".join(lines)
-        if text == self._arm_warn_var.get():
-            return
-        self._arm_warn_var.set(text)
-        if lines:
-            self._arm_warn.pack(side=tk.TOP, anchor="w", pady=(2, 0))
-        else:
-            self._arm_warn.pack_forget()
 
     # -------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
         pad = {"padx": 6, "pady": 3}
-        root = ttk.Frame(self.frame, padding=8)
-        root.pack(fill=tk.BOTH, expand=True)
+        self._pages = pages = ttk.Notebook(self.frame)
+        pages.pack(fill=tk.BOTH, expand=True)
+        root, details = ttk.Frame(pages), ttk.Frame(pages)
+        pages.add(root, text="Procedure and preview")
+        pages.add(details, text="Settings and sources")
 
-        # Boxes typed in only under Tab, and widgets locked only while armed
-        # or recording (see _sync_settings_locks; docs/decisions/0279).
         self._tab_widgets: list = []
-        self._unlocked_widgets: list = []
+
         arm_row = ttk.Frame(root)
         arm_row.grid(row=0, column=0, columnspan=2, sticky="w", **pad)
         self._enable_var = tk.BooleanVar(value=False)
         arm = ttk.Checkbutton(
-            arm_row, text="Arm Phase 3 (host-owned cued task; firmware = actuator)",
+            arm_row, text="Arm Phase 3",
             variable=self._enable_var)
         self._enable_var.trace_add("write", self._on_enable_write)
         arm.pack(side=tk.LEFT)
         tip(arm, "phase3.arm")
-        # "Settings from": Files (phase3.json + preset + roster) or Tab (the
-        # boxes below). Back to Files for each new rat and after Stop.
-        self._settings_from_var, radios = settings_switch_view.build_switch(
-            arm_row, command=self._on_settings_from_changed,
-            tip_key="phase3.settings_from")
-        self._unlocked_widgets.extend(radios)
 
+        self._procedure_var = tk.StringVar()
+        self._dummy_side_var = tk.StringVar()
+        ttk.Label(arm_row, text="Procedure (blank = roster):").pack(side="left")
+        self._procedure_box = ttk.Combobox(arm_row, textvariable=self._procedure_var, width=24)
+        self._procedure_box.pack(side="left")
+        self._procedure_var.trace_add("write", self.selection_changed)
         cue_box = ttk.Frame(root)
         cue_box.grid(row=1, column=0, columnspan=2, sticky="w", **pad)
-        cue_row = ttk.Frame(cue_box)
-        cue_row.pack(side=tk.TOP, anchor="w")
-        # Set at each arm; packed only while there is something to say.
-        self._arm_warn_var = tk.StringVar(value="")
-        self._arm_warn = ttk.Label(
-            cue_box, textvariable=self._arm_warn_var, foreground="#b00",
-            wraplength=440, justify="left")
+        cue_row = ttk.Frame(details)
+        cue_row.grid(row=1, column=0, columnspan=2, sticky="w", **pad)
+        dummy = ttk.Frame(cue_box)
+        dummy.pack(anchor="w")
+        ttk.Label(dummy, text="000 dry run only: FAST/HIGH =").pack(side="left")
+        self._dummy_box = ttk.Combobox(dummy, values=("", SIDE_LEFT, SIDE_RIGHT),
+                                       textvariable=self._dummy_side_var, width=7)
+        self._dummy_box.pack(side="left")
+        self._dummy_side_var.trace_add("write", self.selection_changed)
         self._choice_var = tk.BooleanVar(value=self._config["cue"]["choice_enabled"])
         c = ttk.Checkbutton(cue_row, text="Choice cue (central stem, up-stem)",
                             variable=self._choice_var)
@@ -3605,13 +3064,6 @@ class Phase3ControlView(VisionActuator):
             tip(rb, "phase3.cue_stimulus")
             self._stimulus_radios.append(rb)
             self._tab_widgets.append(rb)
-        # Shown under Files while a cued preset sets the cue type
-        # (docs/decisions/0275).
-        self._stimulus_badge_var = tk.StringVar(value="")
-        ttk.Label(cue_row, textvariable=self._stimulus_badge_var,
-                  foreground="#b06000").pack(side=tk.LEFT, padx=(6, 0))
-        # The rat's cued preset: applied at arm, previewed before
-        # (docs/decisions/0275).
         self._preset_var = tk.StringVar(value="")
         self._preset_label = ttk.Label(
             cue_box, textvariable=self._preset_var, foreground="#0b5d69",
@@ -3626,20 +3078,20 @@ class Phase3ControlView(VisionActuator):
             value=bool(probe.get("enabled", False)))
         self._probe_tick_box = ttk.Checkbutton(
             cue_box, text="Probe this session",
-            variable=self._probe_tick_var, command=self._refresh_seq_info)
+            variable=self._probe_tick_var, command=self._refresh_preview)
         self._probe_tick_box.pack(side=tk.TOP, anchor="w", pady=(2, 0))
         tip(self._probe_tick_box, "phase3.probe_tick")
 
         self._up_stem_var = tk.BooleanVar(
             value=self._config["cue"]["require_up_stem"])
-        u = ttk.Checkbutton(root, text="   require up-stem direction",
+        u = ttk.Checkbutton(details, text="   require up-stem direction",
                             variable=self._up_stem_var)
         u.grid(row=2, column=0, columnspan=2, sticky="w", **pad)
         tip(u, "phase3.up_stem")
         self._tab_widgets.append(u)
 
         self._return_var = tk.BooleanVar(value=self._config["cue"]["return_enabled"])
-        r = ttk.Checkbutton(root, text="Return cue (return arm, fail-safe)",
+        r = ttk.Checkbutton(details, text="Return cue (return arm, fail-safe)",
                             variable=self._return_var)
         r.grid(row=3, column=0, columnspan=2, sticky="w", **pad)
         tip(r, "phase3.return")
@@ -3647,19 +3099,19 @@ class Phase3ControlView(VisionActuator):
 
         self._reward_incorrect_var = tk.BooleanVar(
             value=self._config["reward"]["reward_incorrect"])
-        ri = ttk.Checkbutton(root, text="Reward incorrect choices (shaping)",
+        ri = ttk.Checkbutton(details, text="Reward incorrect choices (shaping)",
                              variable=self._reward_incorrect_var,
                              command=self._refresh_reward_incorrect_warning)
         ri.grid(row=4, column=0, columnspan=2, sticky="w", **pad)
         tip(ri, "phase3.reward_incorrect")
         self._tab_widgets.append(ri)
 
-        self._build_reward_ui(root, row=5)
+        self._build_reward_ui(details, row=5)
 
-        ttk.Label(root, text="Min confidence:").grid(
+        ttk.Label(details, text="Min confidence:").grid(
             row=6, column=0, sticky="w", **pad)
         self._conf_var = tk.StringVar(value=str(self._config["cue"]["min_confidence"]))
-        conf = ttk.Spinbox(root, from_=0.0, to=1.0, increment=0.05, width=6,
+        conf = ttk.Spinbox(details, from_=0.0, to=1.0, increment=0.05, width=6,
                            textvariable=self._conf_var)
         conf.grid(row=6, column=1, sticky="w", **pad)
         tip(conf, "phase3.min_confidence")
@@ -3672,26 +3124,36 @@ class Phase3ControlView(VisionActuator):
             row=7, column=0, sticky="w", **pad)
         seed_row = ttk.Frame(root)
         seed_row.grid(row=7, column=1, sticky="w", **pad)
-        # Optional pinned seed from phase3.json; null -> a fresh random seed each
-        # launch (FW-0024/ADR-0070). The "New" button still overrides it live.
-        init_seed = resolve_seed(self._config)
-        self._seed_var = tk.StringVar(
-            value=str(init_seed) if init_seed is not None
-            else str(random.randint(1, SEED_MASK)))
-        seed = ttk.Entry(seed_row, width=12, textvariable=self._seed_var)
+        self._seed_var = tk.StringVar()
+        seed = ttk.Entry(seed_row, textvariable=self._seed_var, state="readonly", width=12)
         seed.pack(side=tk.LEFT)
         tip(seed, "phase3.seed")
         newb = ttk.Button(seed_row, text="New", width=5, command=self._new_seed)
+        self._new_btn = newb
         newb.pack(side=tk.LEFT, padx=(4, 0))
         tip(newb, "phase3.new_seed")
-        self._unlocked_widgets += [seed, newb]
-        ttk.Label(root, text="(applied when you arm)").grid(
-            row=8, column=1, sticky="w", padx=6)
 
-        self._build_settings_ui(root, row=9)
-        self._show_in_boxes(self._files_values(self._next_preset()),
-                            force=True)
-        self._sync_settings_locks()
+        self._panel = PreviewPanel(root, edit=self._edit_session, undo=self._undo,
+                                   reset=self._reset_edits)
+        self._panel.grid(row=8, column=0, columnspan=2, sticky="ew")
+        self._build_settings_ui(details, row=7)
+        actions = ttk.Frame(details)
+        actions.grid(row=0, column=0, columnspan=2, sticky="w")
+        self._edit_shared_btn = ttk.Button(actions, text="Edit shared procedure", command=self._edit_shared)
+        self._save_btn = ttk.Button(actions, text="Save shared", command=self._save_settings)
+        self._reload_btn = ttk.Button(actions, text=PHASE3_RELOAD_LABEL, command=self._reload_settings)
+        for button in (self._edit_shared_btn, self._save_btn, self._reload_btn):
+            button.pack(side="left")
+        ttk.Label(details, textvariable=self._preset_var, wraplength=540).grid(
+            row=8, column=0, columnspan=2, sticky="w")
+        for variable in (self._reward_ul_var, self._topups_var, self._reward_incorrect_var,
+                         self._choice_var, self._return_var, self._up_stem_var, self._conf_var,
+                         self._stimulus_var, self._am_fast_var, self._am_slow_var,
+                         self._high_hz_var, self._low_hz_var, self._gen_var, self._probe_tick_var,
+                         self._probe_windows_var, self._probe_len_var, self._cap_on_var,
+                         self._cap_trials_var, self._cap_minutes_var, *self._debias_vars().values(),
+                         *self._alternation_vars().values()):
+            variable.trace_add("write", self._field_changed)
 
         ttk.Separator(root, orient="horizontal").grid(
             row=11, column=0, columnspan=2, sticky="ew", pady=(8, 4))
@@ -3728,18 +3190,6 @@ class Phase3ControlView(VisionActuator):
         self._build_debias_ui(box, row=3)
         self._refresh_seq_info()
 
-        btns = ttk.Frame(root)
-        btns.grid(row=row + 1, column=0, columnspan=2, sticky="w", padx=6, pady=3)
-        save = ttk.Button(btns, text="Save to phase3 defaults",
-                          command=self._save_settings)
-        save.pack(side=tk.LEFT)
-        tip(save, "phase3.save_settings")
-        self._save_btn = save
-        reload_btn = ttk.Button(btns, text="Reload phase3.json",
-                                command=self._reload_settings)
-        reload_btn.pack(side=tk.LEFT, padx=(6, 0))
-        tip(reload_btn, "phase3.reload_config")
-        self._unlocked_widgets += [save, reload_btn]
 
     def _build_sound_ui(self, parent: ttk.Frame, *, row: int) -> None:
         """The boxes WP-4M8c adds: noise rates, tone pitches, the side
@@ -3777,12 +3227,7 @@ class Phase3ControlView(VisionActuator):
         side = ttk.Frame(frame)
         side.grid(row=2, column=0, columnspan=4, sticky="w", pady=2)
         ttk.Label(side, text="FAST/HIGH =").pack(side=tk.LEFT)
-        for value, text in ((SIDE_LEFT, "LEFT"), (SIDE_RIGHT, "RIGHT")):
-            rb = ttk.Radiobutton(side, text=text, value=value,
-                                 variable=self._side_var)
-            rb.pack(side=tk.LEFT, padx=(4, 0))
-            tip(rb, "phase3.side")
-            self._tab_widgets.append(rb)
+        ttk.Label(side, textvariable=self._side_var).pack(side=tk.LEFT)
         ttk.Label(side, textvariable=self._side_source_var,
                   foreground="#555").pack(side=tk.LEFT, padx=(6, 0))
 
@@ -3941,122 +3386,25 @@ class Phase3ControlView(VisionActuator):
         self._sync_debias_enabled()
 
     def _build_reward_ui(self, root: ttk.Frame, *, row: int) -> None:
-        """Reward controls: the correct-choice prime reward as a volume (uL)
-        or a valve time (ms) (docs/decisions/0279), the number of lick
-        top-ups at the well, and a live dispensed-volume estimate (ADR-0069).
-        All apply on the next arm (like the seed)."""
-        box = ttk.LabelFrame(root, text="Reward (central well)")
+        box = ttk.LabelFrame(root, text="Reward")
         box.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=3)
-
-        self._reward_by_var = tk.StringVar(value=REWARD_BY_MS)
-        self._reward_ul_var = tk.StringVar(value="")
-        by_ul = ttk.Radiobutton(box, text="uL:", value=REWARD_BY_UL,
-                                variable=self._reward_by_var,
-                                command=self._sync_settings_locks)
-        by_ul.grid(row=0, column=0, sticky="w", padx=(6, 0), pady=3)
-        tip(by_ul, "phase3.reward_by_ul")
+        ttk.Label(box, text="µL:").grid(row=0, column=0)
+        self._reward_ul_var = tk.StringVar()
         self._reward_ul_entry = ttk.Entry(box, width=6,
                                           textvariable=self._reward_ul_var)
         self._reward_ul_entry.grid(row=0, column=1, sticky="w", padx=(2, 6),
                                    pady=3)
         tip(self._reward_ul_entry, "phase3.reward_ul")
-        by_ms = ttk.Radiobutton(box, text="Pulse (ms):", value=REWARD_BY_MS,
-                                variable=self._reward_by_var,
-                                command=self._sync_settings_locks)
-        by_ms.grid(row=0, column=2, sticky="w", padx=(6, 0), pady=3)
-        tip(by_ms, "phase3.reward_by_ms")
-        self._tab_widgets += [by_ul, by_ms]
-        self._pulse_var = tk.StringVar(value=str(self._config["reward"]["pulse_ms"]))
-        pulse = ttk.Spinbox(box, from_=10, to=2000, increment=10, width=7,
-                            textvariable=self._pulse_var,
-                            command=self._refresh_reward_readout)
-        pulse.grid(row=0, column=3, sticky="w", padx=6, pady=3)
-        tip(pulse, "phase3.reward_pulse_ms")
-        self._pulse_spin = pulse
+        self._tab_widgets.append(self._reward_ul_entry)
 
         ttk.Label(box, text="Max top-ups (licks):").grid(
             row=0, column=4, sticky="w", padx=6, pady=3)
         self._topups_var = tk.StringVar(value=str(self._config["reward"]["max_topups"]))
         topups = ttk.Spinbox(box, from_=0, to=20, increment=1, width=5,
-                             textvariable=self._topups_var,
-                             command=self._refresh_reward_readout)
+                             textvariable=self._topups_var)
         topups.grid(row=0, column=5, sticky="w", padx=6, pady=3)
         tip(topups, "phase3.max_topups")
         self._tab_widgets.append(topups)
-        # Under Files, which file the reward came from.
-        self._pulse_badge_var = tk.StringVar(value="")
-        ttk.Label(box, textvariable=self._pulse_badge_var,
-                  foreground="#b06000").grid(
-            row=0, column=6, sticky="w", padx=6, pady=3)
-
-        self._reward_vol_var = tk.StringVar(value="")
-        ttk.Label(box, textvariable=self._reward_vol_var, foreground="#555").grid(
-            row=1, column=0, columnspan=7, sticky="w", padx=6, pady=(0, 3))
-        self._refresh_reward_readout()
-
-    def _refresh_reward_readout(self) -> None:
-        """Update the calibrated per-trial reward-volume estimate for the
-        reward the run uses, or the next Arm would use (ADR-0019/0069), with
-        the volume and file it was sized from (docs/decisions/0191, 0279).
-        Runs on the Tk thread (spinbox command + poll), so it never touches
-        the actuation thread's tallies.
-
-        A volume that cannot be sized shows the refusal instead
-        (docs/decisions/0270); while armed, a Reward field that no longer
-        names the liquid the reward was sized for is warned about."""
-        sizing = self._reward_sizing()
-        pulse_ms, source, daily = (sizing.pulse_ms, sizing.source,
-                                   sizing.daily_water_ml)
-        ul = sizing.volume_ul
-        files = self._shown_settings_from() == FROM_FILES
-        if sizing.refusal:
-            text = f"\u26a0 {sizing.refusal}"
-        else:
-            per = reward_volume_ul(pulse_ms, port=self.reward_port(),
-                                   liquid=sizing.liquid)
-            pulses = 1 + self._current_max_topups()
-            text = (f"\u2248 {format_volume(per)}/pulse  \u00b7  up to {pulses} "
-                    f"pulses/trial = {format_volume(per * pulses)}")
-            what = None
-            if source == session_cap.SOURCE_DAILY_WATER:
-                what = (f"per-animal: daily {daily:g} mL in animals.json "
-                        f"-> {ul:g} uL")
-            elif source == session_cap.SOURCE_REWARD_UL:
-                what = f"per-animal: reward_ul {ul:g} uL in animals.json"
-            elif source == session_cap.SOURCE_CONFIG_UL:
-                what = f"default reward_ul {ul:g} uL in phase3.json"
-            elif source == session_cap.SOURCE_TAB_UL:
-                what = f"{ul:g} uL typed on the tab"
-            if what:
-                text += f"   [{what} -> {pulse_ms} ms]"
-                now = normalize_liquid(self._reward_liquid())
-                if self._armed_reward is sizing and now != sizing.liquid:
-                    text += (f"\n\u26a0 The Reward field now says "
-                             f"{liquid_label(now)}, but this reward was sized "
-                             f"at arm for {liquid_label(sizing.liquid)}. "
-                             "Untick and re-tick Arm outside a recording to "
-                             "size it again.")
-        if self._armed_reward is not None and self.is_armed():
-            other_rat = session_start.phase3_reward_animal_refusal(
-                MODE_PHASE3, start_animal=self._current_animal(),
-                sized_for=self._armed_reward.animal,
-                normalize=self._cue_registry().normalize)
-            if other_rat is not None:
-                first_line = other_rat.message.split("\n", 1)[0]
-                text += (f"\n\u26a0 {first_line} Untick and re-tick Arm "
-                         "before Start.")
-        if self._reward_vol_var.get() != text:
-            self._reward_vol_var.set(text)
-        badge = ""
-        if files:
-            where = ("animals.json" if source in (
-                session_cap.SOURCE_REWARD_UL, session_cap.SOURCE_DAILY_WATER)
-                else "phase3.json")
-            badge = f"from {where}"
-            if sizing.refusal:
-                badge += " (cannot be sized)"
-        if self._pulse_badge_var.get() != badge:
-            self._pulse_badge_var.set(badge)
 
     def _build_progress_ui(self, root: ttk.Frame, *, row: int) -> None:
         """Build the trial ribbon + scrollable planned-trial list (ADR-0051).
@@ -4089,8 +3437,6 @@ class Phase3ControlView(VisionActuator):
     def _schedule_poll(self) -> None:
         if self._closed:
             return
-        self._in_poll = True
-        self._next_cache = None
         try:
             if self._closing and not self._session_id:
                 # Quit before Start timed out. Until the worker hands back,
@@ -4098,25 +3444,18 @@ class Phase3ControlView(VisionActuator):
                 self._request_stop_silence()
             elif self._sealed and not self._session_id and self._cue_off_pending:
                 self._retry_cue_off()  # safety only; never stamp the closed file
-            self._sync_probe_tick()
-            if self._shown_settings_from() == FROM_FILES:
-                self._show_in_boxes(self._shown_values())
+            if not self._locked() and (self._dirty or self._selection != self._selection_now()
+                                      or self._stamp != self._file_stamp()):
+                self._refresh_preview()
             self._publish_snapshot()
-            self._maybe_ask_version()
-            self._refresh_preset_line()
-            self._sync_stimulus_lock()
+            if self._shown_values():
+                self._maybe_ask_version()
             self._sync_settings_locks()
             self._status_var.set(self._status_text)
-            self._refresh_reward_readout()
-            self._refresh_arm_warnings()
             self._refresh_seq_info()
             self._refresh_progress()
-            self._watch_config_edits()
         except tk.TclError:
             return
-        finally:
-            self._in_poll = False
-            self._next_cache = None
         try:
             self.frame.after(POLL_INTERVAL_MS, self._schedule_poll)
         except tk.TclError:
@@ -4125,25 +3464,30 @@ class Phase3ControlView(VisionActuator):
     def _publish_snapshot(self) -> None:
         """Tk poll: snapshot the gate + tunables the actuation thread needs, so
         the thread never reads Tk state (ADR-0043)."""
-        values = self._shown_values()
+        if self._run is None:
+            self._act_snapshot = replace(self._act_snapshot, gate_open=False,
+                                         disarm_count=self._disarm_count)
+            return
+        values = self._run
         pulse_ms, pulse_source, daily_water_ml = self._resolve_reward_pulse()
         self._act_snapshot = _Phase3Snapshot(
             gate_open=self._gate_open(),
             params=self._current_params(),
             seed=self._current_seed(),
-            reward_incorrect=values.reward_incorrect,
+            levels=values.levels, liquid=values.liquid,
+            reward_incorrect=values.config["reward"]["reward_incorrect"],
             reward_pulse_ms=pulse_ms,
             reward_pulse_source=pulse_source,
             daily_water_ml=daily_water_ml,
             max_topups=self._current_max_topups(),
-            reward_port=int(self._config["reward"]["port"]),
+            reward_port=self.reward_port(),
             reward_min_interval_ms=self._current_reward_min_interval_ms(),
             trial_config=self._current_trial_config(),
             cue_mapping_source=values.cue_source,
             cue_mapping_overrides=values.cue_overrides,
             stimulus=self._current_stimulus(),
             position_source=self._position_source(),
-            animal=self._current_animal(),
+            animal=values.animal,
             session_id=self._session_id,
             session_out_dir=self._session_out_dir,
             session_t0=self._session_t0,
@@ -4152,18 +3496,6 @@ class Phase3ControlView(VisionActuator):
             disarm_count=self._disarm_count)
 
     def _on_enable_write(self, *_args) -> None:
-        """Arm-checkbox trace: count each untick (docs/decisions/0210); on a
-        fresh tick outside a recording, re-read the roster and reward
-        calibration (ADR-0248) and take every value of the run from the
-        switch's position, kept until the run ends: a re-tick or a Restart
-        inside the recording runs on the same values (owner,
-        docs/decisions/0279).
-
-        A tick is undone with an explanation while phase3.json could not be
-        used, so the rig never runs a rat on the built-in defaults
-        (docs/decisions/0243), while the rat's preset is refused (0275), while
-        a volume cannot be sized from a measured calibration curve (0270), or
-        while a Tab value is refused (docs/decisions/0278)."""
         try:
             armed = bool(self._enable_var.get())
         except tk.TclError:
@@ -4183,164 +3515,73 @@ class Phase3ControlView(VisionActuator):
                 self._refuse_arm("CUE_OFF not sent. Check sound and the broker "
                                  "connection before arming again.")
                 return
-        if armed and self._config_error:
-            self._refuse_arm(config_problems.arm_refusal_text(
-                os.path.basename(self._config_path), self._config_error,
-                PHASE3_TASK_NAME, PHASE3_RELOAD_LABEL))
-            return
         if not armed:
             self._disarm_count += 1
-            self._armed_reward = None
-            if settings_switch.release_on_untick(bool(self._session_id)):
-                # Outside a recording an untick ends the run; inside one it
-                # pauses it, and the run keeps its values (docs/decisions/0279),
-                # its preset (0275) and its probe tick (0276).
+            if not self._session_id:
                 self._end_run_values()
-        else:
-            if not self._was_armed:
-                fresh = settings_switch.fresh_arm(self._run is not None)
-                if self._armed_probe_on is None:
-                    # A fresh run takes the tick; a resume in the recording
-                    # keeps the run's value (docs/decisions/0276).
-                    self._armed_probe_on = self._probe_on()
-                self._reload_at_arm()
-                mode = self._settings_from() if fresh else self._run.settings_from
-                problem = self._apply_preset_at_arm(mode)
-                if problem:
-                    self._refuse_arm(f"{problem}\n\nPhase 3 was not armed.")
+            self._publish_snapshot()
+        elif not self._was_armed:
+            if self._run is None:
+                self._refresh_preview()
+                if self._shared or not self._next:
+                    self._refuse_arm("Finish the shared edit" if self._shared else self._problem)
                     return
-                if fresh:
-                    # After the preset: a reward sized from daily_water_ml uses
-                    # the preset's trial limit (docs/decisions/0191, 0275).
-                    self._next_cache = None
-                    values = self._build_values(mode, self._armed_preset)
-                    if values.problem:
-                        self._refuse_arm(
-                            f"{values.problem}\n\nPhase 3 was not armed.")
-                        return
-                    self._run = values
-                    if mode == FROM_FILES:
-                        self._show_in_boxes(values)
-                    self._sync_settings_locks()
-                    self._refresh_seq_info()
-            if self._run is not None:
-                self._armed_reward = self._run.sizing
-                if not self._was_armed and not self._session_id:
-                    # A frame can arrive before the next screen refresh.
-                    # Replace the previous animal's settings before reopening
-                    # the worker after Stop or a controller switch (ADR-0287).
-                    if self._sealed:
-                        self._publish_snapshot()
-                    self._allow_new_run()
+                shown = self._preview.current
+                plan = shown.proposed
+                try:
+                    data = self._roster_path.read_bytes()
+                    if sha256(data).hexdigest() != plan.roster_sha256:
+                        raise ValueError("Roster changed. Review the preview again.")
+                    self._animal_registry = animals.AnimalRegistry(
+                        animals.normalize_records(json.loads(data)["animals"]))
+                    use_prepared_calibration(dict(plan.inputs)["reward_calibration.csv"])
+                except (OSError, ValueError) as exc:
+                    self._refuse_arm(str(exc))
+                    return
+                self._prepared, self._run = shown, self._next
+            problem = self._stimulus_block()
+            if problem:
+                self._refuse_arm(problem)
+                return
+            self._publish_snapshot()
+            if not self._session_id:
+                self._allow_new_run()
         self._was_armed = armed
+        self._sync_settings_locks()
 
-    def _end_run_values(self) -> None:
-        """The run is over (Stop, or an untick or refusal outside a
-        recording): drop what it held, so the next tick takes everything
-        afresh."""
-        self._armed_preset = None
-        self._unused_preset = None
-        self._armed_probe_on = None
-        self._run = None
-        self._next_cache = None
+    def _end_run_values(self):
+        self._run = self._prepared = None
 
-    def _refuse_arm(self, text: str) -> None:
-        """Undo a tick of Arm that must not stand, and say why."""
+    def _refuse_arm(self, text):
         self._refusing_arm = True
         try:
             self._enable_var.set(False)
         finally:
             self._refusing_arm = False
         if not self._session_id:
-            self._end_run_values()          # never armed; a paused run keeps its
-        messagebox.showerror("Arm Phase 3", text)
+            self._end_run_values()
+        self._was_armed = False
+        self._publish_snapshot()
+        messagebox.showerror(f"Arm {PHASE3_TASK_NAME}", text)
 
-    def _reload_at_arm(self) -> None:
-        """Re-read ``animals.json`` (unless a registry was injected) and
-        ``reward_calibration.csv``, and stamp both, so the cue mapping and
-        reward width this arm publishes come from the files as they are now.
-        Runs on the Tk thread, before the next poll publishes the snapshot the
-        trial header is written from (ADR-0248).
-
-        Skipped while a recording is running once this tab has read at an arm:
-        a mid-recording re-arm resumes the same run (ADR-0210), which must keep
-        the files it started with. A roster file that exists but can't be read
-        keeps the roster read before and shows a red warning, rather than
-        falling back to phase3.json unseen. The read, the rule and the wording
-        are shared with the Rules tab (docs/decisions/0264)."""
-        if not arm_inputs.should_read_at_arm(
-                recording=bool(self._session_id),
-                read_at_arm_before=bool(self._arm_stamps)):
-            return
-        inputs = arm_inputs.read_arm_inputs(
-            read_roster=not self._registry_injected,
-            roster_path=self._animals_path or None,
-            previous_registry=self._animal_registry)
-        self._animal_registry = inputs.registry
-        self._arm_stamps = inputs.stamps
-        notes = arm_inputs.arm_input_notes(
-            inputs,
-            no_roster_fallback="rewards and cue sides come from phase3.json")
-        self._roster_error = notes.roster
-        self._calib_error = notes.calibration or notes.skipped_rows
-        # The presets file is read with them; its stamp joins the Start check
-        # only for a rat that has a preset (owner, docs/decisions/0275).
-        self._preset_file = cued_presets.load_presets(self._presets_path)
-        self._preset_stamp = stamp_files(
-            {PRESETS_STAMP: self._presets_path})[PRESETS_STAMP]
-        self._refresh_arm_warnings()
-
-    def _apply_preset_at_arm(self, mode: str = FROM_FILES) -> str:
-        """Look up the rat's cued preset and check it (docs/decisions/0274,
-        0275): "" and the preset kept for the run (None for a rat without
-        one), or the plain refusal text with nothing changed.
-
-        Uses the roster and presets file read at this arm, or, for a re-tick
-        inside a recording, those the recording started with. The tone check
-        gets the loaded cue_calibration.json gains, and the sound is
-        phase3.json's unless the preset sets it. Under Tab (``mode``) the
-        preset is not checked or used, but kept as unused so the bundle
-        names it and keeps the presets file. That file is not stamped, so
-        an edit after Arm does not block Start: it cannot change what the
-        run uses (owner, docs/decisions/0279)."""
-        reg = self._cue_registry()
-        animal = self._current_animal()
-        name = reg.task_preset(animal) if reg is not None else ""
-        self._unused_preset = None
-        if not name:
-            self._armed_preset = None
-            return ""
-        if self._preset_file is None:          # never read at an arm yet
-            self._preset_file = cued_presets.load_presets(self._presets_path)
-            self._preset_stamp = stamp_files(
-                {PRESETS_STAMP: self._presets_path})[PRESETS_STAMP]
-        if mode == FROM_TAB:
-            self._armed_preset = None
-            self._unused_preset = _ArmedPreset(
-                name=name,
-                preset=copy.deepcopy(self._preset_file.presets.get(name) or {}),
-                path=self._preset_file.path, sha256=self._preset_stamp[2])
-            return ""
-        config = self._config
-        problem = cued_presets.preset_arm_problem(
-            animal=animal, preset_name=name, presets=self._preset_file,
-            config=config,
-            high_tone_is_left=(reg.high_tone_is_left(animal)
-                               if reg is not None else None),
-            tone_gains=cue_calibration.tone_gains())
-        if problem:
-            return problem
-        self._armed_preset = _ArmedPreset(
-            name=name, preset=copy.deepcopy(self._preset_file.presets[name]),
-            path=self._preset_file.path, sha256=self._preset_stamp[2])
-        self._arm_stamps = {**self._arm_stamps, PRESETS_STAMP: self._preset_stamp}
-        return ""
-
-    def files_changed_since_arm(self) -> list:
-        """Names of the files read at arm that changed on disk since (empty
-        when nothing changed or Phase 3 was never armed). Session Start refuses
-        to start while this is non-empty (ADR-0248)."""
-        return changed_since(self._arm_stamps) if self._arm_stamps else []
+    def files_changed_since_arm(self):
+        if not self._prepared:
+            return []
+        plan = self._prepared.proposed
+        paths = self._paths()
+        changed = []
+        for name, data in (*plan.inputs, ("animals.json", None)):
+            try:
+                current = paths[name].read_bytes()
+                if name == "animals.json":
+                    if sha256(current).hexdigest() == plan.roster_sha256:
+                        continue
+                elif current == data:
+                    continue
+            except OSError:
+                pass
+            changed.append(name)
+        return changed
 
     def armed_animal(self) -> Optional[str]:
         """The animal id of the run Start would take over (its trial file's
@@ -4370,7 +3611,7 @@ class Phase3ControlView(VisionActuator):
         """The animal registry this tab resolves the cue mapping and reward
         from, read at the last arm. Session Start uses it to check the typed id,
         so both agree on the roster (ADR-0248)."""
-        return self._cue_registry()
+        return self._animal_registry
 
     # ---------------------------------------------------- task interface
     # The rest of what the Session panel asks a task tab
@@ -4378,11 +3619,10 @@ class Phase3ControlView(VisionActuator):
     mode = MODE_PHASE3
 
     def start_checks(self) -> StartChecks:
-        armed = self._armed_reward if self.is_armed() else None
-        return StartChecks(files_changed=list(self.files_changed_since_arm()),
+        return StartChecks(files_changed=self.files_changed_since_arm(),
                            rearm_pending=bool(self.rearm_pending()),
-                           reward_sized_for=(armed.animal if armed is not None
-                                             else None))
+                           prepared=self._prepared if self.is_armed() else None,
+                           reward_sized_for=self._run.animal if self._run and self.is_armed() else None)
 
     def withdraw_permission(self, cutoff: dict) -> None:
         self._stop_silenced_iso = None
@@ -4437,10 +3677,8 @@ class Phase3ControlView(VisionActuator):
         """Release writers and prepare fresh defaults before the next click."""
         self.set_session_context()
         self._end_run_values()
-        self._new_seed_after_stop()
-        self._switch_reset.see_stop()
-        self._sync_probe_tick()
         self._closing = False
+        self._reset_draft()
 
     def stream_paths(self) -> dict:
         return collect_parts(MODE_PHASE3, [
@@ -4448,58 +3686,30 @@ class Phase3ControlView(VisionActuator):
             ("phase3_excursions", self.current_excursion_path)],
             keep_failed=True)
 
-    def manifest_provenance(self) -> dict:
-        """The cue mapping (ADR-0186), the session cap (ADR-0190) and the
-        reward sizing (ADR-0191) the run is armed under, plus its cued preset
-        when it has one, used or not (docs/decisions/0275, 0279; absent
-        otherwise)."""
+    def manifest_provenance(self):
         parts = [("cue_mapping", self.resolved_cue_mapping),
                  ("session_cap", self.resolved_session_cap),
                  ("reward_policy", self.resolved_reward_policy)]
-        if self._armed_preset is not None or self._unused_preset is not None:
+        if self._prepared and self._prepared.proposed.selection.phase:
             parts.append(("cued_preset", self.resolved_cued_preset))
         return collect_parts(MODE_PHASE3, parts)
 
     def resolved_cued_preset(self) -> Optional[dict]:
-        """``{name, file, sha256}`` of the run's cued preset (the file as read
-        at arm), or None without one (docs/decisions/0275). A preset rat
-        armed under Settings from: Tab adds ``"used": false`` (owner,
-        docs/decisions/0279; absent means used) and its sha256 is the file
-        as it is now, i.e. the copy Start puts in the bundle, since an edit
-        after Arm does not block Start for an unused preset."""
-        p = self._armed_preset
-        if p is not None:
-            return {"name": p.name, "file": os.path.basename(p.path),
-                    "sha256": p.sha256}
-        p = self._unused_preset
-        if p is None:
+        if not self._prepared or not self._prepared.proposed.selection.phase:
             return None
-        _path, _mtime, digest = stamp_files(
-            {PRESETS_STAMP: p.path})[PRESETS_STAMP]
-        return {"name": p.name, "file": os.path.basename(p.path),
-                "sha256": digest, "used": False}
+        plan = self._prepared.proposed
+        return dict(name=plan.selection.phase, file=PRESETS_STAMP,
+                    sha256=sha256(dict(plan.inputs)[PRESETS_STAMP]).hexdigest())
 
     def config_copy(self):
-        """phase3.json's bytes as the tab loaded (or last saved) them, so an
-        edit on disk without Reload cannot make the bundle's copy disagree
-        with the run (owner, docs/decisions/0277). None when no good file is
-        loaded: the snapshot then copies the file on disk, so the bundle
-        shows what was wrong."""
-        if self._config_unusable() or self._config_bytes is None:
-            return None
-        return (task_summary.PHASE3_COPY, self._config_bytes)
+        # The v3 writer takes the original bytes through StartChecks.
+        return None
 
-    def config_files(self) -> dict:
-        """The presets file, copied into the bundle only when the run has a
-        cued preset, used or not (owner, docs/decisions/0275, 0279). For a
-        used preset Start refused if it changed since arm, so the copy is the
-        file the preset was read from; for an unused one the manifest's
-        sha256 is taken from the file as copied."""
-        p = self._armed_preset or self._unused_preset
-        return {} if p is None else {cued_presets.PRESETS_FILE_NAME: p.path}
+    def config_files(self):
+        return {}
 
-    def stage_label(self) -> str:
-        return "Phase 3"
+    def stage_label(self):
+        return PHASE3_TASK_NAME
 
     def current_trial_index(self) -> Optional[int]:
         snap = self.published_state()
@@ -4536,18 +3746,10 @@ class Phase3ControlView(VisionActuator):
             restart_water=parts["restart_water"])
 
     def _current_reward_min_interval_ms(self) -> int:
-        """Phase 3's reward backstop from the loaded phase3.json
-        (docs/decisions/0243); the default if it is malformed (load already
-        blocked arming), so the poll never crashes."""
-        try:
-            return reward_min_interval_ms(self._config)
-        except (TypeError, ValueError):
-            return DEFAULT_GLOBAL_MIN_INTERVAL_MS
+        return reward_min_interval_ms(self._effective_config())
 
     def _current_session_cap(self) -> SessionCapConfig:
-        """The session cap the run is armed under, or the next Arm would use
-        (docs/decisions/0190): phase3.json with the rat's preset under Files
-        (0275), the limit boxes under Tab (0279); fixed at Arm."""
+        """The prepared limit, fixed at Arm (ADR-0294)."""
         return self._shown_values().session_cap
 
     def _current_animal(self) -> str:
@@ -4560,44 +3762,11 @@ class Phase3ControlView(VisionActuator):
         except Exception:
             return ""
 
-    def _cue_registry(self):
-        """The canonical animal registry: loaded on first use, then re-read at
-        each arm (ADR-0248). Best-effort: an absent/malformed resources repo
-        yields an empty registry (ADR-0075). A registry injected at
-        construction is used as-is (tests)."""
-        if self._animal_registry is None:
-            try:
-                self._animal_registry = animals.load_registry(self._animals_path)
-            except Exception:
-                self._animal_registry = animals.AnimalRegistry()
-        return self._animal_registry
-
-    def _roster_cue_mapping(self):
-        """Resolve the cue->side mapping for the CURRENT animal from the
-        roster (ADR-0186), as Files uses it.
-
-        ``animals.json`` (schema v3) is authoritative when it records a per-animal
-        ``high_tone_is_left``; otherwise the rig falls back to ``phase3.json``'s
-        value. Returns ``(resolved_value, source, overrides_config)`` where
-        ``source`` is ``"animals.json"`` or ``"config"`` and ``overrides_config``
-        is True when a per-animal value DISAGREED with phase3.json (so the operator
-        can be shown the override). None (unset) is NOT the same as False - only a
-        real per-animal bool overrides the config default."""
-        config_default = bool(self._config["sequence"].get("high_tone_is_left", True))
-        reg = self._cue_registry()
-        per_animal = (reg.high_tone_is_left(self._current_animal())
-                      if reg is not None else None)
-        if per_animal is None:
-            return config_default, "config", False
-        return per_animal, "animals.json", (per_animal != config_default)
 
     def _resolve_cue_mapping(self):
-        """``(value, source, overrides_config)`` of the cue->side mapping the
-        run uses, or the next Arm would use: the roster's or phase3.json's
-        under Files (ADR-0186), the side buttons' (source "tab") under Tab
-        (docs/decisions/0279)."""
+        """Prepared cue side, its source and whether it overrides the procedure."""
         values = self._shown_values()
-        return (values.high_tone_is_left, values.cue_source,
+        return (values.config["sequence"]["high_tone_is_left"], values.cue_source,
                 values.cue_overrides)
 
     def resolved_cue_mapping(self) -> dict:
@@ -4614,194 +3783,22 @@ class Phase3ControlView(VisionActuator):
         return {"enabled": bool(cap.enabled), "max_trials": int(cap.max_trials),
                 "max_minutes": float(cap.max_minutes)}
 
-    def _size_reward(self, preset: Optional[_ArmedPreset] = None
-                     ) -> _RewardSizing:
-        """Size the correct-choice prime pulse for the CURRENT animal and the
-        liquid in the line under Files, now (docs/decisions/0191), with
-        ``preset`` (the rat's cued preset, or None) laid over phase3.json.
-
-        Priority (owner, docs/decisions/0279): the animal's explicit
-        ``reward_ul`` in animals.json (v4); else phase3.json's default
-        ``reward.reward_ul``; else the animal's ``daily_water_ml`` -> a
-        per-reward volume via ``session_cap.reward_ul_for_target`` under the
-        session cap; else phase3.json's ``reward.pulse_ms``. A volume becomes
-        a width through ``width_for_volume``, the step shaping uses
-        (docs/decisions/0264). A volume with no measured curve for this port
-        and liquid, or one the curve turns into no time above 0 ms, is not
-        sized: the result carries the shared refusal and the tick of Arm is
-        undone (docs/decisions/0270). The daily target is kept whichever
-        branch sized the reward, for the water-target readout."""
-        try:
-            config_ms = int(self._config["reward"]["pulse_ms"])
-        except (KeyError, TypeError, ValueError):
-            config_ms = Phase3Config().reward_pulse_ms
-        liquid = normalize_liquid(self._reward_liquid())
-        reg = self._cue_registry()
-        animal = self._current_animal()
-        daily = reg.daily_water_ml(animal) if reg is not None else None
-        explicit = reg.reward_ul(animal) if reg is not None else None
-        config = _RewardSizing(config_ms, session_cap.SOURCE_CONFIG, daily,
-                               explicit, liquid, animal)
-        try:
-            cfg = (self._config if preset is None
-                   else cued_presets.apply_preset(self._config, preset.preset)[0])
-            ul, source = session_cap.resolve_reward_ul(
-                daily, explicit, to_session_cap_config(cfg),
-                default_ul=default_reward_ul(self._config))
-        except (TypeError, ValueError):
-            return config
-        if ul is None:
-            return config
-        port = self.reward_port()
-        width = width_for_volume(ul, port=port, liquid=liquid)
-        rat = animal or "(blank Animal ID)"
-        refusal = cannot_size_text(width, ul, port, liquid,
-                                   f"reward for rat {rat}")
-        if refusal:
-            return _RewardSizing(config_ms, source, daily, explicit, liquid,
-                                 animal, refusal, volume_ul=ul)
-        return _RewardSizing(width.pulse_ms, source, daily, explicit, liquid,
-                             animal, volume_ul=ul)
-
-    def _reward_sizing(self) -> _RewardSizing:
-        """The reward the run uses: the one kept with the run's values
-        (sized at the fresh tick of Arm; docs/decisions/0270, 0279), else
-        the reward the next Arm would use."""
-        return self._shown_values().sizing
-
     def _resolve_reward_pulse(self):
-        """``(pulse_ms, source, daily_water_ml)`` of :meth:`_reward_sizing`,
-        published on the Tk poll like the cue mapping. A reward that cannot be
-        sized publishes the field's width as "config"; Arm cannot be ticked
-        then, so no run uses it."""
-        sizing = self._reward_sizing()
-        if sizing.refusal:
-            return (sizing.pulse_ms, session_cap.SOURCE_CONFIG,
-                    sizing.daily_water_ml)
-        return sizing.pulse_ms, sizing.source, sizing.daily_water_ml
+        values = self._shown_values()
+        return values.config["reward"]["pulse_ms"], "reward_calibration.csv", values.daily_water_ml
 
     def reward_port(self) -> int:
-        """The task reward port (firmware index) from the armed config - the
-        curve the water figures are read on (docs/decisions/0238)."""
-        return int(self._config["reward"]["port"])
+        return self._effective_config()["reward"]["port"]
 
-    def _reward_liquid(self) -> str:
-        """The liquid in the line: the shared dispatcher's active liquid (pushed
-        from the Session panel's "Reward" field; ADR-0091), or the default with
-        no dispatcher wired (headless/standalone). docs/decisions/0238."""
-        if self._dispatcher is not None:
-            return self._dispatcher.active_liquid
-        return DEFAULT_REWARD_LIQUID
+    def resolved_reward_policy(self):
+        ms, source, daily = self._resolve_reward_pulse()
+        return dict(pulse_ms=ms, source=source, daily_water_ml=daily,
+                    reward_ul=self._effective_config()["reward"]["reward_ul"])
 
-    def resolved_reward_policy(self) -> dict:
-        """The reward volume policy the run is armed under (docs/decisions/0191),
-        for the manifest provenance: ``{pulse_ms, source, daily_water_ml,
-        reward_ul}`` (the last two None when unset). Read on the Tk thread."""
-        pulse_ms, source, daily = self._resolve_reward_pulse()
-        return {"pulse_ms": int(pulse_ms), "source": source,
-                "daily_water_ml": daily,
-                "reward_ul": self._reward_sizing().reward_ul}
-
-    def settings_used(self) -> Optional[dict]:
-        """The settings this session runs with, each with its source, for the
-        bundle's ``config/session_settings_used.json`` (docs/decisions/0277):
-        the run's values as taken at the fresh tick of Arm, under Files
-        (phase3.json, the rat's preset, roster reward and side, the probe
-        tick) or Tab (the boxes; docs/decisions/0278, 0279), plus which of
-        the two. host/phase3.json itself is not written.
-
-        Unarmed (no run holds values), what the next Arm would use; if a Tab
-        box then holds a value the rig cannot read, the Files values are
-        recorded and an ``auto:config_edit`` note says so. None when
-        phase3.json could not be used at all. Read on the Tk thread at Start,
-        after the session context is set (so the note lands in this
-        session's log)."""
-        if self._config_unusable():
-            return None
-        values = self._shown_values()
-        if self._run is None and values.settings_from != self._settings_from():
-            self._emit_intervention(
-                AUTO_CONFIG_EDIT,
-                f"Phase 3 tab holds an invalid value ({values.problem}); the "
-                "bundle's session_settings_used.json records the Files "
-                "values instead",
-                self._intervention_trial_index(), _now_iso())
-        return {"settings_from": values.settings_from,
-                "settings": values.used.rows}
-
-    def _intervention_trial_index(self) -> int:
-        """The current trial index for a note raised on the Tk thread (from the
-        published snapshot; -1 before the first arm)."""
-        state = self._state
-        if state is None or state.total == 0:
-            return -1
-        return int(state.current_index)
-
-    def _start_edit_watch(self) -> None:
-        """Take the mid-session edit baseline: the tab's config as it is at
-        Start (docs/decisions/0243). None if a field is mid-edit or invalid -
-        the next valid poll then becomes the baseline."""
-        try:
-            self._edit_baseline = self._watched_config()
-        except Exception:
-            self._edit_baseline = None
-        self._edit_pending = None
-
-    def _watched_config(self) -> dict:
-        """What the edit watcher compares: under Files the loaded phase3.json
-        (the boxes keep showing the run, so a Reload would be hidden behind
-        them), under Tab the boxes folded into it (docs/decisions/0279)."""
-        if self._shown_settings_from() == FROM_FILES:
-            return copy.deepcopy(self._config)
-        return self._collect_live_config()
-
-    def _watch_config_edits(self) -> None:
-        """Tk poll: note each Phase 3 tab change made during a session as an
-        ``auto:config_edit`` entry in the session's note log, once it has held
-        for ``CONFIG_EDIT_SETTLE_S`` (docs/decisions/0243). Each line says
-        whether the change applies at once (only the minimum reward gap) or
-        only at the next Arm outside a recording (docs/decisions/0279), or
-        is not used because the run's cued preset sets that value
-        (docs/decisions/0275). The tab locks every box during a recording,
-        so this mainly catches a Reload. No-op outside a session."""
-        if not self._session_id or self._config_unusable():
-            return
-        try:
-            live = self._watched_config()
-            validate_phase3_config(live)
-        except Exception:
-            return                          # a field mid-edit; wait for a value
-        if self._edit_baseline is None:
-            self._edit_baseline = live
-            return
-        changes = config_changes(self._edit_baseline, live)
-        if not changes:
-            self._edit_pending = None
-            return
-        now = time.monotonic()
-        if self._edit_pending is None or self._edit_pending[0] != changes:
-            self._edit_pending = (changes, now)
-            return
-        if now - self._edit_pending[1] < CONFIG_EDIT_SETTLE_S:
-            return
-        preset = self._armed_preset
-        values = (cued_presets.preset_values(preset.preset)
-                  if preset is not None else {})
-        for key, old, new in changes:
-            if key in values:
-                # The rat's preset decides this setting (docs/decisions/0275).
-                when = (f"not used: preset '{preset.name}' sets it to "
-                        f"{values[key]!r}")
-            elif key in LIVE_APPLIED_KEYS:
-                when = "applied now"
-            else:
-                when = "applies only at the next Arm outside a recording"
-            self._emit_intervention(
-                AUTO_CONFIG_EDIT,
-                f"Phase 3 {key}: {old!r} -> {new!r} ({when})",
-                self._intervention_trial_index(), _now_iso())
-        self._edit_baseline = live
-        self._edit_pending = None
+    def settings_used(self):
+        if self._prepared:
+            return dict(settings_from="plan", settings=self._prepared.proposed.values()["settings"])
+        return None
 
     def water_target(self) -> Optional[dict]:
         """Earned task water (this run's prime + top-up pulses since arm, plus
@@ -4817,15 +3814,22 @@ class Phase3ControlView(VisionActuator):
             daily, self._recording_water_ul(self._session_id))
 
     # -------------------------------------------------- progress visualization
+    def ribbon_state(self):
+        """Preview never becomes live scoring or final-session evidence."""
+        if self._run and self._state and not self._state.finished and not self.rearm_pending():
+            return self._state
+        if self._next and not self._shared:
+            return self._token.schedule.state
+        return None
+
     def _refresh_progress(self) -> None:
         """Redraw the ribbon + planned-trial list from the published snapshot.
 
-        Reads the immutable ``self._state`` (ADR-0050) on the Tk poll - never the
-        actuation thread's live table - and guards ``None`` (before the first
-        arm). Rebuilds only when the table actually changed (a cheap change
+        Uses the preview or the published running state (ADR-0294), never the
+        actuation thread's live table. Rebuilds only when the table changed (a cheap change
         signature), so a steady session doesn't churn widgets every 100 ms
         (docs/decisions/0051)."""
-        state = self._state
+        state = self.ribbon_state()
         sig = progress_signature(state)
         if sig == self._progress_sig:
             return

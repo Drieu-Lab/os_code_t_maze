@@ -1,424 +1,517 @@
-﻿"""
-test_phase3_settings_from_wiring.py - the "Settings from: Files / Tab" switch
-on the Phase 3 tab (WP-4M8c, docs/decisions/0279).
+﻿"""One cued preview replaces the two Files/Tab paths (ADR-0294).
 
-Drives the real Phase 3 and Session shells with the harness of
-``test_phase3_presets_wiring`` (Cohort 1's phase3.json, a presets file and
-rats 600 / 601 / 602 sharing one Animal ID box), so it needs a Tk display and
-skips itself without one.
-
-Run from host/:  python -m unittest tests.test_phase3_settings_from_wiring
+Run from host/: python -m unittest tests.test_phase3_settings_from_wiring
 """
-
-from __future__ import annotations
-
 import json
-import os
-import unittest
-import unittest.mock as mock
+from pathlib import Path
+from unittest.mock import patch
 
-import tests.test_phase3_presets_wiring as pw
-from tmaze.core.phase3 import session_cap
-from tmaze.core.phase3.settings_source import NO_SIDE_TEXT
-from tmaze.core.records.animals import AnimalRegistry
+from tests import test_phase3_presets_wiring as pw
+from tests.test_session_phase3_wiring import SessionPhase3WiringTest as _W
+from tmaze.core.session import bundle_audit, bundle_audit_inputs
+from tmaze.paths import host_dir
 
 
 class _Harness(pw._Harness):
-    def _state(self, widget) -> str:
-        return "disabled" if "disabled" in widget.state() else "normal"
+    _run_correct_trial = _W._run_correct_trial
+    _run_full_trial = _W._run_full_trial
 
-    def _box_states(self) -> set:
-        p3 = self.phase3
-        p3._sync_settings_locks()
-        return {self._state(w) for w in p3._tab_widgets}
-
-    def _unlocked_states(self) -> set:
-        self.phase3._sync_settings_locks()
-        return {self._state(w) for w in self.phase3._unlocked_widgets}
-
-    def _saved(self) -> dict:
-        with open(self.phase3._config_path, encoding="utf-8") as fh:
-            return json.load(fh)
-
-
-class LocksTest(_Harness):
-    def test_files_shows_tab_edits_and_arm_locks_everything(self):
-        p3 = self.phase3
+    def setUp(self):
+        super().setUp()
         self._cohort()
-        self.assertEqual(p3._settings_from_var.get(), "files")
-        self.assertEqual(self._box_states(), {"disabled"})
-        self.assertEqual(self._unlocked_states(), {"normal"})
-        self._use_tab()
-        self.assertEqual(self._box_states(), {"normal"})
+        self.p = self.phase3
+
+    def _read(self, name="phase3.json"):
+        return json.loads((self.host / name).read_bytes())
+
+    def _refused(self, words):
         self._arm()
-        self.assertTrue(p3.is_armed())
-        self.assertEqual(self._box_states(), {"disabled"})
-        self.assertEqual(self._unlocked_states(), {"disabled"})
-
-    def test_files_boxes_show_the_rats_preset_and_side(self):
-        p3 = self.phase3
-        self._cohort()
-        self.box = "601"                                 # c2_noise, FAST = RIGHT
-        p3._show_in_boxes(p3._next_values())
-        self.assertEqual((p3._stimulus_var.get(), p3._am_fast_var.get(),
-                          p3._side_var.get()), ("am_noise", "40", "right"))
-        self.assertEqual(p3._side_source_var.get(), "(from animals.json)")
-
-
-class UneditedTabTest(_Harness):
-    def test_unedited_tab_arms_what_files_arms(self):
-        """A Cohort 1 rat (no preset): flipping to Tab without editing a box
-        arms the same schedule, cue, sound, limit and valve time."""
-        p3 = self.phase3
-        self._cohort()
-        self.box = "602"
-        p3._animal_registry = AnimalRegistry([
-            {"id": "602", "high_tone_is_left": True, "reward_ul": 70.0}])
-        self._liquid_in_the_line("10% sucrose")
-
-        def armed():
-            self._arm()
-            self.assertTrue(p3.is_armed(), self._error_text())
-            snap = p3._act_snapshot
-            got = (snap.trial_config, snap.stimulus, snap.session_cap,
-                   snap.params, snap.max_topups, snap.reward_incorrect,
-                   p3._resolve_reward_pulse()[0],
-                   p3._resolve_cue_mapping()[0])
-            self._untick()
-            return got
-
-        files = armed()
-        self._use_tab(side="")                  # keeps the roster's side
-        self.assertEqual(p3._side_var.get(), "left")
-        self.assertEqual(armed(), files)
-
-    def test_flipping_keeps_a_calculated_volume_exactly(self):
-        p3 = self.phase3
-        self._cohort()
-        self.box = "602"
-        p3._animal_registry = AnimalRegistry([
-            {"id": "602", "high_tone_is_left": True, "daily_water_ml": 8.0}])
-        self._liquid_in_the_line("10% sucrose")
-        files_ul = p3._files_values(p3._next_preset()).sizing.volume_ul
-        self.assertNotEqual(files_ul, round(files_ul, 3))   # not a short number
-        self._use_tab()
-        self.assertEqual(float(p3._reward_ul_var.get()), files_ul)
-
-
-class TabArmTest(_Harness):
-    def _refused(self, words: str) -> None:
-        self._arm()
-        self.assertFalse(self.phase3.is_armed())
+        self.assertFalse(self.p.is_armed())
+        self.assertIsNone(self.p.start_checks().prepared)
+        self.assertFalse(self.p._act_snapshot.gate_open)
         self.assertIn(words, self._error_text())
 
-    def test_an_uncalibrated_tone_refuses_arm(self):
-        p3 = self.phase3
-        self._cohort()
-        self._use_tab()
-        p3._stimulus_var.set("tone")
-        p3._high_hz_var.set("12345")
-        self._refused("12345 Hz with no volume entry")
+    def _pilot(self, key="pilot_auditory_am"):
+        data = json.loads((host_dir() / "phase3_presets.json").read_bytes())
+        self._presets({**pw.PRESETS, **data["presets"]})
+        self.p._procedure_var.set(key)
+        self.assertTrue(self.p._preview.current, self.p._preset_var.get())
 
-    def test_am_noise_before_the_board_reports_protocol_11_refuses_arm(self):
-        p3 = self.phase3
-        self._cohort()
-        self._use_tab()
-        p3._stimulus_var.set("am_noise")
-        p3._fw_proto = None
-        self._refused("wait a few seconds for the board")
-        p3._fw_proto = 10
-        self._refused("AM noise needs firmware protocol")
 
-    def test_a_limit_beyond_the_schedule_refuses_arm(self):
-        p3 = self.phase3
-        self._cohort()
-        self._use_tab()
-        p3._cap_on_var.set(True)
-        p3._cap_trials_var.set("100000")
-        self._refused("beyond the schedule length")
+del _W
 
-    def test_a_ul_reward_with_no_measured_curve_refuses_arm(self):
-        p3 = self.phase3
-        self._cohort()
-        self._liquid_in_the_line("water")
-        self._use_tab()
-        p3._reward_by_var.set("ul")
-        p3._reward_ul_var.set("70")
-        self._refused("no measured curve for water")
 
-    def test_nan_or_inf_minutes_refuse_arm(self):
-        p3 = self.phase3
-        self._cohort()
-        self._use_tab()
-        for text in ("nan", "inf"):
-            with self.subTest(text):
-                p3._cap_minutes_var.set(text)
-                self._refused("is not a number")
+class PreviewTest(_Harness):
+    def test_explicit_procedure_and_dummy_side_do_not_follow_animal_changes(self):
+        p = self.p
+        p._procedure_var.set("c2_noise")
+        self._select("601")
+        self._select("600")
+        self.assertEqual(p._procedure_var.get(), "")
+        self.assertEqual(p._preview.current.usual.procedure, "c2_tone")
+        self._select("000")
+        p._dummy_side_var.set("left")
+        self._pilot("pilot_auditory_tones")
+        self._select("601")
+        self.assertEqual(p._preview.current.usual.procedure, "c2_noise")
+        self.assertFalse(p._current_trial_config().high_tone_is_left)
+        self._select("000")
+        self.assertEqual(p._dummy_side_var.get(), "")
 
-    def test_no_side_refuses_arm(self):
-        p3 = self.phase3
-        self._cohort()
-        self.box = "602"
-        p3._animal_registry = AnimalRegistry([{"id": "602"}])  # no side
-        self._use_tab(side="")
-        self.assertEqual(p3._side_var.get(), "")
+    def test_edit_and_arm_locks(self):
+        p = self.p
+        self.assertTrue(all(w.instate(["disabled"]) for w in p._tab_widgets))
+        self.assertFalse(p._probe_tick_box.instate(["disabled"]))
+        p._edit_session()
+        self.assertTrue(all(w.instate(["!disabled"]) for w in p._tab_widgets))
         self._arm()
-        self.assertFalse(p3.is_armed())
-        self.assertIn(NO_SIDE_TEXT, self._error_text())
+        self.assertTrue(p.is_armed(), self._error_text())
+        self._assert_locked()
 
-    def test_tab_starts_from_the_rats_side(self):
-        p3 = self.phase3
-        self._cohort()
-        self.box = "601"
-        self._use_tab(side="")
-        self.assertEqual(p3._side_var.get(), "right")
+    def _assert_locked(self):
+        p = self.p
+        p._sync_settings_locks()
+        for w in (*p._tab_widgets, *p._panel._buttons, p._save_btn, p._edit_shared_btn,
+                  p._procedure_box, p._new_btn, p._reload_btn, p._probe_tick_box):
+            self.assertTrue(w.instate(["disabled"]), w)
 
-    def test_a_zero_ul_reward_refuses_arm(self):
-        p3 = self.phase3
-        self._cohort()
-        self._use_tab()
-        p3._reward_by_var.set("ul")
-        p3._reward_ul_var.set("0")
+    def test_restart_and_paused_retick_keep_every_setting_locked(self):
+        p = self.p
+        p._edit_session()
+        p._cap_trials_var.set("90")
         self._arm()
-        self.assertFalse(p3.is_armed())
-        self.assertIn("must be above 0 uL", self._error_text())
+        self._start_at(0)
+        run = p._run
+        p._process_act_item(("cmd", "restart"), p._act_snapshot)
+        self.assertIs(p._run, run)
+        self._untick()
+        self._assert_locked()
+        p._cap_trials_var.set("50")
+        p._enable_var.set(True)
+        self.assertIs(p._run, run)
+        self.assertEqual(p._current_session_cap().max_trials, 90)
 
-    def test_a_ul_reward_is_sized_and_has_no_water_target(self):
-        """The typed volume is turned into a width on the measured curve;
-        Tab never reads the roster, so there is no daily water target."""
-        p3 = self.phase3
-        self._cohort()
-        p3._animal_registry = AnimalRegistry([
-            {"id": "600", "high_tone_is_left": True, "daily_water_ml": 8.0}])
-        self._liquid_in_the_line("10% sucrose")
-        self._use_tab()
-        p3._reward_by_var.set("ul")
-        p3._reward_ul_var.set("70")
+    def test_open_edit_without_changes_keeps_exact_proposal(self):
+        p = self.p
+        self._select("602")
+        cfg = self._read()
+        cfg["reward"]["reward_ul"] = 67.123456
+        self._use_config(cfg)
+        shown = p._preview.current
+        p._edit_session()
+        self.assertEqual(float(p._reward_ul_var.get()), 67.123456)
         self._arm()
-        self.assertTrue(p3.is_armed(), self._error_text())
-        self.assertEqual(p3._resolve_reward_pulse(),
-                         (365, session_cap.SOURCE_TAB_UL, None))
-        self.assertIsNone(p3.water_target())
+        self.assertIs(p._prepared, shown)
+        self.assertEqual(p._act_snapshot.seed, shown.schedule.state.seed)
+        self.assertEqual(p._act_snapshot.reward_pulse_ms,
+                         shown.proposed.values()["config"]["reward"]["pulse_ms"])
 
-    def test_tab_values_are_recorded_with_source_tab(self):
-        p3 = self.phase3
-        self._cohort()
-        self._use_tab(side="right")
-        p3._am_fast_var.set("48")
-        p3._probe_windows_var.set("10-30, 50-70")
-        p3._cap_trials_var.set("90")
+    def test_preset_side_is_not_a_session_override(self):
+        self._select("601")
+        p = self.p
+        p._edit_session()
+        self.assertEqual((p._stimulus_var.get(), p._am_fast_var.get(), p._side_var.get()),
+                         ("am_noise", "40", "right"))
+        self.assertEqual(p._side_source_var.get(), "(from animals.json)")
+        p._dummy_side_var.set("left")
         self._arm()
-        used = self._used(self._start_session())
-        self.assertEqual(used["cue.am_fast_hz"], (48.0, "tab"))
-        self.assertEqual(used["sequence.probe_blocks.windows"],
-                         ([[10, 30], [50, 70]], "tab"))
-        self.assertEqual(used["session_cap.max_trials"], (90, "tab"))
-        self.assertEqual(used["sequence.high_tone_is_left"], (False, "tab"))
-        self.assertEqual(
-            self._bundle_settings_used(
-                self.session._session_dir)["settings_from"], "tab")
+        self.assertFalse(p._act_snapshot.trial_config.high_tone_is_left)
 
+    def test_edit_undo_reset_and_new_sequence(self):
+        p = self.p
+        shown = p._preview.current
+        self.assertIs(p.ribbon_state(), shown.schedule.state)
+        self.assertIsNone(p.published_state())
+        self.assertEqual(p._seq_list.size(), shown.schedule.state.total)
+        p._edit_session()
+        p._cap_trials_var.set("90")
+        self._tick_probe(False)
+        self.assertEqual(p._panel.table.set("session_cap.max_trials", "usual"), "100")
+        self.assertEqual(p._panel.table.set("session_cap.max_trials", "session"), "90")
+        p._panel.table.focus("session_cap.max_trials")
+        p._panel._buttons[1].invoke()
+        self.assertEqual(p._cap_trials_var.get(), "100")
+        self.assertFalse(p._probe_tick_var.get())
+        self.assertEqual(p._current_seed(), shown.schedule.state.seed)
+        p._reset_edits()
+        self.assertTrue(p._probe_tick_var.get())
+        self.assertEqual(p._preview.current.proposed, shown.usual)
+        p._new_btn.invoke()
+        self.assertNotEqual(p._current_seed(), shown.schedule.state.seed)
+        self.assertEqual(p._current_seed(), p.ribbon_state().seed)
 
-class PresetUnderTabTest(_Harness):
-    def test_a_preset_rat_under_tab_records_the_preset_as_not_used(self):
-        p3 = self.phase3
-        self._cohort()                                   # 600: c2_tone
-        self._use_tab()
+    def test_id_away_and_back_discards_even_unpolled_changes(self):
+        p = self.p
+        p._edit_session()
+        p._cap_trials_var.set("90")
+        self._select("601")
+        self._select("600")
         self._arm()
-        self.assertIsNone(p3._armed_preset)
-        session_dir = self._start_session()
-        cued = self.session._manifest.provenance["cued_preset"]
-        self.assertEqual((cued["name"], cued["used"]), ("c2_tone", False))
-        self.assertTrue(os.path.exists(
-            os.path.join(session_dir, "config", "phase3_presets.json")))
-        # Tab started from what Files showed (the preset's tone); the run
-        # holds the boxes, recorded as typed on the tab.
-        self.assertEqual(self._used(session_dir)["cue.stimulus"],
-                         ("tone", "tab"))
-        p3._refresh_preset_line()
-        self.assertEqual(p3._preset_var.get(),
-                         "Preset 'c2_tone' not used (Settings from: Tab)")
+        self.assertEqual(p._prepared.proposed.values()["edits"], {})
+        self.assertEqual(p._current_session_cap().max_trials, 100)
 
+    def test_procedure_away_and_back_and_task_switch(self):
+        p = self.p
+        for switch in ("procedure", "task"):
+            self._tick_probe(False)
+            if switch == "procedure":
+                p._procedure_var.set("c2_noise")
+                p._procedure_var.set("")
+            else:
+                self.assertTrue(p.release_for_switch())
+            self.assertTrue(p._probe_tick_var.get())
+            self.assertEqual(p._preview.current.proposed.values()["edits"], {})
 
-class UnusedPresetFileTest(_Harness):
-    def test_an_edit_after_arm_does_not_block_start_under_tab(self):
-        """Owner (review): an unused preset cannot change what the rat ran
-        on, so its file changing after Arm does not block Start; the
-        manifest's sha256 is the copy's."""
-        import hashlib
-        self._cohort()                                   # 600: c2_tone
-        self._use_tab()
+    def test_reload_keeps_session_probe_but_takes_new_usual_limit(self):
+        self._select("602")
+        self._tick_probe(False)
+        cfg = self._read()
+        cfg["session_cap"]["max_trials"] = 80
+        self._use_config(cfg)
+        self.assertEqual(self.p._cap_trials_var.get(), "80")
+        self.assertFalse(self.p._probe_tick_var.get())
+
+    def test_edits_and_unchanged_sources_are_recorded_separately(self):
+        p = self.p
+        p._edit_session()
+        p._am_fast_var.set("48")
+        p._probe_windows_var.set("10-30, 50-70")
+        p._cap_trials_var.set("90")
+        self._arm()
+        folder = self._start_at(0)
+        used = self._used(folder)
+        self.assertEqual(used["cue.am_fast_hz"], (48.0, "session"))
+        self.assertEqual(used["sequence.probe_blocks.windows"], ([[10, 30], [50, 70]], "session"))
+        self.assertEqual(used["session_cap.max_trials"], (90, "session"))
+        self.assertEqual(used["sequence.high_tone_is_left"], (True, "animals.json"))
+        self.assertEqual(used["cue.stimulus"], ("tone", "preset:c2_tone"))
+        self.assertEqual(self.session._manifest.provenance["cued_preset"]["name"], "c2_tone")
+        self.assertTrue((Path(folder) / "config" / "phase3_presets.json").exists())
+
+    def test_used_preset_still_guarded_after_a_session_edit(self):
+        self._tick_probe(False)
         self._arm()
         self._presets({**pw.PRESETS, "extra": {}})
-        session_dir = self._start_session()
-        self.assertTrue(self.session.is_active(),
-                        self.session._status_var.get())
-        with open(os.path.join(session_dir, "config",
-                               "phase3_presets.json"), "rb") as fh:
-            digest = hashlib.sha256(fh.read()).hexdigest()
-        cued = self.session._manifest.provenance["cued_preset"]
-        self.assertEqual((cued["sha256"], cued["used"]), (digest, False))
+        self._assert_files_changed_refusal("phase3_presets.json")
 
-    def test_an_edit_after_arm_still_blocks_start_under_files(self):
-        self._cohort()
+    def test_untouched_preset_also_guarded(self):
         self._arm()
         self._presets({**pw.PRESETS, "extra": {}})
         self._assert_files_changed_refusal("phase3_presets.json")
 
 
-class FrozenRunTest(_Harness):
-    def test_everything_stays_locked_while_paused_in_a_recording(self):
-        self._cohort()
-        self._use_tab()
-        self._arm()
-        self._start_session()
-        self._untick()
-        self.assertEqual(self._box_states(), {"disabled"})
-        self.assertEqual(self._unlocked_states(), {"disabled"})
+class RefusalTest(_Harness):
+    def test_missing_base_is_reported_even_before_an_animal_is_selected(self):
+        from tmaze.core import config_problems
+        self._select("")
+        path = self.host / "phase3.json"
+        data = path.read_bytes()
+        path.unlink()
+        self.p._reload_settings()
+        self.assertIn("missing", config_problems.get(path.name).error)
+        path.write_bytes(data)
+        self.p._reload_settings()
+        self.assertIsNone(config_problems.get(path.name))
 
-    def test_a_restart_and_a_re_tick_keep_the_runs_values(self):
-        """Owner, docs/decisions/0279: inside a recording a Restart or a
-        re-tick runs on the values taken at the fresh tick of Arm."""
-        p3 = self.phase3
-        self._cohort()
-        self._use_tab()
-        p3._cap_trials_var.set("90")
-        self._arm()
-        self._start_session()
-        run = p3._run
-        p3._process_act_item(("cmd", "restart"), p3._act_snapshot)
-        self.assertIs(p3._run, run)
-        self._untick()
-        p3._cap_trials_var.set("50")                    # greyed; set anyway
-        p3._enable_var.set(True)
-        self.assertIs(p3._run, run)
-        self.assertEqual(p3._current_session_cap().max_trials, 90)
+    def test_tone_without_calibration(self):
+        self.p._edit_session()
+        self.p._high_hz_var.set("12345")
+        self._refused("12345")
 
-    def test_files_reload_outside_a_run_shows_the_new_file(self):
-        p3 = self.phase3
-        self._cohort()
-        self.box = "602"                                 # no preset
-        cfg = self._golden()["input_phase3"]
-        cfg["session_cap"]["max_trials"] = 80
+    def test_all_active_tones_must_remain_ordered_on_both_mappings(self):
+        p = self.p
+        self._pilot("pilot_auditory_tones")
+        cfg = self._read()
+        cfg["cue"]["stimulus"] = "tone"
+        cfg["sequence"].update(high_tone_hz=8000, low_tone_hz=4000)
         self._use_config(cfg)
-        self.assertEqual(p3._cap_trials_var.get(), "80")
+        path = self.host / "cue_calibration.json"
+        original = path.read_bytes()
+        reversed_cal = dict(json.loads(original), commanded_hz={"8000": 4100, "4000": 8100})
+        self._roster_file([dict(id=a, high_tone_is_left=a == "600") for a in ("600", "601")])
+        for animal in ("600", "601"):
+            self._select(animal)
+            for key in ("", "c2_tone", "pilot_auditory_tones"):
+                with self.subTest(animal=animal, procedure=key):
+                    path.write_bytes(original)
+                    p._procedure_var.set(key)
+                    self._arm()
+                    self.assertTrue(p.is_armed(), self._error_text())
+                    self.assertEqual(p._act_snapshot.trial_config.high_tone_is_left, animal == "600")
+                    self._untick()
+                    p._edit_session()
+                    p._high_hz_var.set("4000")
+                    p._low_hz_var.set("8000")
+                    self._refused("higher")
+                    p._reset_edits()
+                    path.write_text(json.dumps(reversed_cal))
+                    self._refused("higher")
+                    p._procedure_var.set("c2_noise")
+                    self._arm()  # tone calibration is inactive for AM
+                    self.assertTrue(p.is_armed(), self._error_text())
+                    self._untick()
 
+    def test_am_requires_supported_board(self):
+        self._select("601")
+        self.p._fw_proto = None
+        self._refused("board reports unknown")
+        self.p._fw_proto = 10
+        self._refused("AM noise needs firmware protocol")
 
-class SwitchResetTest(_Harness):
-    def test_the_switch_goes_back_to_files_on_a_new_rat_and_after_stop(self):
-        p3 = self.phase3
-        self._cohort()
-        p3._sync_probe_tick()
-        self._use_tab()
-        p3._sync_probe_tick()
-        self.assertEqual(p3._settings_from_var.get(), "tab")   # same rat
-        self.box = "601"
-        p3._sync_probe_tick()
-        self.assertEqual(p3._settings_from_var.get(), "files")
+    def test_limit_must_fit(self):
+        self.p._edit_session()
+        self.p._cap_trials_var.set("100000")
+        self._refused("schedule length")
 
-        self._use_tab()
+    def test_no_measured_curve(self):
+        cfg = self._read()
+        cfg["reward_liquid"] = "water"
+        self._use_config(cfg)
+        self.session._reward_type_var.set("water")
+        self._refused("water")
+
+    def test_non_numeric_minutes_do_not_run_previous_good_settings(self):
+        self.p._edit_session()
+        for text in ("nan", "inf", ""):
+            self.p._cap_minutes_var.set(text)
+            self._refused("is not a number")
+            self.assertIsNone(self.p.ribbon_state())
+        self.p._cap_minutes_var.set("35")
         self._arm()
-        self._start_session()
+        self.assertEqual(self.p._current_session_cap().max_minutes, 35)
+
+    def test_no_real_side_cannot_be_filled_from_dummy(self):
+        self._roster_file([{"id": "600", "task_preset": "c2_tone"}])
+        self.p._dummy_side_var.set("right")
+        self._refused("cue side")
+
+    def test_zero_volume(self):
+        self.p._edit_session()
+        self.p._reward_ul_var.set("0")
+        self._refused("positive reward_ul")
+
+    def test_conflict_instead_of_legacy_reward_precedence(self):
+        self._roster_file([{"id": "600", "reward_ul": 60}])
+        self._refused("Roster reward differs")
+
+    def test_dry_run_requires_own_side_and_rejects_roster_collision(self):
+        self._pilot()
+        self._select("000")
+        self.p._procedure_var.set("pilot_auditory_am")
+        self._refused("cue side")
+        self.p._dummy_side_var.set("right")
+        self._arm()
+        self.assertEqual(self.p.resolved_cue_mapping(), dict(high_tone_is_left=False, source="dry_run"))
+        self._untick()
+        self._roster_file([{"id": "600", "aliases": ["000"]}])
+        self._refused("conflicts")
+
+
+class SharedTest(_Harness):
+    def test_shared_save_refuses_reversed_tone_pair(self):
+        self.p._edit_shared()
+        self.p._high_hz_var.set("4000")
+        self.p._low_hz_var.set("8000")
+        self.p._save_settings()
+        self.assertIn("higher", self._error_text())
+        self.assertFalse(self.askokcancel.called)
+        self.assertEqual(self._read("phase3_presets.json")["presets"], pw.PRESETS)
+
+    def test_separate_confirmation_names_assignments_never_copies_session(self):
+        p = self.p
+        self._roster_file([{"id": i, "task_preset": "c2_tone", "high_tone_is_left": i == "600",
+                            "daily_water_ml": 8} for i in ("600", "601")])
+        self._poll()
+        before = self._read()
+        p._edit_session()
+        p._reward_ul_var.set("60")
+        self._tick_probe(False)
+        p._save_settings()
+        self.assertFalse(self.askokcancel.called)
+        p._edit_shared()
+        self.assertEqual(p._reward_ul_var.get(), "70")
+        self.assertTrue(p._probe_tick_var.get())
+        p._cap_trials_var.set("93")
+        with patch("tkinter.messagebox.askokcancel", return_value=False):
+            p._save_settings()
+        self.assertEqual(self._read("phase3_presets.json")["presets"], pw.PRESETS)
+        p._save_settings()
+        listed = self.askokcancel.call_args.args[1]
+        for text in ("600", "601", "session_cap.max_trials", "100", "93"):
+            self.assertIn(text, listed)
+        self.assertNotIn("reward.reward_ul", listed)
+        self.assertEqual(self._read(), before)
+        self.assertEqual(p._current_session_cap().max_trials, 93)
+        self.assertEqual(p._resolve_reward_pulse()[2], 8)
+        self.assertNotEqual(p._resolve_reward_pulse()[0], 365)
+        self._select("601")
+        self.assertEqual(p._current_session_cap().max_trials, 93)
+        self.assertEqual(p._resolve_reward_pulse(), (365, "reward_calibration.csv", 8))
+        self.assertTrue(p._probe_tick_var.get())
+
+    def test_stale_base_refused_reload_control_preserves_disk_edit(self):
+        self._select("602")
+        p = self.p
+        p._edit_shared()
+        p._cap_trials_var.set("93")
+        cfg = self._read()
+        cfg["sequence"]["block_size"] = 10
+        (self.host / "phase3.json").write_text(json.dumps(cfg))
+        p._save_settings()
+        self.assertFalse(self.askokcancel.called)
+        self.assertEqual(self._read(), cfg)
+        p._reload_settings()
+        p._edit_shared()
+        p._cap_trials_var.set("93")
+        p._save_settings()
+        self.assertEqual(self._read()["sequence"]["block_size"], 10)
+        self.assertEqual(self._read()["session_cap"]["max_trials"], 93)
+
+    def test_edit_during_confirmation_blocks_save(self):
+        p = self.p
+        p._edit_shared()
+        p._cap_trials_var.set("93")
+        newer = {**pw.PRESETS, "another": {}}
+        self.askokcancel.side_effect = lambda *_: self._presets(newer) or True
+        p._save_settings()
+        self.assertIn("changed", self._error_text())
+        self.assertEqual(self._read("phase3_presets.json")["presets"], newer)
+
+    def test_editor_cannot_arm_or_save_an_invalid_change(self):
+        self.p._edit_shared()
+        self.p._cap_trials_var.set("9999")
+        self._refused("shared")
+        self.p._save_settings()
+        self.assertFalse(self.askokcancel.called)
+        self.assertEqual(self._read("phase3_presets.json")["presets"], pw.PRESETS)
+
+    def test_named_one_animal_variant_and_one_session_exception(self):
+        p = self.p
+        self._pilot()
+        presets = self._read("phase3_presets.json")["presets"]
+        key = "pilot_auditory_am"
+        presets["short"] = dict(presets[key], label="Short", pilot_type=key,
+                                session_cap=dict(presets[key]["session_cap"], max_minutes=30))
+        self._presets(presets)
+        self._roster_file([dict(id="600", high_tone_is_left=True, task_preset="short"),
+                           dict(id="601", high_tone_is_left=False, task_preset=key)])
+        p._procedure_var.set("")
+        self.assertEqual(p._current_session_cap().max_minutes, 30)
+        self._tick_probe(False)
+        self._arm()
+        folder = self._start_at(1)
+        self.assertEqual(self._bundle_settings_used(folder)["procedure"], "short")
         self.session._stop_session()
-        self._settle()
-        self._untick()
-        p3._sync_probe_tick()
-        self.assertEqual(p3._settings_from_var.get(), "files")
+        self.assertTrue(p._probe_tick_var.get())
+        self.assertEqual(p._current_session_cap().max_minutes, 30)
+        self._select("601")
+        self.assertTrue(p._probe_tick_var.get())
+        self.assertEqual(p._current_session_cap().max_minutes, 60)
 
 
-class ReloadTest(_Harness):
-    def test_reload_leaves_the_probe_tick(self):
-        """Owner (review): only a new Animal ID or a Stop resets the tick."""
-        p3 = self.phase3
-        self._cohort()
-        for on in (True, False):
-            with self.subTest(on=on):
-                p3._probe_tick_var.set(on)
-                self._use_config(self._golden()["input_phase3"])
-                p3._sync_probe_tick()
-                self.assertIs(bool(p3._probe_tick_var.get()), on)
+class ConnectedPilotTest(_Harness):
+    def test_zero_gain_blocks_each_active_cue_but_not_the_other_procedure(self):
+        path = self.host / "cue_calibration.json"
+        original = path.read_bytes()
+        for mute in ("4000", "8000", "am"):
+            cal = json.loads(original)
+            if mute == "am":
+                cal["noise_gain_pct"] = 0
+            else:
+                cal["gain_pct"][mute] = 0
+            path.write_text(json.dumps(cal))
+            self._presets(json.loads((host_dir() / "phase3_presets.json").read_bytes())["presets"])
+            active = "pilot_auditory_am" if mute == "am" else "pilot_auditory_tones"
+            other = "pilot_auditory_tones" if mute == "am" else "pilot_auditory_am"
+            self.p._procedure_var.set(active)
+            self._refused("muted")
+            self.p._procedure_var.set(other)
+            self._arm()
+            self.assertTrue(self.p.is_armed(), self._error_text())
+            self._untick()
 
+    def test_dummy_bench_record_preserves_explicit_mapping(self):
+        self._select("000")
+        self.p._dummy_side_var.set("left")
+        self._pilot("pilot_auditory_tones")
+        # Bench writes beside the normal root. Keep both inside this test.
+        self.session._recordings_root = str(Path(self.recordings) / "normal")
+        self.session._bench_var.set(True)
+        self._arm()
+        folder = self._start_at(1)
+        self.assertEqual(Path(folder).parent, Path(self.recordings) / "bench_tests")
+        record = self._bundle_settings_used(folder)
+        self.assertIs(record["animal_inputs"]["dry_run_side"], True)
+        self.assertEqual(self._used(folder)["sequence.high_tone_is_left"], (True, "dry_run"))
+        self.session._stop_session()
+        self.assertEqual(bundle_audit.check_config(bundle_audit_inputs.load_inputs(folder),
+                                                   Path(folder).name), [])
 
-class SaveTest(_Harness):
-    def test_save_under_files_writes_the_rats_roster_reward_and_preset(self):
-        """Decision 9: under Files, Save writes what the boxes show, so a
-        roster reward and the preset's values become the defaults (the
-        confirm list names them)."""
-        import tkinter.messagebox as mb
-        p3 = self.phase3
-        self._cohort()                                   # 600: c2_tone
-        p3._animal_registry = AnimalRegistry([
-            {"id": "600", "high_tone_is_left": True, "task_preset": "c2_tone",
-             "reward_ul": 70.0}])
-        self._liquid_in_the_line("10% sucrose")
-        p3._show_in_boxes(p3._next_values(), force=True)
-        mb.askokcancel.reset_mock()
-        p3._save_settings()
-        listed = mb.askokcancel.call_args.args[1]
-        self.assertIn("reward.reward_ul", listed)
-        self.assertIn("cue.stimulus", listed)
-        saved = self._saved()
-        self.assertEqual(saved["reward"]["reward_ul"], 70.0)
-        self.assertEqual(saved["cue"]["stimulus"], "tone")
-        self.assertEqual(saved["session_cap"]["max_trials"], 100)
+    def test_incorrect_then_probe_trigger_then_ten_further_omissions(self):
+        self._pilot()
+        p = self.p
+        p._edit_session()
+        p._probe_windows_var.set("1-1")
+        commands = []
+        p._send = lambda cmd: commands.append(cmd) or True
+        self._arm()
+        self._run_full_trial("right" if p._seq.correct_arm(0) == 0 else "left")
+        self.assertEqual(p._incorrect, 1)
+        for _ in range(11):
+            self._run_correct_trial()
+        self.assertEqual(p._seq.probe_fired_trials, (2,))
+        self.assertEqual(p._probe_done, 10)
+        self.assertFalse(any(c.startswith("R21,") for c in commands))
+        self._run_correct_trial(return_home=False)
+        self.assertEqual(commands.count("R21,365"), 1)
 
-    def test_save_asks_then_writes_every_box_and_the_reward_unit(self):
-        import tkinter.messagebox as mb
-        p3 = self.phase3
-        self._cohort()
-        self.box = "602"
-        self._use_tab(side="right")
-        p3._reward_by_var.set("ul")
-        p3._reward_ul_var.set("70")
-        p3._low_hz_var.set("3000")
-        before = self._saved()
-        with mock.patch.object(mb, "askokcancel", return_value=False) as ask:
-            p3._save_settings()
-        self.assertTrue(ask.called)
-        self.assertIn("sequence.low_tone_hz", ask.call_args.args[1])
-        self.assertEqual(self._saved(), before)          # cancelled
-        p3._save_settings()                              # setUp answers OK
-        saved = self._saved()
-        self.assertEqual(saved["reward"]["reward_ul"], 70.0)
-        self.assertEqual(saved["sequence"]["low_tone_hz"], 3000)
-        self.assertIs(saved["sequence"]["high_tone_is_left"], False)
+    def _exercise(self, key, left):
+        self._pilot(key)
+        p = self.p
+        self._roster_file([dict(id="600", high_tone_is_left=left, daily_water_ml=8)])
+        self._poll()
+        p._edit_session()
+        p._reward_ul_var.set("60")
+        self._poll()
+        preview = p._preview.current
+        values = preview.proposed.values()
+        commands = []
+        p._send = lambda cmd: commands.append(cmd) or True
+        self._arm()
+        self.assertIs(p._prepared, preview)
+        folder = self._start_at(2)
+        self._run_correct_trial(return_home=False)
+        cue, = [c for c in commands if c.startswith("CUE_ON,CHOICE,")]
+        high = p._seq.choice_cue(0) == "HIGH"
+        if key == "pilot_auditory_am":
+            self.assertEqual(cue, f"CUE_ON,CHOICE,{32 if high else 24},46,AM")
+        else:
+            tone = values["levels"]["8000" if high else "4000"]
+            self.assertEqual(cue, f"CUE_ON,CHOICE,{tone['commanded_hz']},{tone['gain_pct']}")
+        width = values["config"]["reward"]["pulse_ms"]
+        self.assertNotEqual(width, 365)
+        self.assertEqual([c for c in commands if c.startswith("R21,")], [f"R21,{width}"])
+        self.assertEqual(p._correct, 1)
+        self.session._stop_session()
+        record = self._bundle_settings_used(folder)
+        self.assertEqual(record["initial_schedule"]["seed"], preview.schedule.state.seed)
+        self.assertEqual(record["levels"], values["levels"])
+        self.assertEqual(record["settings"], values["settings"])
+        self.assertEqual(record["animal_inputs"]["daily_water_ml"], 8)
+        self.assertEqual(record["animal_inputs"]["high_tone_is_left"], left)
+        self.assertEqual(p._resolve_reward_pulse()[0], 365)
+        issues = bundle_audit.check_config(bundle_audit_inputs.load_inputs(Path(folder)),
+                                           Path(folder).name)
+        self.assertEqual(issues, [])
 
-    def test_save_refuses_without_a_side(self):
-        p3 = self.phase3
-        self._cohort()
-        self.box = "602"
-        p3._animal_registry = AnimalRegistry([{"id": "602"}])
-        self._use_tab(side="")
-        before = self._saved()
-        p3._save_settings()
-        self.assertIn(NO_SIDE_TEXT, self._error_text())
-        self.assertEqual(self._saved(), before)
+    def test_tones_high_left(self):
+        self._exercise("pilot_auditory_tones", True)
 
+    def test_tones_high_right(self):
+        self._exercise("pilot_auditory_tones", False)
 
-class FilesRewardOrderTest(_Harness):
-    def test_phase3_json_reward_ul_comes_after_the_roster(self):
-        """docs/decisions/0279: under Files a roster reward_ul wins, then
-        phase3.json's reward_ul, then a daily water target, then pulse_ms."""
-        p3 = self.phase3
-        self._cohort()
-        self.box = "602"
-        cfg = self._golden()["input_phase3"]
-        cfg["reward"]["reward_ul"] = 70.0
-        self._use_config(cfg)
-        self._liquid_in_the_line("10% sucrose")
-        p3._animal_registry = AnimalRegistry([{"id": "602",
-                                               "high_tone_is_left": True}])
-        self.assertEqual(p3._resolve_reward_pulse(),
-                         (365, session_cap.SOURCE_CONFIG_UL, None))
-        p3._animal_registry = AnimalRegistry([
-            {"id": "602", "high_tone_is_left": True, "daily_water_ml": 8.0}])
-        self.assertEqual(p3._resolve_reward_pulse(),
-                         (365, session_cap.SOURCE_CONFIG_UL, 8.0))
-        p3._animal_registry = AnimalRegistry([
-            {"id": "602", "high_tone_is_left": True, "reward_ul": 60.0}])
-        self.assertEqual(p3._resolve_reward_pulse()[1],
-                         session_cap.SOURCE_REWARD_UL)
+    def test_am_fast_left(self):
+        self._exercise("pilot_auditory_am", True)
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_am_fast_right(self):
+        self._exercise("pilot_auditory_am", False)

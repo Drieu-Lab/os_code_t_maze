@@ -6,15 +6,13 @@ Drives the real Phase 3 and Session shells with the harness of
 ``test_session_phase3_wiring`` (stub camera and pipeline, synthetic frames, a
 temp phase3.json), so it needs a Tk display and skips itself without one.
 
-The first test pins what a rat WITHOUT a preset arms and saves - the armed
-schedule, cue and limit, the trial-file header, the manifest provenance and
-the bundle's settings record - against
-``fixtures/phase3_no_preset_golden.json``, captured from the code before
-presets were wired in. A Cohort 1 session must stay exactly as it was. Since
-docs/decisions/0277 the bundle records the settings used in
-``config/session_settings_used.json`` and keeps phase3.json as loaded; the
-fixture keeps the old rebuilt copy as ``bundle_phase3_before_wp4m8a`` so a
-test can show the values did not change.
+Keep the original Cohort 1 fixture: the schedule, sound, limit and reward
+must still match. WP-DC05d intentionally changes *how* they are recorded.
+The procedure now declares the liquid and volume, the measured calibration
+supplies the width and the roster's old volume is a compatibility check,
+not a fallback. A daily target never sizes a reward. Settings v3 records
+only actual session differences and saves the initial schedule, including
+the probe draw (docs/decisions/0289, 0291, 0292, 0294).
 
 Run from host/:  python -m unittest tests.test_phase3_presets_wiring
 """
@@ -26,14 +24,10 @@ import hashlib
 import json
 import os
 import re
-import time
 import unittest
 
 import tests.test_session_phase3_wiring as wiring
-from tmaze.core.phase3 import session_cap
-from tmaze.core.records.animals import AnimalRegistry
 from tmaze.core.session import settings_used
-from tmaze.core.reward.reward_volume import format_volume, width_for_volume
 
 GOLDEN = os.path.join(os.path.dirname(__file__), "fixtures",
                       "phase3_no_preset_golden.json")
@@ -45,8 +39,14 @@ def _marked(rows) -> set:
     return {r["setting"] for r in rows if r.get("in_effect", True) is False}
 
 
-def _unmarked(row) -> dict:
-    return {k: v for k, v in row.items() if k != "in_effect"}
+def _procedure(golden: dict) -> dict:
+    """Supply the two now-required declarations, not a legacy pulse fallback."""
+    cfg = copy.deepcopy(golden["input_phase3"])
+    cfg["reward_liquid"] = "sucrose_10pct"
+    cfg["reward"]["reward_ul"] = golden["input_roster"][0]["reward_ul"]
+    return cfg
+
+
 # Header values that are clock readings, masked before comparing.
 _CLOCK = re.compile(r"\b(session_t0_iso|session_t0_wall|session_t0_mono|"
                     r"session_start_iso)=\S+")
@@ -62,13 +62,11 @@ class _Harness(unittest.TestCase):
     _start_session = _W._start_session
     _start_at = _W._start_at
     _rearm = _W._rearm
-    _liquid_in_the_line = _W._liquid_in_the_line
     _bundle_phase3 = _W._bundle_phase3
     _bundle_settings_used = _W._bundle_settings_used
     _by_setting = staticmethod(_W._by_setting)
     _assert_files_changed_refusal = _W._assert_files_changed_refusal
     _roster_file = _W._roster_file
-    _use_tab = _W._use_tab
 
     def _used(self, session_dir) -> dict:
         """``{setting: (value, source)}`` the bundle records as used
@@ -82,15 +80,15 @@ class _Harness(unittest.TestCase):
             self._bundle_settings_used(session_dir)["settings"])
 
     def _use_config(self, cfg: dict) -> None:
-        """Write ``cfg`` as the tab's phase3.json and Reload it."""
+        """Edit the actual temporary input; the displayed config is not input."""
         with open(self.phase3._config_path, "w", encoding="utf-8") as fh:
             json.dump(cfg, fh, indent=2)
         self.phase3._reload_settings()
-        self.assertEqual(self.phase3._config_error, "")
 
     def _tick_probe(self, on: bool = True) -> None:
         """The operator sets "Probe this session" (docs/decisions/0276)."""
         self.phase3._probe_tick_var.set(on)
+        self.phase3._refresh_preview()
 
     def _no_preset_outputs(self, golden: dict, *, probe: bool = True,
                            second: int | None = None) -> dict:
@@ -98,32 +96,51 @@ class _Harness(unittest.TestCase):
         tick as given, and start a session; return what it armed and saved,
         in JSON-comparable form."""
         p3 = self.phase3
-        self._use_config(golden["input_phase3"])
+        cfg = _procedure(golden)
+        # Seed is read-only in the preview. Pin the old operator-entered
+        # value in the temporary procedure, which v3 copies verbatim.
+        cfg["sequence"]["seed"] = 12345
+        self._roster_file(golden["input_roster"])
+        self._use_config(cfg)
         p3._fw_proto = 13                       # AM noise needs protocol 11+
         self._tick_probe(probe)
-        p3._seed_var.set("12345")
-        p3._animal_registry = AnimalRegistry(golden["input_roster"])
-        self._liquid_in_the_line("10% sucrose")
+        preview = p3._preview.current
         self._arm()
         self.assertTrue(p3.is_armed())
+        self.assertIs(p3._prepared, preview)
         snap = p3._act_snapshot
         session_dir = self._start_session() if second is None else self._start_at(second)
+        self.assertTrue(self.session.is_active(), self.session._status_var.get())
         sid = os.path.basename(session_dir)
         header = [_CLOCK.sub(r"\1=<t>", line.replace(sid, "<sid>"))
                   for line in p3._log.render_csv().splitlines()
                   if line.startswith("#")]
-        prov = json.loads(json.dumps(self.session._manifest.provenance,
-                                     default=str))
+        prov = self.session._manifest.provenance
+        record = self._bundle_settings_used(session_dir)
+        self.assertEqual((record["schema_version"], record["settings_from"],
+                          record["procedure"], record["phase"]),
+                         (3, "plan", "phase3.json", ""))
+        self.assertEqual(record["edits"], {} if probe else
+                         {"sequence.probe_blocks.enabled": False})
+        self.assertEqual(record["levels"], {"noise_gain_pct": 46})
+        schedule = record["initial_schedule"]
+        self.assertEqual(schedule["seed"], 12345)
+        self.assertEqual(schedule["probe_enabled"], probe)
+        self.assertEqual(schedule["probe_draws"], [53] if probe else [])
+        self.assertEqual(schedule["probe_windows"], [[40, 100]] if probe else [])
+        self.assertEqual([r["correct_arm"] for r in schedule["trials"]],
+                         [r.correct_arm for r in preview.schedule.state.rows])
+        self.assertEqual(self._bundle_phase3(session_dir), cfg)
+        self.assertNotIn("cued_preset", prov)
         return {
             "trial_config": repr(snap.trial_config),
             "stimulus": repr(snap.stimulus),
             "session_cap": repr(snap.session_cap),
-            "reward": list(p3._resolve_reward_pulse()),
+            "reward": [snap.reward_pulse_ms, snap.reward_pulse_source, snap.daily_water_ml],
             "header": header,
             "provenance": {k: prov.get(k) for k in
                            ("cue_mapping", "session_cap", "reward_policy")},
-            "bundle_phase3": self._bundle_phase3(session_dir),
-            "settings_used": self._bundle_settings_used(session_dir)["settings"],
+            "settings_used": record["settings"],
             "presets_copied": os.path.exists(os.path.join(
                 session_dir, "config", "phase3_presets.json")),
         }
@@ -134,27 +151,19 @@ class _Harness(unittest.TestCase):
         with open(GOLDEN, encoding="utf-8") as fh:
             return json.load(fh)
 
-    def _presets(self, presets: dict) -> str:
-        """Write a temp presets file the tab reads at arm; each write gets a
-        newer modification time."""
-        path = os.path.join(self.recordings, "phase3_presets.json")
-        old = os.stat(path).st_mtime_ns if os.path.exists(path) else 0
-        with open(path, "w", encoding="utf-8") as fh:
+    def _presets(self, presets: dict) -> None:
+        path = self.host / "phase3_presets.json"
+        with path.open("w", encoding="utf-8") as fh:
             json.dump({"schema_version": 1, "presets": presets}, fh, indent=2)
-        bumped = max(old + 1_000_000_000, time.time_ns())
-        os.utime(path, ns=(bumped, bumped))
-        self.phase3._presets_path = path
-        return path
 
     def _cohort(self) -> None:
         """Cohort 1's phase3.json (AM noise 32/2 Hz, limit 120 trials / 60
         min, probe 10 trials in 40-100), a presets file with a tone preset
         and a noise preset, and rats 600 (tones), 601 (noise) and 602 (none)
         sharing one Animal ID box."""
-        self._use_config(self._golden()["input_phase3"])
         self.phase3._fw_proto = 13
-        self._presets(dict(PRESETS))
-        self.phase3._animal_registry = AnimalRegistry([
+        self._presets(PRESETS)
+        self._roster_file([
             {"id": "600", "high_tone_is_left": True, "task_preset": "c2_tone"},
             {"id": "601", "high_tone_is_left": False,
              "task_preset": "c2_noise"},
@@ -162,7 +171,15 @@ class _Harness(unittest.TestCase):
         self.box = "600"
         self.phase3._animal_id = lambda: self.box
         self.session._animal_id = lambda: self.box
-        self.phase3._probe_tick_animal = None    # next poll: rat's default
+        self._use_config(_procedure(self._golden()))
+        self._select("600")
+
+    def _select(self, rat):
+        self.box = rat
+        self.phase3.selection_changed()
+
+    def _poll(self):
+        self.phase3._refresh_preview()
 
     def _untick(self) -> None:
         self.phase3._enable_var.set(False)
@@ -188,39 +205,73 @@ PRESETS = {
 
 
 class NoPresetUnchangedTest(_Harness):
-    def test_a_rat_without_a_preset_arms_and_saves_as_before(self):
-        """docs/decisions/0275: rat 600 with a blank task_preset cell, on a
-        Cohort 1 phase3.json, arms and saves byte for byte what it did before
-        presets were wired in, with the shipped presets file present.
-
-        Since docs/decisions/0276 the probe runs only with the "Probe this
-        session" tick, so the golden run (probe on in phase3.json) is matched
-        with the tick on. Since docs/decisions/0277 the bundle's phase3.json
-        is the file as loaded and the settings used are listed beside it (the
-        fixture was updated on purpose; the next test shows the values are
-        the old ones)."""
+    def _assert_golden(self, *, probe=True, second=None):
+        """Compare the operative values, allowing only the v3 changes below."""
         golden = self._golden()
-        want = golden["outputs"]
+        got = self._no_preset_outputs(golden, probe=probe, second=second)
+        want = copy.deepcopy(golden["outputs"])
         self.maxDiff = None
-        got = self._no_preset_outputs(golden, probe=True)
+        # The copied procedure (checked above) now has explicit declarations
+        # and a pinned seed. Only the active sound gets calibration evidence.
+        self.assertEqual(want.pop("bundle_phase3"), golden["input_phase3"])
+        width_source = "reward_calibration.csv"
+        want["reward"][1] = width_source
+        want["provenance"]["reward_policy"]["source"] = width_source
+        want["header"] = [
+            line.replace("reward_pulse_source=animals.json:reward_ul",
+                         f"reward_pulse_source={width_source}")
+            for line in want["header"] if not line.startswith("# cue_calibration ")
+        ]
+        # A tick left at its usual value is not a session edit. The inactive
+        # legacy roster volume trades places with the procedure volume.
+        rows = {r["setting"]: r for r in want.pop("settings_used")}
+        rows["reward.pulse_ms"]["source"] = width_source
+        rows["reward.reward_ul"] = dict(setting="reward.reward_ul", source="phase3.json",
+                                        value=rows["animals.reward_ul"]["value"])
+        rows["animals.reward_ul"]["in_effect"] = False
+        rows["protocol.reward_liquid"] = dict(setting="protocol.reward_liquid",
+                                              source="phase3.json", value="sucrose_10pct")
+        rows["sequence.probe_blocks.enabled"].update(
+            value=probe, source="phase3.json" if probe else "session")
+        if not probe:
+            want["trial_config"] = want["trial_config"].split("probe=")[0] + "probe=None)"
+            want["header"] = [line for line in want["header"] if "probe_blocks" not in line]
+            for key in ("block_len", "windows"):
+                rows[f"sequence.probe_blocks.{key}"]["in_effect"] = False
+        actual = got.pop("settings_used")
+        self.assertEqual(len(actual), len(rows))
+        self.assertEqual({r["setting"]: r for r in actual}, rows)
         self.assertEqual(got, want)
-        self.assertEqual(got["bundle_phase3"], golden["input_phase3"])
+
+    def test_a_rat_without_a_preset_keeps_the_golden_session_values(self):
+        self._assert_golden()
 
     def test_a_session_after_stop_and_re_arm_arms_and_saves_the_same(self):
-        """Cohort 1 safety for WP-4M9 (docs/decisions/0285): rat 600 (no
-        preset) armed, started, stopped, unticked, re-armed and started again
-        gets the same armed and saved settings as the golden first session.
-        The one difference is the seed, redrawn at the untick (owner
-        2026-12-14), so the golden seed is typed back in before comparing."""
-        golden = self._golden()
-        want = golden["outputs"]
-        self.maxDiff = None
-        self.assertEqual(self._no_preset_outputs(golden, probe=True, second=0), want)
+        """Stop discards the draft; a file-pinned seed is reproducible."""
+        self._assert_golden(second=0)
+        first = self.phase3._prepared
         self.session._stop_session()
         self._settle()
         self._untick()
-        self.assertNotEqual(self.phase3._seed_box(), 12345)
-        self.assertEqual(self._no_preset_outputs(golden, probe=True, second=1), want)
+        self.assertIsNone(self.phase3._prepared)
+        self._assert_golden(second=1)
+        self.assertIsNot(self.phase3._prepared, first)
+
+    def test_legacy_roster_volume_and_pulse_alone_no_longer_authorize_arm(self):
+        """Strict preparation refuses the historical input as-is (ADR-0289)."""
+        golden = self._golden()
+        self._roster_file(golden["input_roster"])
+        self.phase3._fw_proto = 13
+        cfg = golden["input_phase3"]
+        self._use_config(cfg)
+        self._open_gate()
+        self.assertFalse(self.phase3.is_armed())
+        self.assertIn("liquid", self._error_text().lower())
+        cfg["reward_liquid"] = "sucrose_10pct"
+        self._use_config(cfg)
+        self._rearm()
+        self.assertFalse(self.phase3.is_armed())
+        self.assertIn("reward_ul", self._error_text())
 
     def test_the_settings_used_hold_the_values_of_the_old_copy(self):
         """docs/decisions/0277: every value in the new list equals the value
@@ -256,35 +307,7 @@ class NoPresetUnchangedTest(_Harness):
             ("animals.json", "animals.json", 70.0))
 
     def test_without_the_tick_the_same_rat_runs_no_probe(self):
-        """docs/decisions/0276 (owner, 2026-12-11): a Cohort 1 rat with the
-        tick off gets no probe, says so in the bundle, and is otherwise
-        armed and saved as before."""
-        golden = self._golden()
-        got = self._no_preset_outputs(golden, probe=False)
-        self.assertIn("probe=None", got["trial_config"])
-        self.assertFalse(any("probe_blocks" in line for line in got["header"]))
-        used = self._by_setting(got["settings_used"])
-        self.assertEqual(
-            (used["sequence.probe_blocks.enabled"],
-             used["sequence.probe_blocks.block_len"][0],
-             used["sequence.probe_blocks.windows"][0]),
-            ((False, "tab"), 10, [[40, 100]]))
-        want = golden["outputs"]
-        for key in ("stimulus", "session_cap", "reward", "provenance",
-                    "presets_copied", "bundle_phase3"):
-            self.assertEqual(got[key], want[key], key)
-        self.assertEqual(
-            [_unmarked(r) for r in got["settings_used"]
-             if r["setting"] != "sequence.probe_blocks.enabled"],
-            [_unmarked(r) for r in want["settings_used"]
-             if r["setting"] != "sequence.probe_blocks.enabled"])
-        # docs/decisions/0283: with the tick off the probe's length and
-        # windows had no effect; no other mark changes.
-        self.assertEqual(
-            _marked(got["settings_used"]),
-            _marked(want["settings_used"])
-            | {"sequence.probe_blocks.block_len",
-               "sequence.probe_blocks.windows"})
+        self._assert_golden(probe=False)
 
     def test_the_in_effect_marks_are_the_only_addition(self):
         """docs/decisions/0283 (fixture updated on purpose): the golden
@@ -319,9 +342,9 @@ class PresetAppliedAtArmTest(_Harness):
         self._cohort()
         self._tick_probe()                       # probe day for all three
         self._arm()
-        self.assertEqual(p3._armed_preset.name, "c2_tone")
-        st, tc, cap = (p3._current_stimulus(), p3._current_trial_config(),
-                       p3._current_session_cap())
+        self.assertEqual(p3._prepared.proposed.procedure, "c2_tone")
+        snap = p3._act_snapshot
+        st, tc, cap = snap.stimulus, snap.trial_config, snap.session_cap
         self.assertFalse(st.is_am)
         self.assertEqual((tc.high_tone_hz, tc.low_tone_hz), (8000, 4000))
         self.assertEqual((tc.probe.block_len, tc.probe.windows),
@@ -330,24 +353,25 @@ class PresetAppliedAtArmTest(_Harness):
         p3._publish_snapshot()
         self.assertFalse(p3._act_snapshot.stimulus.is_am)
         self.assertEqual(p3._act_snapshot.session_cap.max_trials, 100)
-        p3._show_in_boxes(p3._shown_values())
         self.assertEqual(p3._stimulus_var.get(), "tone")  # boxes show the run
 
         self._untick()
-        self.assertIsNone(p3._armed_preset)
-        self.box = "601"
-        self._rearm()
-        st, cap = p3._current_stimulus(), p3._current_session_cap()
+        self.assertIsNone(p3._prepared)
+        self._select("601")
+        self._arm()
+        self.assertEqual(p3._prepared.proposed.procedure, "c2_noise")
+        st, cap = p3._act_snapshot.stimulus, p3._act_snapshot.session_cap
         self.assertTrue(st.is_am)
         self.assertEqual((st.am_fast_hz, st.am_slow_hz), (40.0, 4.0))
+        self.assertFalse(p3._act_snapshot.trial_config.high_tone_is_left)
         self.assertEqual(cap.max_trials, 120)            # not in the preset
 
         self._untick()
-        self.box = "602"
-        self._rearm()
-        self.assertIsNone(p3._armed_preset)
-        st, tc, cap = (p3._current_stimulus(), p3._current_trial_config(),
-                       p3._current_session_cap())
+        self._select("602")
+        self._arm()
+        self.assertEqual(p3._prepared.proposed.procedure, "phase3.json")
+        snap = p3._act_snapshot
+        st, tc, cap = snap.stimulus, snap.trial_config, snap.session_cap
         self.assertEqual((st.kind, st.am_fast_hz, st.am_slow_hz),
                          ("am_noise", 32.0, 2.0))
         self.assertEqual(tc.probe.windows, ((40, 100),))
@@ -357,15 +381,17 @@ class PresetAppliedAtArmTest(_Harness):
         p3 = self.phase3
         self._cohort()
         cases = {
-            "not in": {"id": "600", "high_tone_is_left": True,
-                       "task_preset": "nope"},
-            "blank high_tone_is_left": {"id": "600", "task_preset": "c2_tone"},
+            "Unknown cued procedure": {"id": "600", "high_tone_is_left": True,
+                                       "task_preset": "nope"},
+            "cue side": {"id": "600", "task_preset": "c2_tone"},
             "may not hold": {"id": "600", "high_tone_is_left": True,
                              "task_preset": "bad_key"},
-            "no volume entry": {"id": "600", "high_tone_is_left": True,
-                                "task_preset": "odd_tone"},
-            "beyond the schedule": {"id": "600", "high_tone_is_left": True,
-                                    "task_preset": "too_long"},
+            "volume calibration": {"id": "600", "high_tone_is_left": True,
+                                   "task_preset": "odd_tone"},
+            "exceeds schedule length": {"id": "600", "high_tone_is_left": True,
+                                        "task_preset": "too_long"},
+            "Roster reward differs": {"id": "600", "high_tone_is_left": True,
+                                      "task_preset": "c2_tone", "reward_ul": 80},
         }
         self._presets({**PRESETS,
                        "bad_key": {"reward": {"pulse_ms": 10}},
@@ -376,52 +402,57 @@ class PresetAppliedAtArmTest(_Harness):
             with self.subTest(words):
                 import tkinter.messagebox as mb
                 mb.showerror.reset_mock()
-                p3._animal_registry = AnimalRegistry([rec])
+                self._roster_file([rec])
                 self._rearm()
                 self.assertFalse(p3._enable_var.get())
-                self.assertIsNone(p3._armed_preset)
+                self.assertIsNone(p3._prepared)
+                self.assertIsNone(p3._preview.current)
                 self.assertIn(words, self._error_text())
-                self.assertIn("Phase 3 was not armed.", self._error_text())
 
     def test_noise_preset_on_old_firmware_blocks_the_gate(self):
         p3 = self.phase3
         self._cohort()
-        cfg = self._golden()["input_phase3"]
+        cfg = _procedure(self._golden())
         cfg["cue"]["stimulus"] = "tone"
         self._use_config(cfg)
         p3._fw_proto = 9
-        self.box = "602"                                 # no preset: tones
+        self._select("602")                              # no preset: tones
         self._open_gate()
-        self.assertNotIn("AM noise", p3._gate_reason())
+        self.assertTrue(p3._gate_open())
         self._untick()
-        self.box = "601"                                 # noise preset
+        self._select("601")                              # noise preset
         self._rearm()
-        self.assertIn("AM noise needs firmware protocol", p3._gate_reason())
+        self.assertFalse(p3._gate_open())
+        self.assertFalse(p3.is_armed())
+        self.assertIn("AM noise needs firmware protocol", self._error_text())
 
-    def test_reward_from_daily_water_uses_the_preset_limit(self):
+    def test_daily_water_and_the_preset_limit_do_not_size_the_reward(self):
+        """The protocol's 70 uL applies even with a target and a shorter cap."""
         p3 = self.phase3
         self._cohort()
-        p3._animal_registry = AnimalRegistry([
+        self._roster_file([
             {"id": "600", "high_tone_is_left": True, "task_preset": "c2_tone",
-             "daily_water_ml": 8.0}])
-        self._liquid_in_the_line("10% sucrose")
-        self._arm()
-        self.assertTrue(p3.is_armed())
-        ul_100, _ = session_cap.resolve_reward_ul(
-            8.0, None, session_cap.SessionCapConfig(True, 100, 40.0))
-        ul_120, _ = session_cap.resolve_reward_ul(
-            8.0, None, session_cap.SessionCapConfig(True, 120, 60.0))
-        self.assertNotEqual(ul_100, ul_120)
-        width = width_for_volume(ul_100, port=p3.reward_port(),
-                                 liquid="10% sucrose")
-        self.assertEqual(p3._armed_reward.pulse_ms, width.pulse_ms)
+             "daily_water_ml": 8.0},
+            {"id": "602", "high_tone_is_left": True, "daily_water_ml": 9.0}])
+        for rat, limit, daily in (("600", 100, 8.0), ("602", 120, 9.0)):
+            with self.subTest(rat):
+                self._select(rat)
+                self._arm()
+                self.assertTrue(p3.is_armed())
+                snap = p3._act_snapshot
+                self.assertEqual((snap.session_cap.max_trials, snap.daily_water_ml),
+                                 (limit, daily))
+                self.assertEqual(snap.reward_pulse_ms, self._golden()["outputs"]["reward"][0])
+                self.assertEqual(p3._prepared.proposed.values()["config"]["reward"]["reward_ul"], 70)
+                self._untick()
 
     def test_reload_keeps_the_presets_limit(self):
         p3 = self.phase3
         self._cohort()
         self._arm()
         p3._reload_settings()
-        self.assertEqual(p3._current_session_cap().max_trials, 100)
+        p3._publish_snapshot()
+        self.assertEqual(p3._act_snapshot.session_cap.max_trials, 100)
 
     def test_save_is_greyed_and_refused_while_a_preset_is_armed(self):
         """docs/decisions/0279: nothing can be saved while armed, so the
@@ -429,57 +460,60 @@ class PresetAppliedAtArmTest(_Harness):
         p3 = self.phase3
         self._cohort()
         self._arm()                                      # tone preset armed
-        with open(p3._config_path, "rb") as fh:
-            before = fh.read()
-        p3._sync_settings_locks()
+        paths = [self.host / name for name in ("phase3.json", "phase3_presets.json")]
+        before = [path.read_bytes() for path in paths]
+        p3._edit_shared()
         self.assertIn("disabled", p3._save_btn.state())
         p3._save_settings()
-        with open(p3._config_path, "rb") as fh:
-            self.assertEqual(fh.read(), before)
+        self.assertEqual([path.read_bytes() for path in paths], before)
 
     def test_an_untick_during_a_recording_keeps_the_preset_until_stop(self):
         p3 = self.phase3
         self._cohort()
         self._arm()
         self._start_session()
+        prepared = p3._prepared
         self._untick()
-        self.assertEqual(p3._armed_preset.name, "c2_tone")
-        self.assertFalse(p3._current_stimulus().is_am)
+        self.assertIs(p3._prepared, prepared)
+        self.assertEqual(prepared.proposed.procedure, "c2_tone")
+        self.assertFalse(p3._act_snapshot.stimulus.is_am)
         self._rearm()
-        self.assertEqual(p3._armed_preset.name, "c2_tone")
+        self.assertIs(p3._prepared, prepared)
         self._untick()
         self.session._stop_session()
         self._settle()
-        self.assertIsNone(p3._armed_preset)
+        self.assertIsNone(p3._prepared)
 
 
 class PresetDuringARecordingTest(_Harness):
-    def test_a_reload_during_a_preset_recording_is_noted_as_not_used(self):
-        """The edit note must not say "applied now" for a value the preset
-        decides; the bundle and its notes then agree. A value the preset
-        leaves waits for the next Arm (docs/decisions/0279)."""
-        import unittest.mock as mock
+    def test_a_reload_during_a_preset_recording_cannot_change_the_plan(self):
+        """Disk edits are not live edits. Only the inherited value changes
+        at the next preparation, never the field supplied by the preset."""
         from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
         p3 = self.phase3
         self._cohort()
         self._arm()
-        self._start_session()
-        p3._watch_config_edits()                         # baseline
-        cfg = self._golden()["input_phase3"]
+        folder = self._start_at(0)
+        frozen = p3._prepared
+        cfg = _procedure(self._golden())
         cfg["session_cap"]["max_minutes"] = 30
         cfg["cue"]["min_confidence"] = 0.9
         self._use_config(cfg)
-        with mock.patch("tmaze.ui.phase3_controller.CONFIG_EDIT_SETTLE_S", 0.0):
-            p3._watch_config_edits()
-            p3._watch_config_edits()
+        self._poll()
         self.session._drain_interventions()
-        texts = {n.text.split(":")[0]: n.text for n in
-                 self.session._notelog.entries() if n.tag == AUTO_CONFIG_EDIT}
-        self.assertIn("not used: preset 'c2_tone' sets it to 40",
-                      texts["Phase 3 session_cap.max_minutes"])
-        self.assertIn("applies only at the next Arm outside a recording",
-                      texts["Phase 3 cue.min_confidence"])
-        self.assertEqual(p3._current_session_cap().max_minutes, 40.0)
+        for note in self.session._notelog.entries():
+            if note.tag == AUTO_CONFIG_EDIT:
+                self.assertNotIn("applied now", note.text)
+        self.assertIs(p3._prepared, frozen)
+        p3._publish_snapshot()
+        self.assertEqual(p3._act_snapshot.session_cap.max_minutes, 40.0)
+        self.assertEqual(p3._act_snapshot.params.min_confidence, 0.0)
+        self.assertEqual(self._used(folder)["cue.min_confidence"], (0.0, "phase3.json"))
+        self.session._stop_session()
+        self._settle()
+        self._arm()
+        self.assertEqual(p3._act_snapshot.session_cap.max_minutes, 40.0)
+        self.assertEqual(p3._act_snapshot.params.min_confidence, 0.9)
 
     def test_the_paused_line_shows_the_kept_preset_not_an_edited_file(self):
         p3 = self.phase3
@@ -487,49 +521,49 @@ class PresetDuringARecordingTest(_Harness):
         self._arm()
         self._start_session()
         self._untick()
-        edited = json.loads(json.dumps(PRESETS))
+        edited = copy.deepcopy(PRESETS)
         edited["c2_tone"]["session_cap"]["max_trials"] = 90
         self._presets(edited)
-        p3._refresh_preset_line()
-        p3._sync_stimulus_lock()
-        self.assertTrue(p3._preset_var.get().startswith(
-            "Preset 'c2_tone' (kept for this recording; re-tick Arm to "
-            "resume): tones 8000/4000 Hz"))
-        self.assertIn("limit 100 trials", p3._preset_var.get())
-        self.assertEqual(p3._stimulus_badge_var.get(),
-                         "set by preset 'c2_tone': Tone")
+        self._poll()
+        self.assertIn("c2_tone", p3._preset_var.get())
+        self.assertIn("8000/4000 Hz", p3._seq_info_var.get())
+        self.assertIn("100 normal trials", p3._seq_info_var.get())
+        self.assertEqual(p3._stimulus_var.get(), "tone")
         self._rearm()                                    # resumes the same run
-        self.assertEqual(p3._current_session_cap().max_trials, 100)
+        self.assertEqual(p3.resolved_session_cap()["max_trials"], 100)
 
-    def test_a_resume_rechecks_the_preset_and_can_be_refused(self):
-        """Owner (2026-12-11): a re-tick inside a recording checks the preset
-        again. A refusal leaves the task off with the reason shown; the
-        recording and its preset stay."""
+    def test_a_conflicting_change_blocks_the_next_arm_not_resume(self):
+        """WP-DC05d: resuming cannot recalculate the recorded procedure."""
         p3 = self.phase3
         self._cohort()
         self._arm()
-        self._start_session()
+        self._start_at(0)
+        frozen = p3._prepared
         self._untick()
-        cfg = self._golden()["input_phase3"]
+        cfg = _procedure(self._golden())
         cfg["sequence"]["max_trials"] = 80             # below the preset's 100
+        cfg["sequence"]["probe_blocks"]["windows"] = [[40, 60]]
         cfg["session_cap"]["max_trials"] = 60
         self._use_config(cfg)
         self._rearm()
-        self.assertFalse(p3._enable_var.get())
-        self.assertIn("beyond the schedule length of 80", self._error_text())
+        self.assertTrue(p3.is_armed())
         self.assertTrue(self.session.is_active())
-        self.assertEqual(p3._armed_preset.name, "c2_tone")
-        p3._refresh_preset_line()
-        self.assertIn("kept for this recording", p3._preset_var.get())
+        self.assertIs(p3._prepared, frozen)
+        self.assertEqual(frozen.proposed.procedure, "c2_tone")
+        self.session._stop_session()
+        self._settle()
+        self._open_gate()
+        self.assertFalse(p3._enable_var.get())
+        self.assertIn("exceeds schedule length", self._error_text())
 
     def test_two_sessions_back_to_back_each_record_their_own_preset(self):
         self._cohort()
         dirs = []
-        for rat in ("600", "601", "602"):
-            self.box = rat
+        for second, rat in enumerate(("600", "601", "602")):
             self._untick()
+            self._select(rat)
             self._arm()
-            dirs.append(self._start_session())
+            dirs.append(self._start_at(second))
             self.session._stop_session()
             self._settle()
         got = []
@@ -538,15 +572,18 @@ class PresetDuringARecordingTest(_Harness):
             with open(os.path.join(session_dir, f"session_{sid}.json"),
                       encoding="utf-8") as fh:
                 prov = json.load(fh)["provenance"]
+            record = self._bundle_settings_used(session_dir)
+            self.assertEqual((prov.get("cued_preset") or {}).get("name"),
+                             record["phase"] or None)
             stimulus, source = self._used(session_dir)["cue.stimulus"]
-            got.append(((prov.get("cued_preset") or {}).get("name"),
+            got.append((record["procedure"],
                         stimulus, source,
                         os.path.exists(os.path.join(
                             session_dir, "config", "phase3_presets.json"))))
         self.assertEqual(got, [
             ("c2_tone", "tone", "preset:c2_tone", True),
             ("c2_noise", "am_noise", "preset:c2_noise", True),
-            (None, "am_noise", "phase3.json", False)])
+            ("phase3.json", "am_noise", "phase3.json", False)])
 
     def test_the_trial_header_and_the_bundle_agree(self):
         p3 = self.phase3
@@ -569,6 +606,13 @@ class PresetDuringARecordingTest(_Harness):
         self.assertEqual(header["probe_block_len"], str(probe["block_len"]))
         self.assertEqual(header["probe_windows"],
                          ",".join(f"{a}-{b}" for a, b in probe["windows"]))
+        record = self._bundle_settings_used(session_dir)
+        self.assertEqual(header["probe_start_trials"],
+                         ",".join(map(str, record["initial_schedule"]["probe_draws"])))
+        for tone in ("high", "low"):
+            level = record["levels"][header[f"{tone}_tone_hz"]]
+            self.assertEqual(int(header[f"{tone}_cmd_hz"]), level["commanded_hz"])
+            self.assertEqual(int(header[f"{tone}_gain_pct"]), level["gain_pct"])
 
 
 class PresetStartBlockTest(_Harness):
@@ -585,7 +629,7 @@ class PresetStartBlockTest(_Harness):
 
     def test_for_a_rat_without_a_preset_the_file_is_not_watched(self):
         self._cohort()
-        self.box = "602"
+        self._select("602")
         self._arm()
         self._presets({**PRESETS, "extra": {}})
         self._start_session()
@@ -612,16 +656,23 @@ class PresetRecordedTest(_Harness):
         copied = os.path.join(session_dir, "config", "phase3_presets.json")
         with open(copied, "rb") as fh:
             digest = hashlib.sha256(fh.read()).hexdigest()
+        # V3 owns the procedure key and hashes of the inputs it used.
+        record = self._bundle_settings_used(session_dir)
+        self.assertEqual((record["phase"], record["procedure"]), ("c2_tone", "c2_tone"))
+        self.assertEqual(record["input_sha256"]["phase3_presets.json"], digest)
+        self.assertEqual(record["edits"], {})
         self.assertEqual(self.session._manifest.provenance["cued_preset"],
                          {"name": "c2_tone", "file": "phase3_presets.json",
                           "sha256": digest})
 
     def test_a_session_without_a_preset_records_none(self):
         self._cohort()
-        self.box = "602"
+        self._select("602")
         self._arm()
         session_dir = self._start_session()
         self.assertNotIn("cued_preset", self.session._manifest.provenance)
+        self.assertNotIn("phase3_presets.json",
+                         self._bundle_settings_used(session_dir)["input_sha256"])
         self.assertFalse(os.path.exists(
             os.path.join(session_dir, "config", "phase3_presets.json")))
         self.assertEqual(self._used(session_dir)["cue.stimulus"][1],
@@ -629,11 +680,6 @@ class PresetRecordedTest(_Harness):
 
 
 class PresetShownTest(_Harness):
-    def _poll(self) -> None:
-        self.phase3._sync_probe_tick()
-        self.phase3._refresh_preset_line()
-        self.phase3._sync_stimulus_lock()
-
     def _radio_states(self):
         return {str(rb.cget("state")) for rb in self.phase3._stimulus_radios}
 
@@ -641,60 +687,78 @@ class PresetShownTest(_Harness):
         p3 = self.phase3
         self._cohort()
         self._poll()
-        self.assertTrue(p3._preset_var.get().startswith(
-            "Next arm: preset 'c2_tone': tones 8000/4000 Hz, HIGH = LEFT"))
-        self.assertEqual(p3._stimulus_badge_var.get(),
-                         "will be set by preset 'c2_tone': Tone")
+        self.assertIn("c2_tone", p3._preset_var.get())
+        self.assertIn("tones 8000/4000 Hz (HIGH=L)", p3._seq_info_var.get())
+        self.assertEqual(p3._stimulus_var.get(), "tone")
         self.assertEqual(self._radio_states(), {"disabled"})
-        self.box = "602"
+        self._select("602")
         self._poll()
-        self.assertEqual(p3._preset_var.get(),
-                         "Next arm: no preset (phase3.json)")
-        self.assertEqual(p3._stimulus_badge_var.get(), "")
-        # Under Files the boxes only show values (docs/decisions/0279).
+        self.assertIn("phase3.json", p3._preset_var.get())
+        self.assertIn("AM noise 32/2 Hz (FAST=L)", p3._seq_info_var.get())
+        self.assertEqual(p3._stimulus_var.get(), "am_noise")
         self.assertEqual(self._radio_states(), {"disabled"})
         self._arm()
         self._poll()
-        self.assertEqual(p3._preset_var.get(), "Preset: none (phase3.json)")
+        self.assertEqual(p3._prepared.proposed.procedure, "phase3.json")
         self._untick()
-        self.box = "601"
+        self._select("601")
         self._rearm()
         self._poll()
-        self.assertEqual(
-            p3._preset_var.get(),
-            "Preset 'c2_noise' (applied at arm): AM noise 40/4 Hz, "
-            "FAST = RIGHT \u00b7 probe 10 trials, start in 40-100 \u00b7 "
-            "limit 120 trials / 60 min")   # tick default on (ADR-0279)
-        self.assertEqual(p3._stimulus_badge_var.get(),
-                         "set by preset 'c2_noise': AM noise")
-        self.assertIn("AM noise 40/4 Hz", p3._seq_info_var.get())
+        self.assertIn("c2_noise", p3._preset_var.get())
+        info = p3._seq_info_var.get()
+        self.assertIn("AM noise 40/4 Hz (FAST=R)", info)
+        self.assertIn("probe 10, start drawn in 40-100", info)
+        self.assertIn("120 normal trials / 60 min", info)
 
-    def test_preview_shows_a_daily_water_reward_under_the_preset_limit(self):
+    def test_preview_shows_the_daily_target_beside_the_calibrated_reward(self):
         p3 = self.phase3
         self._cohort()
-        p3._animal_registry = AnimalRegistry([
+        self._roster_file([
             {"id": "600", "high_tone_is_left": True, "task_preset": "c2_tone",
              "daily_water_ml": 8.0},
             {"id": "601", "high_tone_is_left": False, "task_preset": "c2_noise",
              "daily_water_ml": 8.0, "reward_ul": 70.0}])
-        ul, _ = session_cap.resolve_reward_ul(
-            8.0, None, session_cap.SessionCapConfig(True, 100, 40.0))
-        self._poll()
-        self.assertTrue(p3._preset_var.get().endswith(
-            f"limit 100 trials / 40 min \u00b7 reward {format_volume(ul)} "
-            "(daily water 8 mL under this limit)"))
-        self.box = "601"                       # an explicit reward_ul: no figure
-        self._poll()
-        self.assertNotIn("reward", p3._preset_var.get())
+        for rat, limit in (("600", 100), ("601", 120)):
+            with self.subTest(rat):
+                self._select(rat)
+                self._poll()
+                text = p3._preset_var.get()
+                self.assertIn("70 µL sucrose_10pct", text)
+                self.assertIn("365 ms", text)
+                self.assertIn("daily 8 mL", text)
+                self.assertIn(f"{limit} normal trials", p3._seq_info_var.get())
+
+    def test_pilot_selection_uses_the_key_and_discards_edits_without_a_poll(self):
+        """A round trip through another procedure ends even an unsaved edit."""
+        p3 = self.phase3
+        p3._fw_proto = 13
+        # Pilots inherit the choice-only cue gate, unlike the wiring
+        # harness's built-in defaults, which also play a return cue.
+        self._use_config(_procedure(self._golden()))
+        p3._procedure_var.set("pilot_auditory_tones")
+        self.assertIn("Auditory two-choice - tones", p3._preset_var.get())
+        self._tick_probe(False)
+        p3._edit_session()
+        p3._reward_ul_var.set("80")
+        p3._procedure_var.set("pilot_auditory_am")
+        self.assertIn("AM noise 32/24 Hz", p3._seq_info_var.get())
+        p3._procedure_var.set("pilot_auditory_tones")
+        self._arm()
+        self.assertTrue(p3._act_snapshot.trial_config.probe.enabled)
+        record = self._bundle_settings_used(self._start_at(0))
+        self.assertEqual(record["procedure"], "pilot_auditory_tones")
+        self.assertEqual(record["edits"], {})
+        self.assertEqual(self._by_setting(record["settings"])["reward.reward_ul"],
+                         (70, "preset:pilot_auditory_tones"))
 
     def test_preview_names_the_refusal(self):
         p3 = self.phase3
         self._cohort()
-        p3._animal_registry = AnimalRegistry(
-            [{"id": "600", "high_tone_is_left": True, "task_preset": "nope"}])
+        self._roster_file([{"id": "600", "high_tone_is_left": True, "task_preset": "nope"}])
         self._poll()
-        self.assertTrue(p3._preset_var.get().startswith(
-            "\u26a0 Next arm will be refused: Rat 600's task_preset cell"))
+        self.assertIsNone(p3._preview.current)
+        self.assertIn("Unknown cued procedure 'nope'", p3._preset_var.get())
+        self.assertEqual(p3._seq_info_var.get(), "")
 
     def test_preview_follows_an_edited_roster(self):
         p3 = self.phase3
@@ -702,30 +766,30 @@ class PresetShownTest(_Harness):
         self._roster_file([{"id": "600", "high_tone_is_left": True,
                             "task_preset": "c2_tone"}])
         self._poll()
-        self.assertIn("preset 'c2_tone'", p3._preset_var.get())
+        self.assertIn("c2_tone", p3._preset_var.get())
         self._roster_file([{"id": "600", "high_tone_is_left": False,
                             "task_preset": "c2_noise"}])
         self._poll()
-        self.assertTrue(p3._preset_var.get().startswith(
-            "Next arm: preset 'c2_noise': AM noise 40/4 Hz, FAST = RIGHT"))
+        self.assertIn("c2_noise", p3._preset_var.get())
+        self.assertIn("AM noise 40/4 Hz (FAST=R)", p3._seq_info_var.get())
 
     def test_preview_follows_an_edited_presets_file(self):
         p3 = self.phase3
         self._cohort()
         self._poll()
-        self.assertIn("limit 100 trials", p3._preset_var.get())
-        edited = json.loads(json.dumps(PRESETS))
+        self.assertIn("100 normal trials", p3._seq_info_var.get())
+        edited = copy.deepcopy(PRESETS)
         edited["c2_tone"]["session_cap"]["max_trials"] = 90
         self._presets(edited)
         self._poll()
-        self.assertIn("limit 90 trials", p3._preset_var.get())
+        self.assertIn("90 normal trials", p3._seq_info_var.get())
 
 
 class ProbeTickTest(_Harness):
     """The "Probe this session" tick (WP-4M5c, docs/decisions/0276)."""
 
     def _poll(self) -> None:
-        self.phase3._sync_probe_tick()
+        self.phase3._refresh_preview()
 
     def test_a_preset_rat_gets_a_probe_only_when_ticked(self):
         p3 = self.phase3
@@ -745,11 +809,11 @@ class ProbeTickTest(_Harness):
         self.assertEqual(
             (used["sequence.probe_blocks.enabled"],
              used["sequence.probe_blocks.windows"]),
-            ((True, "tab"), ([[20, 60]], "preset:c2_tone")))
+            ((True, "phase3.json"), ([[20, 60]], "preset:c2_tone")))
+        self.assertEqual(self._bundle_settings_used(session_dir)["edits"], {})
 
     def test_a_preset_with_probe_on_still_follows_the_tick(self):
-        """docs/decisions/0278: probe on/off may sit in a preset, but the
-        tick decides; the bundle records the tick, with source ``tab``."""
+        """V3 records only the changed tick as a session difference."""
         p3 = self.phase3
         self._cohort()
         presets = copy.deepcopy(PRESETS)
@@ -766,20 +830,23 @@ class ProbeTickTest(_Harness):
         self.assertEqual(
             (used["sequence.probe_blocks.enabled"],
              used["sequence.probe_blocks.windows"]),
-            ((False, "tab"), ([[20, 60]], "preset:c2_tone")))
+            ((False, "session"), ([[20, 60]], "preset:c2_tone")))
+        self.assertEqual(self._bundle_settings_used(session_dir)["edits"],
+                         {"sequence.probe_blocks.enabled": False})
 
     def test_the_preview_follows_the_tick(self):
         p3 = self.phase3
         self._cohort()
         self._poll()
+        initial = p3._preview.current.schedule
         self._tick_probe(False)
-        p3._refresh_preset_line()
-        self.assertIn("probe off", p3._preset_var.get())
+        self.assertIn("probe off", p3._seq_info_var.get())
+        self.assertFalse(p3._preview.current.schedule.state.probe_start_trials)
         self._tick_probe()
-        p3._refresh_preset_line()
-        self.assertIn("probe 8 trials, start in 20-60", p3._preset_var.get())
-        p3._refresh_probe_start()
-        self.assertIn("Probe start:", p3._probe_start_var.get())
+        self.assertIn("probe 8, start drawn in 20-60", p3._seq_info_var.get())
+        self.assertEqual(p3._preview.current.schedule, initial)
+        draw, = initial.state.probe_start_trials
+        self.assertIn(f"trial {draw}", p3._probe_start_var.get())
 
     def test_the_tick_resets_when_the_animal_id_changes(self):
         """docs/decisions/0279: back to the rat's default, which here is
@@ -791,8 +858,9 @@ class ProbeTickTest(_Harness):
         self._tick_probe(False)
         self._poll()
         self.assertFalse(p3._probe_tick_var.get())       # same rat: kept
-        self.box = "601"
-        self._poll()
+        self._select("601")
+        self.assertTrue(p3._probe_tick_var.get())
+        self._select("600")                             # no intervening poll
         self.assertTrue(p3._probe_tick_var.get())
 
     def test_the_tick_default_comes_from_the_preset_when_it_sets_one(self):
@@ -803,7 +871,7 @@ class ProbeTickTest(_Harness):
         self._presets(presets)
         self._poll()
         self.assertTrue(p3._probe_tick_var.get())        # 600: phase3.json
-        self.box = "601"
+        self._select("601")
         self._poll()
         self.assertFalse(p3._probe_tick_var.get())       # 601: its preset
 
@@ -817,7 +885,8 @@ class ProbeTickTest(_Harness):
         self.session._stop_session()
         self.assertFalse(p3.is_armed())
         self.assertTrue(p3._probe_tick_var.get())        # the rat's default
-        self.assertIsNone(p3._armed_probe_on)
+        self.assertIsNone(p3._prepared)
+        self.assertEqual(p3._preview.current.proposed.values()["edits"], {})
         self._arm()
         self.assertIsNotNone(p3._current_trial_config().probe)
 
@@ -830,7 +899,7 @@ class ProbeTickTest(_Harness):
         default gives (on in this phase3.json; docs/decisions/0279)."""
         p3 = self.phase3
         self._cohort()
-        self.box = "602"
+        self._select("602")
         self._poll()
         self._tick_probe(False)
         self._arm()
@@ -838,7 +907,7 @@ class ProbeTickTest(_Harness):
         self.session._stop_session()
         self._settle()
         self._untick()
-        self.box = "600"
+        self._select("600")
         self._poll()
         self._arm()
         d_b = self._start_session()
@@ -851,7 +920,7 @@ class ProbeTickTest(_Harness):
         """Stop resets the tick; the first bundle keeps the operator's choice."""
         p3 = self.phase3
         self._cohort()
-        self.box = "602"
+        self._select("602")
         self._poll()
         self._tick_probe(False)
         self._arm()
@@ -881,7 +950,7 @@ class ProbeTickTest(_Harness):
         self._arm()
         self._poll()
         self.assertEqual(str(p3._probe_tick_box.cget("state")), "disabled")
-        p3._probe_tick_var.set(False)            # not possible by hand
+        p3._probe_tick_box.invoke()              # a disabled tick cannot change
         self.assertIsNotNone(p3._current_trial_config().probe)
         self._poll()
         self.assertTrue(p3._probe_tick_var.get())        # shows the run's
@@ -896,9 +965,11 @@ class ProbeTickTest(_Harness):
         self._untick()                           # pause inside the recording
         self._poll()
         self.assertEqual(str(p3._probe_tick_box.cget("state")), "disabled")
-        p3._probe_tick_var.set(False)
+        frozen = p3._prepared
+        p3._probe_tick_box.invoke()
         self._rearm()                            # resume
-        self.assertTrue(p3._armed_probe_on)
+        self.assertIs(p3._prepared, frozen)
+        self.assertTrue(p3._prepared.schedule.state.probe_enabled)
         self.assertIsNotNone(p3._current_trial_config().probe)
         p3._publish_snapshot()
         p3.restart_session()

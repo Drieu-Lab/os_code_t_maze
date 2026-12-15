@@ -956,12 +956,21 @@ def main() -> int:
 
     # Cross-tab seam (docs/decisions/0050): the live Phase 3 controller's
     # immutable published snapshot, resolved through the shared holder (populated
-    # when the Task tab is built). Defined here at the top level so BOTH the Rig
-    # view's ribbon/behavior readout AND the Metrics trace tab can read it
-    # (null-safe until the Phase 3 tab exists / arms). See ADR-0114.
+    # when the Task tab is built). Behavior, Metrics and trial controls must
+    # never treat an upcoming plan as a real run (ADR-0114, ADR-0291).
     def phase3_state():
         p3 = phase3_ref.get("p3")
         return p3.published_state() if p3 is not None else None
+
+    def phase3_ribbon_state():
+        # An invalid preview deliberately returns None; don't substitute the
+        # previous animal's table. Fall back only for a tab without previews.
+        from tmaze.core.session.session_meta import MODE_PHASE3
+        task = task_ref.get("task")
+        if task is None or task.session_mode() != MODE_PHASE3:
+            return None
+        getter = getattr(phase3_ref.get("p3"), "ribbon_state", phase3_state)
+        return getter()
 
     # The current animal id from the Task tab's single shared field (ADR-0053,
     # FW-0005), resolved through the shared holder. Defined here (not only beside
@@ -1338,7 +1347,7 @@ def main() -> int:
         # Trial ribbon at the TOP of the left sub-column (above the behavior
         # readout): the same strip as the Phase 3 tab, so the current/upcoming
         # trials are visible on the default Rig view during a run (docs/decisions/
-        # 0057). It self-polls the published snapshot (pull mode) since the Rig view
+        # 0057). It self-polls the preview or live table (pull mode) since the Rig view
         # has no Phase 3 poll; registered as a module so its self-poll is cancelled
         # on exit.
         if TrialRibbonView is not None:
@@ -1346,7 +1355,7 @@ def main() -> int:
             # through the whole plan during a run (auto-follows the current trial
             # until scrolled away). The Phase 3 tab keeps the fixed window next to
             # its own trial list. See docs/decisions/0135.
-            ribbon = TrialRibbonView(left_col, state_getter=phase3_state,
+            ribbon = TrialRibbonView(left_col, state_getter=phase3_ribbon_state,
                                      scrollable=True)
             ribbon.widget().pack(side=tk.TOP, fill=tk.X, padx=4, pady=(4, 0))
             add_module(ribbon)

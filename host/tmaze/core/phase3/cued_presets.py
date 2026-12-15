@@ -230,17 +230,36 @@ def preset_problem(name: str, preset: dict, path: str, *, preparing=False) -> st
     return ""
 
 
-def check_pilot(name, config, trials, levels):
+def prepared_preset(name, presets):
+    """Return settings, pilot family and display label separately (ADR-0294).
+
+    A variant is a complete copy, not a live link to a mutable parent.
+    The two original procedures cannot opt out of their own checks.
+    """
+    if presets.problem or name not in presets.presets:
+        raise ValueError(presets.problem or f"Unknown cued procedure {name!r}")
+    settings = dict(presets.presets[name])
+    family = name if name in PILOT_STIMULI else None
+    if "pilot_type" in settings:
+        variant = settings.pop("pilot_type")
+        if variant not in PILOT_STIMULI or (family and family != variant):
+            raise ValueError(f"Invalid pilot_type for {name}")
+        family = variant
+    label = settings.pop("label", None) if family else None
+    if family and (not isinstance(label, str) or not label.strip()):
+        raise ValueError(f"{name} requires a nonempty label")
+    problem = preset_problem(family or name, settings, presets.path, preparing=True)
+    if problem:
+        raise ValueError(problem)
+    return settings, family, label
+
+
+def check_pilot(name, config, trials):
     """Check the combined procedure, including inherited and session values.
     The general schedule engine still supports multiple windows (ADR-0290)."""
     cue = config["cue"]
     if cue["stimulus"] != PILOT_STIMULI[name]:
         raise ValueError(f"{name} requires cue.stimulus = {PILOT_STIMULI[name]}")
-    if cue["stimulus"] == "tone":
-        # Swapping even two calibrated pitches reverses the animal's mapping.
-        high, low = trials.high_tone_hz, trials.low_tone_hz
-        if high <= low or levels[str(high)]["commanded_hz"] <= levels[str(low)]["commanded_hz"]:
-            raise ValueError("HIGH must be higher than LOW before and after tone calibration")
     if cue["choice_enabled"] is not True or cue["return_enabled"] is not False:
         raise ValueError(f"{name} requires the choice cue on and return cue off")
     if config["reward"]["reward_incorrect"] is not False:

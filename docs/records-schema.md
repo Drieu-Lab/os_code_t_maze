@@ -12,8 +12,8 @@ Rates and fractions are stored **0..1** (a reader converts to % for humans);
 blank means "not captured for this session". Water is surfaced as **four separate
 provenance-labelled channels**, never summed (see the registry below).
 
-**Dev clarification ([ADR-0289](decisions/0289-prepare-one-session-plan.md)).**
-The active writer still uses v2. New Phase 3 sessions fill omitted
+**Prepared settings ([ADR-0294](decisions/0294-prepared-cued-session.md)).**
+Training writes v3; Free Recording writes v2. New Phase 3 sessions fill omitted
 members of supported sequence blocks before recording effective rows. The
 loaded file copy stays byte-for-byte unchanged. Historical missing rows
 are not filled. For shaping, the checker rejects unsupported ports and
@@ -26,14 +26,14 @@ is a discrepancy. The in-memory preparation result is not a v2 record.
 
 | Artifact | Repo / location | Written by | schema_version | ADR |
 | --- | --- | --- | --- | --- |
-| `animals.json` | resources · `records/animal/` | Records Manager GUI (Roster) or hand-edited | 5 | 0075, 0161, 0186, 0191, 0242 |
+| `animals.json` | resources · `records/animal/` | Records Manager GUI (Roster) or hand-edited | 6 | 0075, 0161, 0186, 0191, 0242, 0274 |
 | `daily_log.csv` | resources · `records/animal/` | Records Manager GUI (Daily) or `build_daily_log.py` (from the Entry sheet) | 5 (comment line) | 0076, 0100, 0104, 0160, 0208 |
 | `session_annotations.csv` | resources · `records/animal/` | Records Manager GUI (Sessions) or `build_session_training_log.py --import-annotations` | 1 (comment line) | 0082 / 0085 |
 | `records_changes.csv` | resources · `records/animal/` | appended by every records write path (Records Manager saves; builders' `--export` / `--import-annotations`) | 1 (comment line) | 0155 |
 | `rig_log.jsonl` | resources · `records/rig/` | Records Manager GUI (Rig log tab) or Experiment Control's **Rig note...** button (core `rig_log.py`) | 1 (first line) | 0235 |
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
 | `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 2 | 0079, 0244 |
-| `session_settings_used.json` | code · per-bundle `config/` (Phase 3, armed Rules Shaping, Free Recording) | `session_controller` at Start (core `settings_used.py`; prepared training format in `plan_record.py` not connected yet) | 2; reader also supports 1 and 3 | 0277, 0279, 0280, 0283, 0284, 0288, 0292 |
+| `session_settings_used.json` | code · per-bundle `config/` (Phase 3, Rules Shaping, Free Recording) | `session_controller` at Start (`plan_record.py` for training, `settings_used.py` for Free) | 3 for training; 2 for Free; historical 1 and 2 readable | 0277, 0283, 0284, 0288, 0292, 0293, 0294 |
 | `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 7 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244, 0283 |
 | `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 7 (comment line; tracks the registry's number) | 0081, 0157 |
 | `session_registry_cue_sets.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 7 (comment line; tracks the registry's number) | 0283 |
@@ -69,29 +69,30 @@ Canonical animal identity — the join key between recordings and husbandry.
     `AnimalRegistry.age_days(id, on_date)`. The records audit's
     `missing_date_of_birth` section lists rats whose date is blank.
   - `high_tone_is_left` (v3, ADR-0186) — the rat's cue->side mapping, three
-    states: `true` (HIGH tone = LEFT), `false` (HIGH = RIGHT), or `null` (unset:
-    the rig uses `host/phase3.json`'s value). The resolved value and its source
-    are recorded in each bundle.
-  - `reward_ul` and `daily_water_ml` (v4, ADR-0191) — the rat's water budget.
-    An explicit `reward_ul` (uL per correct trial) wins; otherwise the reward is
-    derived from `daily_water_ml` under the session cap (ADR-0190); with both
-    `null` the rig keeps the pulse width from `host/phase3.json`. The Stop
-    summary measures earned water against `daily_water_ml`.
+    states: `true` (HIGH tone / FAST noise = LEFT), `false` (RIGHT), or
+    `null` (unset). Only the base procedure can use `host/phase3.json`'s
+    side when unset; a named procedure requires an explicit mapping.
+  - `reward_ul` and `daily_water_ml` (v4, ADR-0191) — the legacy volume
+    and daily target. In prepared training, a nonblank legacy volume
+    must agree with the usual procedure. Neither field sets the valve
+    time. The daily target is retained for the supplement readout.
   - `cohort` (v5, ADR-0242) — a free label such as `"cohort1"`; `""` = unset.
   - `active` (v5) — `true` by default. `false` marks a
     [retired rat](glossary.md#retired-rat): it stays in the file so old
     sessions and `dlc_offline` still resolve it, but the Records Manager leaves
     it out of the "not logged today" alarms and the Daily dropdowns (its
     toolbar "Show retired" box brings it back, in grey, never as an alarm), and
-    Session Start warns when it is used.
+    prepared training requires an active animal.
   - `implanted` (default `false`) and `tracker_profile` (default `null`) (v5) —
     reserved for the ephys block; not shown on the Roster form, and kept when a
     rat is edited there.
-  - `task_preset` (v6, ADR-0274) — the name of the rat's
+  - `task_preset` (v6, ADR-0274) — the stable key of the rat's
     [cued preset](glossary.md#preset-cued) in the code repo's
-    `host/phase3_presets.json`; `""` (default) = none: the rat runs on
-    `host/phase3.json` alone. Edited on the Roster form's "cued preset"
-    drop-down (the names in the presets file, or blank; ADR-0275).
+    `host/phase3_presets.json`. Edited on the Roster form's **cued preset**
+    drop-down. A nonblank **Procedure** selects a key for the current animal
+    without changing the assignment. Changing Animal ID clears the selection.
+    Blank follows this cell; if the cell is also
+    `""` (default), use `host/phase3.json` alone (ADR-0294).
 
   An older file (v1-v5) still loads, with the missing fields at their defaults.
 
@@ -261,11 +262,12 @@ not by hand. An older manifest re-saved by `sync_fit` keeps exactly its keys.
 
 ### A Phase 3 bundle with a cued preset (ADR-0275)
 
-Recorded when the armed rat's `task_preset` cell names a
-[cued preset](glossary.md#preset-cued). A session without one has none of
-these, and no version number changes.
+In a prepared session use the resolved `phase` in the
+[v3 record](#session_settings_usedjson-v3-prepared-training-plans), not
+today's roster or the stage label. A named procedure adds the preset
+copy and manifest entry below. The base path still has a settings record.
 
-- `config/session_settings_used.json` — each setting the preset set has the
+- `config/session_settings_used.json` — each unchanged preset setting has the
   value used and the source `preset:<name>`, e.g.
   `{"setting": "session_cap.max_trials", "value": 100, "source":
   "preset:700"}`; what `phase3.json` held is in the bundle's
@@ -273,8 +275,8 @@ these, and no version number changes.
   their `config/phase3.json` instead: the value used, plus `<key>_field` (what
   `phase3.json` held; for `cue.stimulus`, the tab's own Tone / AM noise
   choice) and `<key>_source` (`preset:<name>`).
-- `config/phase3_presets.json` — a copy of the presets file as it was at
-  Start (listed in `config_snapshot.json` like the other copies).
+- `config/phase3_presets.json` — the original presets file used for the
+  plan, not a version with session edits applied. Listed in `config_snapshot.json`.
 - Manifest `provenance.cued_preset` — `{name, file, sha256}`: the preset's
   name, the presets file's name and the SHA-256 of the file as read at Arm.
 
@@ -406,10 +408,11 @@ summaries have the same contents as in schema 13; only their
 
 ## `session_settings_used.json` (v3 prepared training plans)
 
-The shaping writer uses [ADR-0292](decisions/0292-record-prepared-plan.md)
-as of [ADR-0293](decisions/0293-shaping-preview.md). Start requires all
-prepared copies and their index; a failed attempt leaves its partial folder
-and does not start a recording. Cued still writes v2. No existing session
+Both [Rules Shaping](decisions/0293-shaping-preview.md) and
+[Phase 3 Cued](decisions/0294-prepared-cued-session.md) write the
+[prepared plan](decisions/0292-record-prepared-plan.md) held at Arm.
+Start requires all prepared copies and their index; a failed write leaves
+its partial folder and does not start a recording. No existing session
 is converted. Free keeps its explicit empty v2 list.
 The session identifiers and row convention below remain, with `settings_from:
 "plan"`. The following fields are required, even when empty or null:
@@ -419,11 +422,18 @@ The session identifiers and row convention below remain, with `settings_from:
   `stage` is display text only. `edits` maps changed paths to the proposed
   values. `settings` records effective values, sources including `session`
   and `reward_calibration.csv`, and inactive fields, including unused defaults.
-- `animal_inputs` holds just the selected ID, daily target, legacy reward
-  and (cued only) side assignment. `roster_sha256` identifies the source
-  roster without publishing it. `loaded` maps port numbers (JSON keys are
-  strings) to declared liquids. `levels` gives commanded tone frequencies
-  and gains by requested frequency, AM gain, or `{}` for shaping.
+- `animal_inputs` holds the selected ID, daily target, legacy reward
+  and (cued only) roster `high_tone_is_left`. Only dummy `000` can also
+  have `dry_run_side` (boolean; mapping row source `dry_run`), distinct
+  from the roster. `roster_sha256` identifies the roster without copying it.
+- `loaded` maps port numbers (JSON keys are strings) to the operator's
+  raw liquid declarations. `protocol.reward_liquid` in `settings` is the
+  procedure's token. A session edit to `reward.reward_ul` has source
+  `session`; the resulting `reward.pulse_ms` has source
+  `reward_calibration.csv`, not `session` or `animals.json`.
+- `levels` gives `commanded_hz` and `gain_pct` by requested tone frequency,
+  `noise_gain_pct` for AM, or `{}` for shaping. These are the prepared
+  command values, not a later reading of the calibration file.
 - `input_sha256` gives a fingerprint of each original prepared file:
   `reward_calibration.csv` plus `rules.json` for shaping, or `phase3.json`,
   `cue_calibration.json` and, if selected, `phase3_presets.json` for cued.
@@ -435,8 +445,16 @@ The session identifiers and row convention below remain, with `settings_from:
 - `initial_schedule` is null for shaping. Cued records keep the actual
   `seed`, `provisional`, `probe_enabled`, `probe_windows`, `probe_draws`
   and `trials` (number, correct arm, choice cue and both return cues).
-  The audit compares the trial header and available summary with this
-  plan; later adaptive rows are history, not the original preview.
+  A probe draw gives the earliest eligible trigger, not proof of a probe.
+
+The cued audit checks the trial header against the plan, including seed,
+generator, block size, run limits, correction settings, mapping, calibrated
+sound, reward, cap and probe draws. It checks the available summary too,
+including `require_up_stem` and `min_confidence`. With `provisional: false`,
+the original schedule must match the corresponding trial rows, ignoring
+superseded attempts and permitting later extensions. A probe or correction
+can change a provisional schedule; the final trial table is history, not
+a replacement for `initial_schedule`.
 
 Verification uses the saved inputs only. Missing or conflicting settings
 are unknown, never filled from a current file, stage, summary or replay.
@@ -449,7 +467,10 @@ when present, must identify the prepared liquid. The registry reports the
 verified token, leaving it blank if the evidence disagrees. The serial
 capture's `# session_id=` line includes spaces in the animal ID.
 
-## `session_settings_used.json` (v2, including historical shaping)
+## `session_settings_used.json` (v2)
+
+Free Recording still uses v2. The Phase 3 and Rules Shaping descriptions
+below describe historical records, not the current training controls.
 
 The settings a session ran on, one row per setting, frozen into the bundle's
 `config/` at Start (ADR-0277): beside `config/phase3.json` for a Phase 3
@@ -479,7 +500,7 @@ record was not checked, so its rows say nothing either way.
   also two roster rows `animals.reward_ul` and `animals.daily_water_ml` (the
   rat's cells, `null` when blank); under Tab there are no roster rows. Every
   v2 record has `reward.reward_ul` (`phase3.json`'s default volume under Files,
-  `null` for today's file; the tab's microlitre box under Tab, `null` when the
+  possibly `null`; the tab's microlitre box under Tab, `null` when the
   ms box was chosen). `sequence.seed` has no row (the drawn seed is in the
   trial-file header) and neither do the `_schema` notes.
 - `source` under **Files** (ADR-0278, 0279):

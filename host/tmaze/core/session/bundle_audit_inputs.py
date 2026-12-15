@@ -97,6 +97,14 @@ def load_inputs(bundle: str) -> BundleInputs:
     text = _text(os.path.join(bundle, "task", f"phase3_{sid}.csv"))
     if text:
         b.trial_header = _parse_header(text)
+        # Each intervention has its own window, signal and max_block_len.
+        # The historical flat reader keeps only the last of each (ADR-0294).
+        for line in text.splitlines():
+            if not line.startswith("#"):
+                break
+            for block in ("debias_blocks", "alternation_blocks"):
+                if line.startswith(f"# {block} "):
+                    b.trial_header[block] = _parse_header(line)
         try:
             b.trial_rows = parse_commented_csv(text).rows
         except ValueError:

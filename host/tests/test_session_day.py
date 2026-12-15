@@ -27,9 +27,8 @@ from tests import test_session_phase3_wiring as wiring
 from tmaze.core import protocol
 from tmaze.core.maze_state import (
     CENTRAL_STEM, HUB, IN_WELL, LEFT_CHOICE, RIGHT_CHOICE, UP_STEM, RatState)
-from tmaze.core.records.animals import AnimalRegistry
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
-from tmaze.core.session import bundle_audit, session_registry, task_summary
+from tmaze.core.session import bundle_audit, session_config, session_registry, task_summary
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.io.rig_io import RigClient
 from tmaze.ui import session_controller
@@ -155,6 +154,7 @@ class DestinationTests(unittest.TestCase):
 
 
 class SessionDay(presets._Harness):
+    _use_tab = wiring.SessionPhase3WiringTest._use_tab
     _run_correct_trial = wiring.SessionPhase3WiringTest._run_correct_trial
     _played_rows = wiring.SessionPhase3WiringTest._played_rows
     _summary_of = wiring.SessionPhase3WiringTest._summary_of
@@ -165,9 +165,6 @@ class SessionDay(presets._Harness):
         self.box = "600"
         p3 = self.phase3
         p3._animal_id = self.session._animal_id = lambda: self.box
-        p3._animal_registry = AnimalRegistry([
-            {"id": "600", "reward_ul": 70, "daily_water_ml": 8,
-             "high_tone_is_left": True}])
         self.commands = []
 
         def send(command):
@@ -186,23 +183,64 @@ class SessionDay(presets._Harness):
         self.session._stop_session()
         self._settle()
 
-    def _switch(self, *, refresh_first):
+    def _check_plan(self, folder, preview):
+        """Compare recorded inputs, planned choices and the acted-on reward."""
+        record = self._bundle_settings_used(folder)
+        values = preview.proposed.values()
+        self.assertEqual((record["schema_version"], record["settings_from"]), (3, "plan"))
+        self.assertEqual(record["procedure"], preview.proposed.procedure)
+        self.assertEqual(record["settings"], values["settings"])
+        self.assertEqual(record["edits"], values["edits"])
+        self.assertEqual(record["levels"], values["levels"])
+        schedule = record["initial_schedule"]
+        state = preview.schedule.state
+        self.assertEqual(schedule["seed"], state.seed)
+        self.assertEqual(schedule["probe_draws"], list(state.probe_start_trials))
+        self.assertEqual(schedule["probe_enabled"], state.probe_enabled)
+        self.assertEqual([r["correct_arm"] for r in schedule["trials"]],
+                         [r.correct_arm for r in state.rows])
+        for name, data in preview.proposed.inputs:
+            self.assertEqual(Path(folder, "config", name).read_bytes(), data)
+        reward = values["config"]["reward"]
+        self.assertEqual([c for c in self.commands if c.startswith("R")],
+                         [f"R{reward['port']}1,{reward['pulse_ms']}"])
+        report = bundle_audit.audit_bundle(load_inputs(folder))
+        self.assertEqual([i for i in report.issues if i.severity == "error"], [])
+        row, _ = session_registry.bundle_row(folder)
+        self.assertEqual(row["reward_type"], values["liquid"])
+        self.assertEqual(row["correct"], 1)
+
+    def _switch(self, *, refresh_first, override=False):
         self._cohort()
         p3 = self.phase3
-        p3._sync_probe_tick()
+        p3._refresh_preview()
+        if override:
+            p3._procedure_var.set("c2_tone")
         self._use_tab()
         p3._cap_trials_var.set("93")
-        self.box = "601"
+        p3._reward_ul_var.set("50")
+        self._select("601")
         if refresh_first:
-            p3._sync_probe_tick()
+            p3._refresh_preview()
+        preview = p3._preview.current
+        self.assertEqual(p3._procedure_var.get(), "")
+        self.assertEqual(preview.usual.procedure, "c2_noise")
+        self.assertIs(p3.ribbon_state(), preview.schedule.state)
+        self.assertEqual(preview.proposed.values()["edits"], {})
         self._arm()
-        p3._sync_probe_tick()
-        folder = self._start_session()
-        self.assertTrue(self.session.is_active())
+        self.assertEqual(p3._prepared, preview)
+        folder = self._start_at(int(refresh_first))
         self.assertEqual(self.session._manifest.animal, "601")
+        self._run_correct_trial()
+        [cue] = [c for c in self.commands if c.startswith("CUE_ON,CHOICE,")]
+        rate = 40 if p3._seq.choice_cue(0) == "HIGH" else 4
+        self.assertEqual(cue, f"CUE_ON,CHOICE,{rate},46,AM")
+        self._echo("10000,REWARD,2,MANUAL,365")
+        self._stop()
+        self._check_plan(folder, preview)
         used = self._used_nested(folder)
         self.assertEqual(used["session_cap"]["max_trials"],
-                         p3._current_session_cap().max_trials)
+                         preview.proposed.values()["config"]["session_cap"]["max_trials"])
         return (used["cue"]["stimulus"], used["sequence"]["high_tone_is_left"],
                 used["session_cap"]["max_trials"], used["session_cap"]["max_minutes"])
 
@@ -210,8 +248,135 @@ class SessionDay(presets._Harness):
         self.assertEqual(self._switch(refresh_first=True), ("am_noise", False, 120, 60))
 
     def test_switch_before_refresh(self):
-        # R1: DC04–06 will require the refreshed control's values here too.
-        self._switch(refresh_first=False)
+        self.assertEqual(self._switch(refresh_first=False), ("am_noise", False, 120, 60))
+
+    def test_explicit_procedure_handoff_in_both_refresh_orders(self):
+        for refresh in (False, True):
+            with self.subTest(refresh=refresh):
+                self.commands.clear()
+                self.assertEqual(self._switch(refresh_first=refresh, override=True),
+                                 ("am_noise", False, 120, 60))
+
+    def _alias_handoff(self, *, refresh_first, after_stop=False, invalid_between=False):
+        def assign_alias(owner):
+            self._roster_file([dict(id=a, aliases=["pilot"] if a == owner else [],
+                                    high_tone_is_left=a == "600", task_preset="c2_noise")
+                               for a in ("600", "601")])
+
+        self._cohort()
+        p = self.phase3
+        assign_alias("600")
+        self._select("pilot")
+        p._procedure_var.set("c2_tone")
+        self.assertEqual(p._preview.current.usual.selection.animal, "600")
+        if after_stop:
+            self._arm()
+            self._start_at(0)
+            self._stop()
+            self.assertEqual(p._procedure_var.get(), "c2_tone")
+        if invalid_between:
+            assign_alias(None)
+            p._refresh_preview()
+            self.assertIsNone(p._preview.current)
+            self.assertEqual(p._procedure_var.get(), "")
+        assign_alias("601")
+        if refresh_first:
+            p._refresh_preview()
+            self.assertEqual(p._preview.current.usual.procedure, "c2_noise")
+        self.commands.clear()
+        self._arm()
+        self.assertTrue(p.is_armed(), self._error_text())
+        self.assertEqual(p._procedure_var.get(), "")
+        preview = p._prepared
+        self.assertEqual(preview.usual.selection.animal, "601")
+        self.assertEqual(preview.proposed.procedure, "c2_noise")
+        self.assertEqual(p._current_session_cap().max_trials, 120)
+        folder = self._start_at(1)
+        self._run_correct_trial()
+        rate = 40 if p._seq.choice_cue(0) == "HIGH" else 4
+        self.assertIn(f"CUE_ON,CHOICE,{rate},46,AM", self.commands)
+        self._echo("10000,REWARD,2,MANUAL,365")
+        self._stop()
+        self._check_plan(folder, preview)
+        p._procedure_var.set("c2_tone")
+        self.assertEqual(p._preview.current.usual.procedure, "c2_tone")
+        self.assertEqual(p._preview.current.usual.selection.animal, "601")
+
+    def test_alias_reassigned_before_refresh(self):
+        self._alias_handoff(refresh_first=False)
+
+    def test_alias_reassigned_after_stop_and_refreshed(self):
+        self._alias_handoff(refresh_first=True, after_stop=True)
+
+    def test_alias_temporarily_invalid_then_reassigned(self):
+        self._alias_handoff(refresh_first=False, invalid_between=True)
+
+    def test_explicit_pilot_stop_change_animal_and_choose_again(self):
+        p = self.phase3
+        p._fw_proto = 13
+        self._use_config(presets._procedure(self._golden()))
+        self._roster_file([dict(id=animal, high_tone_is_left=animal == "600",
+                                task_preset="pilot_auditory_am") for animal in ("600", "601")])
+        p._procedure_var.set("pilot_auditory_tones")
+        for second, procedure in enumerate(("pilot_auditory_tones", "pilot_auditory_am",
+                                             "pilot_auditory_tones")):
+            if second == 1:
+                self._select("")
+                self._select("601")
+                self.assertEqual(p._procedure_var.get(), "")
+            if second == 2:
+                p._procedure_var.set(procedure)  # deliberate override for 601
+            self.commands.clear()
+            preview = p._preview.current
+            self.assertEqual(preview.usual.procedure, procedure)
+            self.assertIs(p.ribbon_state(), preview.schedule.state)
+            self._arm()
+            folder = self._start_at(second)
+            self._run_correct_trial()
+            [cue] = [c for c in self.commands if c.startswith("CUE_ON,CHOICE,")]
+            high = p._seq.choice_cue(0) == "HIGH"
+            expected = ("32,46,AM" if high else "24,46,AM") if second == 1 else (
+                "8000,33" if high else "4000,10")
+            self.assertEqual(cue, f"CUE_ON,CHOICE,{expected}")
+            self._echo("10000,REWARD,2,MANUAL,365")
+            self._stop()
+            self._check_plan(folder, preview)
+
+    def test_pilot_switch_back_stop_and_same_day_repeat_restore_procedure(self):
+        p = self.phase3
+        p._fw_proto = 13
+        self._use_config(presets._procedure(self._golden()))  # pilot: no return cue
+        p._procedure_var.set("pilot_auditory_am")
+        self.assertIsNotNone(p._preview.current, p._preset_var.get())
+        self._use_tab()
+        p._cap_trials_var.set("93")
+        p._procedure_var.set("pilot_auditory_tones")
+        p._procedure_var.set("pilot_auditory_am")
+        self.assertEqual(p._preview.current.proposed.values()["edits"], {})
+        self._use_tab()
+        p._reward_ul_var.set("50")
+        p._probe_tick_var.set(False)
+        p._refresh_preview()
+        for second, width in enumerate((275, 365)):
+            self.commands.clear()
+            preview = p._preview.current
+            self.assertEqual(preview.proposed.procedure, "pilot_auditory_am")
+            self.assertEqual(preview.proposed.values()["edits"], {} if second else {
+                "reward.reward_ul": 50, "sequence.probe_blocks.enabled": False})
+            self.assertEqual(preview.schedule.state.probe_enabled, bool(second))
+            self.assertEqual(len(preview.schedule.state.probe_start_trials), second)
+            self.assertIs(p.ribbon_state(), preview.schedule.state)
+            self._arm()
+            self.assertEqual(p._prepared, preview)
+            folder = self._start_at(second)
+            self._run_correct_trial()
+            [cue] = [c for c in self.commands if c.startswith("CUE_ON,CHOICE,")]
+            rate = 32 if p._seq.choice_cue(0) == "HIGH" else 24
+            self.assertEqual(cue, f"CUE_ON,CHOICE,{rate},46,AM")
+            self._echo(f"10000,REWARD,2,MANUAL,{width}")
+            self._stop()
+            self._check_plan(folder, preview)
+            self.assertEqual(self._summary_of(folder)["water_target"]["daily_water_ml"], 8)
 
     def test_note_for_next_animal_has_no_previous_trial_number(self):
         self._cohort()
@@ -220,7 +385,7 @@ class SessionDay(presets._Harness):
         self._run_correct_trial()
         self._stop()
         before = contents(first)
-        self.box = "601"
+        self._select("601")
         self.session._add_note("next animal ready")
         self._arm()
         second = self._start_at(1)
@@ -252,7 +417,7 @@ class SessionDay(presets._Harness):
         with delayed_departure(p3) as old:
             self._stop()
             before = contents(first)
-            self.box = "601"
+            self._select("601")
             self._arm()
             second = self._start_at(1)
             self.commands.clear()
@@ -429,7 +594,7 @@ class SessionDay(presets._Harness):
             tab._selector_var.set(label)
             tab._on_select()
             self.assertEqual(tab._selector_var.get(), label)
-        self.box = "601"
+        self._select("601")
         self.commands.clear()
         self._open_gate()
         if refresh:
@@ -1022,11 +1187,68 @@ class SessionDay(presets._Harness):
 
     def test_liquid_changed_after_preparation(self):
         self._arm()
-        self.assertEqual(self.phase3._resolve_reward_pulse()[0], 365)
+        self.assertEqual(self.phase3._act_snapshot.reward_pulse_ms, 365)
         self.session._reward_type_var.set("water")
         self.assertEqual(self.phase3._dispatcher.active_liquid, "water")
+        self.assertFalse(self.phase3.is_armed())
+        self.assertIsNone(self.phase3._preview.current)
+        self.commands.clear()
         self._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertFalse(list(Path(self.recordings).iterdir()))
         self._run_correct_trial()
+        self.assertFalse(any(c.startswith(("R", "CUE_ON")) for c in self.commands))
+        self.session._reward_type_var.set("10% sucrose")
+        self._arm()
+        folder = self._start_at(0)
+        self._run_correct_trial()
+        self._stop()
+        self.assertEqual(self._summary_of(folder)["reward_liquid"], "sucrose_10pct")
+
+    def test_conflicting_liquid_in_an_archive_is_not_published_as_fact(self):
+        self._arm()
+        folder = Path(self._start_at(0))
+        self._run_correct_trial()
+        self._echo("10000,REWARD,2,MANUAL,365")
+        self._stop()
+        self.assertEqual(session_registry.bundle_row(folder)[0]["reward_type"], "sucrose_10pct")
+        for part, key in (("config/session_meta.json", "reward_type"),
+                          (f"summary/session_summary_{folder.name}.json", "reward_liquid")):
+            with self.subTest(key=key):
+                copy = Path(self.recordings, key, folder.name)
+                shutil.copytree(folder, copy)
+                path = copy / part
+                doc = json.loads(path.read_bytes())
+                doc[key] = "water"
+                path.write_text(json.dumps(doc), encoding="utf-8")
+                self.assertIsNone(session_registry.bundle_row(copy)[0]["reward_type"])
+                report = bundle_audit.audit_bundle(load_inputs(copy))
+                self.assertTrue(any(i.check == "config" and i.severity == "error"
+                                    for i in report.issues), report.issues)
+
+    def test_serial_and_trial_ids_keep_the_whole_canonical_animal_name(self):
+        self._roster_file([{"id": "Rat 600", "aliases": ["cage7"], "high_tone_is_left": True}])
+        self._select("cage7")
+        self._arm()
+        folder = Path(self._start_at(0))
+        self._run_correct_trial()
+        self._echo("10000,REWARD,2,MANUAL,365")
+        self._stop()
+        self.assertEqual(folder.name, "Rat 600_20261214_100000")
+        b = load_inputs(folder)
+        self.assertEqual(b.serial_header["session_id"], folder.name)
+        trial = folder / b.manifest["streams"]["phase3_task"]
+        self.assertIn(f"animal=Rat 600 session_id={folder.name} ",
+                      trial.read_text(encoding="utf-8").splitlines()[0])
+        with self.subTest(stream="trial CSV"):
+            self.assertEqual(b.trial_header.get("session_id"), folder.name, trial.name)
+        self.assertFalse([i for i in bundle_audit.audit_bundle(b).issues
+                          if i.check == "identity" and i.severity == "error"])
+        serial = folder / b.manifest["streams"]["serial_full"]
+        serial.write_bytes(serial.read_bytes().replace(b"Rat 600", b"Rat 601", 1))
+        report = bundle_audit.audit_bundle(load_inputs(folder))
+        self.assertTrue(any(i.check == "identity" and i.severity == "error"
+                            for i in report.issues), report.issues)
 
     def _well_lick(self, *, paused):
         self._use_tab()
@@ -1095,29 +1317,27 @@ class SessionDay(presets._Harness):
         self.assertEqual(contents(copy), before)
         self.assertEqual(task_summary.task_params_from_bundle(folder)["session_cap"], limits)
 
-    def test_interrupted_tab_session_with_an_old_copy_loaded(self):
+    def test_interrupted_session_with_one_edit_and_a_preset(self):
         self._cohort()
-        self._use_config(self._golden()["bundle_phase3_before_wp4m8a"])
         self._use_tab()
         self.phase3._cap_trials_var.set("93")
         b = self._interrupted_copy()
         cap = b.manifest["provenance"]["session_cap"]
         self.assertEqual((cap["max_trials"], cap["max_minutes"]), (93, 40))
 
-    def test_interrupted_files_preset_changes_only_sound_and_probe(self):
+    def test_interrupted_preset_changes_only_sound_and_probe(self):
         golden = self._golden()
-        self._use_config(golden["bundle_phase3_before_wp4m8a"])
+        self._use_config(presets._procedure(golden))
         self.phase3._fw_proto = 13
         self._presets({"noise": {"cue": {"am_fast_hz": 40.0, "am_slow_hz": 4.0},
                                   "sequence": {"probe_blocks": {"block_len": 8,
                                                                "windows": [[20, 60]]}}}})
-        self.phase3._animal_registry = AnimalRegistry(
-            [dict(golden["input_roster"][0], task_preset="noise")])
+        self._roster_file([dict(golden["input_roster"][0], task_preset="noise")])
         b = self._interrupted_copy()
         self.assertEqual(b.manifest["provenance"]["cued_preset"]["name"], "noise")
 
-    def test_interrupted_files_without_preset_changes_just_the_probe_tick(self):
-        old = self._golden()["bundle_phase3_before_wp4m8a"]
+    def test_interrupted_session_without_preset_changes_just_the_probe_tick(self):
+        old = presets._procedure(self._golden())
         old["sequence"]["probe_blocks"]["enabled"] = False
         self._use_config(old)
         self.phase3._fw_proto = 13
@@ -1127,12 +1347,16 @@ class SessionDay(presets._Harness):
 
     def _interrupted_copy(self):
         self._arm()
-        with mock.patch.object(self.phase3, "settings_used", return_value=None):
-            folder = Path(self._start_session())
-        # Simulate interruption before Stop, with no index entry for the record.
+        folder = Path(self._start_at(0))
+        # A current Start requires the plan. Damage only a copy taken before Stop.
         copy = Path(self.recordings, "archive", folder.name)
         shutil.copytree(folder, copy)
         self._stop()
+        path = copy / "config" / "config_snapshot.json"
+        index = json.loads(path.read_bytes())
+        index["files"] = [f for f in index["files"] if f["name"] != "session_settings_used.json"]
+        path.write_text(json.dumps(index), encoding="utf-8")
+        (copy / "config" / "session_settings_used.json").unlink()
         b = load_inputs(copy)
         self.assertIsNone(b.summary)
         self.assertNotIn("session_settings_used.json", [f["name"] for f in b.snapshot["files"]])
@@ -1141,9 +1365,34 @@ class SessionDay(presets._Harness):
                             for i in bundle_audit.audit_bundle(b).issues))
         return b
 
+    def test_missing_required_evidence_refuses_start_before_recording(self):
+        self._cohort()
+        for second, missing in enumerate(("phase3.json", "phase3_presets.json", "cue_calibration.json",
+                                          "reward_calibration.csv", "session_settings_used.json",
+                                          "config_snapshot.json")):
+            writer = "_atomic_json" if missing == "config_snapshot.json" else "_atomic_bytes"
+            write = getattr(session_config, writer)
+
+            def fail(path, data):
+                if Path(path).name == missing:
+                    raise OSError("disk full")
+                return write(path, data)
+
+            with self.subTest(missing=missing), at_second(f"20261215_1100{second:02}"):
+                self._arm()
+                self.assertTrue(self.phase3.is_armed())
+                with mock.patch.object(session_config, writer, fail), \
+                        mock.patch.object(self.session, "_bind_task") as bind:
+                    self.session._start_session()
+                bind.assert_not_called()
+                self.assertFalse(self.session.is_active())
+                self.assertFalse(self.phase3.is_armed())
+                self.assertFalse(self.camera._recording)
+                self.assertIn("Start failed", self.session._status_var.get())
+
     def test_sparse_live_blocks_record_the_same_values_the_task_uses(self):
         for second, enabled in enumerate((False, True)):
-            config = self._golden()["input_phase3"]
+            config = presets._procedure(self._golden())
             self.phase3._fw_proto = 13
             block = config["sequence"]["debias_blocks"]
             block["enabled"] = enabled
@@ -1219,7 +1468,8 @@ class SessionDay(presets._Harness):
         self._arm()
         folder = self._start_session()
         self.assertEqual(self._used_nested(folder)["session_cap"]["max_trials"], 93)
-        self.assertEqual(self.phase3._animal_registry.daily_water_ml(self.box), 8)
+        self.assertEqual(self.phase3._prepared.proposed.daily_water_ml, 8)
+        self.assertEqual(self._bundle_settings_used(folder)["animal_inputs"]["daily_water_ml"], 8)
 
     def test_camera_refuses_video(self):
         self._arm()

@@ -256,6 +256,92 @@ class PlanRecordTests(PlanFiles):
         self.assertEqual(self.errors(), [])
         self.assertEqual(self.evidence().plan["initial_schedule"], original)
 
+    def test_compare_fixed_rows_and_schedule_controls_but_allow_extension(self):
+        original = self.preview(CUED)
+        cfg = self.read("phase3.json")
+        cfg["sequence"]["block_size"] = 10
+        self.write("phase3.json", cfg)
+        small = self.preview(CUED)
+        self.save(small)
+        self.assertEqual(self.errors(), [])
+        _, other = trial_log(original, self.sid)
+        self.trial.write_text(other.render_csv(), encoding="utf-8")
+        self.assertTrue(any("block_size" in s for s in self.errors()))
+        self.assertTrue(any("initial trials" in s for s in self.errors()))
+        seq, table = trial_log(small, self.sid)
+        seq.extend(20)
+        table.extend_to(seq)
+        self.trial.write_text(table.render_csv(), encoding="utf-8")
+        self.assertEqual(self.errors(), [])
+
+    def test_both_corrective_headers_and_summary_are_checked_independently(self):
+        both = self.preview(CUED, {"sequence.debias_blocks.enabled": True,
+                                   "sequence.alternation_blocks.enabled": True})
+        self.save(both)
+        clean = self.trial.read_text(encoding="utf-8")
+        self.assertEqual(self.errors(), [])
+        for section in ("debias_blocks", "alternation_blocks"):
+            key = f"# {section} window="
+            self.assertIn(key, clean)
+            self.trial.write_text(clean.replace(key, key + "9"), encoding="utf-8")
+            self.assertTrue(any(section in s for s in self.errors()))
+        _, other = trial_log(self.preview(CUED), self.sid)
+        self.trial.write_text(other.render_csv(), encoding="utf-8")
+        self.assertTrue(self.errors())
+        self.trial.write_text(clean, encoding="utf-8")
+        params = task_summary.task_params_from_bundle(self.folder)
+        summary = json.loads(self.summary.read_bytes())
+        for key, value in (("generator", "balanced"), ("require_up_stem", True),
+                           ("min_confidence", .8), ("max_alt_run", 5),
+                           ("debias_blocks", {"enabled": False}),
+                           ("alternation_blocks", {"enabled": False})):
+            write_json(self.summary, dict(summary, task_params={**params, key: value}))
+            self.assertTrue(any(key in s for s in self.errors()))
+
+    def test_dummy_mapping_is_explicit_and_replayable_only_for_isolated_dummy(self):
+        for key in (AM.phase, TONES.phase):
+            draft = SessionPreview(host=self.host, roster=self.roster, dry_run=True)
+            draft.select(Selection("000", "phase3", key))
+            with self.assertRaises(ValueError):
+                draft.refresh(loaded={2: "10% sucrose"})
+            for side in (False, True):
+                draft.select(Selection("000", "phase3", key, side))
+                shown = draft.refresh(loaded={2: "10% sucrose"})
+                self.save(shown)
+                self.assertEqual(self.errors(), [])
+                self.assertIs(self.evidence().plan["animal_inputs"]["dry_run_side"], side)
+                self.assertIs(shown.schedule.state.high_tone_is_left, side)
+            draft.select(Selection("600", "phase3", key, False))
+            with self.assertRaises(ValueError):
+                draft.refresh(loaded={2: "10% sucrose"})
+
+    def test_named_variant_is_independent_but_keeps_all_pilot_checks(self):
+        file = "phase3_presets.json"
+        data = self.read(file)
+        presets = data["presets"]
+        variant = json.loads(json.dumps(presets[AM.phase]))
+        variant["pilot_type"] = AM.phase
+        variant["session_cap"]["max_minutes"] = 30
+        presets["short"] = variant
+        self.write(file, data)
+        self.animals[0]["task_preset"] = "short"
+        self.animals[1]["task_preset"] = AM.phase
+        self.save_roster()
+        self.save(self.preview(CUED, {"sequence.probe_blocks.enabled": False}))
+        self.assertEqual(self.errors(), [])
+        self.assertEqual(self.evidence().plan["procedure"], "short")
+        self.assertEqual(self.evidence().effective["session_cap"]["max_minutes"], 30)
+        other = self.preview(Selection("601", "phase3"))
+        self.assertEqual(other.proposed.values()["config"]["session_cap"]["max_minutes"], 60)
+        self.assertTrue(other.schedule.state.probe_enabled)
+        for edit in ({"reward.reward_incorrect": True}, {"cue.stimulus": "tone"}):
+            with self.assertRaises(ValueError):
+                self.preview(CUED, edit)
+        variant["pilot_type"] = "unknown"
+        self.write(file, data)
+        with self.assertRaises(ValueError):
+            self.preview(CUED)
+
     def test_mismatched_schedule_header_and_summary_seed(self):
         self.save(self.preview(AM))
         saved = self.evidence().plan
