@@ -317,13 +317,16 @@ def _find_one(bundle_dir: str, subdir: str, pattern: str) -> Optional[str]:
 
 
 # --------------------------------------------------------------- discovery
+START_FAILED = "START_FAILED.txt"
+
+
 def is_bundle(path: str) -> bool:
-    """Whether ``path`` is a session bundle: a directory carrying its manifest
-    (``session_<name>.json``, written at Start; docs/decisions/0049)."""
+    """A manifest without an unfinished Start marker (ADRs 0049, 0297)."""
     if not os.path.isdir(path):
         return False
     name = os.path.basename(os.path.normpath(path))
-    return os.path.isfile(os.path.join(path, f"session_{name}.json"))
+    return (os.path.isfile(os.path.join(path, f"session_{name}.json"))
+            and not os.path.exists(os.path.join(path, START_FAILED)))
 
 
 def scan(root: str) -> List[str]:

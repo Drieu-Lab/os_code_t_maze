@@ -203,7 +203,9 @@ required and can activate the task before Start.**
    procedure, side, reward, limits and planned trials before arming again.
    An invalid animal ID clears session edits, even an unfinished number.
    Check the ID and re-enter only the changes you still intend.
-3. Wait for `ACTIVE <session id>`, check the ID and resolve any warnings in
+3. Start checks the required files and waits for the video writer and frame
+   log, including in Bench and Free. Do not start a separate camera recording.
+   Wait for `ACTIVE <session id>`, check the ID and resolve any warnings in
    `[...]` before placing the rat on the maze. If Start is refused, keep the
    rat off the maze. **An armed task can still run without recording.**
    If the rat was already on the maze or the task may have run, disarm the
@@ -328,7 +330,9 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Arm Phase 3**: "phase3.json could not be used" | Check `host/phase3.json` for a typo or unknown key. Fix it, press **Reload**, check the preview and arm again. |
 | **Phase 3**: unknown procedure or missing side | Verify **Procedure**, then the Roster's **cued preset** key and **cue mapping**. Check the named block in `host/phase3_presets.json`. Do not clear an assignment just to bypass a refusal. |
 | **Controller** / **Switch training mode**: "Stop the session first." | You tried to change the controller or the firmware mode mid-session. Stop first. |
-| **Session - recording already exists** | Recording did **not** start. Leave the existing folder untouched, even if empty. If the rat was on the maze or activity was possible, follow step 6.3 before retrying. Otherwise keep the rat off the maze, check Animal ID, wait a second and press Start again. If this repeats, check the computer clock. |
+| **Start failed** | Keep the rat off the maze. Check that the task is disarmed and silent. If any activity was possible, follow step 6.3. Preserve the partial folder; never remove `START_FAILED.txt`, even if you see a manifest. Check the named file, storage and Camera. Finish any independent recording separately. Wait for the writer to close. Once resolved, review the preview and edits, arm the task again if applicable, then start a new recording. |
+| **Start failed: cue may still be sounding / cleanup incomplete** | Keep the rat off the maze. Check sound and the broker connection. Use **Quit rig** and retry Quit after reconnecting. Verify silence. Do not press Start or rearm to clear this warning. This also applies after a folder collision. |
+| **Session - recording already exists** | Recording did **not** start. Leave the existing folder untouched, even if empty. If the rat was on the maze or activity was possible, follow step 6.3 before retrying. Otherwise keep the rat off the maze, check Animal ID, wait a second, review the preview and arm the task again before Start. If this repeats, check the computer clock. |
 | **Session - cannot create recording folders** | Recording did **not** start. Disarm any task and keep the rat off the maze. If the rat was on the maze or activity was possible, follow step 6.3. Leave partial folders untouched. Check **Storage...**, drive availability, free space and write access before preparing a new session. |
 | **Storage**: "Can't change the recordings folder while a session is running." | Change it between sessions. |
 | Camera: "The video writer has stopped - not recording." | Stop the session, restart Experiment Control. |

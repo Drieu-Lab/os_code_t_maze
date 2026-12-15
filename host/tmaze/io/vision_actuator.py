@@ -101,7 +101,25 @@ class VisionActuator:
         return self._armed_at is not None and stamp is not None and stamp < self._armed_at
 
     def _may_send(self) -> bool:
-        return not self._withdrawn
+        return not self._withdrawn and not self._sealed
+
+    def hold_for_start(self) -> bool:
+        """Hand the armed run to Session while it opens the files (ADR-0297).
+
+        Unlike Stop this does not end the run. Wait for an in-flight frame
+        before changing paths; no new frames can enter during a slow open.
+        """
+        with self._admission:
+            if self._withdrawn or self._sealed:
+                return False
+            self._sealed = True
+        return (self._act_thread is not None and self._act_thread.is_alive()
+                and self._wait_for_worker())
+
+    def recording_ready(self) -> None:
+        """Release the held task only after Session has published its manifest."""
+        with self._admission:
+            self._sealed = False
 
     def finish_pending(self) -> bool:
         """After serial catch-up, hand the stopped task back to the UI thread.
@@ -112,6 +130,17 @@ class VisionActuator:
         """
         with self._admission:
             self._sealed = True
+        if not self._wait_for_worker():
+            return False
+        # Tk now owns the stopped run. This finite batch came from the
+        # reader at Stop; even a full frame queue must not drop its echoes.
+        receipts, self._closing_receipts = self._closing_receipts, []
+        for item in receipts:
+            self._process_safely(item)
+        return True
+
+    def _wait_for_worker(self) -> bool:
+        """A marker is not a frame: never let queue overflow discard it."""
         if self._act_thread is not None and self._act_thread.is_alive():
             finished = threading.Event()
             try:
@@ -122,11 +151,6 @@ class VisionActuator:
                 return False
         elif not self._act_queue.empty():
             return False
-        # Tk now owns the stopped run. This finite batch came from the
-        # reader at Stop; even a full frame queue must not drop its echoes.
-        receipts, self._closing_receipts = self._closing_receipts, []
-        for item in receipts:
-            self._process_safely(item)
         return True
 
     def _start_actuation(self) -> None:

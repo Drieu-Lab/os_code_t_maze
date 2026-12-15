@@ -82,7 +82,8 @@ def storage_refusal(session_id: str, folder: str, error: OSError) -> Refusal:
             "Session - recording already exists",
             f"This destination already exists:\n{folder}\n\n{warning}"
             "If no activity was possible, check the Animal ID, wait a second, "
-            "then press Start again. If this repeats, check the computer clock.")
+            "review the preview and arm the task again if applicable, then "
+            "press Start. If this repeats, check the computer clock.")
     return Refusal(
         f"Start refused: cannot create recording folders for {session_id}",
         "Session - cannot create recording folders",

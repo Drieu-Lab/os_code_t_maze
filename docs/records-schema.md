@@ -260,6 +260,16 @@ manifest v4) means phase3 / task / no group / not a test / no ephys. Read them
 with `session_meta.resolve_tags(manifest, meta)` (the manifest's value first),
 not by hand. An older manifest re-saved by `sync_fit` keeps exactly its keys.
 
+### Unsuccessful recording Start (ADR-0297)
+
+`START_FAILED.txt` excludes a folder from the registry, even if it contains
+`session_<id>.json`. Session writes this marker before the initial manifest
+and removes it only after confirming the video writer again. On failure,
+when writable, it names the reason and retained folder; a staged manifest
+is kept as `UNPUBLISHED.json` if it can be moved. Partial files alone never
+register a session. A published manifest does not prove Stop completed.
+No historical file or label is rewritten.
+
 ### A Phase 3 bundle with a cued preset (ADR-0275)
 
 In a prepared session use the resolved `phase` in the

@@ -141,6 +141,31 @@ class SessionFreeWiringTest(unittest.TestCase):
         self._serial(f"{n},REWARD,2,MANUAL,300")
 
     # -------------------------------------------------------------- Start
+    def test_no_camera_is_not_intentional_video_off(self):
+        self._serial("0,MODE,FREEROAM")
+        self.session._camera = None
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(self.phase3.calls, [])
+        self.assertIsNone(self.session._serial_file)
+        self.assertTrue(list(Path(self.recordings).glob("*/START_FAILED.txt")))
+        self.assertEqual(session_registry.scan(self.recordings), [])
+
+    def test_free_requires_its_empty_settings_record(self):
+        self._serial("0,MODE,FREEROAM")
+        replace_file = os.replace
+
+        def fail(src, dst):
+            if Path(dst).name == "session_settings_used.json":
+                raise PermissionError("locked")
+            replace_file(src, dst)
+
+        with mock.patch("os.replace", fail):
+            self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("session_settings_used.json", self.session._status_var.get())
+        self.assertEqual(session_registry.scan(self.recordings), [])
+
     def test_starts_in_free_roam_with_nothing_armed(self):
         self._serial("0,MODE,FREEROAM")
         self.session._start_session()

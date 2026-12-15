@@ -82,7 +82,9 @@ class SessionBenchWiringTest(unittest.TestCase):
         self.addCleanup(p.stop)
 
         self.animal = "000"
-        self.mode = "phase3"
+        # No task tab is wired in this fixture. Use a real Free recording
+        # instead of accepting a missing Phase 3 writer (ADR-0297).
+        self.mode = "free"
         self.weights_asked = []
         self.answers = []
         self.asked = []
@@ -95,10 +97,13 @@ class SessionBenchWiringTest(unittest.TestCase):
             self.asked.append(message)
             return self.answers.pop(0)
 
+        from tests.test_session_rules_wiring import _FakeCamera
         self.session = SessionControlView(
-            self.root, send=lambda _cmd: None, recordings_root=self.recordings,
+            self.root, camera=_FakeCamera(self.base),
+            send=lambda _cmd: None, recordings_root=self.recordings,
             animal_id=lambda: self.animal, ask_weight=ask_weight,
             session_mode=lambda: self.mode, confirm=confirm)
+        self.session.apply(protocol.classify("0,MODE,FREEROAM"))
         self.addCleanup(self.session.close)
         # 600 active, 601 retired; 000 is not on the roster (as on the rig).
         self.session._animals = AnimalRegistry(

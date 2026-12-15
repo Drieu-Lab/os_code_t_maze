@@ -22,6 +22,7 @@ import csv
 import gc
 import json
 import os
+from contextlib import nullcontext
 import shutil
 import tempfile
 import threading
@@ -167,6 +168,11 @@ class _FakeCamera:
         # Like CameraView: no path once Stop is pressed, before the files close.
         return self._path if self._recording else None
 
+    def recording_handoff(self, video):
+        if self.current_recording_path() != video:
+            raise RuntimeError("Video stopped during Start")
+        return nullcontext()
+
     def stop_recording(self):
         self._recording = False
         self._sidecar_row()
@@ -197,8 +203,20 @@ class _LeftoverPhase3:
     def armed_animal(self):
         return self._used("armed_animal", "601")
 
-    def set_session_context(self, *args, **kwargs):
-        return self._used("set_session_context")
+    def hold_for_start(self):
+        return self._used("hold_for_start", True)
+
+    def recording_ready(self):
+        self._used("recording_ready")
+
+    def set_session_context(self, session_id="", out_dir="", session_t0=None):
+        self._used("set_session_context")
+        self.trials = self.excursions = None
+        if session_id:
+            self.trials = os.path.join(out_dir, f"phase3_{session_id}.csv")
+            self.excursions = os.path.join(out_dir, f"phase3_{session_id}_excursions.csv")
+            for path in (self.trials, self.excursions):
+                Path(path).write_text(f"# session_id={session_id}\n")
 
     def resolved_cue_mapping(self):
         return self._used("resolved_cue_mapping", {"stale": True})
@@ -231,10 +249,10 @@ class _LeftoverPhase3:
         return self._used("reward_port", 0)
 
     def current_log_path(self):
-        return self._used("current_log_path")
+        return self._used("current_log_path", self.trials)
 
     def current_excursion_path(self):
-        return self._used("current_excursion_path")
+        return self._used("current_excursion_path", self.excursions)
 
     # The task interface (ADR-0265), answered from the recorded calls above
     # as the real tab does.
@@ -1471,10 +1489,11 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertTrue(self.rules.is_armed())         # Stop left it ticked
         self.assertNotIn("rules disarmed", self.session._status_var.get())
         self.assertEqual(self._summary()["session_mode"], "phase3")
-        # No rules file; only the manual-pulse file every session has (ADR-0257).
-        self.assertEqual(os.listdir(os.path.join(
-            self.session._session_dir, "task")),
-            [f"manual_pulses_{self.session._session_id}.csv"])
+        # Phase 3 must have both files at Start; never a Rules file.
+        sid = self.session._session_id
+        self.assertCountEqual(os.listdir(os.path.join(self.session._session_dir, "task")),
+                              [f"manual_pulses_{sid}.csv", f"phase3_{sid}.csv",
+                               f"phase3_{sid}_excursions.csv"])
         # The bundle's rules.json is the plain file copy in a Phase 3 session.
         self.assertFalse(self._snapshot_entry("rules.json").get("rewritten"))
 
@@ -2279,86 +2298,56 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertIn("send_fail:2", self.rules._status_var.get())
 
     # ----------------------- a rule-event write that failed (ADR-0269)
-    def test_session_file_that_cannot_be_opened_keeps_warning_all_session(self):
-        """The session's rules_<id>.csv cannot be opened: the log line warns
-        and keeps warning after the next rule event writes to a loose
-        track_logs/ file (named as such); the red badge has a write failure,
-        so the session gets one auto:write_failed note. The Session panel's
-        status line is left alone (ADR-0245). Stop releases it."""
+    def test_rules_video_failure_during_manifest_rename(self):
+        from tests.test_session_day import at_second, fail_video_at_rename
+        self._ready()
+        fail_video_at_rename(self)
+        self.assertFalse(self.rules.is_armed())
+        self.rules._dispatch_reward(FireReward(2, 300, "p2a_well_stem", "prime"))
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(self.rules.current_log_path())
+        self._ready()
+        with at_second("20261215_141501"):
+            self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self._rule_reward()
+        self.session._stop_session()
+        self.assertEqual(self._summary()["estimated_water"]["pulses"], 1)
+
+    def test_session_file_failure_disarms_without_loose_fallback(self):
+        """ADR-0297 supersedes ADR-0269's session fallback, not its badge."""
         runtime_errors.clear()
         self.addCleanup(runtime_errors.clear)
         self._ready()
         with mock.patch("tmaze.ui.rules_view.open", create=True,
                         side_effect=PermissionError("locked")):
             self.session._start_session()
-        sid = self.session._session_id
-        warn = f"!! DISK WRITE FAILED: rules_{sid}.csv - data not saved !!  "
+        self.assertFalse(self.session.is_active())
+        self.assertFalse(self.rules.is_armed())
+        self.rules._dispatch_reward(FireReward(2, 300, "p2a_well_stem", "prime"))
+        self.assertEqual(self.sent, [])
         self.assertIsNone(self.rules.current_log_path())
-        self.assertEqual(self.rules._log_status_line(), warn + "log: off")
-
-        self._rule_reward()                    # goes to a loose file
-        loose = os.path.basename(self.rules.current_log_path())
-        self.assertNotEqual(loose, f"rules_{sid}.csv")
-        self.assertEqual(self.rules._log_status_line(),
-                         warn + f"log: {loose} (loose, not in the bundle)")
-        self._rule_reward()
-        self.rules._poll()
-        self.assertTrue(self.rules._log_status.get().startswith(warn))
-        self.assertEqual(self.rules.session_reward_pulses(),
-                         [(2, 300.0), (2, 300.0)])   # water still counted
-        loose_path = self.rules.current_log_path()
-
+        self.assertFalse(self.camera._recording)
+        self.assertFalse(list(Path(self.tmp).rglob("track_logs/*.csv")))
         err = runtime_errors.get("rules_log_file")
         self.assertEqual(err.kind, runtime_errors.KIND_WRITE)
-        self.assertEqual(err.last_text,
-                         f"rules_{sid}.csv: PermissionError: locked")
-        # One note from the badge, and one from the tab naming the loose
-        # file, since the screen forgets it at Stop.
-        self.session._drain_interventions()
-        self.session._note_new_rig_errors()
-        self.session._note_new_rig_errors()
-        self.assertEqual(
-            sorted(e.text for e in self.session._notelog.entries()
-                   if e.tag == session_notes.AUTO_WRITE_FAILED),
-            [f"rule events go to the loose file track_logs/{loose}, "
-             "not to the bundle",
-             f"rules_log_file: rules_{sid}.csv: PermissionError: locked"])
-        self.assertNotIn("DISK WRITE FAILED", self.session._status_var.get())
+        self.assertIn("PermissionError: locked", err.last_text)
 
-        self.session._stop_session()
-        self.assertEqual(self.rules._log_status_line(), "log: off")
-        # After Stop the rows are still in the loose file, and the bundle's
-        # notes say where.
-        with open(loose_path, newline="", encoding="utf-8") as fh:
-            self.assertEqual(len(list(csv.reader(fh))), 3)   # header + 2
-        with open(os.path.join(self.session._session_dir, "summary",
-                               f"notes_{sid}.jsonl"), encoding="utf-8") as fh:
-            self.assertIn(f"track_logs/{loose}", fh.read())
-
-    def test_a_loose_file_that_cannot_be_opened_either(self):
+    def test_pre_session_loose_log_still_warns_and_recovers(self):
         runtime_errors.clear()
         self.addCleanup(runtime_errors.clear)
         self._ready()
         with mock.patch("tmaze.ui.rules_view.open", create=True,
                         side_effect=PermissionError("locked")):
-            self.session._start_session()
             self._rule_reward()
-        sid = self.session._session_id
         self.assertIsNone(self.rules.current_log_path())
         line = self.rules._log_status_line()
         self.assertTrue(line.startswith("!! DISK WRITE FAILED: "), line)
-        self.assertEqual(sorted(self.rules._write_errors),
-                         ["loose", "session"])
-        self.assertIn(f"rules_{sid}.csv", line)
-        self.assertEqual(self.rules.session_reward_pulses(), [(2, 300.0)])
-        self.assertEqual(runtime_errors.get("rules_log_file").count, 2)
-        # The disk recovers: the loose file opens, the session file stays
-        # in the warning until Stop.
+        self.assertEqual(sorted(self.rules._write_errors), ["loose"])
+        self.assertEqual(runtime_errors.get("rules_log_file").count, 1)
         self._rule_reward()
-        self.assertEqual(self.rules._write_errors,
-                         {"session": f"rules_{sid}.csv"})
-        self.assertIn("(loose, not in the bundle)",
-                      self.rules._log_status_line())
+        self.assertEqual(self.rules._write_errors, {})
+        self.assertTrue(os.path.isfile(self.rules.current_log_path()))
 
     def test_a_send_failure_between_sessions_is_not_noted_in_the_next(self):
         """A send that fails while no session records (Rules armed before
@@ -2574,14 +2563,21 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(err.source, "rules_task")
         return err
 
-    def test_a_raising_tie_in_starts_with_rules_unavailable(self):
-        err = self._start_with_raising("set_session_context")
-        self.assertEqual(err.last_text,
-                         "set_session_context: RuntimeError: tab broke")
-        self.assertIn("Rules unavailable", self.session._status_var.get())
-        self.session._stop_session()
-        self.assertIn("rules_task: set_session_context: RuntimeError: tab broke",
-                      json.dumps(self._summary()["notes"]))
+    def test_a_raising_tie_in_refuses_start(self):
+        self._ready()
+        bind = self.rules.set_session_context
+
+        def broken(session_id="", **kwargs):
+            bind(session_id, **kwargs)
+            if session_id:
+                raise RuntimeError("tab broke")
+
+        with mock.patch.object(self.rules, "set_session_context", broken):
+            self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertFalse(self.rules.is_armed())
+        self.assertIsNone(self.rules.current_log_path())
+        self.assertIn("tab broke", runtime_errors.get("rules_task").last_text)
 
     def test_a_raising_provenance_answer_starts_without_the_rules_block(self):
         err = self._start_with_raising("manifest_provenance")

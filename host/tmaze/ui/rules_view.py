@@ -115,7 +115,7 @@ from tmaze.core.phase3.bundle_format import RULES_LOG_COLUMNS  # the rule-event 
 from tmaze.core.reward import reward_dispatcher
 from tmaze.core.reward.reward_dispatcher import DEFAULT_GLOBAL_MIN_INTERVAL_MS
 from tmaze.core.session.session_notes import (
-    AUTO_CAP_REACHED, AUTO_SEND_FAILED, AUTO_WRITE_FAILED)
+    AUTO_CAP_REACHED, AUTO_SEND_FAILED)
 from tmaze.core.timeutil import now_iso
 # Zone map / tracking / Free Roam: the gate checks both task tabs share; Free
 # Roam is the only firmware mode we actuate in (docs/decisions/0264).
@@ -303,8 +303,7 @@ class RulesControlView(VisionActuator):
         self._log_status_text = "log: off"
         # Rule-event writes that failed, slot -> file name, shown in front of
         # the log line and on the red badge (docs/decisions/0269): "session"
-        # = the session's own file could not be opened (kept until the session
-        # is released, since later rows go to a loose file outside the bundle),
+        # = the session's own file could not be opened (Start fails),
         # "loose" = a loose file could not be opened, "row" = a row could not
         # be written (both cleared by the next success). Under ``_log_lock``.
         self._write_errors: dict = {}
@@ -377,6 +376,9 @@ class RulesControlView(VisionActuator):
     def is_stopping(self) -> bool:
         """Also read under the socket lock; no widget or log access."""
         return self._closing
+
+    def silence_pending(self) -> bool:
+        return False  # Rules has no cues.
 
     def begin_shutdown(self) -> None:
         """Cancel unsent Rules work before waiting on either tab (ADR-0287)."""
@@ -456,10 +458,8 @@ class RulesControlView(VisionActuator):
         count stays readable (``session_reward_pulses``). Only a fresh arm
         can generate further automatic events.
 
-        If the session's file cannot be opened, the next event falls back to a
-        loose file, and ``current_log_path`` then names a file outside the
-        bundle - which the Session panel does not register. The log line warns
-        until the session is released (docs/decisions/0269).
+        A failed session file refuses Start; a standalone log cannot replace
+        the session's evidence (ADR-0297).
 
         The armed run's session limit is fixed here for the whole recording,
         its clock started at ``session_t0`` (Session Start;
@@ -481,6 +481,8 @@ class RulesControlView(VisionActuator):
                 self._send_fails = 0
                 self._open_log(os.path.join(
                     out_dir, f"rules_{self._session_id}.csv"))
+                if self._log_writer is None:
+                    raise OSError(self._log_warn_text)
             else:
                 self._unbound_pulses = []
                 self._log_status_text = "log: off"
@@ -1764,7 +1766,7 @@ class RulesControlView(VisionActuator):
         Once the recording's session limit is reached only the last reward's
         lick top-ups are sent; the first other reward is logged ``suppressed``
         with reason ``session_limit`` and the rules stop (docs/decisions/0273)."""
-        if self._withdrawn:
+        if not self._may_send():
             return
         owed = self._first_reward_owed()
         self._poll_limit()
@@ -2002,7 +2004,7 @@ class RulesControlView(VisionActuator):
         either the actuation thread (on the first fire) or Tk (nonstem-prob
         edit). A no-op while a log is open - including a recording session's
         own file, opened at Start by ``set_session_context``."""
-        if self._log_writer is not None:
+        if self._log_writer is not None or self._session_id:
             return
         # Use the dir snapshotted on the Tk poll (camera.get_output_dir is a
         # Tk-side read); the actuation thread must not touch it directly.
@@ -2032,17 +2034,7 @@ class RulesControlView(VisionActuator):
         self._clear_write_error("loose")
         self._log_idx = 0
         self._log_path = path
-        # Bound to a session but writing a loose file: the session's own file
-        # could not be opened, so these rows are not in the bundle. A note says
-        # where they are, as the screen forgets it at Stop.
-        outside = loose and self._session_id
-        self._log_status_text = (f"log: {name} (loose, not in the bundle)"
-                                 if outside else f"log: {name}")
-        if outside:
-            self._emit_note(
-                AUTO_WRITE_FAILED,
-                f"rule events go to the loose file {RULE_LOG_SUBDIR}/{name}, "
-                "not to the bundle")
+        self._log_status_text = f"log: {name}"
 
     def _write_failed(self, slot: str, name: str, exc: Exception) -> None:
         """Record a failed rule-event write. Called under ``_log_lock``."""

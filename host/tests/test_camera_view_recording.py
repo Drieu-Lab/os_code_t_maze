@@ -172,6 +172,81 @@ class CameraRecordingSyncTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(len(self.v.opened), count, "encode thread never opened")
 
+    def test_session_waits_for_encoder_refusal(self):
+        self.v._open_outputs = lambda params: (None, None, None)
+        self.assertFalse(self.v.start_recording("000_a", out_dir=self.out, session_t0={}))
+        self.assertFalse(self.v.is_recording())
+        self.assertTrue(self.v._writer_closed.wait(WAIT_S))
+
+    def test_late_open_cannot_satisfy_retry(self):
+        entered, release = threading.Event(), threading.Event()
+        original = self.v._open_outputs
+
+        def stalled(params):
+            entered.set()
+            release.wait(WAIT_S)
+            return original(params)
+
+        self.v._open_outputs = stalled
+        self.v._close_outputs = lambda *_: self.v.closed.append(True) or "000_a.mkv"
+        try:
+            with mock.patch.object(CV, "WRITER_OPEN_TIMEOUT_S", 0.6):
+                ready = self.v.start_recording("000_a", out_dir=self.out, session_t0={})
+            self.assertTrue(entered.wait(WAIT_S))
+            self.assertFalse(ready)
+            self.assertFalse(self.v.is_recording())
+            self.assertFalse(self.v.start_recording("000_b", out_dir=self.out, session_t0={}))
+        finally:
+            release.set()
+        self.assertTrue(self.v._writer_closed.wait(WAIT_S))
+        self.assertEqual(len(self.v.closed), 1)
+        self.v._run_ui_calls()
+        self.assertIn("incomplete", self.v._conn_status.lower())
+        self.assertNotIn("Saved recording", self.v._conn_status)
+        self.v._open_outputs = original
+        self.assertTrue(self.v.start_recording("000_c", out_dir=self.out, session_t0={}))
+        self.assertEqual(len(self.v.opened), 2)
+        self.assertTrue(self.v.current_recording_path().endswith("000_c.mkv")
+                        or self.v.current_recording_path().endswith("000_c.mp4"))
+
+    def test_handoff_refuses_a_stalled_frame_and_does_not_report_saved(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def stalled(*args):
+            entered.set()
+            return release.wait(WAIT_S)
+
+        self.v._write_frame = stalled
+        self.assertTrue(self.v.start_recording("000_a", out_dir=self.out, session_t0={}))
+        self._feed(100, n=1)
+        try:
+            self.assertTrue(entered.wait(WAIT_S))
+            with mock.patch.object(CV, "WRITER_OPEN_TIMEOUT_S", 0.05):
+                with self.assertRaisesRegex(RuntimeError, "not responding"):
+                    with self.v.recording_handoff(self.v.current_recording_path()):
+                        self.fail("Task released while writer was blocked")
+        finally:
+            release.set()
+        self.v.stop_recording()
+        self.v._run_ui_calls()
+        self.assertIn("incomplete", self.v._conn_status.lower())
+
+    def test_only_a_confirmed_session_reports_saved(self):
+        self.v._close_outputs = lambda *_: self.v._rec_params.video_path
+        self.assertTrue(self.v.start_recording("000_a", out_dir=self.out, session_t0={}))
+        with self.v.recording_handoff(self.v.current_recording_path()):
+            self.assertFalse(self.v._rec_params.accepted)
+        self.v.stop_recording()
+        self.v._run_ui_calls()
+        self.assertIn("Saved recording: 000_a", self.v._conn_status)
+
+    def test_sidecar_open_failure_closes_the_video(self):
+        params = CV._RecParams("a.mkv", "a.csv", 25.0, (6, 4), {})
+        with mock.patch.object(CV, "_VideoWriter") as video, \
+                mock.patch("builtins.open", side_effect=PermissionError("locked")):
+            self.assertEqual(CV.CameraView._open_outputs(self.v, params), (None, None, None))
+        video.return_value.close.assert_called_once()
+
     def test_stop_returns_only_after_the_file_is_closed(self):
         self.assertTrue(self.v.start_recording("000_20261204_120000",
                                                out_dir=self.out))
@@ -400,9 +475,18 @@ class EncoderThreadsTest(unittest.TestCase):
         path = os.path.join(tempfile.mkdtemp(prefix="test_camera_enc_"),
                             "enc" + ext)
         self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
-        w = CV._VideoWriter(path, 25.0, (64, 48), codec=codec)
+        class ObserveRequest(CV._VideoWriter):
+            def _configure(self, *args):
+                super()._configure(*args)
+                # Opening the encoder resolves FFV1's 0 (automatic) to a
+                # machine-dependent thread count. Check the request itself.
+                self.requested_threads = self.stream.codec_context.thread_count
+
+        w = ObserveRequest(path, 25.0, (64, 48), codec=codec)
         try:
-            return w.stream.codec_context.thread_count
+            self.assertTrue(os.path.isfile(path))  # even before the first frame
+            self.assertTrue(w.stream.codec_context.is_open)
+            return w.requested_threads
         finally:
             w.close()
 

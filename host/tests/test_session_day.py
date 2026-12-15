@@ -98,6 +98,45 @@ def send_frames(task, *frames):
         raise AssertionError("actuation worker stalled")
 
 
+def fail_video_at_rename(case):
+    """Fail a real encoder write while the initial manifest rename is in progress."""
+    from tests.test_camera_view_recording import CV, _make_view, np
+    if CV.av is None:
+        raise unittest.SkipTest("PyAV not installed")
+    camera = _make_view(case.recordings)
+    camera._latest_frame = np.zeros((48, 64, 3), dtype=np.uint8)
+    for method in ("_open_outputs", "_write_frame", "_close_outputs", "_flush_remaining"):
+        delattr(camera, method)  # use CameraView and PyAV, not the worker fixture's stubs
+    enc = camera._encode_thread = threading.Thread(target=camera._encode_loop, daemon=True)
+    enc.start()
+    original = os.replace
+    observed = []
+
+    def publish(src, dst):
+        if Path(dst).name.startswith("session_600_"):
+            camera._enqueue(camera._latest_frame, (time.time(), "", "", "", (), "", (), ()))
+            closed = camera._writer_closed.wait(3)
+            original(src, dst)
+            observed.append((closed, session_registry.scan(case.recordings)))
+            return
+        original(src, dst)
+
+    try:
+        with mock.patch.object(case.session, "_camera", camera), \
+                mock.patch.object(CV._VideoWriter, "write", side_effect=OSError("disk full")) as write, \
+                mock.patch("os.replace", publish), at_second("20261215_141500"):
+            case.session._start_session()
+            write.assert_called_once()
+            case.assertFalse(case.session.is_active(), case.session._status_var.get())
+            case.assertEqual(observed, [(True, [])])
+    finally:
+        camera._stop.set()
+        enc.join(5)
+    camera._run_ui_calls()
+    case.assertNotIn("Saved recording", camera._conn_status)
+    case.assertFalse(session_registry.scan(case.recordings))
+
+
 class HeadlessDestinationTest(unittest.TestCase):
     def test_only_the_first_claim_succeeds_even_with_a_new_root(self):
         with tempfile.TemporaryDirectory() as base:
@@ -1067,15 +1106,16 @@ class SessionDay(presets._Harness):
         self.assertEqual(len(list(Path(folder, "task").glob("*_r*.csv"))), 0)
         self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
 
-    def test_stop_recovers_a_lost_start_binding_without_another_frame(self):
+    def test_start_confirms_both_files_without_a_droppable_command(self):
         self._arm()
         with mock.patch.object(self.phase3, "_enqueue_act"):
             folder = self._start_session()
-        self.assertIsNone(self.phase3.current_log_path())
-        self._stop()
-        self.assertEqual(self._played_rows(folder), [])
+        self.assertTrue(self.session.is_active())
+        self.assertIsNotNone(self.phase3.current_log_path())
         for key in ("phase3_task", "phase3_excursions"):
             self.assertTrue(Path(folder, self.session._manifest.streams[key]).is_file())
+        self._stop()
+        self.assertEqual(self._played_rows(folder), [])
 
     def test_quit_allows_retry_after_incomplete_stop(self):
         self._arm()
@@ -1363,6 +1403,8 @@ class SessionDay(presets._Harness):
         self.assertEqual(contents(first), before)
         self.assertIs(self.session._last_summary, previous)
         self.assertEqual(self.session.session_timing(), timing)
+        self.assertFalse(self.phase3.is_armed())
+        self._arm()
         with at_second("20261214_101501"):
             second = self._start_session()
         self.assertTrue(self.session.is_active())
@@ -1657,18 +1699,227 @@ class SessionDay(presets._Harness):
         self.assertEqual(self.phase3._prepared.proposed.daily_water_ml, 8)
         self.assertEqual(self._bundle_settings_used(folder)["animal_inputs"]["daily_water_ml"], 8)
 
+    def _failed_start(self):
+        s = self.session
+        self.assertFalse(s.is_active(), s._status_var.get())
+        self.assertFalse(self.phase3.is_armed())
+        self.assertFalse(self.camera._recording)
+        self.assertIsNone(s._serial_file)
+        self.assertIsNone(s._notes_path)
+        self.assertIsNone(s._pulse_log)
+        self.assertIsNone(s.session_timing().start_ts)
+        self.assertIsNone(self.phase3.current_log_path())
+        self.assertIn("Start failed", s._status_var.get())
+        self.assertEqual(session_registry.scan(self.recordings), [])
+        [folder] = Path(self.recordings).glob("600_*")
+        self.assertTrue((folder / "START_FAILED.txt").is_file())
+        self.assertFalse(list(folder.glob("summary/session_summary*")))
+        before = contents(folder)
+        sent = list(self.commands)
+        self._run_correct_trial()
+        self.assertEqual(self.commands, sent)
+        self.assertEqual(contents(folder), before)
+        return folder
+
     def test_camera_refuses_video(self):
         self._arm()
         with mock.patch.object(self.camera, "start_recording", return_value=False) as start:
             self._start_session()
         start.assert_called_once()
-        self.assertFalse(self.camera._recording)
+        self._failed_start()
+
+    def test_no_queued_trip_or_success_before_camera_confirmation(self):
+        self._arm()
+        original = self.camera.start_recording
+        during = []
+
+        def opening(*args, **kwargs):
+            # The camera can still publish frames while the encoder opens.
+            sent = list(self.commands)
+            send_frames(self.phase3, wiring._Bundle(RatState(
+                zone=CENTRAL_STEM, direction=UP_STEM, entered=CENTRAL_STEM,
+                exited=HUB, valid=True, confidence=1.0)))
+            during.append((self.session.is_active(), self.phase3._sealed,
+                           self.commands == sent, session_registry.scan(self.recordings)))
+            return original(*args, **kwargs)
+
+        with mock.patch.object(self.camera, "start_recording", opening):
+            folder = self._start_session()
+        self.assertEqual(during, [(False, True, True, [])])
+        self.assertTrue(self.session.is_active())
         self._run_correct_trial()
+        self._stop()
+        self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
+
+    def test_camera_path_without_outputs_is_not_confirmation(self):
+        self._arm()
+        self.camera.write_files = False
+        self._start_session()
+        self._failed_start()
+
+    def test_video_fails_before_manifest_publication(self):
+        self._arm()
+        sync = os.fsync
+        lost = []
+
+        def disk_wait(fd):
+            sync(fd)
+            if self.camera._recording and not lost:
+                lost.append(True)
+                self.camera.stop_recording()
+
+        with mock.patch("os.fsync", disk_wait):
+            self._start_session()
+        self.assertTrue(lost)
+        self._failed_start()
+
+    def test_cued_video_failure_during_manifest_rename(self):
+        self._arm()
+        fail_video_at_rename(self)
+        partial = self._failed_start()
+        before = contents(partial)
+        self._arm()
+        with at_second("20261215_141501"):
+            folder = self._start_session()
+        self._run_correct_trial()
+        self._stop()
+        self.assertEqual(session_registry.scan(self.recordings), [folder])
+        self.assertEqual(contents(partial), before)
+
+    def test_failed_silence_after_video_refusal(self):
+        self._check_failed_start_silence(collision=False)
+
+    def test_failed_silence_after_collision(self):
+        self._check_failed_start_silence(collision=True)
+
+    def _check_failed_start_silence(self, *, collision):
+        self._start_sounding_cue(record=False)
+        if collision:
+            Path(self.recordings, "600_20261215_141500").mkdir()
+        with at_second("20261215_141500"), mock.patch.object(self.phase3, "_send", return_value=False), \
+                mock.patch.object(self.camera, "start_recording", return_value=False):
+            self.session._start_session()
+            self.assertIsNotNone(self.phase3._cue_off_pending)
+            message = self.session._status_var.get()
+            self.assertIn("Quit", message)
+            self.assertIn("silence", message)
+            self.assertNotIn("Stop again", message)
+            self.assertNotIn("arm again", message)
+        self.assertTrue(self.session.stop_active_session())
+        self.assertTrue(self.phase3.prepare_shutdown())
+        self.assertIsNone(self.phase3._cue_off_pending)
+
+    def test_failed_start_cleanup_can_finish_on_quit_without_a_summary(self):
+        self._arm()
+        with mock.patch.object(self.camera, "start_recording", return_value=False), \
+                mock.patch.object(self.phase3, "finish_pending", return_value=False):
+            self._start_session()
+            self.assertTrue(self.session.is_stopping())
+            self.assertFalse(self.session.stop_active_session())
+            self.assertTrue(self.phase3._withdrawn)
+            self.assertFalse(self.session.is_active())
+        self.assertTrue(self.session.stop_active_session())
+        self.assertFalse(self.session.is_stopping())
+        self._failed_start()
+
+    def test_serial_header_failure_closes_the_handle(self):
+        self._arm()
+        handle = mock.Mock()
+        handle.flush.side_effect = OSError("header flush failed")
+        real_open = open
+
+        def opening(path, *args, **kwargs):
+            if Path(path).parent.name == "serial":
+                return handle
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(session_controller, "open", opening, create=True):
+            self._start_session()
+        handle.close.assert_called_once()
+        self._failed_start()
 
     def test_serial_capture_unavailable(self):
         self._arm()
         with mock.patch.object(self.session, "_open_serial", return_value=False) as start:
             self._start_session()
         start.assert_called_once()
-        self.assertIsNone(self.session._serial_file)
+        self._failed_start()
+
+    def test_independent_camera_file_is_not_adopted_or_stopped(self):
+        self._arm()
+        self.camera.start_recording("manual", out_dir=self.recordings)
+        path = self.camera.current_recording_path()
+        with mock.patch.object(self.camera, "start_recording", return_value=False):
+            self._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(self.camera.current_recording_path(), path)
+        self.assertFalse(self.phase3.is_armed())
+        self.assertEqual(session_registry.scan(self.recordings), [])
+
+    def _fail_creation(self, prefix):
+        self._arm()
+        replace_file = os.replace
+        failed = []
+
+        def fail(src, dst):
+            if Path(dst).name.startswith(prefix):
+                failed.append(dst)
+                raise PermissionError("simulated rename failure")
+            replace_file(src, dst)
+
+        with mock.patch("os.replace", fail), at_second("20261215_130000"):
+            self._start_session()
+        self.assertTrue(failed, prefix)
+        partial = self._failed_start()
+        before = contents(partial)
+        self._arm()
+        with at_second("20261215_130001"):
+            second = self._start_session()
+        self.assertTrue(self.session.is_active(), self.session._status_var.get())
         self._run_correct_trial()
+        self._stop()
+        self.assertEqual(contents(partial), before)
+        self.assertEqual(session_registry.scan(self.recordings), [second])
+        self.assertEqual(self._summary_of(second)["cued_task"]["correct"], 1)
+        self.assertNotIn("write_failed", json.dumps(self._summary_of(second)["notes"]))
+
+    def test_failed_initial_manifest(self):
+        self._fail_creation("session_600_")
+
+    def test_locked_marker_and_manifest_still_exclude_partial_start(self):
+        self._arm()
+        remove, rename = os.remove, os.replace
+
+        def locked(path):
+            if Path(path).name == "START_FAILED.txt":
+                raise PermissionError("cannot publish")
+            remove(path)
+
+        def blocked(src, dst):
+            if Path(dst).name == "UNPUBLISHED.json":
+                raise PermissionError("cannot move manifest")
+            rename(src, dst)
+
+        with mock.patch("os.remove", locked), mock.patch("os.replace", blocked):
+            self._start_session()
+        partial = self._failed_start()
+        self.assertTrue((partial / f"session_{partial.name}.json").is_file())
+        self.assertFalse(session_registry.is_bundle(str(partial)))
+
+    def test_failed_trial_file(self):
+        self._fail_creation("phase3_600_20261215_130000.csv")
+
+    def test_failed_excursions_file(self):
+        self._fail_creation("phase3_600_20261215_130000_excursions.csv")
+
+    def test_failed_manual_pulse_file(self):
+        self._fail_creation("manual_pulses_")
+
+    def test_failed_initial_notes(self):
+        self._fail_creation("notes_")
+
+    def test_failed_animal_state(self):
+        self._fail_creation("animal_state.json")
+
+    def test_failed_session_metadata(self):
+        self._fail_creation("session_meta.json")

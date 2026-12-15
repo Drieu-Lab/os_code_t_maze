@@ -26,6 +26,12 @@ column row, or the ADRs linked below.
 A bundle is one folder `<animal>_<YYYYMMDD_HHMMSS>/` (the session id). "Key" is
 the name under `streams` in the manifest.
 
+`START_FAILED.txt` means Start was not confirmed. Preserve the folder and
+marker. A manifest inside (`UNPUBLISHED.json` or even `session_<id>.json`
+if locked) is not a registered session. Partial files cannot establish
+that no activity occurred. An early disk failure can prevent even the marker
+([ADR-0297](decisions/0297-confirm-recording-at-start.md)).
+
 | File (inside the bundle) | Key | What it holds | Times |
 | --- | --- | --- | --- |
 | `session_<id>.json` | - | The manifest: session id, animal, start/end (`t0`, `t_end`), `streams`, `provenance`, `firmware_resets`; from schema 5 the labels `session_mode`, `epoch`, `session_group`, `test`, `ephys`; from schema 6 `streams` paths are relative to the bundle folder ([ADR-0048](decisions/0048-host-session-orchestration-and-manifest.md), [0244](decisions/0244-session-metadata-contract.md), [0249](decisions/0249-bundle-relative-stream-paths.md)) | host wall clock |

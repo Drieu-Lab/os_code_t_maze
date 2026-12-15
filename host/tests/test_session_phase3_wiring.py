@@ -21,6 +21,7 @@ from __future__ import annotations
 import gc
 import json
 import os
+from contextlib import nullcontext
 import shutil
 import tempfile
 import time
@@ -70,7 +71,7 @@ class _FakeCamera:
         self._recording = False
         # Write placeholder video/sidecar files plus the companions the real
         # camera leaves (background + DLC head at Start, stats at close).
-        self.write_files = False
+        self.write_files = True
 
     def tracking_enabled(self):
         return self.tracking
@@ -93,6 +94,11 @@ class _FakeCamera:
     def current_recording_path(self):
         # Like CameraView: no path once Stop is pressed, before the files close.
         return self._path if self._recording else None
+
+    def recording_handoff(self, video):
+        if self.current_recording_path() != video:
+            raise RuntimeError("Video stopped during Start")
+        return nullcontext()
 
     def stop_recording(self):
         self._recording = False
@@ -251,8 +257,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
                                           self.phase3._act_snapshot)
 
     def _settle(self):
-        """Wait for the actuation thread to drain its queue (Start's rebind is
-        enqueued, not applied inline)."""
+        """Wait for the actuation thread to drain any queued observations."""
         deadline = time.monotonic() + SETTLE_TIMEOUT_S
         while time.monotonic() < deadline:
             if self.phase3._act_queue.empty():
@@ -2108,16 +2113,13 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._run_full_trial("left")
         self.assertEqual(self.phase3.cap_reached()["completed"], 2)
 
-    def test_a_dropped_rebind_still_caps_the_session(self):
-        """The actuation queue drops items when full; a lost rebind must not
-        leave the recording without a limit."""
+    def test_start_anchors_cap_without_droppable_commands(self):
+        """A full frame queue must not leave the recording without a limit."""
         self._cap(enabled=True, max_trials=2, max_minutes=45.0)
         self._arm()
-        enqueue = self.phase3._enqueue_act
-        self.phase3._enqueue_act = (
-            lambda item: None if item == ("cmd", "rebind") else enqueue(item))
-        self._start_session()
-        self.phase3._enqueue_act = enqueue
+        with mock.patch.object(self.phase3, "_enqueue_act"):
+            self._start_session()
+        self.assertTrue(self.phase3._cap_anchored)
         self._run_full_trial("left")
         self.assertTrue(self.phase3._cap_anchored)
         self.assertEqual(self.phase3._cap_t0, self.phase3._session_t0)
@@ -2982,11 +2984,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
         stale = os.path.join(self.recordings, "not_a_session", "phase3_stale.csv")
         self.phase3.current_log_path = lambda: stale
 
-        session_dir = self._start_session()
-        self.session._resolve_paths(reschedule=False)
-
-        self.assertFalse(stale.startswith(session_dir))
-        self.assertNotIn("phase3_task", self.session._manifest.streams)
+        self._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("phase3_task", self.session._status_var.get())
+        self.assertFalse(list(Path(self.recordings).glob("*/session_*.json")))
 
     # ------------------------------------ current-trial commit (ADR-0152)
     def test_running_block_current_trial_is_published_as_intervention(self):
@@ -3410,9 +3411,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self.assertEqual((err.source, err.last_text),
                              ("phase3_task", "start checks: RuntimeError: boom"))
 
-    def test_a_raising_bind_still_finishes_the_bundle(self):
-        """Today this error escaped Start after the folders, manifest and
-        serial file were made, leaving a half bundle and no session."""
+    def test_a_raising_bind_retains_partial_evidence_without_a_session(self):
+        """A failed tie-in is diagnostic evidence, not a recording (ADR-0297)."""
         import unittest.mock as mock
         real = self.phase3.set_session_context
 
@@ -3424,25 +3424,17 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._arm()
         with mock.patch.object(self.phase3, "set_session_context", bind), \
                 mock.patch("sys.stderr"):
-            session_dir = self._start_session()
-            self.assertTrue(self.session.is_active())
-            self.assertIn("Phase 3 unavailable", self.session._status_var.get())
+            self._start_session()
+            self.assertFalse(self.session.is_active())
+            self.assertIn("bind broke", self.session._status_var.get())
             [err] = runtime_errors.entries()
             self.assertEqual(
                 (err.source, err.last_text),
                 ("phase3_task", "set_session_context: RuntimeError: bind broke"))
-            self.session._note_new_rig_errors()        # the session poll
-            self.assertEqual(
-                [e.text for e in self._notes_tagged(AUTO_RIG_ERROR)],
-                ["phase3_task: set_session_context: RuntimeError: bind broke"])
-            sid = self.session._session_id
-            self.session._stop_session()
-        self.assertFalse(self.session.is_active())
-        with open(os.path.join(session_dir, f"session_{sid}.json"),
-                  encoding="utf-8") as fh:
-            streams = json.load(fh)["streams"]
-        self.assertIn("summary_json", streams)
-        self.assertNotIn("phase3_task", streams)
+        [marker] = Path(self.recordings).glob("*/START_FAILED.txt")
+        self.assertIn("bind broke", marker.read_text(encoding="utf-8"))
+        self.assertFalse(list(marker.parent.glob("session_*.json")))
+        self.assertFalse(list(marker.parent.glob("summary/session_summary*")))
 
     def test_a_raising_roster_copy_is_on_the_new_sessions_badge(self):
         """Start falls back to the panel's own roster copy, and the error,

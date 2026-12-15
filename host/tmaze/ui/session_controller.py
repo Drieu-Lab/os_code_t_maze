@@ -58,7 +58,8 @@ final results visible but read-only (docs/decisions/0287).
 The button's Start/Stop times also drive the
 Phase 3 stats panel's session clock (exposed via ``session_timing``).
 
-On Start (once Phase 3 is confirmed armed) it:
+On Start (once Phase 3 is confirmed armed) it holds the task worker,
+confirms the required recordings, then releases it (ADR-0297). In detail:
   - mints a ``session_id`` (``<animal>_<stamp>``) and captures ``t0`` in the three
     host clocks (wall/mono/iso, via session_log.clock_snapshot);
   - starts the camera recording into ``video/`` (``camera.start_recording(id, out_dir)``)
@@ -104,6 +105,7 @@ Module contract (like the other modules):
 
 from __future__ import annotations
 
+import copy
 import os
 import queue
 import shutil
@@ -127,6 +129,7 @@ from tmaze.core.session import manual_pulse_log
 from tmaze.core.session import session_config
 from tmaze.core.session import session_meta
 from tmaze.core.session import session_notes
+from tmaze.core.session import session_registry
 from tmaze.core.session import session_start
 from tmaze.core.session import session_summary
 from tmaze.core.session import settings_used
@@ -335,6 +338,7 @@ class SessionControlView:
         self._closed = False
 
         self._active = False
+        self._failed_start_task = None  # pending handoff; never a recorded Stop
         # Background errors during the session (docs/decisions/0255): the
         # register position at Start, the parts already noted this session, and
         # the Due's dropped-line count since Start.
@@ -492,7 +496,7 @@ class SessionControlView:
         Quit can be stopping either task before any recording exists.
         Keep the socket check closed until both workers hand back.
         """
-        return (self._stopping_at is not None
+        return (self._stopping_at is not None or self._failed_start_task is not None
                 or task_interface.shutdown_pending(self._phase3, self._rules))
 
     def stop_active_session(self) -> bool:
@@ -502,7 +506,7 @@ class SessionControlView:
         (docs/decisions/0239). False means leave them open for a Stop retry."""
         if self._active:
             self._stop_session()
-        return not self._active
+        return not self._active and self._finish_failed_start()
 
     def apply(self, info) -> None:
         """Two jobs per serial line: (1) record handshake provenance - the last
@@ -942,19 +946,22 @@ class SessionControlView:
                 if e.source in sources}
 
     def _bind_task(self, task, task_dir: str,
-                   session_t0: Optional[dict] = None) -> bool:
-        """Tie the task's data file to this session; False when there is no
-        tab or the tab raised (reported), so Start notes "<tab> unavailable"
-        and finishes (docs/decisions/0265)."""
-        if task_interface.is_no_task(task):
-            return False
+                   session_t0: Optional[dict] = None) -> None:
+        """Require the actual files in this folder, not just a queued bind."""
         try:
             task.set_session_context(self._session_id, out_dir=task_dir,
                                      session_t0=session_t0)
         except Exception as exc:
             self._report_task_error(task, exc, "set_session_context")
-            return False
-        return True
+            raise
+        files = task.stream_paths()
+        required = (("rules_task",) if task.mode == session_meta.MODE_RULES else
+                    ("phase3_task", "phase3_excursions"))
+        for name in required:
+            path = files.get(name)
+            if not path or not path_within_session(path, task_dir) or not os.path.isfile(path):
+                raise OSError(f"Missing {name} file in {task_dir}")
+            self._set_stream_path(name, path)
 
     def _show_refusal(self, refusal) -> None:
         self._status_var.set(refusal.status)
@@ -1848,34 +1855,19 @@ class SessionControlView:
             auto_stage=self._derive_stage(tags.session_mode),
             stage_override=self._stage_override_var.get(), tags=tags)
 
-    def _write_session_meta(self, config_dir: str) -> Optional[str]:
+    def _write_session_meta(self, config_dir: str) -> None:
         """Write the sticky per-session metadata into config/session_meta.json and
         register it as its own manifest stream (docs/decisions/0079).
 
         Trainer + reward type come from the Session-panel fields (and are
         remembered across sessions in the git-ignored host/rig_prefs.json,
         never in the tracked host/session_meta.json; ADR-0243); the stage is
-        auto-derived from the active phase unless the operator picked an override.
-        Best-effort: a write failure must not break a clean Start. Returns a short
-        status note, or None."""
+        auto-derived from the active phase unless the operator picked an override."""
         meta = self._session_metadata(self._session_id, self._session_tags, self._prepared_liquid)
         self._session_stage = meta.stage
         path = os.path.join(config_dir, SESSION_META_FILENAME)
-        try:
-            self._atomic_write(path, meta.render())
-        except OSError as exc:
-            self._record_write_result("session_meta", path, exc)
-            return "session meta: write failed"
-        self._record_write_result("session_meta", path, None)
-        if (self._manifest is not None
-                and path_within_session(path, self._session_dir)):
-            self._set_stream_path(SESSION_META_STREAM_KEY, path)
-        # Remember trainer + reward type for next time (set-and-forget) in the
-        # machine-local prefs, so Start leaves git clean (docs/decisions/0243).
-        # The stage is deliberately not persisted so a stale override can't
-        # mislabel a later session (docs/decisions/0079).
-        paths.write_prefs(trainer=meta.trainer, reward_type=self._reward_type_var.get().strip())
-        return None
+        self._atomic_write(path, meta.render())
+        self._set_stream_path(SESSION_META_STREAM_KEY, path)
 
     def _review_start(self, task, refusal=None, reason="") -> bool:
         """Do not keep an outdated pre-Start run live while showing the revision."""
@@ -2015,33 +2007,72 @@ class SessionControlView:
         try:
             _reserve_session_folder(folder)
         except OSError as exc:
+            # Never mark or touch a directory we didn't reserve (ADR-0286).
+            if not self._ask(task, task.release_for_switch, False):
+                self._set_status(f"Start failed: cannot reserve {folder}. Keep the rat "
+                                 f"off the maze. {self._start_cleanup_warning(task)}")
+                messagebox.showerror("Start failed", self._status_var.get())
+                return
             self._show_refusal(session_start.storage_refusal(session_id, folder, exc))
             return
 
+        # Do not publish a recording until every writer has confirmed. Keep
+        # the operator's pre-Start notes separate from this attempt's notices.
+        pending_notes = self._notelog
+        self._notelog = copy.deepcopy(pending_notes)
+        self._write_errors.clear()
+        try:
+            if not task.hold_for_start():
+                raise RuntimeError(f"{session_start.tab_name(mode)} not ready")
+            notes, video = self._open_recording(
+                task, prepared, session_id, folder, animal, session_date, pre_state,
+                bench, id_warning, task_errors_before)
+            # Keep the manifest invisible to the registry through the rename.
+            # Wait for any frame already being written, then release the task
+            # before another write can start (ADR-0297).
+            marker = os.path.join(folder, session_registry.START_FAILED)
+            self._atomic_write(marker, "Start not confirmed. Preserve this folder.\n")
+            if not self._write_manifest():
+                raise OSError("Cannot save session manifest")
+            with self._camera.recording_handoff(video):
+                os.remove(marker)
+                self._last_summary = None
+                self._operator_pulses = []
+                self._session_timer.reset()
+                self._session_timer.start(self._manifest.t0["wall"])
+                self._active = True
+                task.recording_ready()
+        except Exception as exc:
+            self._abort_start(task, folder, pending_notes, exc)
+            return
+
+        self._mark_session_start(self._manifest.t0)
+        self._start_btn.configure(text="Stop session")
+        self._refresh_bench_banner()
+        self._resolve_paths()
+        extra = f"  [{'; '.join(notes)}]" if notes else ""
+        self._set_status(f"ACTIVE  {self._session_id}{extra}")
+        # A failed attempt must not change tomorrow's defaults (ADR-0243).
+        paths.write_prefs(trainer=self._trainer_var.get().strip(),
+                          reward_type=self._reward_type_var.get().strip())
+
+    def _open_recording(self, task, prepared, session_id, folder, animal, session_date,
+                        pre_state, bench, id_warning, task_errors_before):
+        """Stage a single Start before the final camera handoff (ADR-0297)."""
+        mode = task.mode
         tags = session_meta.new_session_tags(session_id, session_mode=mode, test=bench)
         snapshot = None
         liquid = None
         if prepared:
-            try:
-                liquid = prepared.proposed.values()["liquid"]
-                frozen = plan_record.frozen_files(
-                    prepared, session_id=session_id,
-                    stage=self._session_metadata(session_id, tags, liquid).stage)
-                snapshot = self._capture_config(os.path.join(folder, CONFIG_SUBDIR),
-                                                task, session_id, frozen)
-                missing = frozen.keys() - set(snapshot["present"])
-                if missing:
-                    raise OSError("Missing prepared evidence: " + ", ".join(sorted(missing)))
-                if not os.path.isfile(snapshot["snapshot_path"]):
-                    raise OSError("Missing config_snapshot.json")
-            except Exception as exc:
-                # Keep the partial directory for diagnosis. No task binding,
-                # timer, camera or successful Start has happened yet.
-                ready = self._ask(task, task.release_for_switch, False)
-                self._set_status(f"Start failed: {exc}. Partial folder retained: {folder}."
-                                 + ("" if ready else " Stop incomplete; use Quit rig."))
-                messagebox.showerror("Start failed", self._status_var.get())
-                return
+            liquid = prepared.proposed.values()["liquid"]
+            frozen = plan_record.frozen_files(
+                prepared, session_id=session_id,
+                stage=self._session_metadata(session_id, tags, liquid).stage)
+            snapshot = self._capture_config(os.path.join(folder, CONFIG_SUBDIR),
+                                            task, session_id, frozen)
+            missing = frozen.keys() - set(snapshot["present"])
+            if missing:
+                raise OSError("Missing prepared evidence: " + ", ".join(sorted(missing)))
             self._reward_box.configure(state="disabled")
         self._prepared_liquid = liquid
         self._apply_active_liquid()
@@ -2050,12 +2081,7 @@ class SessionControlView:
         self._mode = mode
         self._session_bench = bench
         self._session_date = session_date
-        self._last_summary = None
         self._session_tags = tags
-        # Start the session clock now that the session is committed; its span
-        # drives the Phase 3 stats panel's session line (docs/decisions/0060).
-        self._session_timer.reset()
-        self._session_timer.start(time.time())
         # A fresh error badge for this session; parts still broken stay red and
         # get a note in this session (docs/decisions/0255).
         # A task-tab error raised earlier in this Start (e.g. by its roster
@@ -2091,13 +2117,8 @@ class SessionControlView:
             **self._session_tags.as_dict())
         self._manifest_path = os.path.join(
             self._session_dir, f"session_{self._session_id}.json")
-        # Rules Shaping: have the Rules tab open its event log in task/ and start
-        # counting reward pulses NOW, as close to t0 as possible, so the count
-        # covers the same span as the serial capture (docs/decisions/0245).
-        # Phase 3 is tied to the session after the camera starts, below. The
-        # session limit's clock starts at t0 (docs/decisions/0273).
-        bound = rules_mode and self._bind_task(task, task_dir,
-                                               session_t0=self._manifest.t0)
+        if mode != session_meta.MODE_FREE:
+            self._bind_task(task, task_dir, session_t0=self._manifest.t0)
         # Record what produced this session - code sha, python/package versions,
         # host, firmware proto (declared in rig_config.h + last seen on the wire).
         # P1/P6, docs/decisions/0180. Guarded inside collect(), so it never blocks
@@ -2151,19 +2172,14 @@ class SessionControlView:
             config_dir, animal, session_date, pre_state)
         if state_note:
             notes.append(state_note)
-        # Capture the sticky human-side metadata (trainer/stage/reward type) into
-        # the bundle as its own stream, and remember trainer/reward for next time
-        # (ADR-0079).
-        meta_note = self._write_session_meta(config_dir)
-        if meta_note:
-            notes.append(meta_note)
+        self._write_session_meta(config_dir)
         # Open the per-session serial file: the COMPLETE verbatim stream received
         # between Start and Stop (docs/decisions/0178), so the bundle carries its
         # own full serial log rather than pointing at the separate rig_logger.py
-        # file. Its path is recorded even if the open fails (it just stays empty).
+        # file. A failed header or open is a failed Start.
         self._serial_path = os.path.join(serial_dir, capture_filename(self._session_id))
-        if not self._open_serial(self._serial_path):
-            notes.append("serial capture unavailable")
+        if not self._open_serial(self._serial_path) or self._serial_file is None:
+            raise OSError("Serial capture unavailable")
         self._set_stream_path("serial_full", self._serial_path)
         # The manual-pulse file is written now, header only, so every bundle has
         # one; each press then rewrites it (docs/decisions/0257).
@@ -2173,42 +2189,88 @@ class SessionControlView:
         self._write_pulse_log()
         self._set_stream_path(MANUAL_PULSES_STREAM_KEY, self._pulse_path)
 
-        cam_started = self._camera_start(self._video_dir)
-        if not cam_started:
-            notes.append("camera not recording")
-        # Phase 3 is already armed (guarded above); just hand it the session id +
-        # task/ folder so its data file correlates with the video + manifest - do
-        # NOT arm it here (docs/decisions/0060). The Rules tab was bound above.
-        if free_mode:
-            bound = True
-        elif not rules_mode:
-            bound = self._bind_task(task, task_dir,
-                                    session_t0=self._manifest.t0)
-        if not bound:
-            notes.append(f"{session_start.tab_name(mode)} unavailable")
-
         # Snapshot the definitions/config that shaped this run into config/ so it
         # stays reproducible after the live host/*.json are re-drawn (ADR-0072).
         # The bundle's phase3.json is the file as the Phase 3 tab loaded it, with
         # the settings used beside it (docs/decisions/0277); host/phase3.json
         # itself is not written on Start (ADR-0243).
         if not self._write_config_snapshot(config_dir, snapshot):
-            notes.append("config snapshot incomplete")
+            notes.append("config snapshot incomplete (optional sources)")
+        if self._write_errors:
+            raise OSError(self._write_warn())
+        if self._camera_path():
+            raise OSError("Camera already recording independently; finish it first")
+        if not self._camera_start(self._video_dir):
+            raise OSError("Video or frame log not ready; check Camera and storage")
+        video = self._owned_video()
+        if not video or not os.path.isfile(video):
+            raise OSError("No confirmed video in this session")
+        if not os.path.isfile(os.path.splitext(video)[0] + ".csv"):
+            raise OSError("Missing video frame log")
+        self._register_video(video)
+        return notes, video
 
-        self._mark_session_start(self._manifest.t0)
-        self._write_manifest()
+    def _start_cleanup_warning(self, task):
+        if task.silence_pending():
+            return ("Cue may still be sounding. Check sound and the broker connection, "
+                    "use Quit rig and retry Quit until silence is confirmed. Do not restart.")
+        return "Cleanup incomplete; check silence and retry Quit."
 
-        # Fresh accounting of the OPERATOR reward dispenses for this session;
-        # note_operator_reward() accumulates their pulse widths at the source (the
-        # Solenoid-test button) and the summary totals them into manual_water on
-        # Stop (docs/decisions/0084).
-        self._operator_pulses = []
-        self._active = True
-        self._start_btn.configure(text="Stop session")
-        self._refresh_bench_banner()
-        self._resolve_paths()   # first pass + schedules the poll
-        extra = f"  [{'; '.join(notes)}]" if notes else ""
-        self._set_status(f"ACTIVE  {self._session_id}{extra}")
+    def _finish_failed_start(self) -> bool:
+        """Reuse the Stop handoff without writing a summary or counting a session."""
+        task = self._failed_start_task
+        if task is None:
+            return True
+        try:
+            if not task.finish_pending():
+                return False
+            task.on_stop()
+            task.after_stop()
+        except Exception as exc:
+            self._report_task_error(task, exc, "failed Start cleanup")
+            return False
+        self._failed_start_task = None
+        return True
+
+    def _abort_start(self, task, folder, pending_notes, exc):
+        """Keep evidence but never register an unsuccessful attempt (ADR-0297)."""
+        self._failed_start_task = task
+        self._active = False
+        task.withdraw_permission(clock_snapshot())
+        ready = self._finish_failed_start()
+        if self._session_dir == folder and self._owned_video():
+            try:
+                self._camera.stop_recording()
+            except Exception as error:
+                runtime_errors.report("video_close", error)
+        self._close_serial()
+        if self._session_dir == folder and self._manifest_path and os.path.isfile(self._manifest_path):
+            try:
+                os.replace(self._manifest_path, os.path.join(folder, "UNPUBLISHED.json"))
+            except OSError as error:
+                # The marker still excludes this attempt if the disk refuses.
+                runtime_errors.report("manifest", error, kind=runtime_errors.KIND_WRITE)
+        self._serial_path = self._pulse_path = self._pulse_log = self._notes_path = None
+        self._manifest = self._manifest_path = self._format_path = None
+        self._session_dir = self._video_dir = self._session_tags = None
+        self._session_id = ""
+        self._prepared_liquid = None
+        self._reward_box.configure(state="normal")
+        self._apply_active_liquid()
+        self._notelog = pending_notes
+        self._refresh_notes_button()
+        self._refresh_notes_list()
+        message = f"Start failed: {exc}. Partial folder retained: {folder}."
+        try:
+            self._atomic_write(os.path.join(folder, session_registry.START_FAILED), message + "\n")
+        except OSError:
+            message += " Could not save the failure label."
+        message += (" Keep the rat off the maze. If activity was possible, review trials "
+                    "and rewards with the session lead before retrying. ")
+        message += ("Check storage and Camera, review the preview and arm again if applicable."
+                    if ready and not task.silence_pending() else self._start_cleanup_warning(task))
+        self._set_status(message)
+        messagebox.showerror("Start failed", self._status_var.get())
 
     def _stop_incomplete(self) -> None:
         self._set_status("Stop incomplete: task still closing. Keep the rat "
@@ -2242,7 +2304,7 @@ class SessionControlView:
             self._report_task_error(task, exc, "on_stop")
             self._stop_incomplete()
             return
-        if self._camera is not None and hasattr(self._camera, "stop_recording"):
+        if self._owned_video():
             try:
                 self._camera.stop_recording()
             except Exception:
@@ -2391,14 +2453,7 @@ class SessionControlView:
         self._drain_interventions()
         changed = False
 
-        video = self._camera_path()
-        if video and self._set_stream_path("camera_video", video):
-            self._set_stream_path(
-                "camera_sidecar", os.path.splitext(video)[0] + ".csv")
-            ext = os.path.splitext(video)[1].lower()
-            self._manifest.set_stream("camera_codec",
-                                      _CODEC_BY_EXT.get(ext, ext.lstrip(".")))
-            changed = True
+        video = self._owned_video()
         # The camera stops reporting its path as soon as Stop is pressed, but the
         # stats file is written only when it closes after that: at Stop, find the
         # companions from the video already in the manifest.
@@ -2413,12 +2468,8 @@ class SessionControlView:
                     changed |= self._set_stream_path(key, base + suffix)
 
         # The recorded task's data files: Phase 3's trial file and excursion
-        # log (ADR-0109), or the Rules tab's event log (ADR-0245). Only ever
-        # record a file from THIS session's tree: Phase 3 binds its path on the
-        # gate's rising edge, which (per ADR-0060) happens before Start, so
-        # until its rebind lands the path can still name the previous session
-        # or the host/data fallback - recording that made the manifest point
-        # at another session's data (docs/decisions/0066).
+        # log (ADR-0109), or the Rules tab's event log (ADR-0245). Restart
+        # can still change the current file until DC06c.
         task = self._session_task()
         for key, path in self._ask(task, task.stream_paths, {}).items():
             if (path and path_within_session(path, self._session_dir or "")
@@ -2442,25 +2493,29 @@ class SessionControlView:
             except tk.TclError:
                 self._resolve_after = None
 
+    def _owned_video(self):
+        """Never adopt or stop an independent Record-button file."""
+        path = self._camera_path()
+        if path and self._video_dir and path_within_session(path, self._video_dir):
+            if os.path.splitext(os.path.basename(path))[0] == self._session_id:
+                return path
+        return None
+
+    def _register_video(self, video):
+        base, ext = os.path.splitext(video)
+        self._set_stream_path("camera_video", video)
+        self._set_stream_path("camera_sidecar", base + ".csv")
+        ext = ext.lower()
+        self._manifest.set_stream("camera_codec", _CODEC_BY_EXT.get(ext, ext.lstrip(".")))
+        for key, suffix in _CAMERA_COMPANIONS:
+            if os.path.exists(base + suffix):
+                self._set_stream_path(key, base + suffix)
+
     def _camera_start(self, out_dir: str) -> bool:
-        if self._camera is None or not hasattr(self._camera, "start_recording"):
-            return False
-        t0 = self._manifest.t0 if self._manifest is not None else None
-        animal = self._manifest.animal if self._manifest is not None else None
-        try:
-            # Pass the canonical session anchor so the sidecar header self-anchors
-            # to the one shared instant (docs/decisions/0124), and the canonical
-            # animal id for its header (docs/decisions/0240). Older camera views
-            # without the parameters still work (fall back to no anchor).
-            try:
-                return bool(self._camera.start_recording(
-                    self._session_id, out_dir=out_dir, session_t0=t0,
-                    animal=animal))
-            except TypeError:
-                return bool(self._camera.start_recording(
-                    self._session_id, out_dir=out_dir))
-        except Exception:
-            return False
+        # Never retry a TypeError as an unanchored manual request (ADR-0297).
+        return self._camera is not None and self._camera.start_recording(
+            self._session_id, out_dir=out_dir, session_t0=self._manifest.t0,
+            animal=self._manifest.animal)
 
     def _set_stream_path(self, name: str, path: str) -> bool:
         """Record one stream file in the manifest, relative to the bundle folder
@@ -2499,7 +2554,7 @@ class SessionControlView:
             self._serial_file.flush()
             return True
         except OSError:
-            self._serial_file = None
+            self._close_serial()
             return False
 
     def _write_serial(self, line: str, recv_wall: Optional[float] = None) -> None:
@@ -2595,11 +2650,11 @@ class SessionControlView:
             json_overrides=json_overrides or None, frozen_files=frozen)
 
     def _write_config_snapshot(self, config_dir: str, result=None) -> bool:
-        try:
-            if result is None:
-                result = self._capture_config(config_dir, self._session_task(), self._session_id)
-        except Exception:
-            return False
+        if result is None:
+            result = self._capture_config(config_dir, self._session_task(), self._session_id)
+        for name in ("config_snapshot.json", "format.json", settings_used.FILE_NAME):
+            if not os.path.isfile(os.path.join(config_dir, name)):
+                raise OSError(f"Missing {name}")
         self._format_path = result["format_path"]
         if self._manifest is not None:
             self._set_stream_path("config_dir", result["config_dir"])
@@ -2796,21 +2851,17 @@ class SessionControlView:
         os.replace(tmp, path)
 
     # ------------------------------------------------------------- manifest I/O
-    def _write_manifest(self) -> None:
+    def _write_manifest(self) -> bool:
         """Atomically persist the manifest (temp file + os.replace), so a crash
         mid-session never leaves a half-written file. The temp file is flushed +
         fsync'd before the rename (docs/decisions/0174) so it is durably on disk."""
         if self._manifest is None or self._manifest_path is None:
-            return
+            return False
+
         try:
-            os.makedirs(os.path.dirname(self._manifest_path), exist_ok=True)
-            tmp = self._manifest_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8", newline="") as fh:
-                fh.write(self._manifest.render())
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, self._manifest_path)
+            self._atomic_write(self._manifest_path, self._manifest.render())
         except OSError as exc:
             self._record_write_result("manifest", self._manifest_path, exc)
-        else:
-            self._record_write_result("manifest", self._manifest_path, None)
+            return False
+        self._record_write_result("manifest", self._manifest_path, None)
+        return True

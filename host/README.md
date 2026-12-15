@@ -133,7 +133,7 @@ and Tk. Each module's docstring has the details.
 | `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |
 | `manual_pulse_log.py` | The bundle's `task/manual_pulses_<id>.csv`: Solenoid-test presses during the recording, with their firmware echo time (ADR-0257). |
 | `session_summary.py`, `session_notes.py`, `session_timer.py` | Behavioural summary, operator notes log, and session timer (ADR-0071, 0074). |
-| `session_registry.py` | The cross-session index `session_registry.csv` (ADR-0081). |
+| `session_registry.py` | The cross-session index `session_registry.csv`; excludes attempts marked `START_FAILED.txt` (ADRs 0081, 0297). |
 | `session_detail.py` | One session as shown in the Records Manager. |
 | `bundle_audit.py`, `bundle_audit_inputs.py` | Read-only integrity checks inside each bundle (ADR-0204). |
 
@@ -169,7 +169,7 @@ and Tk. Each module's docstring has the details.
 | `rig_logger.py` | Optional standalone full-stream backup log. |
 | `rig_process.py` | Quit rig: finds and closes what `start_rig.bat` opened (ADR-0016). |
 | `cpu_affinity.py` | Pins a rig process off the faulty CPU core at start-up (ADR-0240). |
-| `vision_actuator.py` | Shared actuation thread for the vision-driven task controllers (ADR-0043). |
+| `vision_actuator.py` | Shared actuation thread and Start/Stop handoff for both tasks (ADR-0043, 0287, 0297). |
 | `dlc_head_client.py` | The rig's side of the DLC-Live head preview (ADR-0224). |
 | `derivatives_io.py` | Reads and writes the derived-data folder (ADR-0226). |
 
@@ -190,7 +190,7 @@ and Tk. Each module's docstring has the details.
 |--------|----------------|
 | `experiment_control.py` | The main rig GUI; its `TABS` list builds the tabs below. |
 | `rig_view.py`, `camera_view.py`, `behavior_view.py`, `trial_control_bar.py` | Rig view: maze illustration, Basler camera, behaviour readout, trial buttons. |
-| `session_controller.py`, `rig_note_dialog.py` | The Session panel (start/stop the bundle) and the Rig note... popup. |
+| `session_controller.py`, `rig_note_dialog.py` | Session (confirm files and video before ACTIVE, unwind failed Starts, close the bundle; ADR-0297) and the Rig note... popup. |
 | `tracker_view.py`, `maze_state_view.py`, `cue_calibration_view.py` | Setup sub-tabs. |
 | `task_view.py`, `rules_view.py`, `phase3_controller.py`, `trial_ribbon_view.py` | Task tab: the controller selector, the Rules and Phase 3 controllers, the trial ribbon. |
 | `session_preview_view.py` | Shared usual/proposed comparison, session edit actions, shaping setup guidance and cued schedule summary (ADR-0293–0294). |

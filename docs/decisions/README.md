@@ -341,3 +341,4 @@ The chain of records is the audit trail.
 | [0294](0294-prepared-cued-session.md) | Run and record the cued preview with its calibrated sound and reward; check the initial schedule separately from adaptations | Accepted | 2026-12-15 |
 | [0295](0295-recheck-session-preview.md) | Recheck the preview at Start and after prompts; clear invalid assignments before parsing draft numbers | Accepted | 2026-12-15 |
 | [0296](0296-scope-context-by-risk.md) | Scope context by responsibility and review by risk; keep the design independent of local tooling | Accepted | 2026-12-15 |
+| [0297](0297-confirm-recording-at-start.md) | Confirm video and required files before ACTIVE; preserve failed attempts without registering a session | Accepted | 2026-12-15 |

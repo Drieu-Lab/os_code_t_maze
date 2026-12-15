@@ -41,7 +41,7 @@ does this for you. The click-by-click day is in
 |---------|-------------|---------|
 | `start_rig.bat` | Launches the broker, Lick Tuner and Experiment Control together (the normal way to start the rig). | `start_rig.bat` (COM3, the Due's Programming port) or `start_rig.bat COM5` |
 | `rig_broker` | Owns the Due's COM port and shares its serial stream on TCP `localhost:5555`; reports a frozen Due as `DUE NOT RESPONDING` (ADR-0062, 0065). | `python -m tmaze.io.rig_broker --port COM3` |
-| `experiment_control` | The main rig GUI: Rig view (maze + camera, Session panel, Quit rig), Setup, Task (Rules / Phase 3) and Metrics tabs (ADR-0048, 0053). | `python -m tmaze.ui.experiment_control` |
+| `experiment_control` | Main rig GUI: Rig, Setup, Task and Metrics. Session confirms recording files and video before ACTIVE (ADR-0048, 0053, 0297). | `python -m tmaze.ui.experiment_control` |
 | `lick_tuner` | Real-time lick-edge traces for tuning the lick-detector amplifiers. | `python -m tmaze.ui.lick_tuner` |
 | `records_manager` | Animal and session records GUI: daily weights/water (flag below 80%, ADR-0207), Sessions, Roster, Rig log, welfare Dashboard, Generate files, Run DLC, Commit records (ADR-0085, 0155). | `python -m tmaze.ui.records_manager` |
 | `rig_logger` | Optional standalone backup log of every firmware line; no longer launched by `start_rig.bat` (ADR-0178, 0179). | `python -m tmaze.io.rig_logger [--animal <id>]` |

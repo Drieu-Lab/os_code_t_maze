@@ -41,7 +41,8 @@ import threading
 import time
 import tkinter as tk
 import traceback
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from tkinter import filedialog, ttk
 from typing import Optional, Tuple
 
@@ -206,6 +207,8 @@ H264_THREADS = 4
 # sidecar and camera_stats; a Start while it is still closing is refused rather
 # than mixing two recordings (docs/decisions/0240).
 WRITER_CLOSE_TIMEOUT_S = 5.0
+# Same bounded wait as close, but a separate result per request (ADR-0297).
+WRITER_OPEN_TIMEOUT_S = 5.0
 
 
 def sidecar_header() -> tuple:
@@ -275,6 +278,9 @@ class _RecParams:
     crf: int = DEFAULT_CRF  # H.264 quality (ignored for FFV1)
     stats_path: str = ""    # companion <id>_camera_stats.json written at close (ADR-0147)
     block_id_anchor: Optional[int] = None  # newest grabbed BlockID at Start (ADR-0252)
+    open_done: threading.Event = field(default_factory=threading.Event, compare=False)
+    handoff: threading.Lock = field(default_factory=threading.Lock, compare=False)
+    accepted: bool = True  # manual recording; coordinated requests start unconfirmed
 
 
 class _VideoWriter:
@@ -290,6 +296,16 @@ class _VideoWriter:
     def __init__(self, path: str, fps: float, size: Tuple[int, int],
                  codec: str = "ffv1", crf: int = DEFAULT_CRF):
         self.container = av.open(path, mode="w")
+        try:
+            self._configure(fps, size, codec, crf)
+            # PyAV otherwise defers opening the codec and destination until mux,
+            # which can be many frames after Start for H.264 (ADR-0297).
+            self.container.start_encoding()
+        except Exception:
+            self.container.close()
+            raise
+
+    def _configure(self, fps, size, codec, crf):
         rate = max(1, int(round(fps)))
         if codec == "h264":
             self.stream = self.container.add_stream("libx264", rate=rate, options={
@@ -1065,6 +1081,12 @@ class CameraView:
         except tk.TclError:
             pass
 
+    def _reset_failed_recording(self, params):
+        # This callback can still be queued when the operator retries.
+        if self._rec_params is params and not self._recording.is_set():
+            self._reset_record_button()
+            self._set_format_locked(False)
+
     # ------------------------------------------------------- recording control
     def is_recording(self) -> bool:
         """True while a recording is in progress. Public seam (docs/decisions/0048)."""
@@ -1080,6 +1102,27 @@ class CameraView:
         if not self._recording.is_set() or self._rec_params is None:
             return None
         return self._rec_params.video_path
+
+    @contextmanager
+    def recording_handoff(self, video):
+        """Exclude a concurrent frame write during Session's final release.
+
+        The slow manifest write happens *before* this check. A write already
+        in progress must finish successfully (or time out) first. Session
+        alone decides whether to publish and release the task (ADR-0297).
+        """
+        params = self._rec_params
+        if params is None or not params.handoff.acquire(timeout=WRITER_OPEN_TIMEOUT_S):
+            raise RuntimeError("Video writer not responding at Start")
+        try:
+            if (params is not self._rec_params or params.accepted or self._stop.is_set()
+                    or self.current_recording_path() != video
+                    or self._writer_closed.is_set() or not self._encode_thread.is_alive()):
+                raise RuntimeError("Video stopped while saving the initial manifest")
+            yield
+            params.accepted = True
+        finally:
+            params.handoff.release()
 
     def _toggle_record(self) -> None:
         """Record-button handler: start or stop the recording."""
@@ -1113,7 +1156,9 @@ class CameraView:
                         out_dir: Optional[str] = None,
                         session_t0: Optional[dict] = None,
                         animal: Optional[str] = None) -> bool:
-        """Begin a recording; return True iff it started.
+        """Begin recording; coordinated Start waits for both outputs (ADR-0297).
+
+        The standalone Record button still posts an asynchronous request.
 
         Public seam used by the Session controller (one-click session start; see
         docs/decisions/0048) as well as the Record button. When ``session_id`` is
@@ -1258,7 +1303,8 @@ class CameraView:
         self._rec_params = _RecParams(
             video_path=base + ext, csv_path=base + ".csv",
             fps=self._cam_fps, size=(w, h), header=header, codec=codec, crf=crf,
-            stats_path=base + "_camera_stats.json", block_id_anchor=anchor)
+            stats_path=base + "_camera_stats.json", block_id_anchor=anchor,
+            accepted=session_t0 is None)
         # DeepLabCut-Live head points go to their own file, joined to the
         # sidecar by cam_block_id (docs/decisions/0224).
         if dlc is not None:
@@ -1272,6 +1318,21 @@ class CameraView:
         with self._rec_state_lock:
             self._writer_closed.clear()
             self._recording.set()
+        if session_t0 is not None:
+            params = self._rec_params
+            opened = params.open_done.wait(WRITER_OPEN_TIMEOUT_S)
+            with self._rec_state_lock:
+                ready = (opened and self._rec_params is params and self._recording.is_set()
+                         and not self._writer_closed.is_set() and enc.is_alive())
+                if not ready and self._rec_params is params:
+                    # Only the encoder may signal closure. A delayed open
+                    # must finish closing before any new request is admitted.
+                    self._recording.clear()
+            if not ready:
+                self._stop_dlc_head_file()
+                self._show_warning("Video or frame log failed to open." if opened else
+                                   "Video open timed out. Wait for closure before retrying.")
+                return False
         try:
             self._record_btn.configure(text="Stop recording")
         except (tk.TclError, AttributeError):
@@ -1541,18 +1602,27 @@ class CameraView:
                         if writer is None:
                             with self._rec_state_lock:  # open failed; bail cleanly
                                 self._recording.clear()
-                                self._writer_closed.set()
                             self._stop_dlc_head_file()
-                            self._post(self._reset_record_button)
-                            self._post(self._set_format_locked, False)
+                            self._post(self._reset_failed_recording, params)
+                            self._writer_closed.set()
+                        elif self._recording.is_set():
+                            self._post(self._set_conn_status,
+                                       f"Recording -> {os.path.basename(params.video_path)}")
+                        params.open_done.set()
+                        if not self._recording.is_set():
+                            continue  # failed, or cancelled during open
 
                 if not recording and writer is not None:
                     self._flush_remaining(writer, csv_writer, saved_idx)
                     path = self._close_outputs(writer, csv_file)
                     self._write_camera_stats(active_params)
+                    if active_params.accepted and not self._encode_error_posted:
+                        self._post(self._set_conn_status_keep(path))
+                    else:
+                        self._post(self._set_conn_status, "Recording incomplete: "
+                                   + os.path.basename(active_params.video_path))
                     writer = csv_file = csv_writer = active_params = None
                     self._writer_closed.set()
-                    self._post(self._set_conn_status_keep(path))
                 elif not recording and not self._writer_closed.is_set():
                     # Started and stopped before a file was opened.
                     with self._rec_state_lock:
@@ -1565,36 +1635,55 @@ class CameraView:
                     continue
 
                 if writer is not None:
-                    ok = self._write_frame(writer, csv_writer, saved_idx, frame, meta)
-                    saved_idx += 1
-                    # Keep the sidecar durable within ~1 s of the newest frame
-                    # (docs/decisions/0174), so an unclean end loses at most the
-                    # last second of per-frame rows rather than the whole buffer.
-                    now_mono = time.monotonic()
-                    if csv_file is not None and now_mono - last_sidecar_flush >= 1.0:
-                        try:
-                            csv_file.flush()
-                            os.fsync(csv_file.fileno())
-                        except (OSError, ValueError) as exc:
-                            runtime_errors.report("video_sidecar", exc,
-                                                  kind=runtime_errors.KIND_WRITE)
-                        last_sidecar_flush = now_mono
+                    with self._frame_handoff(active_params):
+                        ok = self._write_frame(writer, csv_writer, saved_idx, frame, meta)
+                        saved_idx += 1
+                        # Bound buffered sidecar loss to ~1 second (ADR-0174).
+                        now_mono = time.monotonic()
+                        if csv_file is not None and now_mono - last_sidecar_flush >= 1.0:
+                            try:
+                                csv_file.flush()
+                                os.fsync(csv_file.fileno())
+                            except (OSError, ValueError) as exc:
+                                runtime_errors.report("video_sidecar", exc,
+                                                      kind=runtime_errors.KIND_WRITE)
+                                if not active_params.accepted:
+                                    ok = False
+                            last_sidecar_flush = now_mono
+                        if not ok:
+                            self._recording.clear()
                     if not ok:
                         # Surface the failure and stop cleanly rather than
                         # silently producing an empty video + header-only CSV.
-                        self._recording.clear()
                         self._stop_dlc_head_file()
-                        self._post(self._reset_record_button)
-                        self._post(self._set_format_locked, False)
+                        self._post(self._reset_failed_recording, active_params)
         finally:
+            # A dying encoder must not continue to report a live recording
+            # while Session is publishing the initial manifest.
+            if active_params is not None:
+                with active_params.handoff:
+                    self._recording.clear()
+            else:
+                self._recording.clear()
             if writer is not None:
                 self._flush_remaining(writer, csv_writer, saved_idx)
                 self._close_outputs(writer, csv_file)
                 self._write_camera_stats(active_params)
             self._writer_closed.set()
 
+    @contextmanager
+    def _frame_handoff(self, params):
+        """Even an unexpected worker exit must withdraw readiness before unlocking."""
+        with params.handoff:
+            try:
+                yield
+            except Exception:
+                self._recording.clear()
+                raise
+
     # ------------------------------------------------------ encode helpers
     def _open_outputs(self, params: _RecParams):
+        writer = csv_file = None
         try:
             writer = _VideoWriter(params.video_path, params.fps, params.size,
                                   codec=params.codec, crf=params.crf)
@@ -1603,11 +1692,18 @@ class CameraView:
                 csv_file.write(f"# {k}: {v}\n")
             csv_writer = csv.writer(csv_file)
             csv_writer.writerow(sidecar_header())
+            csv_file.flush()
+            os.fsync(csv_file.fileno())
             self._rec_unwrapper = BlockIdUnwrapper(params.block_id_anchor)
-            self._post(self._set_conn_status,
-                       f"Recording -> {os.path.basename(params.video_path)}")
             return writer, csv_file, csv_writer
         except Exception as e:
+            for output in (csv_file, writer):
+                if output is not None:
+                    try:
+                        output.close()
+                    except Exception as close_error:
+                        runtime_errors.report("video_close", close_error,
+                                              kind=runtime_errors.KIND_WRITE)
             self._post(self._set_conn_status, f"Recording failed to start: {e}")
             return None, None, None
 

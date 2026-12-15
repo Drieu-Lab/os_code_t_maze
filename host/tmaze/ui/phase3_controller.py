@@ -395,6 +395,7 @@ class Phase3ControlView(VisionActuator):
         # Canonical session anchor (manifest t0) once Start Session hands it down
         # via set_session_context; stamped into the log header on rebind (ADR-0124).
         self._session_t0: Optional[dict] = None
+        self._initial_gate_pending = False  # plan recorded before first tracking frame
         self._active_cue: Optional[str] = None
         # A CUE_OFF that did not reach the wire (docs/decisions/0238): None, or
         # ``(trial_index, log_stop)`` of the stop still owed. While set, the tone
@@ -417,8 +418,8 @@ class Phase3ControlView(VisionActuator):
         # for the summary. The next arm starts fresh (ADR-0287).
         # ``_cap_base_done`` is the scored count at Start, so the trial
         # limit counts from Start, not Arm. During a run only the actuation
-        # thread writes the cap state - the Start anchor is taken by
-        # the rebind command, not on the Tk thread - and read by the cap check
+        # thread writes the cap state after the Start handoff (ADR-0297).
+        # It is read by the cap check
         # directly, never through a snapshot copy that could still hold the
         # previous run's start (docs/decisions/0262). The Tk status poll reads it.
         self._cap_reached: Optional[dict] = None
@@ -605,6 +606,10 @@ class Phase3ControlView(VisionActuator):
         """Socket-safe check, including Quit between Arm and Start (ADR-0287)."""
         return self._closing or self._quit_pending
 
+    def silence_pending(self) -> bool:
+        """Disarming alone cannot confirm that a sounding cue was stopped."""
+        return self._cue_off_pending is not None
+
     def release_for_switch(self, *, review=False) -> bool:
         """Close pre-Start work without treating a switch as a recorded Stop."""
         if not self.prepare_shutdown(switching=True):
@@ -684,26 +689,34 @@ class Phase3ControlView(VisionActuator):
         one shared instant (docs/decisions/0124). Unlike the old ``arm()`` this does
         NOT flip the Arm checkbox.
 
-        Because the gate is already open by now, no rising edge will re-run
-        ``_arm_session``, so this also asks the actuation thread to re-point an
-        already-open data file at the new session (docs/decisions/0066). No-op if
-        the tab is unavailable (no pipeline)."""
+        Session holds the worker while binding. A frame queue may drop work,
+        so never enqueue this write or defer it until Stop (ADR-0297)."""
         if not hasattr(self, "_enable_var"):
+            if session_id:
+                raise RuntimeError("Phase 3 unavailable")
             return
         self._session_id = session_id or ""
         self._session_out_dir = out_dir or ""
         self._session_t0 = session_t0
         if not session_id:
             self._log_path = self._excursion_path = None
-        # Publish the new context BEFORE asking for the rebind: the Tk poll would
-        # otherwise be up to POLL_INTERVAL_MS behind, and the thread would rebind
-        # using the PREVIOUS session's snapshot.
-        try:
-            self._publish_snapshot()
-        except tk.TclError:
-            return
+            self._initial_gate_pending = False
+        self._publish_snapshot()
         if session_id:
-            self._enqueue_act(("cmd", "rebind"))
+            if not self._sealed or self._run is None:
+                raise RuntimeError("Phase 3 did not hand back the prepared run")
+            snap = self._act_snapshot
+            self._earlier_runs = ("", 0, 0.0, 0)
+            if self._log is None:
+                # Tracking may not have delivered even one frame yet. Save
+                # the plan now, but don't take cue control until the gate opens.
+                self._initial_gate_pending = True
+                self._arm_session(snap, preparing=True)
+            else:
+                self._take_cap_anchor(snap)
+                self._rebind_session_output(snap)
+            if self._write_errors:
+                raise OSError(self._write_warn())
 
     def arm(self, session_id: str = "", out_dir: str = "") -> None:
         """Arm Phase 3, recording an optional coordinated ``session_id`` / ``out_dir``
@@ -892,10 +905,8 @@ class Phase3ControlView(VisionActuator):
         """Sole caller of CueGate.step / TaskEvents.update / Phase3Task.update /
         self._send (ADR-0043). Called by the shared VisionActuator loop with the
         atomic snapshot; splits frames from routed center-well lick edges."""
-        # While finishing, retain received evidence and Start's pending
-        # file binding, never replay frames or edits as new trials (ADR-0287).
-        if self._withdrawn and (not self._session_id or item[0] == "frame"
-                                or (item[0] == "cmd" and item[1] != "rebind")):
+        # Only received evidence survives Stop (ADR-0287).
+        if self._withdrawn and (not self._session_id or item[0] in ("frame", "cmd")):
             return
         if (self._state is not None and self._state.finished
                 and item[0] != "frame" and item != ("cmd", "version")):
@@ -918,7 +929,7 @@ class Phase3ControlView(VisionActuator):
             self._process_frame(item[1], snap)
 
     def _arm_session(self, snap: _Phase3Snapshot, *, restart_index: int = 0,
-                     keep_cap: bool = False) -> None:
+                     keep_cap: bool = False, preparing: bool = False) -> None:
         """Rising-edge setup: fresh sequence + task from the seed; take the DAC.
 
         ``restart_index`` > 0 means this is an operator Restart (docs/decisions/
@@ -1025,8 +1036,9 @@ class Phase3ControlView(VisionActuator):
         self._choice_cue_on_iso = None
         if self._excursion_path is not None:
             self._write_excursion_log()
-        self._publish_state(armed=True)      # expose the fresh plan to other tabs
-        self._send_cmd("CUE,VISION")         # host owns the DAC; suppress auto-tone
+        self._publish_state(armed=not preparing)
+        if not preparing:
+            self._send_cmd("CUE,VISION")     # host owns the DAC; suppress auto-tone
 
     # ------------------------------------------------- operator button commands
     def _process_command(self, name: str, snap: _Phase3Snapshot) -> None:
@@ -1042,12 +1054,6 @@ class Phase3ControlView(VisionActuator):
             return
         if name in ("restart", "restart_keep_cap"):
             self._restart_session(snap, keep_cap=name == "restart_keep_cap")
-            return
-        if name == "rebind":
-            # A new recording has none of the old one's runs.
-            self._earlier_runs = ("", 0, 0.0, 0)
-            self._take_cap_anchor(snap)
-            self._rebind_session_output(snap)
             return
         if name == "cap_clear":
             self._clear_cap_anchor()
@@ -1445,7 +1451,11 @@ class Phase3ControlView(VisionActuator):
         # Gate edges own the DAC-authority handshake + a clean session (re)start.
         if snap.gate_open and not self._gate_was_open:
             # A mid-session reopen resumes (no data loss); a first/new arm re-arms.
-            if self._is_session_reopen(snap):
+            if self._initial_gate_pending:
+                self._initial_gate_pending = False
+                self._send_cmd("CUE,VISION")
+                self._publish_state(armed=True)
+            elif self._is_session_reopen(snap):
                 self._resume_after_reopen(snap)
             else:
                 self._arm_session(snap)
@@ -1713,10 +1723,6 @@ class Phase3ControlView(VisionActuator):
         # The anchor
         # is the run's own, not the snapshot's copy, which on the frame of a
         # re-arm still holds the previous rat's Start (docs/decisions/0262).
-        # The actuation queue drops items when full, so a recording whose
-        # rebind was lost takes its Start anchor here instead.
-        if snap.session_id and not self._cap_anchored:
-            self._take_cap_anchor(snap)
         if self._cap_reached is None and snap.session_cap.enabled \
                 and self._cap_t0 and task_frame is not None \
                 and self._active_cue is None \
@@ -1806,10 +1812,8 @@ class Phase3ControlView(VisionActuator):
         self._cap_t0 = None
 
     def _take_cap_anchor(self, snap: _Phase3Snapshot) -> None:
-        """Session Start (the rebind command): anchor the cap budget at this
-        Start unless a frame already took it. Trials run between arm
-        and Start don't count (the base is the scored count now).
-        Actuation thread only (docs/decisions/0262)."""
+        """Anchor the cap during the Start handoff. Trials run between
+        arm and Start don't count (docs/decisions/0262, 0297)."""
         if not snap.session_id or self._cap_anchored:
             return
         self._cap_base_done = self._cap_scored
@@ -3663,10 +3667,6 @@ class Phase3ControlView(VisionActuator):
                 self._write_log()
             self._send_cmd("CUE,BEAM")
         self._gate_was_open = False
-        # Start's rebind can be dropped when the frame queue is full. A
-        # short recording may have no subsequent frame to recover it.
-        if self._log is not None and self._log_path is None and self._session_id:
-            self._rebind_session_output(self._act_snapshot)
         return True
 
     def on_stop(self) -> Optional[str]:
