@@ -58,7 +58,7 @@ _BUTTONS = (
     # fires automatically on the correct-choice window trigger (docs/decisions/0134).
     # This is a persistent On/Off toggle: it DISABLES/re-enables the trigger
     # mid-session (docs/decisions/0137; disabling also aborts a running block), so it
-    # is live whenever probes were built for the run (under ANY generator - probes
+    # is live during recording if probes were built (under ANY generator - probes
     # are orthogonal to the closed-loop stack). Label + enable set in _refresh from
     # the published probe state.
     ("probe", "Disable probes", "phase3.probe_toggle"),
@@ -72,11 +72,13 @@ class TrialControlBar:
                  callbacks: Dict[str, Callable[[], None]],
                  state_getter: Callable[[], Optional[Phase3StateSnapshot]],
                  paused_getter: Optional[Callable[[], bool]] = None,
+                 probe_override_allowed: Optional[Callable[[], bool]] = None,
                  poll_ms: int = POLL_INTERVAL_MS,
                  text: str = "Trial controls"):
         self._callbacks = callbacks
         self._state_getter = state_getter
         self._paused_getter = paused_getter
+        self._probe_override_allowed = probe_override_allowed
         self._poll_ms = poll_ms
         self._closed = False
         self._job: Optional[str] = None
@@ -159,10 +161,7 @@ class TrialControlBar:
         in_block = bool(has_state
                         and getattr(state, "debias_state", "NORMAL") == "INTERVENTION")
         active_kind = getattr(state, "active_kind", "") if has_state else ""
-        # Probe is orthogonal to the generator. The On/Off toggle is live whenever
-        # probes were built for the run (there is no manual start; the trigger is
-        # automatic - docs/decisions/0134), so the operator can disable it before any
-        # probe fires (docs/decisions/0137). See probe_blocks.py.
+        # The toggle changes a live run, never the pre-Start plan (ADR-0295).
         probe_enabled = bool(has_state and getattr(state, "probe_enabled", False))
         probe_armed = bool(getattr(state, "probe_armed", True)) if has_state else True
         probe_active = bool(has_state
@@ -186,7 +185,8 @@ class TrialControlBar:
             "pause": armed,
             "debias": armed and debias_on,
             "alt": armed and alt_on,
-            "probe": armed and probe_enabled,
+            "probe": (armed and probe_enabled and self._probe_override_allowed is not None
+                      and self._probe_override_allowed()),
         }
         for key, b in self._buttons.items():
             b.configure(state=("normal" if enabled.get(key) else "disabled"))
@@ -209,7 +209,7 @@ class TrialControlBar:
                 text="End alt block" if alt_active else "Start alt block")
         # The probe button is a persistent On/Off toggle: "Disable probes" while
         # armed, "Enable probes" once the operator has turned it off (docs/decisions/
-        # 0137). It enables whenever probes were built for the run (above).
+        # 0137).
         if "probe" in self._buttons:
             self._buttons["probe"].configure(
                 text="Disable probes" if probe_armed else "Enable probes")

@@ -35,6 +35,7 @@ from tmaze.ui import session_controller
 from tmaze.ui.behavior_view import BehaviorView
 from tmaze.ui.experiment_control import build_solenoid_panel, send_task_command, shutdown_rig
 from tmaze.ui.task_view import TaskControlView
+from tmaze.ui.trial_control_bar import TrialControlBar
 from tmaze.vision.maze_pipeline import MazeStatePipeline, TrackBundle
 
 
@@ -310,6 +311,191 @@ class SessionDay(presets._Harness):
 
     def test_alias_temporarily_invalid_then_reassigned(self):
         self._alias_handoff(refresh_first=False, invalid_between=True)
+
+    def test_alias_loss_discards_even_an_unfinished_edit_before_start(self):
+        self._cohort()
+        p = self.phase3
+
+        def assign(owner):
+            self._roster_file([dict(id=a, aliases=["pilot"] if a == owner else [],
+                                    high_tone_is_left=a == "600", task_preset="c2_noise")
+                               for a in ("600", "601")])
+
+        for second, (limit, owner) in enumerate(
+                (("", "600"), ("", "601"), ("93", "600"), ("93", "601"))):
+            with self.subTest(limit=limit, owner=owner):
+                assign("600")
+                self._select("pilot")
+                p._refresh_preview()
+                p._procedure_var.set("c2_tone")
+                self._use_tab()
+                p._reward_ul_var.set("50")
+                p._refresh_preview()
+                p._cap_trials_var.set(limit)
+                assign(None)
+                p._refresh_preview()
+                self.assertIsNone(p._preview.current)
+                self.assertEqual(p._procedure_var.get(), "")
+                assign(owner)
+                p._refresh_preview()
+                preview = p._preview.current
+                self.assertEqual(preview.proposed.selection.animal, owner)
+                self.assertEqual(preview.proposed.procedure, "c2_noise")
+                self.assertEqual(preview.proposed.values()["edits"], {})
+                self.commands.clear()
+                self._arm()
+                folder = self._start_at(second)
+                self.assertEqual(self.session._manifest.animal, owner)
+                self._run_correct_trial()
+                self._echo("10000,REWARD,2,MANUAL,365")
+                self._stop()
+                self._check_plan(folder, preview)
+
+    def test_bench_confirmation_changes_mapping_show_preview_before_retry(self):
+        self._cohort()
+        p = self.phase3
+        self._arm()
+        seed = p._prepared.schedule.state.seed
+        # Bench is a sibling of the recording root. Keep both inside this test.
+        self.session._recordings_root = os.path.join(self.recordings, "experiments")
+        self.session._bench_var.set(True)
+
+        def change_mapping(*_):
+            self._roster_file([dict(id="600", high_tone_is_left=False, task_preset="c2_tone")])
+            return True
+
+        self.session._confirm = change_mapping
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertFalse(p.is_armed())
+        self.assertFalse(list(Path(self.recordings).iterdir()))
+        updated = p._preview.current
+        self.assertFalse(updated.proposed.values()["config"]["sequence"]["high_tone_is_left"])
+        self.assertEqual(updated.schedule.state.seed, seed)
+        self.assertIs(p.ribbon_state(), updated.schedule.state)
+        self.session._confirm = lambda *_: True
+        self._arm()
+        folder = self._start_at(0)
+        self.assertFalse(self._used_nested(folder)["sequence"]["high_tone_is_left"])
+        self.assertEqual(self._bundle_settings_used(folder)["initial_schedule"]["seed"], seed)
+
+    def test_invalid_assignment_at_weight_prompt_cannot_recover_old_draft(self):
+        self._cohort()
+        p = self.phase3
+        p._procedure_var.set("c2_noise")
+        self._use_tab()
+        p._reward_ul_var.set("50")
+        self._arm()
+        wiring.SessionPhase3WiringTest._no_daily_rows(self)
+
+        def remove_animal(_):
+            self._roster_file([])
+            return 312.0
+
+        self.session._ask_weight = remove_animal
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertFalse(p.is_armed())
+        self.assertIsNone(p._preview.current)
+        self.assertEqual(p._procedure_var.get(), "")
+        self.assertFalse(list(Path(self.recordings).iterdir()))
+        self._roster_file([dict(id="600", high_tone_is_left=True, task_preset="c2_tone")])
+        p._refresh_preview()
+        self.assertEqual(p._preview.current.proposed.values()["edits"], {})
+        self.assertEqual(p._preview.current.proposed.procedure, "c2_tone")
+
+    def test_stale_weight_question_cannot_ask_to_skip_for_a_different_animal(self):
+        self._cohort()
+        self._arm()
+        wiring.SessionPhase3WiringTest._no_daily_rows(self)
+        self.session._ask_weight = None
+        with mock.patch("tkinter.simpledialog.askfloat", side_effect=lambda *a, **kw: self._select("601")), \
+                mock.patch("tkinter.messagebox.askyesno") as confirm, \
+                mock.patch("tkinter.messagebox.showwarning") as warning:
+            self.session._start_session()
+        confirm.assert_not_called()
+        warning.assert_called_once()
+        self.assertFalse(self.session.is_active())
+        self.assertFalse(list(Path(self.recordings).iterdir()))
+        self.assertEqual(self.phase3._preview.current.proposed.selection.animal, "601")
+
+    def test_changed_no_preset_calibration_at_skip_confirmation_is_refused(self):
+        self._arm()
+        p = self.phase3
+        previous = p._prepared
+        wiring.SessionPhase3WiringTest._no_daily_rows(self)
+        self.session._ask_weight = None
+        path = self.host / "reward_calibration.csv"
+
+        def confirm(*args, **kwargs):
+            path.write_bytes(path.read_bytes() + b"\n")
+            return True
+
+        with mock.patch("tkinter.simpledialog.askfloat", return_value=None), \
+                mock.patch("tkinter.messagebox.askyesno", side_effect=confirm) as question:
+            self.session._start_session()
+        question.assert_called_once()
+        self.assertFalse(self.session.is_active())
+        self.assertFalse(p.is_armed())
+        self.assertFalse(list(Path(self.recordings).iterdir()))
+        revised = p._preview.current
+        self.assertNotEqual(revised.proposed.inputs, previous.proposed.inputs)
+        self.assertEqual(revised.schedule, previous.schedule)
+        self.assertEqual(revised.proposed.values()["config"]["reward"]["pulse_ms"], 365)
+
+    def test_probe_toggle_cannot_override_the_preview_before_start(self):
+        p = self.phase3
+        p._fw_proto = 13
+        cfg = presets._procedure(self._golden())
+        cfg["sequence"]["seed"] = 12345
+        self._use_config(cfg)
+        p._procedure_var.set("pilot_auditory_am")
+        bar = TrialControlBar(self.root, callbacks={"probe": p.toggle_probe_armed},
+                              state_getter=p.published_state,
+                              probe_override_allowed=p.probe_override_allowed)
+        self.addCleanup(bar.close)
+        button = bar._buttons["probe"]
+        wiring.SessionPhase3WiringTest._no_daily_rows(self)
+
+        def try_override(_animal):
+            bar._refresh()
+            self.assertTrue(button.instate(["disabled"]))
+            button.invoke()
+            p.toggle_probe_armed()  # a stale button cannot queue it either
+            self._settle()
+            return 320.0
+
+        for attempt in (False, True):
+            self.commands.clear()
+            self._arm()
+            self.assertEqual(p._prepared.schedule.state.probe_start_trials, (53,))
+            if attempt:
+                bar._refresh()
+                self.assertTrue(button.instate(["disabled"]))
+                button.invoke()
+                self._settle()
+            self.session._ask_weight = mock.Mock(side_effect=try_override if attempt else None,
+                                                 return_value=320.0)
+            folder = self._start_at(int(attempt))
+            self.session._ask_weight.assert_called_once()
+            for _ in range(52):
+                self._run_correct_trial()
+            self.assertEqual(self.commands.count("R21,365"), 52)
+            self.commands.clear()
+            self._run_correct_trial()
+            self.assertFalse([c for c in self.commands if c.startswith("R")])
+            self.assertEqual(p.published_state().probe_state, "ACTIVE")
+            bar._refresh()
+            self.assertTrue(button.instate(["!disabled"]))
+            button.invoke()
+            self._settle()
+            self.assertFalse(p.published_state().probe_armed)
+            self._stop()
+            saved = self._bundle_settings_used(folder)["initial_schedule"]
+            self.assertTrue(saved["probe_enabled"])
+            self.assertEqual(saved["probe_draws"], [53])
+            tags = [n["tag"] for n in self._summary_of(folder)["notes"]]
+            self.assertEqual(tags.count("auto:probe_disabled"), 1)
 
     def test_explicit_pilot_stop_change_animal_and_choose_again(self):
         p = self.phase3

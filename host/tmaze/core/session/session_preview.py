@@ -145,23 +145,32 @@ class SessionPreview:
         self.current = None
         self._seed = self._draw_seed()
 
-    def refresh(self, *, loaded: dict[int, str]) -> Preview:
+    def refresh(self, *, loaded: dict[int, str], read_edits=None) -> Preview:
+        """Resolve identity before asking an editor to parse unfinished numbers.
+
+        read_edits submits the form through edit() only while it still belongs
+        to this animal and procedure. Use the same roster read for preparation.
+        """
         previous = self.current
         self.current = None
         if self._selection is None:
             raise ValueError("Select an animal and task")
-        edits = SessionEdits(self._owner, self._changes) if self._owner else None
         try:
             assignment = session_plan.resolve_assignment(
                 self._selection, self._roster, dry_run=self._dry_run)
+            resolved, _, _ = assignment
             if self._selection.task == MODE_PHASE3 and self._selection.phase:
                 # A repeat keeps the explicit procedure, not the session edits.
                 # Bind it before other checks: even a failed preview must not
                 # transfer it when an alias changes animals (ADR-0294).
-                resolved, _, _ = assignment
                 if self._procedure_animal not in (None, resolved.animal):
                     raise InvalidAssignment("Animal changed; clear the explicit procedure")
                 self._procedure_animal = resolved.animal
+            if read_edits is not None:
+                if self._owner != resolved:
+                    raise InvalidAssignment("Animal or procedure changed")
+                read_edits()
+            edits = SessionEdits(self._owner, self._changes) if self._owner else None
             usual, proposed = session_plan.prepare_pair(
                 assignment, host=self._host, loaded=loaded, edits=edits)
         except InvalidAssignment as exc:
@@ -188,3 +197,25 @@ class SessionPreview:
         self._editor = object()
         self.current = Preview(usual, proposed, schedule, self._editor)
         return self.current
+
+    def matches_start(self, shown: Preview, selection: Selection, loaded: dict[int, str]) -> bool:
+        """Rebuild from current inputs without changing the displayed draft (ADR-0295).
+
+        Compare even the input bytes and the original draw, never a live
+        trial table which may already contain adaptations before DC06d.
+        """
+        # The typed spelling may be an alias. Check the explicit procedure
+        # choice here, then compare canonical identities from the roster.
+        if self.current is not shown or selection.phase != self._selection.phase:
+            return False
+        assignment = session_plan.resolve_assignment(selection, self._roster, dry_run=self._dry_run)
+        if assignment[0] != self._owner:
+            return False
+        usual, proposed = session_plan.prepare_pair(
+            assignment, host=self._host, loaded=loaded,
+            edits=SessionEdits(self._owner, self._changes))
+        if usual != shown.usual or proposed != shown.proposed:
+            return False
+        if selection.task == MODE_PHASE3:
+            return self._seed is not None and initial_schedule(proposed, self._seed) == shown.schedule
+        return shown.schedule is None

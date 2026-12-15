@@ -373,9 +373,8 @@ class TestRefusalWording(unittest.TestCase):
             "Session - re-arm the rules first",
             "animals.json, reward_calibration.csv changed on disk after the "
             "rules were armed.\n\n"
-            "Untick and re-tick \"Arm rules\" (Rules tab) so the reward is "
-            "sized from the current file, then press Start again. "
-            "See docs/decisions/0263."))
+            'Reload if prompted. Review the updated preview, then tick "Arm rules" '
+            "and press Start again. See docs/decisions/0295."))
 
     def test_the_rules_refusals_pass_when_there_is_nothing_to_refuse(self):
         """The two Rules functions had no test of their own: the same rat
@@ -404,9 +403,8 @@ class TestPhase3FilesChanged(unittest.TestCase):
             f"blocked: {names} changed since arm - re-arm",
             "Session - re-arm Phase 3 first",
             f"{names} changed on disk after Phase 3 was armed.\n\n"
-            'Untick and re-tick "Arm Phase 3" (Phase 3 tab) so the run uses '
-            "the current file, then press Start again. Re-arming restarts "
-            "the planned trials. See docs/decisions/0248.")
+            'Review the updated preview, then tick "Arm Phase 3" and press Start '
+            "again. Re-arming restarts the planned trials. See docs/decisions/0295.")
 
     def test_one_changed_file(self):
         self.assertEqual(

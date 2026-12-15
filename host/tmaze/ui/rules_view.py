@@ -93,7 +93,7 @@ from tmaze.core.rules_engine import (
     validate_profile_rules,
 )
 from tmaze.core import rules_defaults, rules_tab
-from tmaze.core.records import animals, changed_since, stamp_files
+from tmaze.core.records import animals, changed_since, file_mtime, stamp_files
 from tmaze.core.reward import reward_volume, shaping_limit
 from tmaze.core.session import session_start, settings_switch, task_summary
 from tmaze.core.session import session_plan, session_preview
@@ -291,6 +291,7 @@ class RulesControlView(VisionActuator):
         self._draft = None
         self._editing = None
         self._owner_text = self._current_animal()
+        self._roster_time = None
         self._liquid_var = None
         # rules.json's bytes as last loaded or saved: the bundle's copy, so an
         # edit on disk without Reload cannot make it disagree with the run
@@ -382,14 +383,18 @@ class RulesControlView(VisionActuator):
         if not self._session_id and not self._withdrawn:
             self.withdraw_permission(clock_snapshot())
 
-    def release_for_switch(self) -> bool:
+    def release_for_switch(self, *, review=False) -> bool:
         """The new tab may send only once the old worker has handed back."""
         if not self.prepare_shutdown():
             return False
         if self._closing and self._armed_at is not None:
             self._retire_engine()
         self._closing = False  # Rules stays withdrawn until a fresh Arm
-        self._reset_editor()
+        if review and self._owner_text == self._current_animal():
+            self._form_changed()
+            self._sync_settings_locks()
+        else:
+            self._reset_editor()
         return True
 
     def prepare_shutdown(self) -> bool:
@@ -606,6 +611,10 @@ class RulesControlView(VisionActuator):
     def start_checks(self) -> StartChecks:
         prepared = self._run.prepared if self._run else None
         return StartChecks(files_changed=list(self.files_changed_since_arm()), prepared=prepared)
+
+    def preview_matches(self, shown) -> bool:
+        return (self._run is not None and self._run.prepared is shown
+                and self._draft.matches_start(shown, self._selection_now(), self._loaded_ports()))
 
     def on_stop(self) -> Optional[str]:
         """Untick "Arm rules", then close the session's rule-event file and
@@ -992,7 +1001,7 @@ class RulesControlView(VisionActuator):
         if self._recording():
             return
         if self.is_armed():
-            self.release_for_switch()
+            self.release_for_switch(review=True)
         else:
             self._form_changed()
 
@@ -1054,9 +1063,18 @@ class RulesControlView(VisionActuator):
         try:
             self._prepare_form()
         except Exception as exc:
+            if isinstance(exc, session_plan.InvalidAssignment) and self._editing:
+                self._reset_editor()  # discard the text as well as its edit token
+                return
             self._shown = None
             self._panel.show(None, f"Cannot prepare: {exc}")
             self._set_reward_line(f"Reward not sized: {exc}", False)
+
+    def _selection_now(self):
+        return session_plan.Selection(self._current_animal(), MODE_RULES, self._active_profile)
+
+    def _loaded_ports(self):
+        return {2: self._liquid_var.get(), **{p: v.get() for p, v in self._ports.items()}}
 
     def _prepare_form(self):
         if not self._active_profile or self._load_error:
@@ -1067,25 +1085,26 @@ class RulesControlView(VisionActuator):
             self._panel.show(None, "Editing the shared procedure. Save or reset before arming.")
             self._set_reward_line("Shared edit — not a session", False)
             return
-        name = self._current_animal()
+        roster = Path(self._animals_path or animals.animals_json_path())
+        self._roster_time = file_mtime(roster)
         if self._draft is None:
             self._draft = session_preview.SessionPreview(
-                host=Path(RULES_PATH).parent, dry_run=True,
-                roster=Path(self._animals_path or animals.animals_json_path()))
-        self._draft.select(session_plan.Selection(name, MODE_RULES, self._active_profile))
-        loaded = {2: self._liquid_var.get(), **{p: v.get() for p, v in self._ports.items()}}
+                host=Path(RULES_PATH).parent, dry_run=True, roster=roster)
+        self._draft.select(self._selection_now())
+        loaded = self._loaded_ports()
         previous = self._shown
-        if self._editing:
+
+        def read_edits():
             profile = self._config_from_boxes()["profiles"][self._active_profile]
             changes = session_plan.shaping_edits(self._profiles[self._active_profile], profile)
             # The token survives an invalid number, not a new assignment.
             self._draft.edit(self._editor_token, changes, replace=True)
-        shown = self._draft.refresh(loaded=loaded)
+
+        shown = self._draft.refresh(loaded=loaded,
+                                    read_edits=read_edits if self._editing else None)
         plan = shown.proposed
         if dict(plan.inputs)["rules.json"] != self._config_bytes:
             raise ValueError("rules.json changed; reload before arming")
-        if self._editing and plan.selection != self._editor_token.proposed.selection:
-            raise ValueError("Animal assignment changed; reset session edits")
         if declared_liquid(loaded[2]) != plan.values()["liquid"]:
             raise ValueError("Session Reward differs from the procedure")
         self._shown = self._editor_token = shown
@@ -1556,6 +1575,10 @@ class RulesControlView(VisionActuator):
             limit = shaping_limit.parse_session_limit(
                 built["profiles"][plan.procedure], plan.procedure)
         except Exception as exc:
+            if isinstance(exc, session_plan.InvalidAssignment) and self._editing:
+                self._reset_editor()
+                messagebox.showerror("Arm rules", str(exc))
+                return
             self._shown = None
             self._panel.show(None, str(exc))
             self._set_reward_line(f"Reward not sized: {exc}", False)
@@ -2290,6 +2313,11 @@ class RulesControlView(VisionActuator):
         self._poll_limit()
         self._publish_gate_snapshot()
         self.animal_changed()
+        # An alias can disappear without a keystroke. This is only a redraw
+        # hint: Start always checks the bytes, including same-time saves.
+        if (not self._locked() and self._draft and self._editing != "shared"
+                and file_mtime(self._animals_path or animals.animals_json_path()) != self._roster_time):
+            self._form_changed()
         self._sync_settings_locks()
         self._log_status.set(self._log_status_line())
         if not self._use_worker_actuation:

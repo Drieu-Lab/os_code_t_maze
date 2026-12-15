@@ -227,6 +227,7 @@ _CAMERA_COMPANIONS = (
 # is created or timed (docs/decisions/0239). ``None`` still means "start, no
 # weight".
 ABORT_START = object()
+STALE_START = object()  # refusal already shown between the two weight questions
 
 
 def _hms(iso: Optional[str]) -> str:
@@ -1718,15 +1719,16 @@ class SessionControlView:
         reg = self._ask(task, task.armed_registry, None)
         return self._animals if reg is None else reg
 
-    def _collect_pre_session_state(self, animal: str, date: str,
-                                   ask: bool = True):
+    def _collect_pre_session_state(self, animal: str, date: str, *, ask: bool,
+                                   recheck):
         """Look up today's husbandry row and, if it has no weight, ask for one -
         BEFORE Start mints the session, starts its clock or touches disk, so the
         prompt can't push ``t0`` ahead of the video and a declined Start leaves
         nothing behind (docs/decisions/0239).
 
         Returns ``(table, row, weight)`` for :meth:`_write_animal_state`, or
-        :data:`ABORT_START` if the operator chose not to start. ``row`` is set
+        :data:`ABORT_START` if the operator declined or :data:`STALE_START`
+        if the question no longer applies. ``row`` is set
         only when today's row has a weight; ``weight`` is the typed value or None
         (skip). ``ask`` False never prompts: a bench run weighs no rat
         (docs/decisions/0254)."""
@@ -1739,9 +1741,9 @@ class SessionControlView:
             return table, row, None
         if not ask:
             return table, None, None
-        weight = self._ask_pre_session_weight(animal)
-        if weight is ABORT_START:
-            return ABORT_START
+        weight = self._ask_pre_session_weight(animal, recheck)
+        if weight is STALE_START or weight is ABORT_START:
+            return weight
         return table, None, weight
 
     def _write_animal_state(self, config_dir: str, animal: str, date: str,
@@ -1794,7 +1796,7 @@ class SessionControlView:
             self._set_stream_path(ANIMAL_STATE_STREAM_KEY, path)
         return note
 
-    def _ask_pre_session_weight(self, animal: str):
+    def _ask_pre_session_weight(self, animal: str, recheck):
         """Ask for the pre-session weight (g) when the daily table has no weight
         for today. Uses the injected ``ask_weight`` provider if one was given (a
         headless caller/test supplies a non-interactive one so Start never blocks);
@@ -1814,6 +1816,8 @@ class SessionControlView:
                 parent=self.frame, minvalue=0.0)
             if weight is not None:
                 return weight
+            if not recheck():
+                return STALE_START
             if messagebox.askyesno(
                     "Pre-session weight",
                     f"No weight entered for {animal}.\n\n"
@@ -1873,6 +1877,14 @@ class SessionControlView:
         paths.write_prefs(trainer=meta.trainer, reward_type=self._reward_type_var.get().strip())
         return None
 
+    def _review_start(self, task, refusal=None, reason="") -> bool:
+        """Do not keep an outdated pre-Start run live while showing the revision."""
+        released = self._ask(task, task.release_for_switch, False, review=True)
+        if not released or refusal is None:
+            refusal = session_start.review_refusal(task.mode, released=released, reason=reason)
+        self._show_refusal(refusal)
+        return False
+
     def _start_session(self) -> None:
         if self._active:
             return  # includes a Stop still waiting for its task
@@ -1904,25 +1916,8 @@ class SessionControlView:
             self._report_task_error(task, exc, "start checks")
             self._show_refusal(session_start.check_failed_refusal(mode, exc))
             return
-        # Checked before anything is created on disk, in this order:
-        # - Phase 3 Cued: Start REQUIRES Phase 3 to be armed first, so a
-        #   recording never starts without the task running (ADR-0060); no
-        #   tab to ask (headless / standalone) never refuses. Rules Shaping:
-        #   the rules must be armed, since the session records what they run
-        #   (ADR-0281), and the firmware must be in Free Roam, the only mode
-        #   the rules give reward in (ADR-0245). Free Recording: Free Roam
-        #   too, nothing to arm (ADR-0284).
-        # - Phase 3: the cue mapping and reward width were read from files at
-        #   arm, and a change since would make the trial header disagree with
-        #   the run (ADR-0248); a re-arm whose fresh run
-        #   has not begun would hand this recording the previous run
-        #   (ADR-0262); Start takes over
-        #   the run, whose cue side, reward and trial file belong to the rat it
-        #   was armed for (ADR-0261); the reward and water target were sized
-        #   for the rat in the box at the tick of Arm (ADR-0270). Stop now
-        #   unticks Arm itself (ADR-0287).
-        # - Rules: the reward was sized from the roster volume of the rat in
-        #   the box at arm, out of the files as they were then (ADR-0263).
+        # Keep the specific Arm, pending hand-off and Free Roam refusals
+        # ahead of the full preview comparison (ADR-0295).
         refusal = (
             session_start.start_refusal(
                 mode, phase3_armed=None if rules_mode or free_mode else armed,
@@ -1946,8 +1941,12 @@ class SessionControlView:
                 or session_start.rules_animal_mismatch_refusal(
                     mode, start_animal=self._animal_text(),
                     armed_animal=armed_animal, normalize=normalize))
+        prepared = checks.prepared
         if refusal is not None:
-            self._show_refusal(refusal)
+            if prepared and checks.files_changed:
+                self._review_start(task, refusal)
+            else:
+                self._show_refusal(refusal)
             return
 
         raw_liquid = self._reward_type_var.get()
@@ -1956,41 +1955,59 @@ class SessionControlView:
         # Bench / Test Run (docs/decisions/0254): fixed here until Stop. A
         # rostered rat's id asks first, before anything exists on disk.
         bench = self._display_bench()
-        if bench and not self._confirm_bench_run(raw_animal):
-            self._set_status("Start cancelled (Bench / Test Run is ticked)")
+        needs_plan = rules_mode or hasattr(task, "bind_liquid") or prepared is not None
+
+        def recheck(latest=None):
+            # Modal dialogs let Tk process selection and device events.
+            # Check the plan at the click and again before accepting each
+            # answer. Never hand an answer to a different animal (ADR-0295).
+            if self._active or self.is_stopping():
+                return False
+            try:
+                if (self._selected_mode() != mode or self._display_bench() != bench
+                        or (self._animal_text() or self._learned_animal or "").strip() != raw_animal
+                        or self._reward_type_var.get() != raw_liquid):
+                    return self._review_start(task)
+                blocked = session_start.start_refusal(
+                    mode, firmware_mode=self._firmware_mode, phase3_armed=None)
+                if blocked:
+                    return self._review_start(task, blocked)
+                if not needs_plan:
+                    return True
+                if latest is None:
+                    latest = task.start_checks()
+                if (prepared is None or latest.prepared is not prepared or not task.is_armed()
+                        or latest.files_changed or latest.rearm_pending
+                        or prepared.proposed.selection.task != mode
+                        or prepared.proposed.selection.animal != animal
+                        or self._animal_text() != raw_animal
+                        or declared_liquid(raw_liquid) != prepared.proposed.values()["liquid"]
+                        or not task.preview_matches(prepared)):
+                    return self._review_start(task)
+            except Exception as exc:
+                return self._review_start(task, reason=str(exc))
+            return True
+
+        if not recheck(checks):
             return
+        if bench:
+            confirmed = self._confirm_bench_run(raw_animal)
+            if not recheck():
+                return
+            if not confirmed:
+                self._set_status("Start cancelled (Bench / Test Run is ticked)")
+                return
         session_date = time.strftime("%Y-%m-%d")   # husbandry-join key (docs/decisions/0077)
         # Any weight prompt runs HERE, before the session id, clock, folders and
         # t0 exist: typing a weight must not skew t0, and declining to start
         # must leave nothing on disk (docs/decisions/0239).
         pre_state = self._collect_pre_session_state(animal, session_date,
-                                                    ask=not bench)
+                                                    ask=not bench, recheck=recheck)
+        if pre_state is STALE_START or (not bench and not recheck()):
+            return
         if pre_state is ABORT_START:
             self._set_status("Start cancelled (no pre-session weight)")
             return
-        prepared = checks.prepared
-        # Both preparation screens bind the raw declaration. A standalone
-        # Session panel or a Free Recording has no cued preview to require.
-        if rules_mode or hasattr(task, "bind_liquid") or prepared is not None:
-            # A modal prompt can process selection changes. Never substitute
-            # a different run or a legacy settings record (ADR-0293).
-            try:
-                latest = task.start_checks()
-                if (prepared is None or latest.prepared is not prepared
-                        or self._active or self.is_stopping() or not task.is_armed()
-                        or latest.files_changed or latest.rearm_pending
-                        or self._selected_mode() != mode or self._display_bench() != bench
-                        or prepared.proposed.selection.task != mode
-                        or (not rules_mode and prepared.schedule is None)
-                        or prepared.proposed.selection.animal != animal
-                        or self._animal_text() != raw_animal
-                        or self._reward_type_var.get() != raw_liquid
-                        or declared_liquid(raw_liquid) != prepared.proposed.values()["liquid"]):
-                    raise ValueError(f"Review the {session_start.tab_name(mode)} preview "
-                                     "and re-arm before Start.")
-            except Exception as exc:
-                self._show_refusal(session_start.check_failed_refusal(mode, exc))
-                return
         stamp = time.strftime("%Y%m%d_%H%M%S")
         session_id = f"{animal}_{stamp}"
         root = self._bench_root() if bench else self._recordings_root

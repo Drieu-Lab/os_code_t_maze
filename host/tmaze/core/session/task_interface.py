@@ -104,6 +104,9 @@ class SessionTask(Protocol):
     def start_checks(self) -> StartChecks:
         """See :class:`StartChecks`."""
 
+    def preview_matches(self, shown: Preview) -> bool:
+        """Recheck the displayed plan against fresh inputs, without activating it."""
+
     def set_session_context(self, session_id: str = "", out_dir: str = "",
                             session_t0: Optional[dict] = None) -> None:
         """Tie the task's data file to a recording (``out_dir`` = the
@@ -115,8 +118,8 @@ class SessionTask(Protocol):
     def finish_pending(self) -> bool:
         """Seal task inputs and confirm all previously captured evidence is in."""
 
-    def release_for_switch(self) -> bool:
-        """Withdraw an unbound run before switching or after failed Start (ADR-0293)."""
+    def release_for_switch(self, *, review: bool = False) -> bool:
+        """Withdraw an unbound run. On review refresh the draft instead of resetting it."""
 
     def on_stop(self) -> Optional[str]:
         """Silence and disarm before camera close; retain final summary inputs."""
@@ -170,7 +173,7 @@ class SessionTask(Protocol):
 
 # Every name of the list, in its order (tests check both tabs answer each).
 TASK_METHODS = (
-    "is_armed", "armed_animal", "armed_registry", "start_checks",
+    "is_armed", "armed_animal", "armed_registry", "start_checks", "preview_matches",
     "set_session_context", "withdraw_permission", "finish_pending", "release_for_switch",
     "on_stop", "after_stop", "stream_paths",
     "manifest_provenance", "config_copy", "config_files", "settings_used",
@@ -200,6 +203,9 @@ class NoTask:
     def start_checks(self) -> StartChecks:
         return StartChecks()
 
+    def preview_matches(self, shown: Preview) -> bool:
+        return False
+
     def set_session_context(self, session_id: str = "", out_dir: str = "",
                             session_t0: Optional[dict] = None) -> None:
         return None
@@ -210,7 +216,7 @@ class NoTask:
     def finish_pending(self) -> bool:
         return True
 
-    def release_for_switch(self) -> bool:
+    def release_for_switch(self, *, review: bool = False) -> bool:
         return True
 
     def on_stop(self) -> Optional[str]:

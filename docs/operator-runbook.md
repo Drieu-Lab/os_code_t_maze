@@ -131,6 +131,8 @@ required and can activate the task before Start.**
      the drawn trial is the earliest possible trigger: the first eligible
      correct choice at or after it goes unrewarded, then the next ten
      trials do too at the supplied settings. The session may end sooner.
+     The Rig view's **Disable probes** button is available only during
+     recording, when the change can be saved as a session note.
    - Check both trial ribbons (Rig and Task) and scroll **Planned trials**
      before arming. They show the same initial order. **Provisional** means
      probes or corrections can change later trials. Refreshing or editing
@@ -195,6 +197,11 @@ required and can activate the task before Start.**
 2. If no weight was entered today, a **Pre-session weight** box asks for it.
    Type the weight. Cancel asks "Start the session without a weight?". The
    session clock starts only after this box closes.
+   Start checks the preview again after each question, including the Bench
+   confirmation. If it changed, keep the rat off the maze. Check the revised
+   procedure, side, reward, limits and planned trials before arming again.
+   An invalid animal ID clears session edits, even an unfinished number.
+   Check the ID and re-enter only the changes you still intend.
 3. Wait for `ACTIVE <session id>`, check the ID and resolve any warnings in
    `[...]` before placing the rat on the maze. If Start is refused, keep the
    rat off the maze. **An armed task can still run without recording.**
@@ -304,12 +311,14 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 |---|---|
 | **Session - Phase 3 not armed** | Task tab, tick **Arm Phase 3**, press Start again. |
 | **Session - rig not in Free Roam** | Rig view, click **Free Roam**, press Start again. |
-| **Session - re-arm Phase 3 first** | A prepared input changed after Arm. Untick **Arm Phase 3**, verify the procedure, liquid, reward, calibration and mapping, then re-arm before Start. |
+| **Session - re-arm Phase 3 first** | A prepared input changed after Arm. Verify the updated preview, liquid, reward, calibration and mapping, then re-arm before Start. |
 | **Session - re-arm Phase 3 for this rat** | Disarm, check the Animal ID, procedure and preview, then arm for the correct animal. Confirm tracking is on and the rig is in Free Roam before Start. |
 | **Session - Phase 3 re-arm not applied yet** | You re-ticked **Arm Phase 3**, but the fresh run has not begun. It begins once the task can run: usually tracking on and the rig in Free Roam; the Phase 3 status line names what is missing. Fix it, wait a moment, press Start again. |
 | **Session - rules not armed** | Task tab, tick **Arm rules**, press Start again. For a recording with no rules, pick **Free Recording** instead. |
 | **Session - re-arm the rules for this rat** | The rules were armed for another rat (the message names both). Untick and re-tick **Arm rules**, check the reward line, press Start. |
-| **Session - re-arm the rules first** | `animals.json` or `reward_calibration.csv` changed since you armed the rules. Untick and re-tick **Arm rules**, check the reward line, press Start. |
+| **Session - re-arm the rules first** | A shaping input changed. Reload if prompted, check the phase and reward line, then arm again before Start. |
+| **Session - review changes** | Nothing was recorded. Check the ID, mode, Bench choice and any revised preview or error. Arm again for training, then press Start. |
+| **Session - shutdown incomplete** | Keep the rat off the maze, confirm cue silence and retry **Quit rig**. Do not start another session. |
 | **Session - check failed** | The task tab hit an error while checking its settings (the message names the tab and the error). Untick and re-tick **Arm Phase 3** or **Arm rules**, press Start. If it shows again, stop and report it with the message text. |
 | Session summary note: "the ... tab's task data could not be read" | The summary has no trials, task water or water target. Count the rewards by hand (the file in the session's `task` folder lists them) before setting the supplement, and report it. |
 | **Arm rules** or **Arm Phase 3**: "no measured curve" | Check the actual port and liquid against the declaration and procedure. If the measurement is missing, stop and ask for calibration. Do not choose a different liquid to get past the warning. |

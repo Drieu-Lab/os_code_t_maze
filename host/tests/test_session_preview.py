@@ -166,6 +166,44 @@ class PreviewTests(PlanFiles):
         with self.assertRaises(ValueError):
             self.draft.edit(edited, {"reward.reward_ul": 70})
 
+    def test_start_rebuilds_both_plans_and_initial_schedule_without_redrawing(self):
+        for who in (CUED, TONES, AM, GUIDED, SHAPING):
+            with self.subTest(who=who):
+                shown = self.show(who)
+                key = "reward.reward_ul" if shown.schedule else "session_limit.max_minutes"
+                self.draft.edit(shown, {key: 37})
+                shown = self.refresh()
+                if shown.schedule:
+                    self.draft.new_seed(shown)
+                    shown = self.refresh()
+                loaded = {2: "10% sucrose"}
+                self.assertTrue(self.draft.matches_start(shown, who, loaded))
+                self.assertFalse(self.draft.matches_start(shown, Selection("601", who.task), loaded))
+                with self.assertRaises(ValueError):
+                    self.draft.matches_start(shown, who, {2: "water"})
+                self.animals[0]["daily_water_ml"] = 9
+                self.save_roster()
+                self.assertFalse(self.draft.matches_start(shown, who, loaded))
+                self.animals[0]["daily_water_ml"] = 8
+                self.save_roster()
+                self.assertTrue(self.draft.matches_start(shown, who, loaded))
+                self.assertIs(self.draft.current, shown)
+                if shown.schedule:
+                    self.draft.new_seed(shown)
+                    self.assertEqual(self.refresh().schedule.state.seed, shown.schedule.state.seed + 1)
+
+    def test_unconfirmed_assignment_never_reads_numbers_from_the_editor(self):
+        for who in (CUED, SHAPING):
+            self.show(who)
+            self.animals[0]["active"] = False
+            self.save_roster()
+            with self.assertRaises(session_plan.InvalidAssignment):
+                self.draft.refresh(loaded={2: "10% sucrose"},
+                                   read_edits=lambda: self.fail("parsed an old editor"))
+            self.assertIsNone(self.draft.current)
+            self.animals[0]["active"] = True
+            self.save_roster()
+
     def test_invalid_draft_never_falls_back_and_correction_keeps_other_edits(self):
         shown = self.show(AM)
         self.draft.edit(shown, {PROBE + "enabled": False, "reward.reward_ul": -1})

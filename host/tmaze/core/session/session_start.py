@@ -132,12 +132,14 @@ def start_refusal(mode: str, *, phase3_armed: Optional[bool],
                "mode the rig may run its own task and give reward that no "
                "session file counts.")
         adr = "0245" if mode == MODE_RULES else "0284"
+        check = ('check the preview and tick "Arm rules" if needed, '
+                 if mode == MODE_RULES else "")
         return Refusal(
             "blocked: switch the rig to Free Roam first (Rig view)",
             "Session - rig not in Free Roam",
             f"{why}\n\n"
             f"{state} Click Free Roam in the Training mode bar (Rig view), "
-            f"then press Start again. See docs/decisions/{adr}.")
+            f"{check}then press Start again. See docs/decisions/{adr}.")
     if phase3_armed is False:
         return Refusal(
             "blocked: arm Phase 3 first (Phase 3 tab)",
@@ -195,16 +197,14 @@ PHASE3_FILES_CHANGED = Refusal(
     "blocked: {names} changed since arm - re-arm",
     "Session - re-arm Phase 3 first",
     "{names} changed on disk after Phase 3 was armed.\n\n"
-    'Untick and re-tick "Arm Phase 3" (Phase 3 tab) so the run uses '
-    "the current file, then press Start again. Re-arming restarts "
-    "the planned trials. See docs/decisions/0248.")
+    'Review the updated preview, then tick "Arm Phase 3" and press Start '
+    "again. Re-arming restarts the planned trials. See docs/decisions/0295.")
 RULES_FILES_CHANGED = Refusal(
     "blocked: {names} changed since the rules were armed - re-arm",
     "Session - re-arm the rules first",
     "{names} changed on disk after the rules were armed.\n\n"
-    'Untick and re-tick "Arm rules" (Rules tab) so the reward is sized '
-    "from the current file, then press Start again. "
-    "See docs/decisions/0263.")
+    'Reload if prompted. Review the updated preview, then tick "Arm rules" '
+    "and press Start again. See docs/decisions/0295.")
 
 
 def _filled(wording: Refusal, **values: str) -> Refusal:
@@ -421,6 +421,20 @@ def tab_name(mode: str) -> str:
     messages name it ("Phase 3 unavailable", "the Rules tab ...")."""
     return {MODE_RULES: "Rules", MODE_FREE: "Free Recording"}.get(
         mode, "Phase 3")
+
+
+def review_refusal(mode: str, *, released: bool, reason: str = "") -> Refusal:
+    """A different preview needs a new decision, not another automatic attempt."""
+    if not released:
+        return Refusal("blocked: shutdown incomplete - retry Quit",
+                       "Session - shutdown incomplete",
+                       "Keep the rat off the maze. Check cue silence and retry Quit.")
+    detail = f"{reason}\n\n" if reason else ""
+    action = ("Check Free Recording and the animal ID" if mode == MODE_FREE else
+              f"Review the {tab_name(mode)} preview, correct any errors and arm again")
+    return Refusal("blocked: review the updated selection before Start",
+                   "Session - review changes",
+                   f"{detail}Nothing was recorded. {action}, then press Start again.")
 
 
 def task_data_missing_text(mode: str) -> str:

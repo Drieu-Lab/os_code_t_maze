@@ -1378,7 +1378,7 @@ def main() -> int:
                     p3 = phase3_ref.get("p3")
                     fn = getattr(p3, method_name, None) if p3 is not None else None
                     if fn is not None:
-                        fn()
+                        return fn()
                 return call
 
             def _restart():
@@ -1417,7 +1417,8 @@ def main() -> int:
             }
             ctrl_bar = TrialControlBar(
                 upper, callbacks=controls, state_getter=phase3_state,
-                paused_getter=_paused)
+                paused_getter=_paused,
+                probe_override_allowed=_p3_call("probe_override_allowed"))
             ctrl_bar.widget().pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 4), pady=4)
             add_module(ctrl_bar)
 

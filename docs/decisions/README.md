@@ -339,3 +339,4 @@ The chain of records is the audit trail.
 | [0292](0292-record-prepared-plan.md) | Preserve prepared settings, original inputs and the initial schedule separately from adaptive trial history | Accepted | 2026-12-15 |
 | [0293](0293-shaping-preview.md) | Run and record the shaping procedure shown in the preview; keep shared edits separate | Accepted | 2026-12-15 |
 | [0294](0294-prepared-cued-session.md) | Run and record the cued preview with its calibrated sound and reward; check the initial schedule separately from adaptations | Accepted | 2026-12-15 |
+| [0295](0295-recheck-session-preview.md) | Recheck the preview at Start and after prompts; clear invalid assignments before parsing draft numbers | Accepted | 2026-12-15 |

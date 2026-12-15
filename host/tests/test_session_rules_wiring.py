@@ -659,6 +659,81 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertIn("reward_calibration.csv changed since the rules were "
                       "armed", self.session._status_var.get())
 
+    def test_start_checks_calibration_bytes_even_when_file_time_is_unchanged(self):
+        self._ready()
+        path = Path(self.cal_path)
+        before = path.stat()
+        path.write_bytes(path.read_bytes().replace(b"300,55.", b"200,55."))
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertFalse(self.rules.is_armed())
+        self.assertEqual(os.listdir(self.recordings), [])
+        self.assertEqual(dict(self.rules._shown.proposed.inputs)[path.name], path.read_bytes())
+        self._ready()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active(), self.session._status_var.get())
+        self.assertEqual(self._armed_widths(), [200])
+        self.assertEqual(self._used_rows()["rules.p2a_well_stem.pulse_ms"]["value"], 200)
+
+    def test_alias_loss_during_incomplete_shaping_edit_discards_the_draft(self):
+        def assign(alias):
+            path = Path(self.roster_path)
+            stamp = path.stat().st_mtime_ns + 1_000_000_000
+            path.write_text(json.dumps({"schema_version": 5, "animals": [
+                {"id": "600", "aliases": ["pilot"] if alias else []}]}), encoding="utf-8")
+            os.utime(path, ns=(stamp, stamp))
+
+        self.animal = "pilot"
+        assign(True)
+        self._edit()
+        self._editor_vars()["reward_ul"].set("50")
+        self._editor_vars()["max_topups"].set("")
+        self.assertIsNone(self.rules._shown)
+        assign(False)
+        self.rules._poll()
+        self.assertIsNone(self.rules._editing)
+        assign(True)
+        self.rules._poll()
+        self.assertEqual(self.rules._shown.proposed.values()["edits"], {})
+        self._ready()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self._armed_widths(), [300])
+        self.assertEqual(self._read_json("config", "session_settings_used.json")["edits"], {})
+
+    def test_reviewing_the_liquid_keeps_the_shaping_reward_edit(self):
+        self._edit()
+        self._editor_vars()["reward_ul"].set("50")
+        self._ready()
+        reward = self.session._reward_type_var
+        reward.set("10% sucrose")
+        self.assertFalse(self.rules.is_armed())
+        self.assertTrue(self.rules._shown.proposed.values()["edits"])
+        self._ready()
+        reward.set("water")
+        self.assertFalse(self.rules.is_armed())
+        self.assertIsNone(self.rules._shown)
+        reward.set("10% sucrose")
+        self._ready()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self._armed_widths(), [275])
+        self.assertEqual(self._used_rows()["rules.p2a_well_stem.pulse_ms"]["value"], 275)
+
+    def test_free_roam_lost_during_weight_prompt_refuses_start(self):
+        from tmaze.core.records.daily_log import DailyLog
+
+        self._ready()
+        self.session._ask_weight = lambda _: self._serial("1,MODE,FULL") or 320.0
+        with mock.patch("tmaze.ui.session_controller.daily_log.load", return_value=DailyLog([])):
+            self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(os.listdir(self.recordings), [])
+        self.assertIn("Free Roam", self.session._status_var.get())
+        self.assertFalse(self.rules.is_armed())
+        self.assertIn("Arm rules", self.showwarning.call_args.args[1])
+
     def _width_for(self, ul):
         return reward_volume.round_pulse_ms(reward_volume.pulse_ms_for_volume(
             ul, port=2, liquid="sucrose_10pct"))

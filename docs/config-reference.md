@@ -19,6 +19,14 @@ Both [shaping](decisions/0293-shaping-preview.md) and
 [cued](decisions/0294-prepared-cued-session.md) use the same prepared
 settings for preview, Arm and recording. Arm is still required.
 
+At [Start](decisions/0295-recheck-session-preview.md) and after each
+confirmation, both tasks read the current inputs again. Changing even a
+calibration that gives the same rounded duration requires another review.
+This check keeps the preview's seed and compares the original schedule,
+not later adaptations. A missing or reassigned animal invalidates session
+edits before unfinished numbers are parsed. Correcting a number for the
+same animal and procedure keeps the other edits.
+
 - `host/phase3.json` declares `reward_liquid: "sucrose_10pct"`,
   `reward.reward_ul: 70` and `reward.port: 2` (center).
 - **Procedure** selects a stable key in `host/phase3_presets.json`.

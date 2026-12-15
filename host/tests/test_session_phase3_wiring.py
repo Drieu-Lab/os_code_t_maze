@@ -3033,6 +3033,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIn("trial 1", self.phase3._probe_start_var.get())
 
         self._arm()
+        self._start_session()
         self.phase3._refresh_probe_start()
         self.assertIn("waiting for first correct normal trial >= 1",
                       self.phase3._probe_start_var.get())
@@ -3287,9 +3288,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
         mb.showwarning.assert_called_once_with(
             "Session - re-arm Phase 3 first",
             f"{names} changed on disk after Phase 3 was armed.\n\n"
-            'Untick and re-tick "Arm Phase 3" (Phase 3 tab) so the run uses '
-            "the current file, then press Start again. Re-arming restarts "
-            "the planned trials. See docs/decisions/0248.")
+            'Review the updated preview, then tick "Arm Phase 3" and press Start '
+            "again. Re-arming restarts the planned trials. See docs/decisions/0295.")
+        self.assertFalse(self.phase3.is_armed())
 
     def test_files_changed_since_arm_refusal_wording(self):
         """The whole "files changed since arm" refusal (ADR-0248): status
@@ -3301,6 +3302,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._roster_file([{"id": "600", "reward_ul": 70.0}])
         self._assert_files_changed_refusal("animals.json")
 
+        # The first refusal retired the old run. Change two files on a new one.
+        self._open_gate()
+        self._roster_file([{"id": "600", "daily_water_ml": 8}])
         with open(csv_path, "a", encoding="utf-8") as fh:
             fh.write("center,water,350,70,10,700,2026-12-05,XX,new point\n")
         bumped = os.stat(csv_path).st_mtime_ns + 1_000_000_000

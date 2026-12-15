@@ -605,13 +605,16 @@ class Phase3ControlView(VisionActuator):
         """Socket-safe check, including Quit between Arm and Start (ADR-0287)."""
         return self._closing or self._quit_pending
 
-    def release_for_switch(self) -> bool:
+    def release_for_switch(self, *, review=False) -> bool:
         """Close pre-Start work without treating a switch as a recorded Stop."""
         if not self.prepare_shutdown(switching=True):
             return False
         if hasattr(self, "_enable_var"):
             self.disarm()
-            self._reset_draft()
+            if review:
+                self._refresh_preview()  # keep the draw and still-applicable edits
+            else:
+                self._reset_draft()
         self._quit_pending = False  # the old worker stays sealed until Arm
         return True
 
@@ -875,13 +878,14 @@ class Phase3ControlView(VisionActuator):
         """Operator: end a running probe block early (abort)."""
         self._enqueue_act(("cmd", "probe_end"))
 
+    def probe_override_allowed(self) -> bool:
+        """Before Start only the preview can change the probe choice (ADR-0295)."""
+        return bool(self._session_id) and not self._withdrawn
+
     def toggle_probe_armed(self) -> None:
-        """Operator: flip probes on<->off mid-session (docs/decisions/0137). The
-        control-bar button is a persistent On/Off toggle live whenever probes were
-        built for the run. The flip is resolved on the actuation thread from the
-        controller's current armed state, so it stays correct regardless of the
-        published snapshot's age."""
-        self._enqueue_act(("cmd", "probe_toggle"))
+        """Flip probes mid-recording only, even if the button hasn't refreshed."""
+        if self.probe_override_allowed():
+            self._enqueue_act(("cmd", "probe_toggle"))
 
     # --------------------------------------------------------------- thread
     def _process_act_item(self, item, snap) -> None:
@@ -2721,20 +2725,23 @@ class Phase3ControlView(VisionActuator):
             self._stamp = stamp
         previous = self._token
         preserve_text = self._dirty and previous is not None
+
+        def read_edits():
+            changes = self._differences(previous.usual.values()["config"])
+            self._preview.edit(previous, changes, replace=True)
+            self._dirty = False
+
         try:
-            if self._dirty and self._token:
-                cfg = self._token.usual.values()["config"]
-                changes = self._differences(cfg)
-                self._preview.edit(self._token, changes, replace=True)
-                self._dirty = False
             if self._liquid_var is None:
                 raise ValueError("Declare the loaded liquid in Session")
-            shown = self._preview.refresh(loaded={2: self._liquid_var.get()})
+            shown = self._preview.refresh(loaded={2: self._liquid_var.get()},
+                                          read_edits=read_edits if preserve_text else None)
         except ValueError as exc:
             self._next = None
             if isinstance(exc, session_plan.InvalidAssignment):
                 self._editing = self._token = None
-                if selection.phase or selection.dry_run_side is not None:
+                self._dirty = False
+                if selection.phase or selection.dry_run_side is not None or preserve_text:
                     # Same text, different or missing animal. Retry once with
                     # the blank selector; never retry a bad procedure itself.
                     self._clear_animal_choices()
@@ -3623,6 +3630,11 @@ class Phase3ControlView(VisionActuator):
                            rearm_pending=bool(self.rearm_pending()),
                            prepared=self._prepared if self.is_armed() else None,
                            reward_sized_for=self._run.animal if self._run and self.is_armed() else None)
+
+    def preview_matches(self, shown) -> bool:
+        return (self._prepared is shown and not self._stimulus_block()
+                and self._preview.matches_start(
+                    shown, self._selection_now(), {2: self._liquid_var.get()}))
 
     def withdraw_permission(self, cutoff: dict) -> None:
         self._stop_silenced_iso = None
