@@ -226,6 +226,7 @@ class RulesControlView(VisionActuator):
         # the Phase 3 controller so a reward is handled identically whichever task
         # drove it (docs/decisions/0054, FW-0019). None -> legacy direct send.
         self._dispatcher = dispatcher
+        self._last_sent_mono: Optional[float] = None   # latest reward on the wire
         # The active profile's reward backstop (set on engine build; ADR-0243).
         self._min_interval_ms = DEFAULT_GLOBAL_MIN_INTERVAL_MS
         self.frame = ttk.Frame(parent)
@@ -271,6 +272,8 @@ class RulesControlView(VisionActuator):
         # (the engine's only user) to drop unsent credits and top-ups.
         self._paused = False
         self._interrupt_pending = False
+        self._interrupt_stamp = None     # the Pause's wall time, for its event
+        self._after_pause = False        # the next reopening follows a Pause
         # Reward commands that did not reach the wire, for the status line;
         # restarts with the count above at Session Start
         # (docs/decisions/0268). The Session panel's note sink receives an
@@ -358,10 +361,12 @@ class RulesControlView(VisionActuator):
             return
         if self._engine is None:
             return
-        if info.lick is None or self._withdrawn or self._old_receipt(info):
+        if (info.lick is None or self._withdrawn or self._old_receipt(info)
+                or self._before_resume(info)):
             return
         if self._use_worker_actuation:
-            self._enqueue_act(("lick", info.raw, time.monotonic()))
+            self._enqueue_act(("lick", info.raw, time.monotonic(),
+                               getattr(info, "recv_mono", None)))
         else:
             # No pipeline: legacy in-line handling on the Tk thread.
             self._engine.enabled = self._gate_open()
@@ -457,6 +462,8 @@ class RulesControlView(VisionActuator):
                 return
             self._paused = paused
             if paused:
+                if not self._interrupt_pending:
+                    self._interrupt_stamp = {"wall": time.time()}
                 self._interrupt_pending = True
                 self._limit.pause(now, "operator")
             else:
@@ -563,12 +570,19 @@ class RulesControlView(VisionActuator):
         # All sends are accounted for now. Use the original Stop, not the
         # time a stalled worker finished or the operator pressed Stop again.
         self._poll_limit(final=True)
+        # A Pause the worker never handled (Stop came first) still dropped
+        # something: say so once, before the file closes (docs/decisions/0303).
+        if self._interrupt_pending and self._engine is not None:
+            self._interrupt_pending = False
+            for ev in self._engine.interrupt():
+                self._log_event(ev, stamp=self._interrupt_stamp)
         with self._log_lock:
             cutoff = self._stop_at
             # Stop closes an open pause at the original Stop time.
             self._limit.stop(cutoff["mono"] if cutoff else time.monotonic())
             self._paused = False
             self._interrupt_pending = False
+            self._after_pause = False
         self._gate_was_open = False
         self.set_session_context()
         return "Rules stopped"
@@ -690,7 +704,7 @@ class RulesControlView(VisionActuator):
             self._task_events = None
             self._zone_map_error = f"{type(e).__name__}: {e}"
 
-    def _reset_state_pipeline(self, *, reopening=False) -> None:
+    def _reset_state_pipeline(self, *, reopening=False, after_pause=False) -> None:
         """Reset this tab's task events. The pipeline owns fast localization
         at gate opening; the display estimator is continuous (ADR-0041, 0299).
 
@@ -699,7 +713,8 @@ class RulesControlView(VisionActuator):
         the thread runs - use ``_request_task_reset`` instead."""
         try:
             if self._task_events is not None:
-                self._task_events.reset(reopening=reopening)
+                self._task_events.reset(reopening=reopening,
+                                        after_pause=after_pause)
         except Exception:
             pass
 
@@ -1643,6 +1658,8 @@ class RulesControlView(VisionActuator):
             self._after_reward(fire, False, owed)
             return
         if rec.fired:
+            if getattr(rec, "sent_mono", None) is not None:
+                self._last_sent_mono = rec.sent_mono
             # Counted for the recording session and logged in one step, so a
             # Stop landing in between can't count a pulse the session's file
             # doesn't hold (docs/decisions/0245).
@@ -1786,11 +1803,17 @@ class RulesControlView(VisionActuator):
         # Resume, so nothing earned before the Pause is paid after it.
         if self._interrupt_pending or snap.paused:
             self._interrupt_pending = False
-            engine.interrupt()
+            for ev in engine.interrupt():
+                self._log_event(ev, stamp=self._interrupt_stamp)
             engine.enabled = False
             self._gate_was_open = False
+            self._after_pause = True      # Resume re-reads the rat, earns nothing
             engine.set_first_reward_allowed(False)
-            return
+            if snap.paused:
+                return
+            # Resume arrived before any item did: the interruption is now
+            # applied, and THIS item is the first fresh observation. Process it
+            # (as the baseline) instead of discarding it (ADR-0303).
         if snap.gate_open and not self._may_send():
             return
         # Mode loss can fall entirely between two frames. Do not let a
@@ -1813,7 +1836,9 @@ class RulesControlView(VisionActuator):
                 self._task_reset_pending = False
                 self._reset_state_pipeline()
             if snap.gate_open and not self._gate_was_open:
-                self._reset_state_pipeline(reopening=True)
+                self._reset_state_pipeline(reopening=True,
+                                           after_pause=self._after_pause)
+                self._after_pause = False
             self._gate_was_open = snap.gate_open
             engine.enabled = snap.gate_open
             if not snap.gate_open:
@@ -1825,9 +1850,16 @@ class RulesControlView(VisionActuator):
                                   snap.scale, bundle.mono_ts, task=task)
             self._execute(actions)
         elif kind == "lick":
-            _, line, now = item
+            _, line, now = item[:3]
+            recv_mono = item[3] if len(item) > 3 else None
             engine.enabled = snap.gate_open
             if not snap.gate_open:
+                return
+            sent = self._last_sent_mono
+            if recv_mono is not None and sent is not None and recv_mono < sent:
+                # Received before the latest reward reached the wire, though
+                # handed to the task after it: not a response to it, so no
+                # top-up and no allowance used (docs/decisions/0303).
                 return
             self._execute(engine.event(line, now))
 

@@ -152,7 +152,7 @@ try:
     from tmaze.ui.trial_ribbon_view import TrialRibbonView
 except Exception:  # pragma: no cover
     TrialRibbonView = None  # type: ignore
-# Trial-control buttons (Skip / Repeat / Back / +Trials / Pause): the
+# Trial-control buttons (Skip / Repeat / +Trials / Pause): the
 # operator's steering controls for a live Phase 3 run, in the empty area beside
 # the ribbon + live-stats panels on the Rig view. Wired to the live Phase 3
 # controller. Optional; guarded like the tabs above. See docs/decisions/0058.
@@ -962,8 +962,10 @@ def main() -> int:
         def task_send(cmd):
             return send_task_command(client, session_ref, cmd)
 
-        dispatcher = (RewardDispatcher(task_send)
-                      if RewardDispatcher is not None else None)
+        dispatcher = (RewardDispatcher(
+            task_send, send_stamp=lambda: client.last_write_wall(),
+            send_mono_stamp=lambda: client.last_write_mono())
+            if RewardDispatcher is not None else None)
         dispatcher_ref["disp"] = dispatcher
 
         # The Controller selector is also the session mode, so it is locked
@@ -1355,7 +1357,6 @@ def main() -> int:
             controls = {
                 "skip": _p3_call("skip_current_trial"),
                 "repeat": _p3_call("repeat_current_trial"),
-                "back": _p3_call("step_back_trial"),
                 "extend": _p3_call("extend_trials"),
                 "pause": _toggle_pause,
                 # Manual override of the closed-loop debias scheduler (no-op unless

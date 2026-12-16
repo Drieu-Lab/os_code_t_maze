@@ -67,13 +67,13 @@
     "reward_cmd_fw_ms": "firmware hardware-clock ms of the prime reward pulse, from the first reward-spout SOL or REWARD echo; drain/rinse echoes never count (see docs/decisions/0165, 0256)",
     "return_cue_on_fw_ms": "firmware hardware-clock ms of the return cue onset, from the CUE,ON echo (blank when the return cue is disabled; see docs/decisions/0166)",
     "attempt": "1-based attempt number for this trial (append-only edits)",
-    "superseded": "1 on a preserved attempt a later Repeat/Back replaced",
-    "edit": "action that created a >1 attempt: operator repeat/back, or 'uncued' (auto: no cue that trip; see docs/decisions/0171)",
+    "superseded": "1 on a preserved attempt a later Repeat/Back/Pause re-run replaced. Leave these out of behaviour counts (accuracy, trial numbers) but NOT out of water: a preserved attempt may carry a paid reward (reward_cmd_iso, topups); see docs/decisions/0303",
+    "edit": "action that created a >1 attempt: operator repeat/back, 'uncued' (auto: no cue that trip; see docs/decisions/0171), or 'pause' (auto: the trial was paused before its choice and re-run after a fresh departure; see docs/decisions/0303)",
     "choice_cue_seed": "noise seed of the AM choice cue, from its CUE,ON echo (blank for a tone; see docs/decisions/0221, 0222)",
     "return_cue_seed": "noise seed of the AM return cue, from its CUE,ON echo (blank for a tone or no return cue; see docs/decisions/0222)",
     "ended_by": "how this attempt ended: 'interrupted' (see interrupt_*), 'completed', or blank for an older file or a natural end (see docs/decisions/0302)",
     "interrupt_iso": "host ISO decision time the attempt was interrupted (blank unless ended_by is 'interrupted'); never a return or collection time",
-    "interrupt_stage": "where the attempt stopped: before_choice, return or collection",
+    "interrupt_stage": "where the attempt stopped: before_choice, return or collection. A before_choice attempt is re-run (edit 'pause') after the rat's next fresh hub departure; a return or collection attempt keeps its score and the task moves on (docs/decisions/0303)",
     "interrupt_cause": "who ended it: operator, fault or stop (session termination)"
   },
   "stream_notes": {

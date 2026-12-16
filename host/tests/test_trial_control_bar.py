@@ -68,10 +68,9 @@ class TestTrialControlBarEnable(unittest.TestCase):
         self._snap = _state(**over)
         self.bar._refresh()
 
-    def test_normal_balanced_run_allows_repeat_and_back(self):
+    def test_normal_balanced_run_allows_repeat(self):
         self._refresh_with()  # armed, balanced, NORMAL
         self.assertEqual(self._btn_state("repeat"), "normal")
-        self.assertEqual(self._btn_state("back"), "normal")
         self.assertEqual(self._btn_state("skip"), "normal")
 
     def test_final_results_disable_every_edit(self):
@@ -88,34 +87,30 @@ class TestTrialControlBarEnable(unittest.TestCase):
         # still allowed (the ADR-0119 note covers the small bias-window drift).
         self._refresh_with(generator="intervention_blocks", debias_state="NORMAL")
         self.assertEqual(self._btn_state("repeat"), "normal")
-        self.assertEqual(self._btn_state("back"), "normal")
 
-    def test_active_intervention_block_disables_repeat_and_back(self):
+    def test_active_intervention_block_disables_repeat(self):
         self._refresh_with(generator="intervention_blocks",
                            debias_state="INTERVENTION", active_kind="side_bias")
         self.assertEqual(self._btn_state("repeat"), "disabled")
-        self.assertEqual(self._btn_state("back"), "disabled")
         # Skip / +Trials stay live so the operator can still steer the block.
         self.assertEqual(self._btn_state("skip"), "normal")
         self.assertEqual(self._btn_state("extend"), "normal")
 
-    def test_active_probe_block_disables_repeat_and_back_under_any_generator(self):
+    def test_active_probe_block_disables_repeat_under_any_generator(self):
         # Probe is orthogonal to the generator: an ACTIVE probe block locks edits
         # even under the balanced generator.
         self._refresh_with(generator="balanced", probe_enabled=True,
                            probe_state="ACTIVE")
         self.assertEqual(self._btn_state("repeat"), "disabled")
-        self.assertEqual(self._btn_state("back"), "disabled")
 
-    def test_back_still_needs_a_trial_to_go_back_to(self):
-        self._refresh_with(current_index=0)
-        self.assertEqual(self._btn_state("back"), "disabled")
-        self.assertEqual(self._btn_state("repeat"), "normal")
+    def test_there_is_no_back_button(self):
+        """Back was removed (owner, 2026-12-16; FW-0115): it could abandon an
+        unfinished return and lose that attempt's evidence."""
+        self.assertNotIn("back", self.bar._buttons)
 
     def test_disarmed_disables_edits_regardless(self):
         self._refresh_with(armed=False)
         self.assertEqual(self._btn_state("repeat"), "disabled")
-        self.assertEqual(self._btn_state("back"), "disabled")
 
 
 if __name__ == "__main__":

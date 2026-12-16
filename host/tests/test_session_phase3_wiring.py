@@ -665,13 +665,14 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3.apply(protocol.classify("13500,CUE,ON,RETURN,8000"))
         # An AM-noise echo also carries its noise seed (docs/decisions/0222).
         self.phase3.apply(protocol.classify("14000,CUE,ON,CHOICE,2.5,100,AM,77"))
-        self.assertIn(("cue_ack", 12100, None), captured)
-        self.assertIn(("reward_ack", 12550), captured)
-        self.assertIn(("reward_ack", 13000), captured)
+        # The fourth element is the host receive time (None for an unstamped line).
+        self.assertIn(("cue_ack", 12100, None, None), captured)
+        self.assertIn(("reward_ack", 12550, None), captured)
+        self.assertIn(("reward_ack", 13000, None), captured)
         # A RETURN cue echo feeds the return-cue stamp, not the choice one.
-        self.assertIn(("return_cue_ack", 13500, None), captured)
-        self.assertNotIn(("cue_ack", 13500, None), captured)
-        self.assertIn(("cue_ack", 14000, 77), captured)
+        self.assertIn(("return_cue_ack", 13500, None, None), captured)
+        self.assertNotIn(("cue_ack", 13500, None, None), captured)
+        self.assertIn(("cue_ack", 14000, 77, None), captured)
 
     def test_only_reward_spout_sol_echoes_count_as_reward_echoes(self):
         """[A-22]: a drain (sol 3) or rinse (sol 4) echo is never a reward, so it
@@ -686,8 +687,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self.phase3.apply(protocol.classify(f"{21000 + i},SOL,2,{sol},365"))
         self.phase3.apply(protocol.classify("22000,REWARD,2,MANUAL,365"))
         self.assertEqual([c for c in captured if c[0] == "reward_ack"],
-                         [("reward_ack", 21000), ("reward_ack", 21001),
-                          ("reward_ack", 21002), ("reward_ack", 22000)])
+                         [("reward_ack", 21000, None), ("reward_ack", 21001, None),
+                          ("reward_ack", 21002, None), ("reward_ack", 22000, None)])
 
     def test_firmware_echoes_stamp_the_trial_fw_ms_cells(self):
         """End of the wiring: the actuation thread binds the echo ms to the pending
@@ -697,11 +698,11 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._start_at(0)
         self._run_a_trial()                        # arms; a log now exists
         # The CHOICE cue, prime, and RETURN cue were commanded for trial 0.
-        self.phase3._pending_cue_ack_index = 0
-        self.phase3._pending_reward_ack_index = 0
-        self.phase3._pending_return_cue_ack_index = 0
+        self.phase3._pending_cue_acks = [(0, self.phase3._log.attempt_of(0), 0.0)]
+        self.phase3._pending_return_cue_acks = [(0, self.phase3._log.attempt_of(0), 0.0)]
+        self.phase3._pending_reward_acks = [(0, self.phase3._log.attempt_of(0), 0.0)]
         self.phase3._process_act_item(("cue_ack", 12100), self.phase3._act_snapshot)
-        self.phase3._process_act_item(("reward_ack", 12550),
+        self.phase3._process_act_item(("reward_ack", 12550, None),
                                       self.phase3._act_snapshot)
         self.phase3._process_act_item(("return_cue_ack", 12800),
                                       self.phase3._act_snapshot)
@@ -710,8 +711,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(row0.reward_cmd_fw_ms, "12550")
         self.assertEqual(row0.return_cue_on_fw_ms, "12800")
         # A stray later reward echo (a top-up) must not overwrite the prime's ms.
-        self.phase3._pending_reward_ack_index = 0
-        self.phase3._process_act_item(("reward_ack", 99999),
+        self.phase3._pending_reward_acks = [(0, self.phase3._log.attempt_of(0), 0.0)]
+        self.phase3._process_act_item(("reward_ack", 99999, None),
                                       self.phase3._act_snapshot)
         self.assertEqual(self.phase3._log._rows[0].reward_cmd_fw_ms, "12550")
 

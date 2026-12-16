@@ -227,6 +227,32 @@ class TestPauseInterrupt(unittest.TestCase):
         eng.tick(tr(800, 500), CENTER_LANDMARKS, SCALE, 9.1)
         self.assertEqual(len(fires(eng.tick(tr(550, 500), CENTER_LANDMARKS, SCALE, 9.2))), 1)
 
+    def test_reacquisition_after_resume_keeps_the_baseline(self):
+        """DC-B-1215-03 P0: tracking comes back through ACQUIRING frames. A rat
+        that walked into the zone during the Pause and stays there while the
+        tracker reacquires must not earn a prime; only a real re-entry does."""
+        eng = make_engine(rule={"cooldown_ms": 0, "rearm_refractory_ms": 0},
+                          defaults={"global_min_interval_ms": 0})
+        eng.tick(tr(800, 500), CENTER_LANDMARKS, SCALE, 0.0)        # outside
+        eng.interrupt()
+        for i, st in enumerate(("ACQUIRING", "ACQUIRING", "TRACKING")):
+            acts = eng.tick(tr(550, 500, state=st), CENTER_LANDMARKS, SCALE,
+                            9.0 + 0.1 * i)
+            self.assertEqual(fires(acts), [], st)
+        eng.tick(tr(800, 500), CENTER_LANDMARKS, SCALE, 9.5)        # leaves
+        self.assertEqual(len(fires(eng.tick(tr(550, 500), CENTER_LANDMARKS,
+                                            SCALE, 9.6))), 1)       # real visit
+
+    def test_a_confident_first_frame_outside_ends_the_hold(self):
+        eng = make_engine(rule={"cooldown_ms": 0, "rearm_refractory_ms": 0},
+                          defaults={"global_min_interval_ms": 0})
+        eng.tick(tr(800, 500), CENTER_LANDMARKS, SCALE, 0.0)
+        eng.interrupt()
+        eng.tick(tr(800, 500, state="ACQUIRING"), CENTER_LANDMARKS, SCALE, 9.0)
+        eng.tick(tr(800, 500), CENTER_LANDMARKS, SCALE, 9.1)        # baseline: out
+        self.assertEqual(len(fires(eng.tick(tr(550, 500), CENTER_LANDMARKS,
+                                            SCALE, 9.2))), 1)
+
     def test_an_earned_credit_is_cancelled_by_pause(self):
         eng = RulesEngine.from_config({
             "version": 1, "enabled": True, "defaults": {},
@@ -235,9 +261,33 @@ class TestPauseInterrupt(unittest.TestCase):
         rule = eng.rules[0]
         rule.armed = True
         rule._dispenser.topups = 2
-        eng.interrupt()
+        events = eng.interrupt()
         self.assertFalse(rule.armed)
         self.assertEqual(rule._dispenser.topups, 0)
+        # The dropped credit is on the record (docs/decisions/0303).
+        self.assertEqual([(e.name, e.rule_id) for e in events],
+                         [("interrupted", "w")])
+        self.assertTrue(events[0].detail["credit"])
+        self.assertEqual(eng.interrupt(), [])        # nothing left to drop
+
+    def test_a_dropped_prime_visit_is_reported_once(self):
+        eng = make_engine(rule={"cooldown_ms": 0, "lick_debounce_ms": 0,
+                                "max_topups": 3},
+                          defaults={"global_min_interval_ms": 0})
+        eng.tick(tr(550, 500), CENTER_LANDMARKS, SCALE, 0.0)        # prime
+        eng.event("1,L,2,1", 0.01)                                  # one top-up
+        events = eng.interrupt()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].name, "interrupted")
+        self.assertEqual((events[0].detail["topups_used"],
+                          events[0].detail["topups_dropped"]), (1, 2))
+        self.assertEqual(eng.interrupt(), [])        # Pause repeats every item
+
+    def test_a_pause_that_drops_nothing_reports_nothing(self):
+        eng = make_engine(rule={"cooldown_ms": 0},
+                          defaults={"global_min_interval_ms": 0})
+        eng.tick(tr(800, 500), CENTER_LANDMARKS, SCALE, 0.0)        # outside
+        self.assertEqual(eng.interrupt(), [])
 
 
 class TestCooldownAndBackstop(unittest.TestCase):

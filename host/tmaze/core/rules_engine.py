@@ -338,7 +338,13 @@ class PrimeAndLickTopupRule:
         self._last_tick_now = frame.now
 
         actions: List = []
-        held, self._hold_first_tick = self._hold_first_tick, False
+        # The first USABLE frame after Resume only notes where the rat is. A
+        # frame the tracker has not confirmed is not an observation: keep the
+        # baseline until one is, or a rat parked in the zone while tracking
+        # reacquires would look like a fresh arrival (ADR-0303).
+        held = self._hold_first_tick
+        if conf_ok:
+            self._hold_first_tick = False
         if inside and self.state == "OUTSIDE":
             # Entered the zone -> a new visit. Prime once, but only if the
             # between-visit refractory has elapsed (else this visit pays nothing:
@@ -359,10 +365,19 @@ class PrimeAndLickTopupRule:
     def cancel_prime(self) -> None:
         self._primed_this_visit = False
 
-    def interrupt(self) -> None:
+    def interrupt(self) -> List:
         """Pause: forget the visit's prime and top-ups, so none can follow
         Resume. The first frame after Resume only notes where the rat is, so
-        movement during the Pause cannot earn a prime (docs/decisions/0301)."""
+        movement during the Pause cannot earn a prime (docs/decisions/0301).
+
+        Returns one ``interrupted`` LogEvent when an open visit is dropped, so
+        the record shows what the Pause took away (docs/decisions/0303)."""
+        events: List = []
+        if self.state == "PRIMED" and self._primed_this_visit:
+            events.append(LogEvent("interrupted", self.id, {
+                "dropped": "visit", "credit": False, "visit": True,
+                "topups_used": self.topups,
+                "topups_dropped": max(0, self.max_topups - self.topups)}))
         self.topups = 0
         self._primed_this_visit = False
         self._last_inside = False
@@ -370,6 +385,7 @@ class PrimeAndLickTopupRule:
         self._last_tick_now = None
         self._last_lick_now = None
         self._hold_first_tick = True
+        return events
 
     # ------------------------------------------------------------- lick edge
     def on_lick(self, port: int, now: float) -> List:
@@ -535,13 +551,30 @@ class WellRewardWithExcursionRule:
     def cancel_prime(self) -> None:
         self._dispenser.cancel_prime()
 
-    def interrupt(self) -> None:
+    def interrupt(self) -> List:
         """Pause: cancel a credit not yet spent, the open visit and every
         remaining top-up; keep fires and the other counters. Nothing is
-        replayed on Resume (docs/decisions/0301)."""
+        replayed on Resume (docs/decisions/0301). Returns one ``interrupted``
+        LogEvent naming what was dropped (docs/decisions/0303), or none."""
+        credit = bool(self._trigger.armed)
+        d = self._dispenser
+        # An open visit only matters if something earned rode on it; so does an
+        # earned prime fired out at the choice that is still awaiting the well.
+        visit = d.window_open()
+        used = self._dispenser.topups
+        left = max(0, self._dispenser.max_topups - used) if visit else 0
         self._trigger.armed = False
         self._dispenser.reset()
-        self._first.interrupt()
+        events: List = []
+        if credit or visit:
+            events.append(LogEvent("interrupted", self.id, {
+                "dropped": "credit" if credit and not visit else "visit",
+                "credit": credit, "visit": visit,
+                "topups_used": used, "topups_dropped": left}))
+        free = self._first.interrupt()
+        if free is not None:
+            events.append(LogEvent("interrupted", self.id, dict(free)))
+        return events
 
     def _tick_earned(self, frame: Frame) -> List:
         task = frame.task
@@ -878,12 +911,15 @@ class RulesEngine:
             if rule.id == rule_id:
                 rule.cancel_prime()
 
-    def interrupt(self) -> None:
-        """Pause: every rule drops its unsent credit and open visit."""
+    def interrupt(self) -> List:
+        """Pause: every rule drops its unsent credit and open visit. Returns
+        the ``interrupted`` LogEvents saying what was dropped (ADR-0303)."""
+        events: List = []
         for rule in self.rules:
             fn = getattr(rule, "interrupt", None)
             if fn is not None:
-                fn()
+                events.extend(fn() or [])
+        return events
 
     # --------------------------------------------------- first reward (0272)
     def has_first_reward(self) -> bool:

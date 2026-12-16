@@ -61,7 +61,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from tmaze.core.cue_command import CueStimulus, format_rate
 from tmaze.core.phase3.excursion_log import ExcursionRow
-from tmaze.core.phase3.phase3_task import ABANDONED, UNCUED
+from tmaze.core.phase3.phase3_task import ABANDONED, CORRECT, INCORRECT, UNCUED
 from tmaze.core.phase3.trial_sequence import HIGH, LEFT, LOW, RIGHT, TrialSequence
 
 # Row values use these arm labels (uppercased); the sequence uses int LEFT/RIGHT
@@ -89,8 +89,10 @@ _ARM_LABEL = {LEFT: "LEFT", RIGHT: "RIGHT", "left": "LEFT", "right": "RIGHT"}
 # so every v13 column keeps its position and an older file reads unchanged).
 PROTO_VERSION = 14
 
-# How an attempt ended. Only "interrupted" is written by this core today (the
-# controllers fill it in from DC08b); "completed" is accepted by readers.
+# How an attempt ended. Only "interrupted" is written (by the Phase 3 controller,
+# docs/decisions/0303); "completed" is accepted by readers.
+# ``edit`` value of the new attempt that re-runs a trial paused before its choice.
+EDIT_PAUSE = "pause"
 ENDED_COMPLETED = "completed"
 ENDED_INTERRUPTED = "interrupted"
 # Where an interrupted attempt stopped: before a choice was scored, after a scored
@@ -526,9 +528,12 @@ class Phase3Log:
             )
             for i in range(len(sequence))
         ]
-        # The trial whose reward is still awaiting its collection lick (see module
-        # docstring); the lick lands after that trial has already advanced.
-        self._pending_lick_index: Optional[int] = None
+        # Every reward command that reached the wire, in order, as (trial,
+        # attempt): each opens a collection interval that runs until the next
+        # reward. A lick belongs to the latest reward sent before it was
+        # received, so a late-delivered lick finds its own reward, not the
+        # newest one (docs/decisions/0303). A failed send opens none.
+        self._rewards: List[Tuple[int, int]] = []
         # Trial-edit lifecycle (docs/decisions/0119). Parallel to ``_rows``: the
         # current attempt number and the operator action that created it per trial
         # index. ``_archive`` holds preserved (superseded) attempts as
@@ -537,6 +542,10 @@ class Phase3Log:
         self._attempt: List[int] = [1] * len(self._rows)
         self._edit: List[str] = [""] * len(self._rows)
         self._archive: List[Tuple[int, int, str, _Row]] = []
+        # When each trial's reward command actually reached the wire (host
+        # receipt-format time), if the shell knew it. Not a CSV column: it only
+        # orders a lick against its reward (docs/decisions/0303).
+        self._wire_iso: Dict[Tuple[int, int], str] = {}
 
     # ------------------------------------------------------------- helpers
     def __len__(self) -> int:
@@ -615,21 +624,48 @@ class Phase3Log:
         if r is not None and r.choice_cue_on_iso is None:
             r.choice_cue_on_iso = iso
 
-    def choice_cue_stopped(self, index: int, iso: str) -> None:
-        r = self._row(index)
+    def choice_cue_stopped(self, index: int, iso: str,
+                           attempt: Optional[int] = None) -> None:
+        """Stamp the stop of the choice cue. ``attempt`` names the attempt whose
+        cue it was (default: the live one), so a silence that only got through
+        after a re-run was archived still lands on the attempt that sounded."""
+        r = self._row_of_attempt(index, attempt)
         if r is not None:
             r.choice_cue_off_iso = iso
 
+    def has_started(self, index: int) -> bool:
+        """True once trial ``index``'s live attempt has left the hub up the stem."""
+        r = self._row(index)
+        return r is not None and r.trial_start_iso is not None
+
+    def attempt_of(self, index: int) -> int:
+        """The live attempt number of trial ``index`` (1 for the first)."""
+        return self._attempt[index] if 0 <= index < len(self._attempt) else 1
+
+    def _row_of_attempt(self, index: int, attempt: Optional[int]):
+        """The row holding ``attempt`` of trial ``index``: the live row, or the
+        preserved copy of an earlier attempt (a delayed echo belongs to the
+        attempt that sent the command, not to the re-run)."""
+        r = self._row(index)
+        if attempt is None or r is None or attempt == self._attempt[index]:
+            return r
+        for (i, a, _e, old) in self._archive:
+            if i == index and a == attempt:
+                return old
+        return None
+
     def cue_acked(self, index: int, fw_ms: Optional[int],
-                  seed: Optional[int] = None) -> None:
+                  seed: Optional[int] = None,
+                  attempt: Optional[int] = None) -> None:
         """Record the firmware hardware-clock ms of the CHOICE cue ONSET for
         ``index``, taken from the firmware's ``CUE,ON`` echo (docs/decisions/0165).
 
         First echo wins (idempotent for the trial); a missing/None ms leaves the
         cell blank - the honest signal that no echo was captured. This is the
         firmware-clock twin of ``choice_cue_on_iso`` (a host decision-time stamp).
-        ``seed`` is the AM noise seed from the same echo (docs/decisions/0222)."""
-        r = self._row(index)
+        ``seed`` is the AM noise seed from the same echo (docs/decisions/0222).
+        ``attempt`` names the attempt whose cue sent it (default: the live one)."""
+        r = self._row_of_attempt(index, attempt)
         if r is None:
             return
         if r.choice_cue_on_fw_ms is None and fw_ms is not None:
@@ -663,17 +699,21 @@ class Phase3Log:
         r.reward_cmd_iso = iso
         if pulse_ms is not None:
             r.prime_ms = str(int(pulse_ms))
-        self._pending_lick_index = index      # this trial now awaits its lick
+        key = (index, self._attempt[index])
+        if key not in self._rewards:
+            self._rewards.append(key)         # this attempt now awaits its lick
 
-    def reward_acked(self, index: int, fw_ms: Optional[int]) -> None:
+    def reward_acked(self, index: int, fw_ms: Optional[int],
+                     attempt: Optional[int] = None) -> None:
         """Record the firmware hardware-clock ms of the PRIME reward pulse for
         ``index``, from the firmware's first ``SOL`` / ``REWARD`` echo after the
         prime (docs/decisions/0165).
 
         First echo wins - later echoes (the lick top-ups) are ignored here, so the
         cell is the PRIME's firmware time. A missing/None ms leaves it blank. This
-        is the firmware-clock twin of ``reward_cmd_iso`` (the host command time)."""
-        r = self._row(index)
+        is the firmware-clock twin of ``reward_cmd_iso`` (the host command time).
+        ``attempt`` names the attempt that fired the prime (default: the live one)."""
+        r = self._row_of_attempt(index, attempt)
         if r is not None and r.reward_cmd_fw_ms is None and fw_ms is not None:
             r.reward_cmd_fw_ms = str(int(fw_ms))
 
@@ -700,21 +740,23 @@ class Phase3Log:
         r.return_cue_played = cue if cue is not None else "NONE"
         r.return_cue_on_iso = iso
 
-    def return_cue_stopped(self, index: int, iso: str) -> None:
-        r = self._row(index)
+    def return_cue_stopped(self, index: int, iso: str,
+                           attempt: Optional[int] = None) -> None:
+        r = self._row_of_attempt(index, attempt)
         if r is not None:
             r.return_cue_off_iso = iso
 
     def return_cue_acked(self, index: int, fw_ms: Optional[int],
-                         seed: Optional[int] = None) -> None:
+                         seed: Optional[int] = None,
+                         attempt: Optional[int] = None) -> None:
         """Record the firmware hardware-clock ms of the RETURN cue ONSET for
         ``index``, from the firmware's ``CUE,ON`` return echo (docs/decisions/0166).
 
         The return-cue twin of :meth:`cue_acked`: first echo wins, a missing/None
         ms leaves the cell blank (and it stays blank on a run with the return cue
         disabled, like ``return_cue_on_iso``). Firmware-clock twin of
-        ``return_cue_on_iso``. ``seed`` as in :meth:`cue_acked`."""
-        r = self._row(index)
+        ``return_cue_on_iso``. ``seed`` and ``attempt`` as in :meth:`cue_acked`."""
+        r = self._row_of_attempt(index, attempt)
         if r is None:
             return
         if r.return_cue_on_fw_ms is None and fw_ms is not None:
@@ -768,6 +810,47 @@ class Phase3Log:
         r.interrupt_cause = cause
         return True
 
+    def open_stage(self, index: int) -> Optional[str]:
+        """Where trial ``index``'s CURRENT attempt stands if it were interrupted
+        now (docs/decisions/0303): ``before_choice`` (departed, no scored choice),
+        ``return`` (a choice scored, the return lap not observed) or None (not
+        started, finished, or already labelled). Collection is separate, see
+        :meth:`open_collection`."""
+        r = self._row(index)
+        if r is None or r.ended_by is not None or r.trial_start_iso is None:
+            return None
+        if r.trial_end_iso is not None or r.outcome == ABANDONED:
+            return None
+        if r.outcome in (CORRECT, INCORRECT):
+            return STAGE_RETURN
+        return STAGE_BEFORE_CHOICE
+
+    def interrupted_before_choice(self, index: int) -> bool:
+        """True when trial ``index``'s live attempt was interrupted before any
+        choice was scored, so the next fresh departure re-runs it as a new
+        attempt (``edit`` = ``pause``; docs/decisions/0303)."""
+        r = self._row(index)
+        return (r is not None and r.ended_by == ENDED_INTERRUPTED
+                and r.interrupt_stage == STAGE_BEFORE_CHOICE)
+
+    def open_collection(self, index: int) -> bool:
+        """True while trial ``index`` has a reward command but no first lick yet
+        and its attempt carries no ending label (collection still open)."""
+        r = self._row(index)
+        return (r is not None and (index, self._attempt[index]) in self._rewards
+                and r.reward_cmd_iso is not None and r.lick_time_iso is None
+                and r.ended_by is None)
+
+    def open_collections(self) -> List[int]:
+        """Trial indexes (live attempts) whose reward still awaits its first lick
+        and carries no ending label, oldest first, however many trials ago."""
+        seen: List[int] = []
+        for index, attempt in self._rewards:
+            if (attempt == self._attempt[index] and index not in seen
+                    and self.open_collection(index)):
+                seen.append(index)
+        return seen
+
     def _clear_live(self, r: _Row) -> None:
         """Reset a row's live (filled) fields to unrecorded, keeping its planned
         cue columns, so it can be re-run cleanly."""
@@ -796,8 +879,8 @@ class Phase3Log:
         if r is None:
             return
         self._clear_live(r)
-        if self._pending_lick_index == index:
-            self._pending_lick_index = None
+        self._rewards = [k for k in self._rewards
+                         if k != (index, self._attempt[index])]
 
     def supersede_trial(self, index: int, edit: str) -> Optional[SupersedeResult]:
         """Preserve the animal's real attempt for ``index`` and open a fresh one
@@ -826,9 +909,11 @@ class Phase3Log:
                 probe_block=(r.probe == "1"))
             self._attempt[index] += 1
             self._edit[index] = edit
+        if not self._has_behavior(r):
+            # Nothing was preserved, so no reward of this attempt survives.
+            self._rewards = [k for k in self._rewards
+                             if k != (index, self._attempt[index])]
         self._clear_live(r)
-        if self._pending_lick_index == index:
-            self._pending_lick_index = None
         return result
 
     def extend_to(self, sequence: TrialSequence) -> int:
@@ -863,7 +948,45 @@ class Phase3Log:
         if r is None or r.reward_cmd_iso is None:
             return False
         lick, reward = _instant(iso), _instant(r.reward_cmd_iso)
-        return lick is not None and reward is not None and lick < reward
+        if lick is None or reward is None:
+            return False
+        # The command may have waited for the socket after the decision time:
+        # a lick received in between still came before the reward (0303).
+        wire = _instant(self._wire_iso.get((index, self._attempt[index])))
+        if wire is not None and wire > reward:
+            reward = wire
+        return lick < reward
+
+    def reward_sent(self, index: int, iso: str) -> None:
+        """Note when trial ``index``'s reward command reached the wire (after
+        any wait for the socket). Used only to order licks (docs/decisions/0303)."""
+        if self._row(index) is not None and iso:
+            self._wire_iso[(index, self._attempt[index])] = iso
+
+    def _collecting_reward(self, iso: str) -> Optional[Tuple[int, int]]:
+        """The (trial, attempt) whose collection a lick received at ``iso``
+        belongs to: the latest reward command on the wire at or before it. A
+        reward whose time cannot be ordered against the lick is kept as a
+        candidate (evidence is not dropped; the audit flags it)."""
+        lick = _instant(iso)
+        for key in reversed(self._rewards):
+            r = self._row_of_attempt(*key)
+            if r is None or r.reward_cmd_iso is None:
+                continue
+            if key[1] != self._attempt[key[0]]:
+                # An archived attempt can still be owed a lick that was received
+                # before its Pause but delivered after it; a lick received after
+                # the cut (or with no cut recorded) is not its collection.
+                cut = _instant(r.interrupt_iso)
+                if lick is None or cut is None or lick >= cut:
+                    continue
+            start = _instant(r.reward_cmd_iso)
+            wire = _instant(self._wire_iso.get(key))
+            if wire is not None and (start is None or wire > start):
+                start = wire
+            if lick is None or start is None or start <= lick:
+                return key
+        return None
 
     def lick(self, iso: str, fw_ms: Optional[int]) -> bool:
         """A center-well lick. Attributed to the trial awaiting its reward lick;
@@ -873,15 +996,22 @@ class Phase3Log:
         (:meth:`lick_precedes_reward`). ``iso`` is the host RECEIPT time of the
         lick line, not the time the task processed it.
         Returns True iff it was recorded (so the shell can skip a needless write)."""
-        idx = self._pending_lick_index
-        r = self._row(idx) if idx is not None else None
-        if r is None or r.lick_time_iso is not None:
+        key = self._collecting_reward(iso)
+        if key is None:
             return False
-        if self.lick_precedes_reward(idx, iso):
+        idx = key[0]
+        r = self._row_of_attempt(*key)
+        if r is None or r.lick_time_iso is not None:
             return False
         r.lick_time_iso = iso
         r.lick_fw_ms = "" if fw_ms is None else str(fw_ms)
-        self._pending_lick_index = None
+        if r.ended_by == ENDED_INTERRUPTED and r.interrupt_stage == STAGE_COLLECTION:
+            # The Pause was labelled before this lick was handed over, but the
+            # lick was received before the Pause: collection was not interrupted.
+            lick_t, cut_t = _instant(iso), _instant(r.interrupt_iso)
+            if lick_t is not None and cut_t is not None and lick_t < cut_t:
+                r.ended_by = r.interrupt_iso = None
+                r.interrupt_stage = r.interrupt_cause = None
         return True
 
     # ----------------------------------------------------------- snapshot

@@ -91,17 +91,20 @@ from tmaze.core.phase3.trial_sequence import (
     GEN_BALANCED, GEN_DEBIAS_BLOCKS, GEN_INTERVENTION_BLOCKS)
 from tmaze.core.phase3.excursion_log import (
     ExcursionLog, OUTCOME_SCORED, classify as classify_excursion)
-from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
+from tmaze.core.phase3.phase3_log import (
+    CAUSE_OPERATOR, CAUSE_STOP, EDIT_PAUSE, STAGE_BEFORE_CHOICE,
+    STAGE_COLLECTION, STAGE_RETURN, Phase3Log, Phase3StateSnapshot)
 from tmaze.core.session import task_summary
 from tmaze.core.session import session_limit
 from tmaze.core.session.training_clock import TrainingClock
 from tmaze.core.session.session_meta import MODE_PHASE3
 from tmaze.core.session.task_interface import StartChecks, collect_parts
 from tmaze.core.session.session_notes import (
-    AUTO_ALT_END, AUTO_ALT_START, AUTO_BACK, AUTO_CAP_REACHED,
+    AUTO_ALT_END, AUTO_ALT_START, AUTO_CAP_REACHED,
     AUTO_DEBIAS_END,
     AUTO_DEBIAS_START, AUTO_FIRMWARE_RESET, AUTO_PROBE_DISABLED,
-    AUTO_PROBE_ENABLED, AUTO_PROBE_END, AUTO_PROBE_START, AUTO_REPEAT,
+    AUTO_PAUSE_RETRY, AUTO_PROBE_ENABLED, AUTO_PROBE_END, AUTO_PROBE_START,
+    AUTO_REPEAT,
     AUTO_RESUME, AUTO_SEND_FAILED, AUTO_SKIP, AUTO_UNCUED)
 from tmaze.core import task_gate
 from tmaze.core.phase3.phase3_task import (
@@ -160,6 +163,12 @@ _STIM_TEXT = {cue_command.STIM_TONE: "Tone",
 
 SIDE_LEFT = "left"
 SIDE_RIGHT = "right"
+# Echoes carry no command id (ADR-0303): an owed command whose echo has not come
+# within this many seconds of a LATER command's echo is taken as lost, and the
+# list owed per kind is capped so a firmware that never echoes cannot grow it.
+_ECHO_WINDOW_S = 2.0
+_MAX_OWED_ECHOES = 32
+
 _SIDE_VALUE = {SIDE_LEFT: True, SIDE_RIGHT: False}
 
 # Physical return arm ("left"/"right", from CueGate) -> trial_sequence side int,
@@ -348,9 +357,26 @@ class Phase3ControlView(VisionActuator):
         # echo comes back (routed from the serial thread via _enqueue_act). First
         # echo wins, then cleared. Actuation-thread state; init here so an echo that
         # arrives before the run is initialized is a harmless no-op.
-        self._pending_cue_ack_index: Optional[int] = None
-        self._pending_return_cue_ack_index: Optional[int] = None
-        self._pending_reward_ack_index: Optional[int] = None
+        # CHOICE cue echoes still owed, oldest first: (trial, attempt, send wall).
+        # An echo from an interrupted attempt can arrive after the re-run has
+        # sent its own cue, so it is matched by receipt time (docs/decisions/0303).
+        # Echoes carry no command id, so they are matched FIRST-IN-FIRST-OUT
+        # among the cues whose command had been sent when the echo was received
+        # (docs/decisions/0303). A lost echo is the one thing this cannot see:
+        # the serial file keeps every echo, and Start/Stop/firmware reset clear
+        # the list rather than guess.
+        self._pending_cue_acks: list = []
+        self._last_wire_wall: Optional[float] = None   # see _dispatch_fire
+        # RETURN cue echoes still owed, same shape and rule as the CHOICE list.
+        self._pending_return_cue_acks: list = []
+        # The prime reward echo is a separate singleton: the firmware gives no
+        # id, so its attempt is remembered but attribution stays "the first
+        # echo after the prime" (docs/decisions/0303 limits).
+        self._pending_reward_acks: list = []
+        self._dispatch_started_wall: float = 0.0
+        # (trial, attempt) of the cue now sounding, so its stop is stamped on
+        # the attempt that started it, even after a re-run was archived.
+        self._active_cue_ref: Optional[tuple] = None
         # Session data log (plan matrix + live outcomes; ADR-0047), and the state
         # needed to fill it: which cue is sounding (to route the CUE_OFF edge) and
         # the file path. All touched only by the actuation thread. The trial-start
@@ -378,7 +404,7 @@ class Phase3ControlView(VisionActuator):
         self._initial_gate_pending = False  # plan recorded before first tracking frame
         self._active_cue: Optional[str] = None
         # A CUE_OFF that did not reach the wire (docs/decisions/0238): None, or
-        # ``(trial_index, log_stop)`` of the stop still owed. While set, the tone
+        # ``(trial_index, attempt, log_stop)`` of the stop still owed. While set, the tone
         # may still be playing, so _active_cue stays flagged and every frame
         # resends CUE_OFF BEFORE any new cue - the firmware ignores CUE_ON while a
         # tone plays. Actuation-thread only, like _active_cue.
@@ -408,6 +434,12 @@ class Phase3ControlView(VisionActuator):
         self._clock_lock = threading.Lock()
         self._last_trip = False
         self._interrupt_pending = False
+        # Host decision time of the Pause that set ``_interrupt_pending`` (the
+        # actuation thread handles it a moment later; ADR-0303).
+        self._interrupt_iso: Optional[str] = None
+        self._interrupt_mono: Optional[float] = None
+        # Tk (Pause) and the worker (handling it) share the three fields above.
+        self._interrupt_lock = threading.Lock()
         # How many times a mid-session gate REOPEN was resumed rather than treated
         # as a new recording (docs/decisions/0120). Surfaced in the status line so the
         # operator knows a tracking flicker did not restart / overwrite the run;
@@ -550,16 +582,19 @@ class Phase3ControlView(VisionActuator):
             # (docs/decisions/0222).
             if state == "ON" and info.parsed is not None:
                 if kind == CHOICE:
-                    self._enqueue_act(("cue_ack", info.parsed.ms, seed))
+                    self._enqueue_act(("cue_ack", info.parsed.ms, seed,
+                                       getattr(info, "recv_wall", None)))
                 elif kind == RETURN:
-                    self._enqueue_act(("return_cue_ack", info.parsed.ms, seed))
+                    self._enqueue_act(("return_cue_ack", info.parsed.ms, seed,
+                                       getattr(info, "recv_wall", None)))
             return
         # A solenoid / reward echo carries the reward pulse on the firmware clock
         # (docs/decisions/0165); route its ms to stamp the trial's reward_cmd_fw_ms.
         # A drain/rinse SOL echo is not a reward and must not stamp it (ADR-0256).
         reward_sol = info.sol is not None and info.sol[1] in REWARD_SOLS
         if (info.reward is not None or reward_sol) and info.parsed is not None:
-            self._enqueue_act(("reward_ack", info.parsed.ms))
+            self._enqueue_act(("reward_ack", info.parsed.ms,
+                               getattr(info, "recv_wall", None)))
             return
         lick = info.lick
         if lick is not None and self._center_lick is not None:
@@ -570,7 +605,10 @@ class Phase3ControlView(VisionActuator):
                 # batch at Stop. Leave the live dispenser clock unchanged.
                 wall = getattr(info, "recv_wall", None)
                 iso = receipt_iso(wall) if wall is not None else _now_iso()
-                self._enqueue_act(("lick", iso, fw_ms, time.monotonic()))
+                # A lick received before the latest Resume is still evidence of
+                # collection but can never top up afterwards (docs/decisions/0303).
+                self._enqueue_act(("lick", iso, fw_ms, time.monotonic(),
+                                   not self._before_resume(info)))
 
     def is_stopping(self) -> bool:
         """Socket-safe check, including Quit before Start (ADR-0287)."""
@@ -647,7 +685,7 @@ class Phase3ControlView(VisionActuator):
 
     # ------------------------------------------------ operator button seams
     # The Rig-view trial-control buttons (docs/decisions/0058) call these from the
-    # Tk thread. Skip/Repeat/Back/Extend enqueue a command the actuation
+    # Tk thread. Skip/Repeat/Extend enqueue a command the actuation
     # thread applies (it is the sole task-state mutator); Pause is a Tk-thread bool
     # folded into the snapshot. All are no-ops when the tab is unavailable.
     def skip_current_trial(self) -> None:
@@ -658,10 +696,6 @@ class Phase3ControlView(VisionActuator):
     def repeat_current_trial(self) -> None:
         """Abandon the current trial and re-run the SAME trial (don't advance)."""
         self._enqueue_act(("cmd", "repeat"))
-
-    def step_back_trial(self) -> None:
-        """Step back one trial (undo an accidental advance) and clear its row."""
-        self._enqueue_act(("cmd", "back"))
 
     def extend_trials(self) -> None:
         """Append one balanced block of trials to the live plan (docs/decisions/0059)."""
@@ -682,7 +716,13 @@ class Phase3ControlView(VisionActuator):
                         else:
                             self._clock.resume(now)
             if paused:
-                self._interrupt_pending = True
+                with self._interrupt_lock:
+                    # The FIRST Pause not yet handled keeps its time, even if
+                    # Resume and a second Pause came before the worker looked.
+                    if not self._interrupt_pending:
+                        self._interrupt_iso = _now_iso()
+                        self._interrupt_mono = time.monotonic()
+                    self._interrupt_pending = True
             self._paused = paused
             self._publish_snapshot()
 
@@ -774,6 +814,27 @@ class Phase3ControlView(VisionActuator):
         if self.probe_override_allowed():
             self._enqueue_act(("cmd", "probe_toggle"))
 
+    def _handle_pending_interrupt(self) -> Optional[float]:
+        """Pause, on the actuation thread (ADR-0301, docs/decisions/0303): first
+        silence a sounding cue and stamp its stop at the Pause decision, then
+        label the open attempts and drop the open well visit and any remaining
+        top-ups, so Resume cannot pay them. Runs on the next item OR the idle
+        hook, so a Pause with no further camera frame still silences the cue.
+        Returns the Pause's monotonic time when it handled one, else None."""
+        with self._interrupt_lock:
+            if not self._interrupt_pending:
+                return None
+            self._interrupt_pending = False
+            iso = self._interrupt_iso or _now_iso()
+            cut = self._interrupt_mono
+        if self._active_cue is not None:
+            self._cue_off(iso=iso, log_stop=True)
+        self._interrupt_attempts(CAUSE_OPERATOR, iso)
+        if self._well is not None:
+            self._well.reset()
+        self._reward_trial_index = None
+        return cut if cut is not None else time.monotonic()
+
     # --------------------------------------------------------------- thread
     def _process_act_item(self, item, snap) -> None:
         """Sole caller of CueGate.step / TaskEvents.update / Phase3Task.update /
@@ -786,26 +847,30 @@ class Phase3ControlView(VisionActuator):
         if not self._session_id or ((self._withdrawn or self._sealed)
                                     and item[0] in ("frame", "cmd")):
             return
-        if self._interrupt_pending:
-            # Pause (ADR-0301): the open well visit and any remaining top-ups
-            # are dropped before the next item, so Resume cannot pay them.
-            self._interrupt_pending = False
-            if self._well is not None:
-                self._well.reset()
-            self._reward_trial_index = None
+        cut = self._handle_pending_interrupt()
+        if cut is not None and item[0] == "frame":
+            # A frame captured before this Pause, picked up after it (the
+            # snapshot it came with predates the Pause), must not rebuild the
+            # task state the interruption just dropped (docs/decisions/0303).
+            stamp = getattr(item[1], "mono_ts", None)
+            if stamp is not None and stamp < cut:
+                return
         if item[0] == "frame" and not snap.gate_open:
             # A closed gate skips the frame path, but time still runs out.
             self._on_idle(snap)
         if item[0] == "lick":
-            self._process_lick(item[1], item[2], item[3])
+            self._process_lick(item[1], item[2], item[3],
+                               item[4] if len(item) > 4 else True)
         elif item[0] == "cmd":
             self._process_command(item[1], snap)
         elif item[0] == "cue_ack":
-            self._process_cue_ack(item[1], item[2] if len(item) > 2 else None)
+            self._process_cue_ack(item[1], item[2] if len(item) > 2 else None,
+                                  item[3] if len(item) > 3 else None)
         elif item[0] == "return_cue_ack":
-            self._process_return_cue_ack(item[1], item[2] if len(item) > 2 else None)
+            self._process_return_cue_ack(item[1], item[2] if len(item) > 2 else None,
+                                         item[3] if len(item) > 3 else None)
         elif item[0] == "reward_ack":
-            self._process_reward_ack(item[1])
+            self._process_reward_ack(item[1], item[2] if len(item) > 2 else None)
         elif item[0] == "firmware_reset":
             self._process_firmware_reset(item[1], item[2])
         else:
@@ -846,13 +911,14 @@ class Phase3ControlView(VisionActuator):
         self._reward_ul = 0.0
         self._reward_pulses = 0
         self._active_cue = None
+        self._active_cue_ref = None
         # A CUE_OFF still owed from the previous run keeps retrying (the tone may
         # still be sounding), but its stop stamp belongs to the old run's table.
         if self._cue_off_pending is not None:
-            self._cue_off_pending = (self._cue_off_pending[0], False)
-        self._pending_cue_ack_index = None
-        self._pending_return_cue_ack_index = None
-        self._pending_reward_ack_index = None
+            self._cue_off_pending = (*self._cue_off_pending[:2], False)
+        self._pending_cue_acks = []
+        self._pending_return_cue_acks = []
+        self._pending_reward_acks = []
         # A fresh run starts with a fresh cap budget (docs/decisions/0198, 0262).
         self._anchor_cap_for_new_run(snap)
         animal = snap.animal
@@ -890,7 +956,7 @@ class Phase3ControlView(VisionActuator):
         """Apply one Rig-view trial-control command (docs/decisions/0058).
 
         Runs on the actuation thread like every other core call, so it is the sole
-        mutator of the task state. Skip/Repeat/Back cut any sounding tone and clear
+        mutator of the task state. Skip/Repeat cut any sounding tone and clear
         the per-trip cue/gate state, so the (new) current trial is "pending start"
         - its choice cue only re-arms once the rat is back at the hub and heads up
         the stem again."""
@@ -960,10 +1026,6 @@ class Phase3ControlView(VisionActuator):
             self._supersede_trial(idx, "repeat", AUTO_REPEAT,
                                   "trial repeated", iso)
             self._task.repeat_current()
-        elif name == "back":
-            new_idx = self._task.step_back()
-            self._supersede_trial(new_idx, "back", AUTO_BACK,
-                                  "stepped back a trial", iso)
         else:
             return
         self._silence_and_rearm()
@@ -1010,7 +1072,8 @@ class Phase3ControlView(VisionActuator):
             trial_index, iso)
 
     def _cue_off(self, trial_index: Optional[int] = None,
-                 iso: Optional[str] = None, *, log_stop: bool = False) -> bool:
+                 iso: Optional[str] = None, *, log_stop: bool = False,
+                 attempt: Optional[int] = None) -> bool:
         """Send ``CUE_OFF`` and return whether it reached the wire.
 
         On success the cue is cleared and, with ``log_stop``, its stop stamp is
@@ -1020,9 +1083,19 @@ class Phase3ControlView(VisionActuator):
         then logged when the retry succeeds. One ``auto:send_failed`` note per
         failure episode (docs/decisions/0238). With no cue flagged the command is
         a belt-and-braces silence and a failure needs no retry. ``trial_index`` /
-        ``iso`` default to the current trial and now."""
+        ``iso`` default to the cue now sounding (its trial AND attempt) and now.
+        A stop owed by a failed send keeps the attempt that started the cue, so
+        it is stamped there even after the re-run was archived (docs/decisions/
+        0303)."""
+        ref = self._active_cue_ref
         if trial_index is None:
-            trial_index = self._task.index if self._task is not None else 0
+            trial_index = (ref[0] if ref is not None else
+                           self._task.index if self._task is not None else 0)
+        if attempt is None:
+            if ref is not None and ref[0] == trial_index:
+                attempt = ref[1]
+            elif self._log is not None:
+                attempt = self._log.attempt_of(trial_index)
         # Stop can have silenced the tone before the worker released its log.
         # Consume that success once, without re-sending or moving its stamp.
         # For an unrecorded run also silence after the worker finishes.
@@ -1033,11 +1106,12 @@ class Phase3ControlView(VisionActuator):
             if log_stop:
                 if self._active_cue == CHOICE:
                     self._log_call(lambda: self._log.choice_cue_stopped(
-                        trial_index, iso))
+                        trial_index, iso, attempt=attempt))
                 elif self._active_cue == RETURN:
                     self._log_call(lambda: self._log.return_cue_stopped(
-                        trial_index, iso))
+                        trial_index, iso, attempt=attempt))
             self._active_cue = None
+            self._active_cue_ref = None
             self._cue_off_pending = None
             return True
         if self._active_cue is None:
@@ -1053,9 +1127,9 @@ class Phase3ControlView(VisionActuator):
                 f"CUE_OFF send failed (not on the wire) - {self._active_cue} "
                 "cue may still be sounding; retrying",
                 trial_index, iso)
-            self._cue_off_pending = (trial_index, log_stop)
+            self._cue_off_pending = (trial_index, attempt, log_stop)
         elif log_stop:
-            self._cue_off_pending = (self._cue_off_pending[0], True)
+            self._cue_off_pending = (*self._cue_off_pending[:2], True)
         return False
 
     def _retry_cue_off(self) -> bool:
@@ -1064,8 +1138,8 @@ class Phase3ControlView(VisionActuator):
         persists the table). A no-op returning False when nothing is owed."""
         if self._cue_off_pending is None:
             return False
-        idx, log_stop = self._cue_off_pending
-        return self._cue_off(idx, log_stop=log_stop) and log_stop
+        idx, attempt, log_stop = self._cue_off_pending
+        return self._cue_off(idx, log_stop=log_stop, attempt=attempt) and log_stop
 
     def _supersede_trial(self, index: int, edit: str, tag: str, text: str,
                          iso: str) -> None:
@@ -1097,24 +1171,97 @@ class Phase3ControlView(VisionActuator):
                 text += " - auto-schedule may be affected (scored trial re-run)"
         self._emit_intervention(tag, text, index, iso)
 
-    def _silence_and_rearm(self) -> None:
+    def _silence_and_rearm(self, *, drop_echoes: bool = False) -> None:
         """Cut any sounding tone and reset the per-trip cue/gate state, so the next
-        trial's cue waits for a fresh up-the-stem excursion from the hub."""
+        trial's cue waits for a fresh up-the-stem excursion from the hub.
+
+        Cue echoes still owed are kept (each names its own attempt, so a late
+        one lands on the archived row), except after a firmware reset, whose
+        pending echoes will never come (``drop_echoes``)."""
         self._cue_off()
         if self._cue_off_pending is not None:
             # Keep retrying the silence, but the owed stop stamp belonged to the
             # interrupted attempt; it must not land on the re-run row.
-            self._cue_off_pending = (self._cue_off_pending[0], False)
+            self._cue_off_pending = (*self._cue_off_pending[:2], False)
         self._choice_cue_on_iso = None
-        self._pending_cue_ack_index = None
-        self._pending_return_cue_ack_index = None
+        if drop_echoes:
+            self._pending_cue_acks = []
+            self._pending_return_cue_acks = []
+            self._pending_reward_acks = []
         self._gate.reset()
         # Drop any pending credential prime + open well visit, so an interrupted
         # trial can't carry a stale top-up window into the next one (ADR-0069).
         if self._well is not None:
             self._well.reset()
         self._reward_trial_index = None
-        self._pending_reward_ack_index = None
+        # The prime's echo (if still owed) stays tied to its own attempt.
+
+    def _label_open_attempts(self, cause: str, iso: str) -> Optional[str]:
+        """Label what is still open as interrupted (docs/decisions/0303) and
+        return the current trial's stage, or None if it had none open.
+
+        Writes only the ending cells: never a choice, score, return or
+        collection, and never a time the rig did not observe. The first label
+        wins, so Stop cannot overwrite an earlier Pause. A reward sent but not
+        yet collected (no first lick) on the latest rewarded trial is labelled
+        ``collection`` on its own row; that is not proof the rat did not drink."""
+        log, task = self._log, self._task
+        if log is None or task is None:
+            return None
+        idx = task.index
+        stage = log.open_stage(idx)
+        if stage is not None:
+            log.attempt_interrupted(idx, iso, stage, cause)
+        # Every reward still awaiting its first lick, however many trials ago:
+        # an incorrect or uncued trial in between does not close it. The
+        # current attempt's own stage label (above) wins over collection.
+        for i in log.open_collections():
+            if i != idx or stage is None:
+                log.attempt_interrupted(i, iso, STAGE_COLLECTION, cause)
+        return stage
+
+    def _interrupt_attempts(self, cause: str, iso: str) -> None:
+        """Pause handling on the actuation thread (docs/decisions/0303): label
+        the open attempts, keep a scored choice and move on to the next trial,
+        and forget the trip so the retry needs a fresh hub-to-stem departure."""
+        stage = self._label_open_attempts(cause, iso)
+        if stage == STAGE_RETURN and self._task is not None:
+            self._task.move_on_after_interrupted_return()
+        elif stage == STAGE_BEFORE_CHOICE and self._task is not None:
+            # An unscored (e.g. UNCUED) trip no longer holds the trial in
+            # flight, so the limit can be judged at the next boundary.
+            self._task.repeat_current()
+        if self._task_events is not None:
+            self._task_events.reset()
+        self._choice_cue_on_iso = None
+        self._last_trip = False
+        if self._log is not None:
+            self._write_log()
+            self._publish_state(armed=self._gate_was_open)
+
+    def _close_run_at_stop(self) -> None:
+        """Stop (docs/decisions/0303), once the worker has released the log:
+        label only an attempt still in progress, as interrupted by Stop, and
+        record which limit ended training if the clock had already expired
+        while a trial was in flight (DC07B-LIMIT-REASON)."""
+        if not self._session_id or self._log is None or self._task is None:
+            return
+        cutoff = self._stop_at
+        iso = cutoff["iso"] if cutoff else _now_iso()
+        if self._interrupt_pending:
+            # A Pause the worker never got to handle keeps its own time/cause,
+            # even if the operator had already pressed Resume.
+            self._interrupt_pending = False
+            self._label_open_attempts(CAUSE_OPERATOR, self._interrupt_iso or iso)
+        self._label_open_attempts(CAUSE_STOP, iso)
+        if self._cap_reached is None:
+            st = self._clock_status()
+            if st is not None and st.expired:
+                snap = self._act_snapshot
+                self._cap_reached = self._cap_record(
+                    self._cap_status(st), self._cap_scored, st.training_s,
+                    self._task.index, iso, snap.session_cap)
+        self._write_log()
 
     def _extend_trials(self, snap: _Phase3Snapshot) -> None:
         """Append one balanced block of trials to the live plan (docs/decisions/
@@ -1161,7 +1308,7 @@ class Phase3ControlView(VisionActuator):
         """
         self._fw_resets += 1
         if self._gate_was_open and not self._withdrawn:
-            self._silence_and_rearm()        # CUE_OFF + per-trip cue/gate/well reset
+            self._silence_and_rearm(drop_echoes=True)  # CUE_OFF + per-trip reset
             self._send_cmd("CUE,VISION")     # host re-owns the DAC (a reboot cleared it)
             note = ("firmware reset detected mid-session - re-asserted CUE,VISION "
                     "(run preserved)")
@@ -1226,7 +1373,7 @@ class Phase3ControlView(VisionActuator):
         # and clicks Stop as usual (the recording is not auto-closed, ADR-0060).
         if snap.paused or self._cap_reached is not None:
             if self._active_cue is not None:
-                self._cue_off()
+                self._cue_off(log_stop=True)
             self._gate.reset()
             self._publish_status(snap)
             return
@@ -1251,6 +1398,32 @@ class Phase3ControlView(VisionActuator):
             # The trial's side is committed by now (every frame's task.update commits
             # the current trial), so record its realized correct side + debias
             # context alongside the start stamp (no-op for the balanced generator).
+            retry = (self._log is not None
+                     and self._log.interrupted_before_choice(idx))
+            fresh = (self._log is not None and not self._log.has_started(idx))
+            if retry or fresh:
+                # A departure that BEGINS an attempt (a first start, or the re-run
+                # of one paused before its choice) is the last chance to honour a
+                # limit that expired while no trial was in flight: after the
+                # previous trial scored, after an interrupted return, or between
+                # the hub and the stem (ADR-0303). The clock is judged here,
+                # before the departure can score.
+                clock_st = self._clock_status()
+                if (self._cap_reached is None and snap.session_cap.enabled
+                        and clock_st is not None and clock_st.expired):
+                    self._on_cap_reached(self._cap_status(clock_st), self._cap_scored,
+                                         clock_st.training_s, idx, iso, snap)
+                    self._write_log()
+                    self._publish_state(armed=snap.gate_open)
+                    return
+            if retry:
+                # Paused before any choice: this fresh departure re-runs the
+                # trial as a new attempt; the interrupted one is kept (ADR-0303).
+                self._task.repeat_current()
+                self._supersede_trial(
+                    idx, EDIT_PAUSE, AUTO_PAUSE_RETRY,
+                    "trial paused before its choice - re-run as a new attempt",
+                    iso)
             self._log_call(lambda: self._log.trial_started(idx, iso))
             self._log_call(lambda: self._log.set_decision(idx))
             # Scope the choice-cue-on stamp to THIS trip: clear it at the trial-start
@@ -1290,6 +1463,9 @@ class Phase3ControlView(VisionActuator):
                 # Never start a cue while a CUE_OFF is still owed: the old tone
                 # may be sounding and the firmware would ignore this CUE_ON
                 # (docs/decisions/0238).
+                # Taken BEFORE the write, so an echo received any time after it
+                # compares as later (docs/decisions/0303).
+                sent_at = time.time()
                 sent = self._cue_off_pending is None and self._send_cmd(cmd)
                 # Record the cue as sounding ONLY when the command reached the wire
                 # (docs/decisions/0173). A dropped send stamps nothing: no onset row,
@@ -1299,9 +1475,12 @@ class Phase3ControlView(VisionActuator):
                 # simply does not play.
                 if sent:
                     self._active_cue = CHOICE
+                    attempt = self._log.attempt_of(idx) if self._log else 1
+                    self._active_cue_ref = (idx, attempt)
                     # Await the firmware CUE,ON echo to stamp this trial's cue onset
                     # on the firmware clock (docs/decisions/0165).
-                    self._pending_cue_ack_index = idx
+                    self._pending_cue_acks = self._owe_ack(
+                        self._pending_cue_acks, idx, attempt, sent_at)
                     # Remember this trip's cue-on stamp so a scored excursion can
                     # carry the relative cue-zone dwell (ADR-0108/0109).
                     self._choice_cue_on_iso = iso
@@ -1319,15 +1498,19 @@ class Phase3ControlView(VisionActuator):
             # than a full-volume bare "CUE_ON,RETURN" (docs/decisions/0150).
             cmd = self._cue_cmd("RETURN", cue, freq)
             if cmd is not None:
+                sent_at = time.time()
                 sent = self._cue_off_pending is None and self._send_cmd(cmd)
                 # Same rule as CHOICE (docs/decisions/0173): log the return cue only
                 # when it reached the wire; a dropped send records nothing and just
                 # notes the failure.
                 if sent:
                     self._active_cue = RETURN
+                    attempt = self._log.attempt_of(idx) if self._log else 1
+                    self._active_cue_ref = (idx, attempt)
                     # Await the firmware CUE,ON return echo to stamp this trial's
                     # return-cue onset on the firmware clock (docs/decisions/0166).
-                    self._pending_return_cue_ack_index = idx
+                    self._pending_return_cue_acks = self._owe_ack(
+                        self._pending_return_cue_acks, idx, attempt, sent_at)
                     self._log_call(lambda: self._log.return_cue_started(
                         idx, d.return_arm or "", cue, iso))
                 elif not self._withdrawn:
@@ -1366,12 +1549,21 @@ class Phase3ControlView(VisionActuator):
                     self._reward_trial_index = dec.trial_index
                     # Await the firmware SOL/REWARD echo to stamp this trial's
                     # reward on the firmware clock (docs/decisions/0165).
-                    self._pending_reward_ack_index = dec.trial_index
+                    self._pending_reward_acks = self._owe_ack(
+                        self._pending_reward_acks, dec.trial_index,
+                        self._log.attempt_of(dec.trial_index) if self._log else 1,
+                        self._last_wire_wall or self._dispatch_started_wall)
                     # Record the RAW prime width for the per-trial reward magnitude
                     # (ADR-0110); bind locals so the deferred call captures values.
                     ti, prime_ms = dec.trial_index, fired.ms
                     self._log_call(
                         lambda: self._log.reward_fired(ti, iso, prime_ms))
+                    wire = self._last_wire_wall
+                    if wire is not None:
+                        # The socket may have made the command wait after the
+                        # decision: a lick before THIS time is not collection.
+                        wire_iso = receipt_iso(wire)
+                        self._log_call(lambda: self._log.reward_sent(ti, wire_iso))
                     changed = True
                 elif fired is not None:
                     self._well.cancel_prime()
@@ -1552,7 +1744,12 @@ class Phase3ControlView(VisionActuator):
     def _on_idle(self, snap) -> None:
         """No item arrived for a moment (actuation thread): a time limit
         still fires with no new frame. It ends training at the next safe
-        point as the frame path does, judged on the last frame seen."""
+        point as the frame path does, judged on the last frame seen. A Pause
+        is acted on here too, so it never waits for a camera frame."""
+        if self._session_id and not (self._withdrawn or self._sealed):
+            self._handle_pending_interrupt()
+            if self._cue_off_pending is not None and self._retry_cue_off():
+                self._write_log()
         if (self._cap_reached is not None or self._withdrawn or self._sealed
                 or self._paused or not self._session_id or self._task is None
                 or not snap.session_cap.enabled or self._active_cue is not None
@@ -1583,17 +1780,24 @@ class Phase3ControlView(VisionActuator):
                 return None
             return self._clock.record(self._cap_scored, self._clock_now())
 
+    @staticmethod
+    def _cap_record(status, completed: int, elapsed_s: float,
+                    trial_index: int, iso: str, cap) -> dict:
+        """The ``session_cap.reached`` record (docs/decisions/0190)."""
+        return {
+            "reason": status.reason, "iso": iso, "trial_index": trial_index,
+            "completed": int(completed), "elapsed_s": round(float(elapsed_s), 1),
+            "max_trials": cap.max_trials, "max_minutes": cap.max_minutes,
+        }
+
     def _on_cap_reached(self, status, completed: int, elapsed_s: float,
                         trial_index: int, iso: str, snap: _Phase3Snapshot) -> None:
         """The session cap just fired (docs/decisions/0190): record it, silence
         the rig, and post the auto-note that tells the operator what the rat
         earned. From the next tick ``_process_frame`` takes the frozen branch."""
         cap = snap.session_cap
-        self._cap_reached = {
-            "reason": status.reason, "iso": iso, "trial_index": trial_index,
-            "completed": int(completed), "elapsed_s": round(float(elapsed_s), 1),
-            "max_trials": cap.max_trials, "max_minutes": cap.max_minutes,
-        }
+        self._cap_reached = self._cap_record(status, completed, elapsed_s,
+                                             trial_index, iso, cap)
         if self._active_cue is not None:
             self._cue_off(trial_index, iso)
         self._gate.reset()
@@ -1611,21 +1815,24 @@ class Phase3ControlView(VisionActuator):
                                 extra={"cap": dict(self._cap_reached),
                                        "water_target": target})
 
-    def _process_lick(self, iso: str, fw_ms, mono: float) -> None:
+    def _process_lick(self, iso: str, fw_ms, mono: float,
+                      topup_ok: bool = True) -> None:
         """A center-well lick from the serial thread: record its time in the data
         log (ADR-0047) AND feed the shared dispenser so a lick while camping at
         the well tops up the reward, up to max_topups (ADR-0068/0069)."""
         changed = False
         rt = self._reward_trial_index
+        # The log decides which reward (if any) this lick collects, by when the
+        # lick was RECEIVED against when each reward reached the wire (ADR-0303).
+        if self._log is not None and self._log.lick(iso, fw_ms):
+            changed = True
         if (self._log is not None and rt is not None
                 and self._log.lick_precedes_reward(rt, iso)):
             # Received before this trial's reward command but handed to the task
-            # after it (delayed callbacks): neither its collection nor a top-up
-            # (DC02-LICK-ORDER, ADR-0302). A later genuine lick still counts.
-            return
-        if self._log is not None and self._log.lick(iso, fw_ms):
-            changed = True
-        if self._may_send() and self._well is not None and self._center_lick is not None:
+            # after it (delayed callbacks): no top-up (DC02-LICK-ORDER, ADR-0302).
+            topup_ok = False
+        if (topup_ok and self._may_send() and self._well is not None
+                and self._center_lick is not None):
             res = self._well.on_lick(self._center_lick, mono, credit_pending=False)
             for fire in res.actions:
                 if self._dispatch_fire(fire):
@@ -1641,42 +1848,81 @@ class Phase3ControlView(VisionActuator):
             self._write_log()
             self._publish_state(armed=self._gate_was_open)
 
-    def _process_cue_ack(self, fw_ms, seed=None) -> None:
+    def _process_cue_ack(self, fw_ms, seed=None, recv_wall=None) -> None:
         """Bind a firmware CHOICE cue-on echo's ms (and AM noise seed) to the
         pending trial's choice_cue_on_fw_ms (docs/decisions/0165, 0222). First echo
-        wins (the pending index is cleared once bound); an echo with no pending cue
-        is ignored."""
-        idx = self._pending_cue_ack_index
-        if idx is None:
+        wins; an echo with no pending cue is ignored. When a Pause re-ran the
+        trial, two cues can be owed and both echoes can arrive after the second
+        was sent. The firmware answers each CUE_ON in the order sent, so the
+        echo belongs to the OLDEST owed cue whose command had been sent when the
+        echo was received; an echo received before every owed command cannot
+        be theirs and is ignored (docs/decisions/0303)."""
+        self._pending_cue_acks, taken = self._take_ack(
+            self._pending_cue_acks, recv_wall)
+        if taken is None:
             return
-        self._pending_cue_ack_index = None
+        idx, attempt, _sent = taken
         if self._log is not None:
-            self._log.cue_acked(idx, fw_ms, seed)
+            self._log.cue_acked(idx, fw_ms, seed, attempt=attempt)
             self._write_log()
 
-    def _process_return_cue_ack(self, fw_ms, seed=None) -> None:
+    def _process_return_cue_ack(self, fw_ms, seed=None, recv_wall=None) -> None:
         """Bind a firmware RETURN cue-on echo's ms to the pending trial's
-        return_cue_on_fw_ms (docs/decisions/0166). First echo wins; an echo with no
-        pending return cue is ignored (e.g. the return cue is disabled)."""
-        idx = self._pending_return_cue_ack_index
-        if idx is None:
+        return_cue_on_fw_ms (docs/decisions/0166), by the same oldest-sent-first
+        rule as the CHOICE echo. First echo wins; an echo with no pending
+        return cue is ignored (e.g. the return cue is disabled)."""
+        self._pending_return_cue_acks, taken = self._take_ack(
+            self._pending_return_cue_acks, recv_wall)
+        if taken is None:
             return
-        self._pending_return_cue_ack_index = None
+        idx, attempt, _sent = taken
         if self._log is not None:
-            self._log.return_cue_acked(idx, fw_ms, seed)
+            self._log.return_cue_acked(idx, fw_ms, seed, attempt=attempt)
             self._write_log()
 
-    def _process_reward_ack(self, fw_ms) -> None:
+    @staticmethod
+    def _owe_ack(owed: list, idx: int, attempt: int, sent_at: float) -> list:
+        """Add a command whose echo is owed. Nothing is dropped here: echoes are
+        processed in the order they were received, so one still owed from an
+        earlier trial is simply the oldest, even when the host handles the
+        echoes of several trials only after all their commands (ADR-0303)."""
+        return (owed + [(idx, attempt, sent_at)])[-_MAX_OWED_ECHOES:]
+
+    @staticmethod
+    def _take_ack(owed: list, recv_wall):
+        """``(rest, taken)``: the owed cue an echo received at ``recv_wall``
+        belongs to, or ``(owed, None)`` when none can (no wall time = oldest).
+
+        The firmware answers in the order commanded, so the echo is the oldest
+        owed command sent at or before its receipt. An entry older than
+        ``_ECHO_WINDOW_S`` at that moment, while a newer one sent in time is
+        waiting, had its echo lost: it is dropped (its cell stays blank, so a
+        missing echo is never mistaken for another trial's)."""
+        if recv_wall is None:
+            return (owed[1:], owed[0]) if owed else (owed, None)
+        cand = [i for i, e in enumerate(owed) if e[2] <= recv_wall]
+        fresh = [i for i in cand if recv_wall - owed[i][2] <= _ECHO_WINDOW_S]
+        if not cand:
+            return owed, None
+        pick = fresh[0] if fresh else cand[0]
+        stale = [i for i in cand if i < pick]
+        rest = [e for i, e in enumerate(owed) if i != pick and i not in stale]
+        return rest, owed[pick]
+
+    def _process_reward_ack(self, fw_ms, recv_wall=None) -> None:
         """Bind the first firmware SOL/REWARD echo after a prime to the pending
         trial's reward_cmd_fw_ms (docs/decisions/0165). First echo wins, so a
         later lick top-up echo does not overwrite the prime's firmware time; an
-        echo with no pending prime is ignored."""
-        idx = self._pending_reward_ack_index
-        if idx is None:
+        echo with no pending prime is ignored. The echo has no command id, so
+        this stays "the first echo after the prime": a manual pulse echoed
+        first would be taken for it (a documented limit, docs/decisions/0303)."""
+        self._pending_reward_acks, taken = self._take_ack(
+            self._pending_reward_acks, recv_wall)
+        if taken is None:
             return
-        self._pending_reward_ack_index = None
+        idx, attempt, _sent = taken
         if self._log is not None:
-            self._log.reward_acked(idx, fw_ms)
+            self._log.reward_acked(idx, fw_ms, attempt=attempt)
             self._write_log()
 
     def _log_call(self, fn) -> None:
@@ -1992,6 +2238,8 @@ class Phase3ControlView(VisionActuator):
         suppress it) and accumulate the dispensed volume. Falls back to a direct
         R<port> send (no backstop; fired only if the send reached the wire) if no
         dispatcher is wired. ADR-0054/0068/0238."""
+        self._last_wire_wall = None
+        self._dispatch_started_wall = time.time()
         if not self._may_send():
             return False
         if self._dispatcher is None:
@@ -2009,6 +2257,7 @@ class Phase3ControlView(VisionActuator):
         if rec.fired:
             self._reward_ul += rec.volume_ul
             self._reward_pulses += 1
+            self._last_wire_wall = rec.sent_wall
         elif rec.suppressed_reason == "send_failed":
             self._note_reward_send_failed(fire)
         return rec.fired
@@ -3267,6 +3516,7 @@ class Phase3ControlView(VisionActuator):
             return False
         # The worker has released the log. Record the earlier success or
         # retry a failed send, independently of widget updates or on_stop.
+        self._close_run_at_stop()
         had_cue = self._active_cue is not None
         if self._gate_was_open or had_cue or self._cue_off_pending:
             if self._cue_off_pending:
@@ -3290,14 +3540,15 @@ class Phase3ControlView(VisionActuator):
         self._paused = False
         self._interrupt_pending = False
         self._well = None
-        self._pending_cue_ack_index = self._pending_return_cue_ack_index = None
-        self._pending_reward_ack_index = None
+        self._pending_cue_acks = []
+        self._pending_return_cue_acks = []
+        self._pending_reward_acks = []
         self._publish_state(armed=False)
         if self._state is not None:
             self._state = replace(self._state, finished=True, cap_reached=None)
         self._status_text = self._write_warn() + "Phase 3 stopped - final results"
         if self._cue_off_pending:
-            self._cue_off_pending = (self._cue_off_pending[0], False)
+            self._cue_off_pending = (*self._cue_off_pending[:2], False)
             return "CUE_OFF not sent - check sound and broker connection"
         return "Phase 3 stopped"
 

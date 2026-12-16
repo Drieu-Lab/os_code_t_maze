@@ -387,7 +387,9 @@ The trial file's `ended_by`, `interrupt_iso`, `interrupt_stage` and
 `interrupt_cause` say when, where (before the choice, during the return, or
 during collection) and why. It describes how the attempt ended, not whether the
 choice was right: an unscored attempt is not an error, and the interruption time
-is never an observed return to the hub. See ADR-0302.
+is never an observed return to the hub. Pause and Stop fill these labels; a trial
+paused before its choice re-runs as a new attempt (`edit` = `pause`) after the
+rat's next fresh departure. See ADR-0302 and ADR-0303.
 
 ### Intervention tag
 A short, reusable label the operator applies to a [stamped note

@@ -70,6 +70,10 @@ AUTO_BACK = "auto:back"
 # planned trial. Recorded on the timeline so a reader/operator can see when and how
 # often the rig failed to cue the animal.
 AUTO_UNCUED = "auto:uncued"
+# A trial the operator paused BEFORE its choice was scored was re-run as a new
+# attempt on the first fresh departure after Resume (docs/decisions/0303); the
+# interrupted attempt is kept in the trial file, labelled interrupted.
+AUTO_PAUSE_RETRY = "auto:pause_retry"
 # A cue command that did NOT reach the wire (docs/decisions/0173): the socket to
 # the broker was down or the send raised, so the tone did not actually play. The
 # rig does NOT log a cue onset for it (a cue is recorded only when it went out),

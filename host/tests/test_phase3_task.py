@@ -244,27 +244,6 @@ class TestManualControls(unittest.TestCase):
         self.assertIsNotNone(d.outcome)
         self.assertEqual(d.trial_index, 0)
 
-    def test_step_back_decrements_and_floors_at_zero(self):
-        t = make_task()
-        c0 = t.current_correct_arm()
-        t.update(frame(choice_committed=side_of(c0), outbound_used_stem=True))
-        t.update(frame(loop_closed=side_of(c0)))
-        self.assertEqual(t.index, 1)
-        self.assertEqual(t.step_back(), 0)
-        self.assertEqual(t.index, 0)
-        self.assertEqual(t.step_back(), 0)             # floored at 0
-
-    def test_step_back_reenables_scoring_after_advance(self):
-        t = make_task()
-        c0 = t.current_correct_arm()
-        t.update(frame(choice_committed=side_of(c0), outbound_used_stem=True))
-        t.update(frame(loop_closed=side_of(c0)))       # advanced to trial 1
-        t.step_back()                                  # back to trial 0
-        d = t.update(frame(choice_committed=side_of(t.current_correct_arm()),
-                           outbound_used_stem=True))
-        self.assertEqual(d.trial_index, 0)
-        self.assertIsNotNone(d.outcome)
-
 
 # --------------------------------------------------------------------------- #
 # End-to-end integration: real MazeStateEstimator -> TaskEvents -> Phase3Task  #

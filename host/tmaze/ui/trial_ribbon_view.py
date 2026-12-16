@@ -34,7 +34,7 @@ from tmaze.core.cue_command import letter_cue_label, short_cue_label
 from tmaze.core.phase3.phase3_ribbon import (
     RIBBON_AFTER, RIBBON_BEFORE, RibbonRow, all_ribbon_rows, ribbon_rows)
 from tmaze.core.phase3.phase3_log import Phase3StateSnapshot
-from tmaze.core.phase3.phase3_task import ABANDONED, CORRECT
+from tmaze.core.phase3.phase3_task import ABANDONED, CORRECT, UNCUED
 
 try:
     from tmaze.ui.tooltips import tip
@@ -414,6 +414,10 @@ class TrialRibbonView:
             # Operator-abandoned trial (Skip / Repeat): neutral, not a scored
             # correct/incorrect (docs/decisions/0058).
             cell["outcome"].configure(bg=bg, fg=_FG_MUTED, text="SKIP")
+        elif row.outcome == UNCUED:
+            # No cue sounded on this trip: it is re-run and is not a wrong
+            # choice, so never show it red (docs/decisions/0171, 0303).
+            cell["outcome"].configure(bg=bg, fg=_FG_MUTED, text="NO CUE")
         elif row.resolved:
             ok = row.outcome == CORRECT
             cell["outcome"].configure(

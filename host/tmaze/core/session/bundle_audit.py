@@ -450,7 +450,7 @@ def _check_lick_order(rows: Sequence[dict], sid: str) -> List[Issue]:
     out: List[Issue] = []
     for r in rows:
         lick, reward = _iso_s(r.get("lick_time_iso")), _iso_s(r.get("reward_cmd_iso"))
-        if lick is not None and reward is not None and lick < reward - 0.001:
+        if lick is not None and reward is not None and lick < reward:
             n, a = r.get("trial"), str(r.get("attempt", "")).strip() or "1"
             out.append(_issue("trials", ERROR, sid, f"lick_order:{n}:{a}",
                               f"trial {n} (attempt {a}): lick_time_iso is before "

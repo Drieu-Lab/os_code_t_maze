@@ -48,6 +48,9 @@ class RigClient:
 
         self._sock: Optional[socket.socket] = None
         self._sock_lock = threading.Lock()  # serializes writes
+        # When THIS thread's latest send was written (after any wait for the
+        # socket), so a caller can order serial lines against its command.
+        self._written = threading.local()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -138,6 +141,16 @@ class RigClient:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
+    def last_write_wall(self) -> Optional[float]:
+        """Wall time at which the calling thread's latest :meth:`send` began
+        writing to the socket, after any wait for it; None before any send."""
+        return getattr(self._written, "wall", None)
+
+    def last_write_mono(self) -> Optional[float]:
+        """:meth:`last_write_wall` on the monotonic clock (receipt times of
+        serial lines are monotonic too, so the two compare directly)."""
+        return getattr(self._written, "mono", None)
+
     def send(self, cmd: str, *, may_send: Optional[Callable[[], bool]] = None) -> bool:
         """Send a single command line to the broker (newline appended).
 
@@ -158,6 +171,8 @@ class RigClient:
             sock = self._sock
             if (may_send is not None and not may_send()) or sock is None:
                 return False
+            self._written.wall = time.time()
+            self._written.mono = time.monotonic()
             sock.sendall(data)
             return True
         except OSError as exc:

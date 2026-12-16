@@ -4975,6 +4975,8 @@ referenced from those ADRs resolve.
 
 | ID | Title | Implemented in |
 |----|-------|----------------|
+| FW-0115 | Back during an unfinished return loses the open attempt - Back removed | [ADR-0304](decisions/0304-remove-back-and-keep-a-started-trial-past-the-limit.md) |
+| FW-0114 | Time limit after a retreat to the hub - decided: a started trial finishes | [ADR-0304](decisions/0304-remove-back-and-keep-a-started-trial-past-the-limit.md) |
 | FW-0113 | Stop ends Phase 3 automatic rewards and leaves read-only results | [ADR-0287](decisions/0287-stop-closes-the-task.md) |
 | FW-0085 | Trigger the cue from DeepLabCut-Live's head centre - a Tracking-tab switch makes the head centre the task's position (CoM fallback, per-frame source in the sidecar, format 7); the offline comparison moved to FW-0089 | [ADR-0230](decisions/0230-dlc-head-as-task-position.md) |
 | FW-0002 | Head-vs-body orientation (heading) from the tracker - done as a learned head direction, recorded live when head tracking is on | [ADR-0219](decisions/0219-learned-head-point.md), [ADR-0220](decisions/0220-record-head-points.md) |

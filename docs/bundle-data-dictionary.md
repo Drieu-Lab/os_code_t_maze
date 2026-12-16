@@ -93,12 +93,15 @@ numbers of fields per line type, so read it line by line.
 
 ### Trap 2 - superseded attempts and `UNCUED` trials
 
-The trial file keeps every attempt. When the operator presses Repeat or Back,
+The trial file keeps every attempt. When the operator presses Repeat (or Back, in files before
+[ADR-0304](decisions/0304-remove-back-and-keep-a-started-trial-past-the-limit.md) removed it),
 or the rat makes a trial trip with no cue, the old attempt stays with
 `superseded = 1` and the re-run gets `attempt = 2` and an `edit` of
-`repeat` / `back` / `uncued` ([ADR-0119](decisions/0119-trial-edit-append-only-history.md),
+`repeat` / `back` / `uncued` / `pause` ([ADR-0119](decisions/0119-trial-edit-append-only-history.md),
 [0171](decisions/0171-uncued-commit-is-not-a-trial.md)). **Drop `superseded == 1` rows
-before counting anything.** A row that still says `UNCUED` (not re-run before
+before counting behaviour (trials, accuracy), but not before counting water:**
+a preserved attempt can hold a paid reward (`reward_cmd_iso`, `topups`) and
+every paid pulse is water the rig delivered (a pulse sent does not prove it was drunk). A row that still says `UNCUED` (not re-run before
 the session ended) was not a choice: leave it out of accuracy. `ABANDONED` rows
 are not choices either. No Cohort 1 session has any of these rows, but Cohort 2
 sessions can.
@@ -107,8 +110,19 @@ From trial-file `proto=14` ([ADR-0302](decisions/0302-lick-order-and-attempt-end
 four trailing columns say how an attempt *ended*: `ended_by` (`interrupted`,
 `completed` or blank), `interrupt_iso`, `interrupt_stage` (`before_choice`,
 `return` or `collection`) and `interrupt_cause` (`operator`, `fault` or `stop`).
-They are blank in older files and until a controller fills them, so blank means
-"not recorded", never "not interrupted". An interruption is independent of the
+They are blank in older files, so blank means "not recorded", never "not
+interrupted". From [ADR-0303](decisions/0303-interrupted-attempts-in-both-tasks.md)
+Pause and Stop fill them: an attempt paused before any choice stays as an
+unscored, labelled `superseded` row and its trial re-runs with `edit = pause`
+after the rat's next fresh departure (never after the time limit or Stop); a
+scored choice whose return or collection was interrupted keeps its score
+(`interrupt_stage` `return` or `collection`) and the task moves on. After an
+interrupted `return` `trial_end_iso` is blank (never Stop or Pause time); after
+an interrupted `collection` the completed return stays recorded. Neither is re-run. In short, **before the choice the trial is
+retried; after it the trial continues and the next one starts.** A collection
+lick received before the Pause but delivered after it is still recorded for the
+reward it collected. Stop labels only an attempt still in
+progress. An interruption is independent of the
 choice: an unscored attempt is not an incorrect one and does not enter accuracy,
 a scored choice stays scored when the return was interrupted, and
 `interrupt_iso` is never a return or a collection time. A missing
@@ -116,7 +130,7 @@ a scored choice stays scored when the return was interrupted, and
 
 `lick_time_iso` is the host **receipt** time of the lick line (the same stamp as
 the serial capture; every other `*_iso` is a host decision time). It is never
-earlier than `reward_cmd_iso`. Sessions recorded by earlier code could, when
+earlier than `reward_cmd_iso` (the audit flags a lick even 1 ms earlier). Sessions recorded by earlier code could, when
 serial lines reached the task late, hold a lick that was received *before* the
 reward: the bundle check now flags those rows (`trials:lick_order`), and their
 collection time is wrong; the lick lines in the serial file are unaffected.

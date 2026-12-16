@@ -90,6 +90,11 @@ class RewardRecord:
     pulse_ms: int
     volume_ul: float = 0.0
     suppressed_reason: Optional[str] = None
+    # Wall time the command was written to the broker socket (after any wait
+    # for it), when the sender can say; None otherwise. It lets a task order a
+    # lick against the reward it could actually have collected (ADR-0303).
+    sent_wall: Optional[float] = None
+    sent_mono: Optional[float] = None   # the same instant, monotonic clock
 
 
 class RewardDispatcher:
@@ -98,8 +103,12 @@ class RewardDispatcher:
     def __init__(self, send: Optional[Callable[[str], None]],
                  *, min_interval_ms: int = DEFAULT_GLOBAL_MIN_INTERVAL_MS,
                  active_liquid: str = DEFAULT_REWARD_LIQUID,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 send_stamp: Optional[Callable[[], Optional[float]]] = None,
+                 send_mono_stamp: Optional[Callable[[], Optional[float]]] = None) -> None:
         self._send = send
+        self._send_stamp = send_stamp
+        self._send_mono_stamp = send_mono_stamp
         self._min_interval_ms = int(min_interval_ms)
         self._active_liquid = normalize_liquid(active_liquid)
         self._clock = clock
@@ -174,12 +183,22 @@ class RewardDispatcher:
                     fired=False, reason=reason, rule_id=rule_id, port=port,
                     pulse_ms=ms, volume_ul=0.0, suppressed_reason=failure)
             self._last_fire_now = now
+            try:
+                sent_wall = self._send_stamp() if self._send_stamp else None
+            except Exception:
+                sent_wall = None
+            try:
+                sent_mono = (self._send_mono_stamp()
+                             if self._send_mono_stamp else None)
+            except Exception:
+                sent_mono = None
             return RewardRecord(
                 fired=True, reason=reason, rule_id=rule_id, port=port,
                 pulse_ms=ms,
                 volume_ul=reward_volume_ul(ms, port=port,
                                            liquid=self._active_liquid),
-                suppressed_reason=None)
+                suppressed_reason=None, sent_wall=sent_wall,
+                sent_mono=sent_mono)
 
     def _send_failure(self, cmd: str) -> Optional[str]:
         """Send once and return the reason if unsuccessful. Only the final

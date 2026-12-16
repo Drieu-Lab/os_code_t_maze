@@ -171,6 +171,20 @@ class Phase3Task:
             self._index += 1
         return abandoned
 
+    def move_on_after_interrupted_return(self) -> bool:
+        """A scored trial's return lap was interrupted (Pause or Stop): keep the
+        score and go on to the next trial without waiting for a return lap that
+        may never be observed (docs/decisions/0303). True iff it moved on; a
+        trial that is not awaiting its return, or whose trip was UNCUED (the
+        planned trial re-runs), is left alone."""
+        if not self._awaiting_return or self._uncued_pending:
+            return False
+        self._awaiting_return = False
+        self._uncued_pending = False
+        if self._index < len(self.seq):
+            self._index += 1
+        return True
+
     def repeat_current(self) -> int:
         """Abandon the current trial but stay on it, to be re-run (Repeat button).
 
@@ -178,17 +192,6 @@ class Phase3Task:
         next up-the-stem excursion; the cursor does not move. Returns the index."""
         self._awaiting_return = False
         self._uncued_pending = False
-        return self._index
-
-    def step_back(self) -> int:
-        """Step the cursor back one trial (Back button; undo an accidental advance).
-
-        Clears the awaiting-return latch and decrements the index (floored at 0).
-        Returns the new current index."""
-        self._awaiting_return = False
-        self._uncued_pending = False
-        if self._index > 0:
-            self._index -= 1
         return self._index
 
     # ---------------------------------------------------------------- reads

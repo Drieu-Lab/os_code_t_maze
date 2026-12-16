@@ -317,6 +317,11 @@ Session Start. It differs from a Phase 3 bundle in these places:
   Phase dropdown), `rules_saved` (Save) and `rules_reloaded` (Reload), with
   the profile key in `detail` (and the error text if a reload failed). From
   ADR-0281 those controls are locked while recording, so new files have none.
+  A Pause (or a Stop reached while paused) that drops an unspent credit or the
+  rest of a primed visit adds one `interrupted` row (ADR-0303; `detail`
+  `{dropped, credit, visit, topups_used, topups_dropped}`); a dropped free
+  first-reward visit adds a second row whose `detail` also has `source:
+  first_reward`. Nothing is paid for either afterwards.
   A profile with the one-off first reward (ADR-0272) adds `first_reward` /
   `first_reward_topup` reward rows, or one `first_reward_skipped` row
   (`detail` `{"reason": "earned_first", "earned": <event>}`) when an earned

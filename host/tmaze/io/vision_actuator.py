@@ -80,6 +80,11 @@ class VisionActuator:
         self._started_at = None
         self._permit = None
         self._gate_times = ()  # alternating open/closed instants in this recording
+        # Pause bookkeeping (docs/decisions/0303): the instant of the latest
+        # Resume, so an observation captured before it (a frame stamped during
+        # the Pause, or a lick received during it) can never act afterwards.
+        self._was_paused = False
+        self._resumed_at = None
         self._worker = threading.local()
         self._unwatch_gate = None
 
@@ -103,13 +108,25 @@ class VisionActuator:
 
     def _update_gate(self, now):
         opened = self._act_snapshot.gate_open
+        began = False
         if opened != bool(len(self._gate_times) % 2):
             if opened and self._pipeline is not None:
                 # Position history for automatic decisions begins at this
                 # same instant. No frame can enter until admission reopens.
                 now = self._pipeline.begin_actuation()
+                began = True
             self._gate_times += (now,)
-        if not opened or getattr(self._act_snapshot, "paused", False):
+        paused = bool(getattr(self._act_snapshot, "paused", False))
+        if self._was_paused and not paused:
+            if opened and not began and self._pipeline is not None:
+                # Resume with the gate still open starts fresh position history
+                # too: the dwell, the body estimate and any held DLC head point
+                # captured before Resume (or of unknown origin) can never
+                # stand in for a new sighting (docs/decisions/0303).
+                now = self._pipeline.begin_actuation()
+            self._resumed_at = now
+        self._was_paused = paused
+        if not opened or paused:
             self._permit = None
         elif self._permit is None:
             # A waiting sender must never borrow permission from a later opening.
@@ -141,6 +158,14 @@ class VisionActuator:
         stamp = getattr(info, "recv_mono", None)
         return self._started_at is not None and stamp is not None and stamp < self._started_at
 
+    def _before_resume(self, info) -> bool:
+        """True for a serial line the host received before the latest Resume
+        (e.g. a lick during the Pause, handed over late). It must not top up
+        or earn anything after Resume (docs/decisions/0303)."""
+        stamp = getattr(info, "recv_mono", None)
+        return (self._resumed_at is not None and stamp is not None
+                and stamp < self._resumed_at)
+
     def _may_send(self) -> bool:
         return self.command_permission() is not None
 
@@ -151,6 +176,8 @@ class VisionActuator:
                 return False
             self._started_at = None
             self._gate_times = ()
+            self._was_paused = False
+            self._resumed_at = None
         return (self._act_thread is not None and self._act_thread.is_alive()
                 and self._wait_for_worker())
 
@@ -230,6 +257,10 @@ class VisionActuator:
             if item[0] == "frame" and self._started_at is not None:
                 stamp = getattr(item[1], "mono_ts", None)
                 since = self._gate_times[-1] if self._gate_times else self._started_at
+                if self._resumed_at is not None:
+                    # A frame captured before Resume, even if delivered after it,
+                    # cannot supply the fresh hub observation a retry needs.
+                    since = max(since, self._resumed_at)
                 if stamp is not None and stamp < since:
                     return
             try:
@@ -259,6 +290,16 @@ class VisionActuator:
                 if (item[0] in ("frame", "cmd") and item != ("cmd", "version")
                         and permit is not self._permit and self._permit is not None):
                     continue
+                if item[0] == "frame" and self._started_at is not None:
+                    # A frame admitted before a Resume can still be queued behind
+                    # it: judge its capture time again now, so it cannot stand in
+                    # for the fresh observation a retry needs.
+                    stamp = getattr(item[1], "mono_ts", None)
+                    since = self._gate_times[-1] if self._gate_times else self._started_at
+                    if self._resumed_at is not None:
+                        since = max(since, self._resumed_at)
+                    if stamp is not None and stamp < since:
+                        continue
                 snapshot = self._act_snapshot
                 self._worker.times = self._gate_times
                 self._worker.permit = permit

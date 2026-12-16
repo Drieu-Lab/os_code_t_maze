@@ -133,22 +133,30 @@ class TaskEvents:
         self._recording = recording
         self.reset()
 
-    def reset(self, *, reopening: bool = False) -> None:
+    def reset(self, *, reopening: bool = False, after_pause: bool = False) -> None:
+        """Clear the per-trip memory. ``reopening`` keeps the session's
+        same-side run counters (a Pause or a gate flicker must not forget how
+        many laps went one way, or a withheld side pays again; docs/decisions/
+        0303). ``after_pause`` also closes the current excursion: where the rat
+        is on Resume is a first sighting, so it earns only after a return to the
+        hub (movement during a Pause never earns on Resume)."""
         # The shared estimator runs across animals (ADR-0041). In a recording,
         # its first edge can have started before this gate opened (ADR-0299).
         self._seen_hub = not self._recording
         self._waiting_for_position = self._recording
         self._initial_stem = False
         self._prev_at_well = False
-        self._last_loop_side: Optional[str] = None
-        self._same_side_run = 0
-        self._left_loops = 0
-        self._right_loops = 0
-        # Same-side run over STEM-GATED choice entries (the Phase 2b choice-side
-        # anti-bias reads this; see docs/decisions/0030). Tracked separately from
-        # the closed-loop run because 2b credits at choice entry, not loop close.
-        self._last_choice_side: Optional[str] = None
-        self._same_side_choice_run = 0
+        if not reopening:
+            self._last_loop_side: Optional[str] = None
+            self._same_side_run = 0
+            self._left_loops = 0
+            self._right_loops = 0
+            # Same-side run over STEM-GATED choice entries (the Phase 2b
+            # choice-side anti-bias reads this; see docs/decisions/0030). Tracked
+            # separately from the closed-loop run because 2b credits at choice
+            # entry, not loop close.
+            self._last_choice_side: Optional[str] = None
+            self._same_side_choice_run = 0
         # Once-per-outbound-excursion choice-commit latch (docs/decisions/0055,
         # FW-0020): True while the current hub->...->hub trip has not yet committed
         # a choice. Re-armed on HUB presence, consumed on the FIRST choice-arm
@@ -160,6 +168,8 @@ class TaskEvents:
         # already consumed in this recording still needs a return to HUB.
         if not reopening:
             self._excursion_open = True
+        elif after_pause:
+            self._excursion_open = False
         self._trip_id = 0
         # "This trip set off up the stem" (docs/decisions/0067): armed on the
         # HUB->CENTRAL_STEM departure, cleared while the animal is at the HUB.

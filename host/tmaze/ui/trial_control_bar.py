@@ -3,7 +3,7 @@ trial_control_bar.py - operator trial-control buttons for the Rig view.
 
 A small Tk widget: a vertical column of buttons the operator uses to steer a live
 host-owned Phase 3 run (docs/decisions/0046) without leaving the Rig view - Skip,
-Repeat, Back, +Trials, and Pause/Resume (no Restart: Stop, then Start). It fills the empty right-hand
+Repeat, +Trials, and Pause/Resume (no Restart: Stop, then Start). It fills the empty right-hand
 area beside the trial ribbon and the live-stats panel (docs/decisions/0058).
 
 It owns no task state: each button calls a callback wired to the live Phase 3
@@ -41,7 +41,6 @@ POLL_INTERVAL_MS = 150
 _BUTTONS = (
     ("skip", "Skip trial", "phase3.skip"),
     ("repeat", "Repeat trial", "phase3.repeat"),
-    ("back", "Back", "phase3.back"),
     ("extend", "+Trials", "phase3.extend"),
     ("pause", "Pause", "phase3.pause"),
     # Manual override of the closed-loop debias scheduler (debias_blocks /
@@ -149,9 +148,8 @@ class TrialControlBar:
 
     def _refresh(self) -> None:
         """Enable/disable each button from the published snapshot and switch the
-        Pause label. Skip/Repeat/Back/Extend/Pause need a live (armed) session;
-        Back additionally needs a trial to go back to.
-        Repeat/Back are additionally DISABLED while an intervention or probe block
+        Pause label. Skip/Repeat/Extend/Pause need a live (armed) session.
+        Repeat is additionally DISABLED while an intervention or probe block
         is running, so a re-scored trial can't change the block's length
         (docs/decisions/0187).
         """
@@ -176,7 +174,7 @@ class TrialControlBar:
         probe_armed = bool(getattr(state, "probe_armed", True)) if has_state else True
         probe_active = bool(has_state
                             and getattr(state, "probe_state", "NORMAL") == "ACTIVE")
-        # Hand Repeat/Back are DISABLED while a closed-loop scheduler block is
+        # Hand Repeat is DISABLED while a closed-loop scheduler block is
         # actually running - an intervention block (side-bias / de-alternation) or a
         # probe block. Re-running a SCORED trial would feed the scheduler a second
         # outcome for that index, and inside a block that also perturbs the
@@ -189,7 +187,6 @@ class TrialControlBar:
         enabled = {
             "skip": armed,
             "repeat": armed and not editing_locked,
-            "back": armed and current > 0 and not editing_locked,
             "extend": armed,
             "pause": armed or self._rules_pausable(),
             "debias": armed and debias_on,

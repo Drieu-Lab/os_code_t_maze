@@ -104,9 +104,17 @@ class FirstReward:
             self._reset()
         self.allowed = allowed
 
-    def interrupt(self) -> None:
-        """Pause: drop the open visit and its top-ups (docs/decisions/0301)."""
+    def interrupt(self) -> Optional[dict]:
+        """Pause: drop the open visit and its top-ups (docs/decisions/0301).
+        Returns what was dropped if a free-reward visit was open, else None
+        (docs/decisions/0303)."""
+        dropped = None
+        if self._visit_open:
+            dropped = {"dropped": "visit", "credit": False, "visit": True,
+                       "source": "first_reward", "topups_used": self._topups,
+                       "topups_dropped": max(0, self.max_topups - self._topups)}
         self._reset()
+        return dropped
 
     def delivered(self, ok: bool) -> None:
         """The outcome of the first-reward pulse: ``ok`` False (blocked) makes

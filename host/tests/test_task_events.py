@@ -348,6 +348,18 @@ class TestSameSideRun(unittest.TestCase):
         self.assertEqual(f.same_side_run, 1)
         self.assertEqual(f.right_loops, 1)
 
+    def test_reopening_after_a_pause_keeps_the_run_and_closes_the_excursion(self):
+        """DC-B-1215-01 P0-4: Pause/Resume is not a new session. The same-side
+        history survives and movement during the Pause earns no loop credit."""
+        h = _Harness()
+        h.run(LEFT_LAP)
+        h.run(LEFT_LAP[1:])
+        h.te.reset(reopening=True, after_pause=True)
+        self.assertEqual(h.te._same_side_run, 2)
+        self.assertFalse(h.te._excursion_open)
+        f = h.run(LEFT_LAP[1:])          # the next lap continues the run
+        self.assertEqual(f.same_side_run, 3)
+
     def test_run_counts_every_closed_loop(self):
         # The run counts closed loops regardless of any downstream reward policy
         # (this layer is policy-free): three left laps -> run 3.

@@ -352,6 +352,13 @@ class WellDispenser:
         self._credit_primed = True
         return self._fire(now, "prime")
 
+    def window_open(self) -> bool:
+        """Whether a paid prime still has a lick top-up window: in the visit
+        now, or fired out at the choice and awaiting the well (docs/decisions/
+        0303 reports what a Pause drops)."""
+        return bool(self._credit_primed or
+                    (self.state != "OUTSIDE" and self._primed_this_visit))
+
     def cancel_prime(self) -> None:
         """An unsent prime cannot authorize a top-up here or on arrival (ADR-0299)."""
         self._credit_primed = False

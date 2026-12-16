@@ -1,6 +1,6 @@
-"""Growing operator-day replay (design §11). Synthetic animals and temporary files.
+"""Growing operator-day replay (design Â§11). Synthetic animals and temporary files.
 
-R1–R8 refer to the design consolidation cases. Until each fix lands, check
+R1â€“R8 refer to the design consolidation cases. Until each fix lands, check
 the inputs and healthy controls, never require the failure as the outcome.
 The shaping switch uses the matching test_day cases in test_session_rules_wiring.
 """
@@ -1023,7 +1023,7 @@ class SessionDay(presets._Harness):
         times = []
         at_drain = []
 
-        def hold_ack(ms):
+        def hold_ack(ms, *rest):
             started.set()
             release.wait(12)
 
@@ -1125,6 +1125,495 @@ class SessionDay(presets._Harness):
         self.assertFalse(any(c.startswith("R") for c in self.commands))
         self.assertEqual(self._summary_of(folder)["estimated_water"]["pulses"], 1)
 
+    # ---- DC08b: interrupted attempts (docs/decisions/0303) ----
+    def _depart(self):
+        """Hub, then up the stem: the trial starts and its choice cue sounds."""
+        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
+        self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM, entered=CENTRAL_STEM,
+                            exited=HUB, valid=True, confidence=1.0))
+
+    def _pause(self):
+        self.phase3.set_paused(True)
+        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
+
+    def _live(self, index=0):
+        return self.phase3._log._rows[index]
+
+    def _trial_csv_text(self, folder):
+        sid = os.path.basename(folder)
+        return Path(folder, "task", f"phase3_{sid}.csv").read_text(encoding="utf-8")
+
+    def test_pause_before_the_choice_labels_it_and_a_fresh_departure_reruns_it(self):
+        self._use_tab()
+        self._prepare()
+        self._start_session()
+        self._depart()
+        self._pause()
+        row = self._live()
+        self.assertEqual((row.ended_by, row.interrupt_stage, row.interrupt_cause),
+                         ("interrupted", "before_choice", "operator"))
+        self.assertIsNone(row.outcome)                 # not an incorrect choice
+        self.assertEqual(self.phase3._task.index, 0)
+        self.phase3.set_paused(False)
+        self._run_correct_trial()                      # hub -> stem: a NEW attempt
+        log = self.phase3._log
+        self.assertEqual(len(log._archive), 1)
+        index, attempt, edit, old = log._archive[0]
+        self.assertEqual((index, attempt, edit), (0, 1, ""))
+        self.assertEqual((old.ended_by, old.interrupt_stage), ("interrupted", "before_choice"))
+        self.assertIsNone(old.outcome)
+        live = self._live()
+        self.assertEqual((log._attempt[0], log._edit[0]), (2, "pause"))
+        self.assertEqual(live.outcome, "CORRECT")
+        self.assertIsNone(live.ended_by)
+        self.assertEqual(self.phase3._task.index, 1)
+
+    def test_pause_after_the_choice_keeps_the_score_and_moves_on(self):
+        self._use_tab()
+        self._prepare()
+        self._start_session()
+        self._run_correct_trial(return_home=False)
+        self._pause()
+        row = self._live()
+        self.assertEqual((row.outcome, row.ended_by, row.interrupt_stage),
+                         ("CORRECT", "interrupted", "return"))
+        self.assertIsNone(row.trial_end_iso)           # no return was observed
+        self.assertEqual(self.phase3._task.index, 1)   # moved on, no return lap
+        self.assertEqual(self.phase3._correct, 1)
+        self.phase3.set_paused(False)
+        self._run_correct_trial()
+        self.assertEqual(self._live(1).outcome, "CORRECT")
+        self.assertEqual(len(self.phase3._log._archive), 0)
+
+    def test_pause_while_collecting_labels_collection_only(self):
+        self._use_tab()
+        self._prepare()
+        self._start_session()
+        self._run_correct_trial()                      # reward sent, no lick yet
+        self._pause()
+        row = self._live()
+        self.assertEqual((row.ended_by, row.interrupt_stage), ("interrupted", "collection"))
+        self.assertEqual(row.outcome, "CORRECT")
+        self.assertIsNotNone(row.trial_end_iso)        # the return was observed
+        self.assertIsNone(row.lick_time_iso)
+
+    def test_stop_marks_only_the_attempt_in_progress(self):
+        self._use_tab()
+        self._prepare()
+        folder = self._start_session()
+        self._run_correct_trial()
+        self._lick_received_at(self._reward_wall() + 1.0)   # collected
+        self._depart()                                       # trial 2 in progress
+        self._stop()
+        done, going = self._live(0), self._live(1)
+        self.assertIsNone(done.ended_by)
+        self.assertEqual((going.ended_by, going.interrupt_stage, going.interrupt_cause),
+                         ("interrupted", "before_choice", "stop"))
+        self.assertIn("interrupted", self._trial_csv_text(folder))
+
+    def test_stop_between_choice_and_return_labels_the_return(self):
+        self._use_tab()
+        self._prepare()
+        folder = self._start_session()
+        self._run_correct_trial(return_home=False)
+        self._stop()
+        row = self._live()
+        self.assertEqual((row.outcome, row.interrupt_stage, row.interrupt_cause),
+                         ("CORRECT", "return", "stop"))
+        self.assertIsNone(row.trial_end_iso)           # Stop time is not a return
+        self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
+
+    def test_stop_while_paused_keeps_the_pause_as_the_cause(self):
+        self._use_tab()
+        self._prepare()
+        self._start_session()
+        self._depart()
+        self._pause()
+        self._stop()
+        self.assertEqual(self._live().interrupt_cause, "operator")
+
+    def test_stop_with_nothing_open_labels_nothing(self):
+        self._use_tab()
+        self._prepare()
+        self._start_session()
+        self._run_correct_trial()
+        self._lick_received_at(self._reward_wall() + 1.0)
+        self._stop()
+        self.assertTrue(all(r.ended_by is None for r in self.phase3._log._rows))
+
+    def _expire_clock(self):
+        self.phase3._clock._start -= 3000.0
+
+    def test_stop_in_flight_after_the_time_limit_names_the_limit(self):
+        """DC07B-LIMIT-REASON: the clock said time, the cap record must too."""
+        wiring.SessionPhase3WiringTest._cap(self, enabled=True, max_minutes=45)
+        self._prepare()
+        folder = self._start_session()
+        self._run_correct_trial(return_home=False)     # a trial in flight
+        self._expire_clock()
+        self._stop()
+        summary = self._summary_of(folder)
+        self.assertEqual(summary["training_clock"]["ended_by"], "time")
+        self.assertEqual(summary["session_cap"]["reached"]["reason"], "time")
+        row = self._live()
+        self.assertEqual((row.outcome, row.interrupt_stage, row.interrupt_cause),
+                         ("CORRECT", "return", "stop"))
+
+    def test_stop_in_flight_before_the_limit_records_no_limit(self):
+        wiring.SessionPhase3WiringTest._cap(self, enabled=True, max_minutes=45)
+        self._prepare()
+        folder = self._start_session()
+        self._run_correct_trial(return_home=False)
+        self._stop()
+        summary = self._summary_of(folder)
+        self.assertIsNone(summary["session_cap"]["reached"])
+        self.assertNotEqual(summary["training_clock"].get("ended_by"), "time")
+
+    def test_no_rerun_after_the_limit_expires_during_a_pause(self):
+        wiring.SessionPhase3WiringTest._cap(self, enabled=True, max_minutes=45)
+        self._prepare()
+        self._start_session()
+        self._depart()
+        self._pause()
+        self._expire_clock()
+        self.phase3.set_paused(False)
+        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
+        self.assertEqual(self.phase3.cap_reached()["reason"], "time")
+        self._depart()
+        self.assertEqual(len(self.phase3._log._archive), 0)
+        self.assertEqual(self._live().interrupt_stage, "before_choice")
+
+    def test_limit_expiring_between_the_hub_and_the_stem_does_not_rerun(self):
+        """DC-B-1215-01 P0-1: the hub frame after Resume was fine, the limit ran
+        out before the rat left it. The departure must end training, not retry."""
+        wiring.SessionPhase3WiringTest._cap(self, enabled=True, max_minutes=45)
+        self._prepare()
+        self._start_session()
+        self._depart()
+        self._pause()
+        self.phase3.set_paused(False)
+        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
+        self.assertIsNone(self.phase3.cap_reached())
+        self._expire_clock()
+        self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM, entered=CENTRAL_STEM,
+                            exited=HUB, valid=True, confidence=1.0))
+        self.assertEqual(self.phase3.cap_reached()["reason"], "time")
+        self.assertEqual(len(self.phase3._log._archive), 0)
+        self.assertEqual(self._live().interrupt_stage, "before_choice")
+
+    def test_pause_silences_the_cue_without_another_frame(self):
+        """P0-2: Pause with no further tracking frame still turns the cue off."""
+        self._prepare()
+        self._start_session()
+        self._depart()
+        self.commands.clear()
+        self.phase3.set_paused(True)
+        self.phase3._publish_snapshot()
+        self.phase3._on_idle(self.phase3._act_snapshot)
+        self.assertIn("CUE_OFF", self.commands)
+        self.assertIsNotNone(self._live().choice_cue_off_iso)
+        self.assertEqual(self._live().ended_by, "interrupted")
+
+    def test_frame_captured_before_resume_is_dropped(self):
+        """P0-3: a frame stamped before Resume, delivered after, is not seen."""
+        self._prepare()
+        self._start_session()
+        self._depart()
+        self._pause()
+        self.phase3.set_paused(False)
+        self.phase3._publish_snapshot()
+        self.phase3._update_gate(time.monotonic())
+        self.phase3._update_gate(time.monotonic())
+        resumed = self.phase3._resumed_at
+        self.assertIsNotNone(resumed)
+        stale = wiring._Bundle(RatState(zone=HUB, substate=IN_WELL, valid=True,
+                                        confidence=1.0))
+        stale.mono_ts = resumed - 0.5
+        before = self.phase3._act_queue.qsize()
+        self.phase3._enqueue_act(("frame", stale))
+        self.assertEqual(self.phase3._act_queue.qsize(), before)
+        fresh = wiring._Bundle(RatState(zone=HUB, substate=IN_WELL, valid=True,
+                                        confidence=1.0))
+        fresh.mono_ts = resumed + 0.5
+        self.phase3._enqueue_act(("frame", fresh))
+        self.assertEqual(self.phase3._act_queue.qsize(), before + 1)
+        self._settle()
+
+    def test_lick_from_before_resume_pays_no_topup(self):
+        """P0-5: a delayed lick that the host received before the visit opened
+        is neither a collection nor a top-up."""
+        self._use_tab()
+        self.phase3._topups_var.set("1")
+        self._prepare()
+        self._start_session()
+        self._run_correct_trial()
+        self.commands.clear()
+        iso = datetime.fromtimestamp(self._reward_wall() + 1.0).astimezone().isoformat()
+        self.phase3._process_lick(iso, "11000", time.monotonic(), topup_ok=False)
+        self.assertFalse(any(c.startswith("R") for c in self.commands))
+        self.assertIsNotNone(self._live().lick_time_iso)      # still a real lick
+
+    def test_stop_in_flight_by_pause_then_stop_logs_one_attempt_label(self):
+        """P1-b: Pause, Resume, Stop keeps the operator cause on the attempt."""
+        self._prepare()
+        self._start_session()
+        self._depart()
+        self._pause()
+        self.phase3.set_paused(False)
+        self._stop()
+        self.assertEqual(self._live().interrupt_cause, "operator")
+
+    # ---- DC08b round 2: freshness through the REAL pipeline / serial paths ----
+    def _track(self, point, stamp, head=None):
+        """One camera frame through the real shared pipeline, as the tracking
+        worker delivers it; ``head`` is a DLC ``TaskPoint`` riding on it."""
+        from tests.test_well_reward import tr
+        result = tr(*point)
+        if head is not None:
+            result.task_point = head
+        self.phase3._pipeline.on_track(result, 1, stamp)
+        self._settle()
+
+    def test_held_head_point_from_before_resume_cannot_supply_the_hub(self):
+        """DC-B-1215-02 P0-1: after Resume the gate stays open, so only the
+        frame stamp was checked. A held DLC head point captured BEFORE Resume
+        must not stand in for a fresh hub sighting (no cue, score or reward)."""
+        from tests.test_well_reward import P_HUB, P_JUNCTION, P_STEM
+        from tmaze.core.task_position import SRC_DLC_HOLD, TaskPoint
+        self._use_tab()
+        self._prepare()
+        self._start_session()
+        self._depart()
+        self._pause()
+        before = time.monotonic()                       # the head point's capture
+        self.phase3.set_paused(False)
+        self.phase3._publish_snapshot()
+        self.commands.clear()
+        held = TaskPoint(*P_HUB, SRC_DLC_HOLD, 0.95, before)
+        now = time.monotonic()
+        self._track(P_STEM, now + 0.01, head=None)       # COM only: stem, no hub yet
+        self._track(P_HUB, now + 0.05, head=held)        # frame is fresh, head is not
+        self._track(P_STEM, now + 0.09)
+        self._track(P_JUNCTION, now + 0.13)
+        self.assertFalse([c for c in self.commands if c.startswith("CUE_ON")])
+        self.assertEqual(len(self.phase3._log._archive), 0)
+        # A genuinely fresh hub sighting does arm the next departure.
+        later = time.monotonic()
+        for i, point in enumerate((P_HUB, P_HUB, P_STEM, (500, 600), (500, 550),
+                                   (500, 500), P_JUNCTION)):
+            self._track(point, later + 0.04 * (i + 1))
+        self.assertTrue([c for c in self.commands if c.startswith("CUE_ON,CHOICE")])
+
+    def _stem(self):
+        """The rat leaving the hub up the stem (the departure edge)."""
+        self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM, entered=CENTRAL_STEM,
+                            exited=HUB, valid=True, confidence=1.0))
+
+    def _at_hub(self):
+        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
+
+    def test_limit_expiring_after_an_interrupted_scored_return_starts_nothing(self):
+        """P0-3: Pause after a scored choice moves on to the next trial. If the
+        limit runs out between the hub and the stem, that departure is a NEW
+        trial: no cue, no score, no reward."""
+        wiring.SessionPhase3WiringTest._cap(self, enabled=True, max_minutes=45)
+        self._prepare()
+        self._start_session()
+        self._run_correct_trial(return_home=False)
+        self._pause()
+        self.phase3.set_paused(False)
+        self._at_hub()
+        self.assertIsNone(self.phase3.cap_reached())
+        self._expire_clock()
+        self.commands.clear()
+        self._stem()
+        self.assertEqual(self.phase3.cap_reached()["reason"], "time")
+        self.assertFalse([c for c in self.commands if c.startswith(("CUE_ON", "R"))])
+        self.assertIsNone(self._live(1).trial_start_iso)
+        self.assertEqual(self.phase3._reward_count, 1)
+
+    def test_limit_expiring_between_hub_and_stem_starts_no_new_trial(self):
+        """Same boundary with no Pause at all: a trial not yet started is not
+        begun after the limit; one already started is still finished."""
+        wiring.SessionPhase3WiringTest._cap(self, enabled=True, max_minutes=45)
+        self._prepare()
+        self._start_session()
+        self._at_hub()
+        self._expire_clock()
+        self.commands.clear()
+        self._stem()
+        self.assertEqual(self.phase3.cap_reached()["reason"], "time")
+        self.assertFalse([c for c in self.commands if c.startswith("CUE_ON")])
+        self.assertIsNone(self._live(0).trial_start_iso)
+        self.assertEqual(self.phase3.clock_record()["ended_by"], "time")
+
+    def test_a_trial_already_started_is_finished_after_the_limit(self):
+        wiring.SessionPhase3WiringTest._cap(self, enabled=True, max_minutes=45)
+        self._prepare()
+        self._start_session()
+        self._depart()                                    # started, cue sounding
+        self._expire_clock()
+        self._at_hub()                                    # retreat and re-enter
+        self._stem()
+        self.assertIsNotNone(self._live(0).trial_start_iso)
+        self.assertEqual(len(self.phase3._log._archive), 0)
+
+    def _failing_cue_off(self):
+        sent = []
+
+        def send(command):
+            self.commands.append(command)
+            return not (command == "CUE_OFF" and sent)
+        self.phase3._send = send
+        return sent
+
+    def test_failed_cue_off_retry_stamps_the_attempt_that_sounded(self):
+        """P0-4: the silence owed by a Pause belongs to the interrupted attempt,
+        even when it only gets through after the re-run was archived."""
+        self._prepare()
+        self._start_session()
+        self._depart()
+        owed = self._failing_cue_off()
+        owed.append(True)                                 # CUE_OFF now fails
+        self._pause()
+        self.assertIsNone(self._live().choice_cue_off_iso)
+        self.phase3.set_paused(False)
+        self._at_hub()
+        self._stem()                                      # re-run as attempt 2
+        [(_i, attempt, _e, old)] = self.phase3._log._archive
+        self.assertEqual(attempt, 1)
+        owed.clear()                                      # the tone can stop now
+        self._at_hub()
+        self.assertIsNotNone(old.choice_cue_off_iso)
+        self.assertIsNone(self._live().choice_cue_off_iso)
+
+    def _cue_echo(self, line, wall):
+        info = replace(protocol.classify(line), recv_wall=wall, recv_mono=time.monotonic())
+        self.phase3.apply(info)
+        self._settle()
+
+    def test_both_cue_echoes_arriving_after_the_rerun_keep_their_attempts(self):
+        """P0-5: the first echo is the interrupted cue's, the second the re-run's,
+        even though both were received after the re-run cue was sent."""
+        self._prepare()
+        self._start_session()
+        self._depart()
+        self._pause()
+        self.phase3.set_paused(False)
+        self._at_hub()
+        self._stem()
+        sent2 = time.time()
+        self.assertEqual(len(self.phase3._log._archive), 1)
+        self._cue_echo("12100,CUE,ON,CHOICE,4000", sent2 + 0.5)
+        self._cue_echo("14000,CUE,ON,CHOICE,4000", sent2 + 0.6)
+        old = self.phase3._log._archive[0][3]
+        self.assertEqual((old.choice_cue_on_fw_ms, self._live().choice_cue_on_fw_ms),
+                         ("12100", "14000"))
+
+    def _two_trials_with_no_echoes_handled(self):
+        """Two correct trials; no firmware echo has been processed yet."""
+        self._prepare()
+        self._start_session()
+        self._run_correct_trial()
+        self._run_correct_trial()
+        p3 = self.phase3
+        return ([e[2] for e in p3._pending_cue_acks],
+                [e[2] for e in p3._pending_reward_acks])
+
+    def _reward_echo(self, line, wall):
+        info = replace(protocol.classify(line), recv_wall=wall,
+                       recv_mono=time.monotonic())
+        self.phase3.apply(info)
+        self._settle()
+
+    def test_delayed_echoes_of_consecutive_trials_keep_their_own_trial(self):
+        """DC-B-1215-03 P1: echoes received in order but handled only after
+        both trials ran give the same cells as handling them at once."""
+        cues, rewards = self._two_trials_with_no_echoes_handled()
+        self.assertEqual((len(cues), len(rewards)), (2, 2))
+        self._cue_echo("10000,CUE,ON,CHOICE,4000", cues[0] + 0.01)
+        self._reward_echo("12000,SOL,2,1,365", rewards[0] + 0.01)
+        self._reward_echo("12000,REWARD,2,MANUAL,365", rewards[0] + 0.012)
+        self._cue_echo("20000,CUE,ON,CHOICE,4000", cues[1] + 0.01)
+        self._reward_echo("22000,SOL,2,1,365", rewards[1] + 0.01)
+        self._reward_echo("22000,REWARD,2,MANUAL,365", rewards[1] + 0.012)
+        got = [(self._live(i).choice_cue_on_fw_ms, self._live(i).reward_cmd_fw_ms)
+               for i in (0, 1)]
+        self.assertEqual(got, [("10000", "12000"), ("20000", "22000")])
+
+    def test_a_lost_echo_leaves_its_cell_blank_not_another_trials(self):
+        """The first trial's echoes never came: the second trial's must not be
+        bound to the first."""
+        cues, rewards = self._two_trials_with_no_echoes_handled()
+        p3 = self.phase3
+        p3._pending_cue_acks[0] = (*p3._pending_cue_acks[0][:2], cues[0] - 30.0)
+        p3._pending_reward_acks[0] = (*p3._pending_reward_acks[0][:2],
+                                      rewards[0] - 30.0)
+        self._cue_echo("20000,CUE,ON,CHOICE,4000", cues[1] + 0.01)
+        self._reward_echo("22000,SOL,2,1,365", rewards[1] + 0.01)
+        got = [(self._live(i).choice_cue_on_fw_ms, self._live(i).reward_cmd_fw_ms)
+               for i in (0, 1)]
+        self.assertEqual(got, [(None, None), ("20000", "22000")])
+
+    def test_late_collection_lick_before_the_pause_belongs_to_its_own_reward(self):
+        """P0-6: a genuine lick received before the Pause but delivered after the
+        NEXT trial's reward is the first trial's collection; the Pause did not
+        interrupt it."""
+        self._use_tab()
+        self._prepare()
+        self._start_session()
+        self._run_correct_trial()
+        time.sleep(0.03)
+        lick = replace(protocol.classify(f"11000,L,{self.phase3._center_lick},1"),
+                       recv_wall=time.time(), recv_mono=time.monotonic())
+        time.sleep(0.03)
+        self._pause()                                     # collection interrupted
+        self.assertEqual(self._live(0).interrupt_stage, "collection")
+        self.phase3.set_paused(False)
+        self._run_correct_trial()                         # a newer reward
+        self.phase3.apply(lick)                           # ...then the old lick
+        self.session.apply(lick)
+        self._settle()
+        first, second = self._live(0), self._live(1)
+        self.assertAlmostEqual(datetime.fromisoformat(first.lick_time_iso).timestamp(),
+                               lick.recv_wall, delta=0.002)
+        self.assertIsNone(first.ended_by)
+        self.assertIsNone(second.lick_time_iso)
+
+    def test_stop_labels_the_outstanding_collection_behind_an_incorrect_trial(self):
+        """P1-1: rewarded trial, then an incorrect one, then Stop."""
+        self._use_tab()
+        self._prepare()
+        self._start_session()
+        self._run_correct_trial()                         # reward, never collected
+        self._at_hub()
+        self._stem()
+        wrong = LEFT_CHOICE if self.phase3._seq.correct_arm(1) else RIGHT_CHOICE
+        self._feed(RatState(zone=wrong, entered=wrong, valid=True, confidence=1.0))
+        self.assertEqual(self._live(1).outcome, "INCORRECT")
+        self._feed(RatState(zone=HUB, substate=IN_WELL, entered=HUB, exited=wrong,
+                            loop_completed=True,
+                            loop_side="left" if wrong == LEFT_CHOICE else "right",
+                            valid=True, confidence=1.0))
+        self.assertEqual(self.phase3._task.index, 2)
+        self._stop()
+        self.assertEqual((self._live(0).ended_by, self._live(0).interrupt_stage),
+                         ("interrupted", "collection"))
+
+    def test_pause_resume_pause_keeps_the_first_pause_time(self):
+        """P1-2: a second Pause before the worker handled the first one."""
+        self._prepare()
+        self._start_session()
+        self._depart()
+        self.phase3.set_paused(True)
+        first = self.phase3._interrupt_iso
+        time.sleep(0.02)
+        self.phase3.set_paused(False)
+        self.phase3.set_paused(True)
+        self.assertEqual(self.phase3._interrupt_iso, first)
+        self._at_hub()
+        self.assertEqual(self._live().interrupt_iso, first)
+
     def test_stop_keeps_already_received_echo_but_cancels_topup(self):
         self._use_tab()
         self.phase3._topups_var.set("1")
@@ -1152,10 +1641,10 @@ class SessionDay(presets._Harness):
         started, release = threading.Event(), threading.Event()
         original = p3._process_reward_ack
 
-        def held_ack(ms):
+        def held_ack(ms, *rest):
             started.set()
             if release.wait(3):
-                original(ms)
+                original(ms, *rest)
 
         self.session._drain_serial = lambda cutoff: release.set()
         with mock.patch.object(p3, "_process_reward_ack", held_ack):
@@ -1486,7 +1975,6 @@ class SessionDay(presets._Harness):
         self._echo(f"11000,L,{self.phase3._center_lick},1")
         self.phase3.skip_current_trial()
         self.phase3.repeat_current_trial()
-        self.phase3.step_back_trial()
         self.phase3.extend_trials()
         self._settle()
         self.assertEqual(self.commands, [])

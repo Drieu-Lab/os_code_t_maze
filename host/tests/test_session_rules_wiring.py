@@ -2717,6 +2717,91 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual((water["pulses"], water["first_reward_pulses"]),
                          (2, 2))
 
+    def _received_lick(self, recv_mono):
+        """A centre-well lick line that reached the host at ``recv_mono``, through
+        the tab's real ``apply``; the queued item is then handled directly."""
+        import dataclasses
+        info = dataclasses.replace(protocol.classify("1,L,2,1"),
+                                   recv_wall=time.time(), recv_mono=recv_mono)
+        queued = []
+        with mock.patch.object(self.rules, "_enqueue_act", queued.append):
+            self.rules.apply(info)
+        # Engine time is the tab's own simulated frame clock here; the receipt
+        # time (the 4th field, when carried) stays the real one.
+        return [(item[0], item[1], self._t - 0.09, *item[3:]) for item in queued]
+
+    def test_a_lick_received_before_the_free_reward_pays_no_topup(self):
+        """DC-B-1215-02 P0-2: a lick that reached the host BEFORE the reward went
+        out on the socket, but was handed to the task after it, is not a
+        response to it. It pays no top-up and does not use one up; a genuine
+        later lick still tops up."""
+        from tests.test_well_reward import P_HUB
+        self._use_first_reward(first_reward_max_topups=1)
+        self._ready()
+        self.session._start_session()
+        base = time.monotonic()
+        sent_at = base + 5.0
+        self.dispatcher._send_mono_stamp = lambda: sent_at
+        self.dispatcher._send_stamp = lambda: time.time() + 5.0
+        self._visit()
+        self.assertEqual(len(self.sent), 1)
+        self._walk(*[P_HUB] * 6)                       # past the cooldown
+        snap = rules_view._GateSnapshot(gate_open=True, needs_task=True)
+        [stale] = self._received_lick(base + 1.0)
+        self.rules._process_act_item(stale, snap)
+        self.assertEqual(len(self.sent), 1)            # no top-up
+        [fresh] = self._received_lick(sent_at + 1.0)
+        self.rules._process_act_item(fresh, snap)
+        self.assertEqual(len(self.sent), 2)            # the allowance was kept
+        self.session._stop_session()
+        self.assertEqual(self._events(), ["first_reward", "first_reward_topup"])
+
+    def _lap_after_resume(self, frames_while_paused):
+        from tests.test_well_reward import P_HUB, P_STEM
+        self._use_first_reward()
+        self._ready()
+        self.session._start_session()
+        from tests.test_well_reward import tr
+        self.rules.set_paused(True)
+        paused = rules_view._GateSnapshot(gate_open=True, needs_task=True,
+                                          paused=True)
+        for _ in range(frames_while_paused):         # frames the worker saw
+            state = self._est.update(tr(*P_HUB), self._t)
+            self.rules._process_act_item(
+                ("frame", SimpleNamespace(state=state, track_result=None,
+                                          mono_ts=self._t)), paused)
+            self._t += 0.1
+        self.rules.set_paused(False)
+        self._walk(P_STEM, P_HUB)                     # a fresh lap after Resume
+        self.session._stop_session()
+        return [e for e in self._events() if e != "interrupted"]
+
+    def test_first_fresh_frame_after_resume_is_not_discarded(self):
+        """DC-B-1215-03 P1: when no frame reached the worker during the Pause,
+        the first frame after Resume must still count, exactly as it does when
+        a paused frame was seen first."""
+        with_paused_frame = self._lap_after_resume(1)
+        self.tearDown(); self.setUp()
+        without = self._lap_after_resume(0)
+        self.assertEqual(without, with_paused_frame)
+        self.assertEqual(without, ["first_reward"])
+
+    def test_pause_records_the_earned_credit_it_drops(self):
+        """DC08b (ADR-0303): a Pause takes an unspent credit away; the rules
+        file says so once, and nothing is paid."""
+        from tests.test_well_reward import P_HUB
+        self._use_first_reward()
+        self._ready()
+        self.session._start_session()
+        rule = self.rules._engine.rules[0]
+        rule._trigger.armed = True
+        sent = len(self.sent)
+        self.rules.set_paused(True)
+        self._walk(P_HUB, P_HUB)                     # Pause repeats every item
+        self.session._stop_session()
+        self.assertEqual(self._events().count("interrupted"), 1)
+        self.assertEqual(len(self.sent), sent)
+
     def test_an_earned_reward_first_uses_up_the_first_reward(self):
         self._use_first_reward()
         self._ready()
