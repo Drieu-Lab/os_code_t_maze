@@ -136,9 +136,8 @@ class SessionFreeWiringTest(unittest.TestCase):
             return fh.read()
 
     def _hand_reward(self, n=1000):
-        """One Solenoid-test press (both hooks, ADR-0257) and its echo."""
-        self.session.note_operator_reward(300, port=2)
-        self.session.note_operator_pulse(2, 1, 300, counted=True)
+        """One Solenoid-test press (ADR-0257, 0307) and its echo."""
+        self.session.operator_press(2, 1, 300, send=lambda cmd, may_send=None: may_send())
         self._serial(f"{n},REWARD,2,MANUAL,300")
 
     # -------------------------------------------------------------- Start
@@ -253,19 +252,52 @@ class SessionFreeWiringTest(unittest.TestCase):
         task.liquids.refresh()
         self.assertEqual(str(task.liquids.button["state"]), "normal")
 
+    def test_an_undeclared_valve_gives_unknown_water_only_when_allowed(self):
+        """A Free Recording is a rat recording: an uncalibrated reward valve is
+        greyed out until allowed, then its water is unknown, not estimated on
+        another liquid's curve (DC05c-MANUAL-LIQUID, docs/decisions/0307)."""
+        self.session.reward_declaration().set(valve_liquids.ValveLiquids())
+        self._serial("0,MODE,FREEROAM")
+        self.session._start_session()
+        self.assertTrue(self.session.valve_blocked(2, 1))
+        self._hand_reward(1000)
+        self.assertEqual(self.session._operator_pulses, [])
+        self.session.set_allow_uncalibrated(True)
+        self._hand_reward(2000)
+        # R1 is never calibrated: counted apart from R2's pulses, with a note.
+        self.assertIn("liquid and volume unknown", self.session.operator_press(
+            0, 0, 300, send=lambda cmd, may_send=None: may_send()))
+        self.session._stop_session()
+        summary = self._summary()
+        self.assertEqual(summary["manual_water"],
+                         {"ul": 0.0, "pulses": 1, "unknown_pulses": 1,
+                          "other_valve_pulses": 1})
+        text = self._summary_text()
+        self.assertIn("1 of unknown volume", text)
+        self.assertIn("plus 1 on R1/R3", text)
+        notes = [n["text"] for n in summary["notes"]]
+        self.assertTrue(any("R00" in t for t in notes), notes)
+        audit = bundle_audit.audit_bundle(load_inputs(self.session._session_dir))
+        # The first echo had no press behind it: the board fired a valve the
+        # rig did not count, which the audit must show.
+        self.assertEqual([i.check for i in audit.issues], ["rewards"])
+
     def test_hand_given_water_summary_audit_and_registry(self):
+        self.session.reward_declaration().set(valve_liquids.default_grid("10% sucrose"))
         self._serial("0,MODE,FREEROAM")
         self.session._start_session()
         self._hand_reward(1000)
         self._hand_reward(2000)
         self.session._stop_session()
 
-        # Only the manual-pulse file every bundle has (ADR-0257); no task file.
+        # Only the manual-pulse and deliveries files every bundle has
+        # (ADR-0257, 0307); no task file.
+        sid = self.session._session_id
         self.assertEqual(
-            os.listdir(os.path.join(self.session._session_dir, "task")),
-            [f"manual_pulses_{self.session._session_id}.csv"])
+            sorted(os.listdir(os.path.join(self.session._session_dir, "task"))),
+            [f"deliveries_{sid}.csv", f"manual_pulses_{sid}.csv"])
         summary = self._summary()
-        self.assertEqual(summary["schema_version"], 15)
+        self.assertEqual(summary["schema_version"], 16)
         self.assertEqual(summary["session_mode"], "free")
         self.assertEqual(summary["scope"], session_summary.SCOPE_RULES)
         self.assertIsNone(summary["estimated_water"])

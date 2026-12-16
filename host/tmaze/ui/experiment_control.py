@@ -519,55 +519,45 @@ def shutdown_rig(modules, stop_client: Callable[[], None], *,
     return True
 
 
-def fire_solenoid(send, port: int, sol: int, ms: int, *, reward_sol: int,
-                  on_reward_fire=None, on_fire=None) -> bool:
-    """Send ``R<port><sol>,<ms>`` and, ONLY if it reached the wire, attribute a
-    reward-spout fire (``sol == reward_sol``) to ``on_reward_fire(port, ms)``
-    and report every fire, any valve, to ``on_fire(port, sol, ms, counted)``
-    (``counted`` = it is a reward-spout fire; docs/decisions/0257).
-
-    Returns whether the command was sent. ``RigClient.send`` returns False on a
-    dropped broker socket instead of raising, so an unchecked send used to count
-    operator water that never left the valve (docs/decisions/0238). The port is
-    not constrained: any reward-spout fire is operator water, and the central
-    port is the reward well (docs/decisions/0007, 0084)."""
-    try:
-        sent = send(f"R{port}{sol},{ms}") is not False
-    except Exception:
-        sent = False
-    if sent and on_fire is not None:
-        try:
-            on_fire(port, sol, ms, sol == reward_sol)
-        except Exception as exc:
-            runtime_errors.report("manual_pulse", exc, prefix="pulse file: ")
-    if sent and sol == reward_sol and on_reward_fire is not None:
-        try:
-            on_reward_fire(port, ms)
-        except Exception as exc:
-            runtime_errors.report("manual_pulse", exc, prefix="water count: ")
-    return sent
-
-
 # Starting width of the Solenoid-test pulse box (also used for drain/rinse):
 # Cohort 1's task reward (70 uL of 10% sucrose at the center port, phase3.json),
 # so one default reward-spout click is one reward. docs/decisions/0238.
 MANUAL_PULSE_MS = 365
+# How often (ms) the panel re-reads the toggle, greyed buttons and uL hint.
+SOLENOID_POLL_MS = 500
 
 
-def build_solenoid_panel(parent: tk.Misc, client: RigClient,
-                         on_reward_fire=None, on_fire=None, stopping=None) -> None:
+def press_solenoid(client, session, port: int, sol: int, ms: int) -> str:
+    """One Solenoid-test press; returns the panel's status text ("" = sent).
+
+    With the Session panel built, the press goes through it so it is checked
+    against the recording and recorded there (docs/decisions/0084, 0257,
+    0307). Before then it is a plain send."""
+    if session is not None and hasattr(session, "operator_press"):
+        try:
+            return session.operator_press(
+                port, sol, ms, send=client.send,
+                uncertain=getattr(client, "last_send_uncertain", None))
+        except Exception as exc:
+            runtime_errors.report("manual_pulse", exc, prefix="manual press: ")
+            return f"R{port}{sol}: press not recorded ({exc}); check the session"
+    try:
+        sent = client.send(f"R{port}{sol},{ms}") is not False
+    except Exception:
+        sent = False
+    return "" if sent else (f"R{port}{sol} NOT SENT (broker link down) - "
+                            "no pulse, no water counted")
+
+
+def build_solenoid_panel(parent: tk.Misc, client: RigClient, session=None) -> None:
     """Solenoid mapping helper: fire R<port><sol> and watch Rig view markers.
 
-    ``on_reward_fire`` (callable(port, ms)) is notified whenever the operator
-    fires the REWARD SPOUT here (sol == the reward solenoid index) and the command
-    reached the wire, so the Session panel can attribute that operator-triggered
-    water at its source - the firmware echoes it identically to task reward on
-    the wire, so this is the only place the two can be told apart
-    (docs/decisions/0084, 0238). ``on_fire`` (callable(port, sol, ms, counted))
-    is notified of every sent fire, for the bundle's manual-pulse file
-    (docs/decisions/0257)."""
-    reward_sol = _RIG_CFG.reward_sol_index if _RIG_CFG.reward_sol_index is not None else 1
-
+    ``session`` returns the Session panel (or None before it is built). Every
+    press goes through it: during a recording it is the one place a manual
+    delivery is checked and recorded (docs/decisions/0084, 0238, 0257, 0307).
+    The "Allow uncalibrated reward valves" box is off at every Start and
+    Stop; while it is off, an uncalibrated reward valve is greyed out during
+    an experimental recording. Drain and rinse are never greyed out."""
     sol_frame = ttk.LabelFrame(
         parent,
         text="Solenoid test  -  fire R<port><sol>, watch the valve and its marker")
@@ -575,24 +565,51 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient,
 
     pulse_var = tk.StringVar(value=str(MANUAL_PULSE_MS))
     send_status_var = tk.StringVar(value="")
+    allow_var = tk.BooleanVar(value=False)
+    hint_var = tk.StringVar(value="")
+    buttons = {}
 
-    def send_sol(port: int, sol: int) -> None:
-        if stopping is not None and stopping():
-            send_status_var.set("NOT SENT - Stop incomplete. Finish Stop first.")
-            return
-        raw = pulse_var.get().strip()
+    def owner():
+        return session() if callable(session) else None
+
+    def pulse_ms() -> int:
         try:
-            ms = int(raw)
+            ms = int(pulse_var.get().strip())
         except ValueError:
             ms = MANUAL_PULSE_MS
-        ms = max(1, min(5000, ms))
+        return max(1, min(5000, ms))
+
+    def send_sol(port: int, sol: int) -> None:
+        ms = pulse_ms()
         pulse_var.set(str(ms))
-        if fire_solenoid(client.send, port, sol, ms, reward_sol=reward_sol,
-                         on_reward_fire=on_reward_fire, on_fire=on_fire):
-            send_status_var.set("")
-        else:
-            send_status_var.set(f"R{port}{sol} NOT SENT (broker link down) - "
-                                "no pulse, no water counted")
+        send_status_var.set(press_solenoid(client, owner(), port, sol, ms))
+        refresh()
+
+    def set_allow() -> None:
+        s = owner()
+        if s is not None and hasattr(s, "set_allow_uncalibrated"):
+            s.set_allow_uncalibrated(allow_var.get())
+        refresh()
+
+    def refresh() -> None:
+        s = owner()
+        if s is None or not hasattr(s, "valve_blocked"):
+            return
+        try:
+            allow_var.set(bool(s.allow_uncalibrated()))
+            for (port, sol), btn in buttons.items():
+                btn.state(["disabled"] if s.valve_blocked(port, sol) else ["!disabled"])
+            hint = s.valve_hint(pulse_ms())
+            hint_var.set(f"= {hint}" if hint else "= no calibrated reward valve")
+        except Exception:
+            pass
+
+    def poll() -> None:
+        refresh()
+        try:
+            sol_frame.after(SOLENOID_POLL_MS, poll)
+        except tk.TclError:
+            pass
 
     headers = ("", "reward", "reward", "reward", "drain", "rinse")
     header_tips = (None, "sol.header.reward", "sol.header.reward",
@@ -611,6 +628,8 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient,
                              command=lambda p=port, s=sol: send_sol(p, s))
             btn.grid(row=row, column=sol + 1, padx=2, pady=2)
             tip(btn, "sol.button", port=port, sol=sol)
+            if sol < 3:
+                buttons[(port, sol)] = btn
 
     ttk.Label(sol_frame, text="Pulse (ms):").grid(
         row=4, column=0, sticky="e", padx=(6, 8), pady=(6, 4))
@@ -622,6 +641,14 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient,
         row=4, column=3, columnspan=3, sticky="w", pady=(6, 4))
     ttk.Label(sol_frame, textvariable=send_status_var, foreground="#c00000").grid(
         row=5, column=0, columnspan=6, sticky="w", padx=6, pady=(0, 4))
+    ttk.Label(sol_frame, textvariable=hint_var, font=("TkDefaultFont", 8),
+              wraplength=420, justify="left").grid(
+        row=6, column=0, columnspan=6, sticky="w", padx=6)
+    allow = ttk.Checkbutton(sol_frame, text="Allow uncalibrated reward valves",
+                            variable=allow_var, command=set_allow)
+    allow.grid(row=7, column=0, columnspan=6, sticky="w", padx=6, pady=(0, 4))
+    tip(allow, "sol.allow_uncalibrated")
+    poll()
 
 
 def build_cue_panel(parent: tk.Misc, client: RigClient) -> None:
@@ -964,7 +991,8 @@ def main() -> int:
 
         dispatcher = (RewardDispatcher(
             task_send, send_stamp=lambda: client.last_write_wall(),
-            send_mono_stamp=lambda: client.last_write_mono())
+            send_mono_stamp=lambda: client.last_write_mono(),
+            send_uncertain=lambda: client.last_send_uncertain())
             if RewardDispatcher is not None else None)
         dispatcher_ref["disp"] = dispatcher
 
@@ -1250,26 +1278,11 @@ def main() -> int:
             else False
     build_mode_controls(rig_controls_left, client, mode_var, session_active)
 
-    # Attribute operator reward-spout feeds (the Solenoid-test reward button) to
-    # the Session panel at their source, so its manual_water counts operator water
-    # only and stays disjoint from the task estimate (docs/decisions/0084). The
-    # session is resolved lazily via session_ref (built below) at click time.
-    def on_operator_reward(port: int, ms: int) -> None:
-        s = session_ref.get("session")
-        if s is not None and hasattr(s, "note_operator_reward"):
-            s.note_operator_reward(ms, port=port)
-
-    # Every sent press, any valve, also goes into the bundle's manual-pulse
-    # file (docs/decisions/0257).
-    def on_operator_pulse(port: int, sol: int, ms: int, counted: bool) -> None:
-        s = session_ref.get("session")
-        if s is not None and hasattr(s, "note_operator_pulse"):
-            s.note_operator_pulse(port, sol, ms, counted=counted)
+    # Operator presses go through the Session panel, the one place a manual
+    # delivery is checked and recorded (docs/decisions/0084, 0257, 0307). It
+    # is built below, so it is resolved at click time.
     build_solenoid_panel(rig_controls_left, client,
-                         on_reward_fire=on_operator_reward,
-                         on_fire=on_operator_pulse,
-                         stopping=lambda: ("session" in session_ref
-                                           and session_ref["session"].is_stopping()))
+                         session=lambda: session_ref.get("session"))
     build_cue_panel(rig_controls_left, client)
     build_reward_panel(rig_controls_left, reward_tally)
     build_lick_panel(rig_controls_left, lick_tally)

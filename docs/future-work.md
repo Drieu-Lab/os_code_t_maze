@@ -144,7 +144,7 @@ criteria).
 | [FW-0095](#fw-0095-keep-an-unsaved-tracker-model-with-the-session) | Keep an unsaved rat or blocker model with the session (today the bundle gets no model and the offline replay silently uses the default) | `ui/session_controller.py`, `ui/experiment_control.py` (`gather_config_inputs`), `ui/tracker_view.py`, `vision/tracker.py` | Proposed |
 | [FW-0096](#fw-0096-list-and-clean-up-old-bench--test-runs) | List and clean up old Bench / Test Runs in `bench_tests\` (full bundles with video, never cleaned) | `bench_tests\`, `ui/session_controller.py` (Storage dialog) | Proposed |
 | [FW-0097](#fw-0097-reconnect-the-camera-after-it-fails-to-open-or-is-lost) | Reconnect the camera after it fails to open or is lost, instead of needing an app restart | `ui/camera_view.py` (`_grab_loop`) | Proposed |
-| [FW-0098](#fw-0098-expire-the-pending-reward-echo-so-a-top-up-cant-stamp-the-prime) | Expire the pending reward echo so a lost prime echo doesn't let a top-up stamp `reward_cmd_fw_ms` | `ui/phase3_controller.py` | Proposed |
+| [FW-0098](#fw-0098-expire-the-pending-reward-echo-so-a-top-up-cant-stamp-the-prime) | Expire the pending reward echo so a lost prime echo doesn't let a top-up stamp `reward_cmd_fw_ms` | `ui/phase3_controller.py` | Done (ADR-0307) |
 | [FW-0099](#fw-0099-collect-start-provenance-before-t0-or-off-the-tk-thread) | Collect Start provenance (two git calls, up to 20 s) before t0 or off the Tk thread | `ui/session_controller.py`, `core/provenance.py` | Proposed |
 | [FW-0100](#fw-0100-move-the-cameras-ip-mac-and-orientation-into-config) | Move the camera's IP, MAC and orientation from `camera_view.py` constants into a tracked config file | `ui/camera_view.py` | Proposed |
 | [FW-0101](#fw-0101-note-a-quick-untick-and-re-tick-of-arm-during-a-recording) | Note a quick untick + re-tick of Arm during a recording (resume note and "settings not applied" warning, as for a slow one) | `ui/phase3_controller.py` | Proposed |
@@ -4373,7 +4373,8 @@ reload; a retry must not race a recording start. Needs a rig check.
 
 ### FW-0098: Expire the pending reward echo so a top-up can't stamp the prime
 
-- **Status:** Proposed
+- **Status:** Done ([ADR-0307](decisions/0307-one-delivery-ledger-and-the-uncalibrated-valve-toggle.md):
+  only the prime's own ledger row, matched within 1 s, stamps `reward_cmd_fw_ms`)
 - **Date added:** 2026-12-07
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/ui/phase3_controller.py` (`_pending_reward_ack_index`,

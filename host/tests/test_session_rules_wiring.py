@@ -42,7 +42,7 @@ from tests.test_session_phase3_wiring import _test_pipeline
 from tmaze.core import protocol
 from tmaze.core import rules_defaults, runtime_errors, task_gate
 from tmaze.core.records.animals import AnimalRegistry
-from tmaze.core.reward import reward_volume, shaping_limit
+from tmaze.core.reward import deliveries, reward_volume, shaping_limit
 from tmaze.core.reward import valve_liquids
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.rules_engine import FireReward, Scale
@@ -344,6 +344,11 @@ class SessionRulesWiringTest(unittest.TestCase):
     def _serial(self, line):
         """One firmware line arriving at the Session panel."""
         self.session.apply(protocol.classify(line))
+
+    def _press(self, port, ms):
+        """One Solenoid-test R2 press that reaches the wire (ADR-0307)."""
+        return self.session.operator_press(
+            port, 1, ms, send=lambda cmd, may_send=None: may_send())
 
     def _ready(self):
         """Both panels receive the board mode. Preview does not enable the worker."""
@@ -785,7 +790,8 @@ class SessionRulesWiringTest(unittest.TestCase):
         # (beside the manual-pulse file every session has, ADR-0257).
         task = os.path.join(self.session._session_dir, "task")
         self.assertEqual(sorted(os.listdir(task)),
-                         [f"manual_pulses_{sid}.csv", f"rules_{sid}.csv"])
+                         [f"deliveries_{sid}.csv", f"manual_pulses_{sid}.csv",
+                          f"rules_{sid}.csv"])
         self.assertEqual(manifest["streams"]["rules_task"], f"task/rules_{sid}.csv")
         self.assertNotIn("phase3_task", manifest["streams"])
         self.assertEqual(self.rules._log_status_text, f"log: rules_{sid}.csv")
@@ -1239,7 +1245,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         sid = self.session._session_id
         self.assertCountEqual(os.listdir(os.path.join(self.session._session_dir, "task")),
                               [f"manual_pulses_{sid}.csv", f"phase3_{sid}.csv",
-                               f"phase3_{sid}_excursions.csv"])
+                               f"phase3_{sid}_excursions.csv", f"deliveries_{sid}.csv"])
         self.assertIsNone(self.rules.command_permission())
 
     def test_suppressed_and_failed_pulses_are_not_counted(self):
@@ -1272,10 +1278,9 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.session._start_session()
         self._rule_reward()
         self._rule_reward()
-        # One hand-given pulse from the Solenoid-test button (which reports it
-        # to both hooks, ADR-0257), and its echo.
-        self.session.note_operator_reward(300, port=2)
-        self.session.note_operator_pulse(2, 1, 300, counted=True)
+        # One hand-given pulse from the Solenoid-test button (ADR-0257, 0307),
+        # and its echo.
+        self._press(2, 300)
         self._serial("2000,REWARD,2,MANUAL,300")
         self.session._stop_session()
 
@@ -1831,7 +1836,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         [row] = self._rules_csv()[1:]
         self.assertEqual(row[2:7], ["FREEROAM", "suppressed", "p2a_well_stem", "2", ""])
         self.assertEqual(json.loads(row[7]),
-                         {"reason": "send_failed", "intended": "prime"})
+                         {"reason": "send_failed", "intended": "prime", "delivery": 1})
         self.assertEqual(self.rules.session_reward_pulses(), [])
         # What the Session panel's polls pick up while recording.
         self.session._drain_interventions()
@@ -2717,6 +2722,13 @@ class SessionRulesWiringTest(unittest.TestCase):
         water = self._summary()["estimated_water"]
         self.assertEqual((water["pulses"], water["first_reward_pulses"]),
                          (2, 2))
+        # One reward event, two deliveries (docs/decisions/0307).
+        sid = self.session._session_id
+        with open(os.path.join(self.session._session_dir, "task",
+                               deliveries.filename(sid)), encoding="utf-8") as fh:
+            rows = deliveries.parse_csv(fh.read())
+        self.assertEqual([(r["reason"], r["event"]) for r in rows],
+                         [("first_reward", "1"), ("first_reward_topup", "1")])
 
     def _received_lick(self, recv_mono):
         """A centre-well lick line that reached the host at ``recv_mono``, through
@@ -3039,8 +3051,7 @@ class SessionRulesWiringTest(unittest.TestCase):
                 self._walk(*LEFT_LAP)
                 self.assertEqual(self.sent, [f"R{port}1,305"])
                 self._serial(f"1000,REWARD,{port},MANUAL,305")
-                self.session.note_operator_reward(300, port=port)
-                self.session.note_operator_pulse(port, 1, 300, counted=True)
+                self._press(port, 300)
                 self.assertEqual(self.session._pulse_log.rows[-1].ul, 55.0)
                 self._serial(f"2000,REWARD,{port},MANUAL,300")
                 self.session._stop_session()
@@ -3984,8 +3995,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         self._ready()
         self.session._start_session()
         for i in range(3):
-            self.session.note_operator_reward(300, port=2)
-            self.session.note_operator_pulse(2, 1, 300, counted=True)
+            self._press(2, 300)
             self._serial(f"{2000 + i},REWARD,2,MANUAL,300")
         self.assertEqual(self.rules._limit.rewards, 0)
         self.assertIsNone(self.rules.limit_reached())

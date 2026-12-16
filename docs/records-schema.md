@@ -41,7 +41,7 @@ is a discrepancy. The in-memory preparation result is not a v2 record.
 Related per-bundle streams these join (not re-defined here): the session manifest
 `session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
 the behavioural summary `summary/session_summary_<id>.json`
-(ADR-0071/0073/0078; v14, ADR-0245/0262/0272/0273/0284; v15, ADR-0301), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
+(ADR-0071/0073/0078; v14, ADR-0245/0262/0272/0273/0284; v15, ADR-0301; v16 `manual_water.unknown_pulses` + `other_valve_pulses`, ADR-0307), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
 
 **Where the bundles are.** The folders scanned for bundles are the tracked
 `host/recordings_roots.json` (ADR-0156): `primary` (null = the rig's write folder)

@@ -206,6 +206,13 @@ e.g. the rat must be seen in a new zone for several frames before the display
 commits to it, so a single noisy position estimate doesn't make the readout
 jump. Contrast the [fast view](#fast-view-vs-debounced-view). See ADR-0042.
 
+### Delivery ledger
+The session's list of every valve command the host tried, task and manual,
+with what happened to it (sent, refused, failed or
+[uncertain](#uncertain-write)) and the one board echo credited to it. An echo is
+credited only when a single command fits it; otherwise it is left unmatched
+rather than guessed. Written as `task/deliveries_<id>.csv`. See ADR-0307.
+
 ### DeepLabCut / DeepLabCut-Live
 DeepLabCut (DLC) is a toolkit for training a network to find hand-labelled body
 parts (nose, ears, head centre, neck, tail...) in video. Here it is trained
@@ -909,6 +916,12 @@ difference matters:
   rate here, and opening the port resets the board.
 
 See ADR-0062, ADR-0064 and ADR-0065.
+
+### Uncertain write
+A command whose network write failed partway, so the host cannot tell whether
+the board received it. The rig never resends it (a resend could double the
+water) and records it as `uncertain` in the
+[delivery ledger](#delivery-ledger). See ADR-0307.
 
 ### Upsert (keyed merge)
 Update-or-insert: fold a batch of edited rows into an existing table *by a key*

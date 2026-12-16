@@ -1034,9 +1034,9 @@ class SessionDay(presets._Harness):
             return True
 
         self.session._drain_serial = lambda cutoff: at_drain.append(time.time())
-        with mock.patch.object(self.phase3, "_process_reward_ack", hold_ack), \
+        with mock.patch.object(self.phase3, "_process_cue_ack", hold_ack), \
                 mock.patch.object(self.phase3, "_send", send):
-            self.phase3.apply(protocol.classify("10000,REWARD,2,MANUAL,365"))
+            self.phase3.apply(protocol.classify("10000,CUE,ON,CHOICE,4000"))
             try:
                 self.assertTrue(started.wait(3))
                 self.session._stop_session()  # real marker timeout, no mocked wait
@@ -1519,12 +1519,17 @@ class SessionDay(presets._Harness):
         self._run_correct_trial()
         p3 = self.phase3
         return ([e[2] for e in p3._pending_cue_acks],
-                [e[2] for e in p3._pending_reward_acks])
+                [r.wall for r in self._task_deliveries()])
+
+    def _task_deliveries(self):
+        return [r for r in self.session._ledger.rows() if r.source == "task"]
 
     def _reward_echo(self, line, wall):
+        """Valve echoes are the session ledger's (docs/decisions/0307)."""
         info = replace(protocol.classify(line), recv_wall=wall,
                        recv_mono=time.monotonic())
         self.phase3.apply(info)
+        self.session.apply(info)
         self._settle()
 
     def test_delayed_echoes_of_consecutive_trials_keep_their_own_trial(self):
@@ -1548,8 +1553,8 @@ class SessionDay(presets._Harness):
         cues, rewards = self._two_trials_with_no_echoes_handled()
         p3 = self.phase3
         p3._pending_cue_acks[0] = (*p3._pending_cue_acks[0][:2], cues[0] - 30.0)
-        p3._pending_reward_acks[0] = (*p3._pending_reward_acks[0][:2],
-                                      rewards[0] - 30.0)
+        prime = self._task_deliveries()[0]
+        prime.wall = prime._written = rewards[0] - 30.0
         self._cue_echo("20000,CUE,ON,CHOICE,4000", cues[1] + 0.01)
         self._reward_echo("22000,SOL,2,1,365", rewards[1] + 0.01)
         got = [(self._live(i).choice_cue_on_fw_ms, self._live(i).reward_cmd_fw_ms)
@@ -1684,7 +1689,7 @@ class SessionDay(presets._Harness):
 
         self.session._drain_serial = lambda cutoff: release.set()
         with mock.patch.object(p3, "_process_reward_ack", held_ack):
-            p3.apply(protocol.classify("10000,REWARD,2,MANUAL,365"))
+            self.session.apply(protocol.classify("10000,REWARD,2,MANUAL,365"))
             self.assertTrue(started.wait(3))
             p3.skip_current_trial()
             p3._on_fast_state(wiring._Bundle(RatState(zone=HUB, valid=True)))
@@ -1795,16 +1800,16 @@ class SessionDay(presets._Harness):
         # Exercise the actual button, not only its accounting callbacks.
         box = tk.Frame(self.root)
         client = mock.Mock()
-        build_solenoid_panel(box, client, stopping=self.session.is_stopping,
-                             on_reward_fire=mock.Mock(), on_fire=mock.Mock())
+        build_solenoid_panel(box, client, session=lambda: self.session)
         panel = box.winfo_children()[0]
         next(w for w in panel.winfo_children()
              if "text" in w.keys() and w.cget("text") == "R21").invoke()
         client.send.assert_not_called()
         warning = panel.grid_slaves(row=5, column=0)[0]
         self.assertIn("Stop incomplete", warning.cget("text"))
-        self.session.note_operator_reward(365, port=2)
-        self.session.note_operator_pulse(2, 1, 365, counted=True)
+        self.assertIn("Stop incomplete", self.session.operator_press(
+            2, 1, 365, send=client.send))
+        client.send.assert_not_called()
         self.assertEqual(self.session._operator_pulses, [])
         self.assertFalse(self.session._pulse_log.rows)
         self.commands.clear()
@@ -2340,8 +2345,8 @@ class SessionDay(presets._Harness):
         folder = self._start_session()
         self._run_correct_trial()
         self._echo("10000,REWARD,2,MANUAL,365")
-        self.session.note_operator_reward(365)
-        self.session.note_operator_pulse(2, 1, 365, counted=True)
+        self.assertEqual(self.session.operator_press(
+            2, 1, 365, send=lambda cmd, may_send=None: may_send()), "")
         self._echo("12000,SOL,2,1,365")
         self._echo("12000,REWARD,2,MANUAL,365")
         self._stop()

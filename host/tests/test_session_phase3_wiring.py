@@ -655,9 +655,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     # ------------------------------ firmware-clock echoes (ADR-0165)
     def test_apply_routes_firmware_echoes_to_the_actuation_thread(self):
-        """The serial-thread apply() must route a CHOICE cue-on echo and a
-        SOL/REWARD echo to the actuation thread (the sole log writer), carrying the
-        firmware ms; a RETURN cue echo must NOT feed the choice-cue stamp."""
+        """The serial-thread apply() must route a CHOICE cue-on echo to the
+        actuation thread (the sole log writer), carrying the firmware ms; a
+        RETURN cue echo must NOT feed the choice-cue stamp. Valve echoes are
+        the session ledger's, never Phase 3's own (docs/decisions/0307)."""
         captured = []
         self.phase3._enqueue_act = captured.append
         self.phase3.apply(protocol.classify("12100,CUE,ON,CHOICE,4000"))
@@ -668,54 +669,58 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3.apply(protocol.classify("14000,CUE,ON,CHOICE,2.5,100,AM,77"))
         # The fourth element is the host receive time (None for an unstamped line).
         self.assertIn(("cue_ack", 12100, None, None), captured)
-        self.assertIn(("reward_ack", 12550, None), captured)
-        self.assertIn(("reward_ack", 13000, None), captured)
+        self.assertEqual([c for c in captured if c[0] == "reward_ack"], [])
         # A RETURN cue echo feeds the return-cue stamp, not the choice one.
         self.assertIn(("return_cue_ack", 13500, None, None), captured)
         self.assertNotIn(("cue_ack", 13500, None, None), captured)
         self.assertIn(("cue_ack", 14000, 77, None), captured)
 
-    def test_only_reward_spout_sol_echoes_count_as_reward_echoes(self):
-        """[A-22]: a drain (sol 3) or rinse (sol 4) echo is never a reward, so it
-        must not stamp reward_cmd_fw_ms; the R1-R3 spouts (sol 0-2) and REWARD
-        lines still do (docs/decisions/0256)."""
-        captured = []
-        self.phase3._enqueue_act = captured.append
-        self.phase3.apply(protocol.classify("20000,SOL,2,3,300"))
-        self.phase3.apply(protocol.classify("20100,SOL,2,4,150"))
-        self.assertEqual([c for c in captured if c[0] == "reward_ack"], [])
-        for i, sol in enumerate((0, 1, 2)):
-            self.phase3.apply(protocol.classify(f"{21000 + i},SOL,2,{sol},365"))
-        self.phase3.apply(protocol.classify("22000,REWARD,2,MANUAL,365"))
-        self.assertEqual([c for c in captured if c[0] == "reward_ack"],
-                         [("reward_ack", 21000, None), ("reward_ack", 21001, None),
-                          ("reward_ack", 21002, None), ("reward_ack", 22000, None)])
+    def test_only_the_primes_own_echo_stamps_it(self):
+        """A drain/rinse echo, another valve's or another width's echo never
+        stamps reward_cmd_fw_ms (docs/decisions/0256, 0307); the prime's own
+        SOL echo does, and a later top-up echo does not overwrite it."""
+        from tmaze.core.reward.reward_dispatcher import RewardDispatcher
+        disp = RewardDispatcher(lambda _cmd: True, min_interval_ms=0)
+        self.session._dispatcher = self.phase3._dispatcher = disp
+        self._prepare()
+        self._start_at(0)
+        self._run_correct_trial(return_home=False)
+        task = [r for r in self.session._ledger.rows() if r.source == "task"]
+        self.assertEqual(len(task), 1)
+        prime = task[0]
+        port, ms = prime.port, prime.pulse_ms
+        for line in (f"20000,SOL,{port},3,{ms}", f"20100,SOL,{port},4,{ms}",
+                     f"20200,SOL,{port},0,{ms}", f"20300,SOL,{port},1,{ms + 1}"):
+            self.session.apply(protocol.classify(line))
+        self._settle()
+        self.assertIsNone(self.phase3._log._rows[0].reward_cmd_fw_ms)
+        self.session.apply(protocol.classify(f"21000,SOL,{port},1,{ms}"))
+        self.session.apply(protocol.classify(f"21000,REWARD,{port},MANUAL,{ms}"))
+        self._settle()
+        self.assertEqual(self.phase3._log._rows[0].reward_cmd_fw_ms, "21000")
+        self.assertEqual(prime.ack, "acknowledged")
+        self.session.apply(protocol.classify(f"22000,SOL,{port},1,{ms}"))
+        self._settle()
+        self.assertEqual(self.phase3._log._rows[0].reward_cmd_fw_ms, "21000")
 
     def test_firmware_echoes_stamp_the_trial_fw_ms_cells(self):
         """End of the wiring: the actuation thread binds the echo ms to the pending
-        trial's choice_cue_on_fw_ms / reward_cmd_fw_ms (docs/decisions/0165), and a
-        later (top-up) reward echo does not overwrite the prime's firmware time."""
+        trial's choice_cue_on_fw_ms / reward_cmd_fw_ms (docs/decisions/0165)."""
         self._prepare()
         self._start_at(0)
         self._run_a_trial()                        # arms; a log now exists
         # The CHOICE cue, prime, and RETURN cue were commanded for trial 0.
         self.phase3._pending_cue_acks = [(0, self.phase3._log.attempt_of(0), 0.0)]
         self.phase3._pending_return_cue_acks = [(0, self.phase3._log.attempt_of(0), 0.0)]
-        self.phase3._pending_reward_acks = [(0, self.phase3._log.attempt_of(0), 0.0)]
         self.phase3._process_act_item(("cue_ack", 12100), self.phase3._act_snapshot)
-        self.phase3._process_act_item(("reward_ack", 12550, None),
-                                      self.phase3._act_snapshot)
+        self.phase3._process_act_item(("reward_ack", 0, self.phase3._log.attempt_of(0),
+                                       12550), self.phase3._act_snapshot)
         self.phase3._process_act_item(("return_cue_ack", 12800),
                                       self.phase3._act_snapshot)
         row0 = self.phase3._log._rows[0]
         self.assertEqual(row0.choice_cue_on_fw_ms, "12100")
         self.assertEqual(row0.reward_cmd_fw_ms, "12550")
         self.assertEqual(row0.return_cue_on_fw_ms, "12800")
-        # A stray later reward echo (a top-up) must not overwrite the prime's ms.
-        self.phase3._pending_reward_acks = [(0, self.phase3._log.attempt_of(0), 0.0)]
-        self.phase3._process_act_item(("reward_ack", 99999, None),
-                                      self.phase3._act_snapshot)
-        self.assertEqual(self.phase3._log._rows[0].reward_cmd_fw_ms, "12550")
 
     # ------------------------------- bundle config from live values (ADR-0243)
     def _bundle_phase3(self, session_dir):
@@ -916,7 +921,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         the trial CSV comes before its excursions)."""
         sid = csv_name[len("phase3_"):-4]
         return sorted([csv_name, csv_name[:-4] + "_excursions.csv",
-                       f"manual_pulses_{sid}.csv"])
+                       f"manual_pulses_{sid}.csv", f"deliveries_{sid}.csv"])
 
     # --------------------------------------------------------------- tests
     def test_pre_start_movement_creates_no_orphan_file(self):
@@ -2486,35 +2491,108 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual((self.phase3._task.index, list(self.phase3._log._archive)),
                          before)
 
-    def test_operator_rewards_reach_the_summary_on_their_own_ports(self):
-        """The manual-water chain past the solenoid button: each operator pulse
-        is recorded with its port and the summary converts it on that port's
-        curve for the session's liquid (docs/decisions/0238)."""
-        from tmaze.core.reward import reward_volume as rv
+    @staticmethod
+    def _wire(sent=None):
+        def send(cmd, may_send=None):
+            if may_send is not None and not may_send():
+                return False
+            if sent is not None:
+                sent.append(cmd)
+            return True
+        return send
+
+    def test_operator_rewards_reach_the_summary_on_their_own_valves(self):
+        """The manual-water chain past the solenoid button: each press carries
+        its own valve's liquid and volume from the grid and calibration frozen
+        at Start. An uncalibrated valve is greyed out until allowed, then
+        counted with an unknown volume - never estimated on the center's curve
+        (DC05c-MANUAL-LIQUID, docs/decisions/0307)."""
+        from tmaze.core.reward import deliveries
         self._prepare()
         self._start_session()
-        self.session.note_operator_reward(300, port=2)
-        self.session.note_operator_reward(300, port=0)
-        self.assertEqual(self.session._operator_pulses, [(2, 300.0), (0, 300.0)])
+        sent = []
+        book = self.session._ledger.book
+        self.assertTrue(book.calibrated(2, 1))
+        self.assertFalse(book.calibrated(0, 1))      # left R2 holds nothing
+        self.assertTrue(self.session.valve_blocked(0, 1))
+        self.assertFalse(self.session.valve_blocked(0, 3))   # drain is never blocked
+        self.assertIn("uncalibrated", self.session.operator_press(
+            0, 1, 300, send=self._wire(sent)))
+        self.assertEqual(sent, [])
+        self.assertEqual(self.session.operator_press(2, 1, 300, send=self._wire(sent)), "")
+        self.session.set_allow_uncalibrated(True)
+        self.assertIn("volume unknown", self.session.operator_press(
+            0, 1, 300, send=self._wire(sent)))
+        self.assertEqual(sent, ["R21,300", "R01,300"])
         self.session._write_session_summary()
         path = os.path.join(self.session._session_dir, "summary",
                             f"session_summary_{self.session._session_id}.json")
         with open(path, encoding="utf-8") as fh:
             summary = json.load(fh)
-        liquid = self.session.reward_declaration().get().center_label()
-        expected = (rv.reward_volume_ul(300, port=2, liquid=liquid)
-                    + rv.reward_volume_ul(300, port=0, liquid=liquid))
         self.assertEqual(summary["manual_water"],
-                         {"ul": round(expected, 1), "pulses": 2})
-        self.assertEqual(summary["reward_port"], "center")
-        self.assertEqual(summary["reward_liquid"], rv.normalize_liquid(liquid))
+                         {"ul": round(book.volume_ul(2, 1, 300), 1), "pulses": 2,
+                          "unknown_pulses": 1, "other_valve_pulses": 0})
+        rows = deliveries.parse_csv(open(self.session._deliveries_path,
+                                         encoding="utf-8").read())
+        self.assertEqual([(r["source"], r["port"], r["calibrated"], r["outcome"])
+                          for r in rows],
+                         [("manual", "2", "1", "sent"), ("manual", "0", "0", "sent")])
+
+    def test_the_allow_toggle_is_off_at_every_start_and_stop(self):
+        self.session.set_allow_uncalibrated(True)
+        self._prepare()
+        self._start_session()
+        self.assertFalse(self.session.allow_uncalibrated())
+        self.session.set_allow_uncalibrated(True)
+        self.session._stop_session()
+        self.assertFalse(self.session.allow_uncalibrated())
+        # Between recordings nothing is greyed out.
+        self.assertFalse(self.session.valve_blocked(0, 1))
+
+    def test_a_recording_failure_stops_manual_reward_but_not_the_drain(self):
+        self._prepare()
+        self._start_session()
+        sent = []
+        self.session._write_errors["deliveries"] = "deliveries.csv"
+        self.assertIn("recording failed", self.session.operator_press(
+            2, 1, 300, send=self._wire(sent)))
+        self.assertEqual(self.session.operator_press(2, 3, 300, send=self._wire(sent)), "")
+        self.assertEqual(sent, ["R23,300"])
+        self.session._write_errors.clear()
+
+    def test_permission_is_rechecked_at_the_socket(self):
+        """Stop lands between the click and the write: nothing is sent or counted."""
+        self._prepare()
+        self._start_session()
+
+        def send(cmd, may_send=None):
+            self.session._stopping_at = {"wall": 0, "mono": 0, "iso": ""}
+            return may_send()
+        try:
+            text = self.session.operator_press(2, 1, 300, send=send)
+        finally:
+            self.session._stopping_at = None
+        self.assertIn("Stop incomplete", text)
+        self.assertEqual(self.session._operator_pulses, [])
+        self.assertEqual(self.session._pulse_log.rows, [])
+
+    def test_an_uncertain_manual_write_is_recorded_not_counted(self):
+        self._prepare()
+        self._start_session()
+        text = self.session.operator_press(2, 1, 300, send=lambda c, may_send=None: False,
+                                           uncertain=lambda: True)
+        self.assertIn("UNCERTAIN", text)
+        self.assertEqual(self.session._operator_pulses, [])
+        [row] = self.session._pulse_log.rows
+        self.assertEqual((row.outcome, row.counted, row.ul), ("uncertain", False, None))
 
     def test_solenoid_test_presses_go_into_the_manual_pulse_file(self):
         """ADR-0257: a header-only file from Start, one row per press while
-        recording (any valve), the firmware time from its SOL echo, and nothing
-        for presses before Start or after Stop."""
+        recording (any valve), the firmware time from its own SOL echo, and
+        nothing for presses before Start or after Stop."""
         from tmaze.core.session import manual_pulse_log as mpl
-        self.session.note_operator_pulse(2, 1, 300, counted=True)   # before Start
+        sent = []
+        self.session.operator_press(2, 1, 300, send=self._wire(sent))   # before Start
         self._prepare()
         sdir = self._start_session()
         sid = self.session._session_id
@@ -2524,11 +2602,12 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.session._manifest.streams[mpl.STREAM_KEY],
                          f"task/{mpl.filename(sid)}")
 
-        self.session.note_operator_pulse(2, 1, 300, counted=True)
+        self.session.operator_press(2, 1, 300, send=self._wire(sent))
         self.session.apply(protocol.classify("30000,SOL,2,1,300"))
-        self.session.note_operator_pulse(2, 3, 250, counted=False)
+        self.session.operator_press(2, 3, 250, send=self._wire(sent))
         self.session._stop_session()
-        self.session.note_operator_pulse(2, 1, 300, counted=True)   # after Stop
+        self.session.operator_press(2, 1, 300, send=self._wire(sent))   # after Stop
+        self.assertEqual(len(sent), 4)
 
         with open(path, encoding="utf-8") as fh:
             rows = mpl.parse_csv(fh.read())

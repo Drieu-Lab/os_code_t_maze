@@ -242,7 +242,14 @@ is the only way to activate a task in dev. There is no Arm step
 5. Give hand rewards from **Solenoid test** only after Start. From then until
    Stop, every press (any valve) is listed in the session's
    `task/manual_pulses_<id>.csv`, and reward-spout presses count as water.
-   Presses before Start are in neither.
+   Presses before Start are in neither. Presses still work while paused.
+   A reward valve (R1–R3) with no declared liquid or no measured calibration
+   is greyed out during a recording. Tick **Allow uncalibrated reward valves**
+   under the buttons to use it; the summary then lists the press as unknown
+   volume. R1 and R3 (buttons `R<port>0` and `R<port>2`) are never
+   calibrated; the summary lists their presses apart, as "on R1/R3". The
+   box clears itself at every Start and Stop. Drain and rinse are never
+   blocked and never count as water (ADR-0307).
 6. When the cap is reached the maze view shows `CAP REACHED` and the button
    turns into **STOP SESSION - cap reached**. The task stops cueing and
    rewarding on its own. In Rules Shaping this is the session limit (150

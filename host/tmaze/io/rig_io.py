@@ -151,6 +151,12 @@ class RigClient:
         serial lines are monotonic too, so the two compare directly)."""
         return getattr(self._written, "mono", None)
 
+    def last_send_uncertain(self) -> bool:
+        """Whether the calling thread's latest :meth:`send` returned False
+        after it had started writing, so part of the line may have reached the
+        board (a valve may have opened; docs/decisions/0307)."""
+        return bool(getattr(self._written, "uncertain", False))
+
     def send(self, cmd: str, *, may_send: Optional[Callable[[], bool]] = None) -> bool:
         """Send a single command line to the broker (newline appended).
 
@@ -164,6 +170,7 @@ class RigClient:
         if not cmd.endswith("\n"):
             cmd = cmd + "\n"
         data = cmd.encode("utf-8", errors="ignore")
+        self._written.uncertain = False
         if not self._sock_lock.acquire(timeout=self.IO_TIMEOUT_S):
             self._fire_status("Send failed: broker busy")
             return False
@@ -178,6 +185,7 @@ class RigClient:
         except OSError as exc:
             # A timeout may have sent a partial line. Never append the next
             # command to it. The reader will reconnect as on any disconnect.
+            self._written.uncertain = True
             self._sock = None
             error = str(exc)
         finally:

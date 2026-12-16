@@ -146,6 +146,7 @@ class BundleInputs:
     firmware_proto: Optional[int] = None
     session_meta: Optional[dict] = None
     manual_pulse_rows: Optional[List[dict]] = None   # None = no manual-pulse file
+    delivery_rows: Optional[List[dict]] = None       # None = no deliveries file
     valve_liquids: Optional[str] = None  # config/valve_liquids.json text; None = no file
     settings_error: Optional[str] = None
     settings_unknown: bool = False  # no identifiable format (ADR-0288)
@@ -626,10 +627,28 @@ def check_rewards(b: BundleInputs, sid: str, idx,
         r_here, t_here = _task_pulses(here)
         expect = r_here + t_here + manual
         how = f"{r_here} rewarded + {t_here} top-ups + {manual} hand-given = {expect}"
-    if len(reward_ms) != expect:
+    if not _pulses_fit(b, len(reward_ms), expect):
         out.append(_issue("rewards", ERROR, sid, "serial_vs_expected",
-                          f"the capture has {len(reward_ms)} reward pulses; expected {how}"))
+                          f"the capture has {len(reward_ms)} reward pulses; expected "
+                          f"{how}{_uncertain_text(b)}"))
     return out, None
+
+
+def _uncertain_r2(b: BundleInputs) -> int:
+    """R2 commands whose write failed part-way: each may or may not have
+    produced a ``REWARD`` pulse (docs/decisions/0307)."""
+    return sum(1 for r in b.delivery_rows or ()
+               if str(r.get("sol", "")).strip() == "1"
+               and str(r.get("outcome", "")).strip() == "uncertain")
+
+
+def _pulses_fit(b: BundleInputs, got: int, expect: int) -> bool:
+    return expect <= got <= expect + _uncertain_r2(b)
+
+
+def _uncertain_text(b: BundleInputs) -> str:
+    n = _uncertain_r2(b)
+    return f" (+ up to {n} uncertain write{'s' if n != 1 else ''})" if n else ""
 
 
 def check_rules_rewards(b: BundleInputs, sid: str, reward_ms: Sequence[int]
@@ -643,10 +662,11 @@ def check_rules_rewards(b: BundleInputs, sid: str, reward_ms: Sequence[int]
     if not isinstance(est, int) or not isinstance(manual, int):
         return [], "no Rules task / hand-given pulse counts in the summary"
     expect = est + manual
-    if len(reward_ms) != expect:
+    if not _pulses_fit(b, len(reward_ms), expect):
         return [_issue("rewards", ERROR, sid, "serial_vs_expected",
                        f"the capture has {len(reward_ms)} reward pulses; expected "
-                       f"{est} rule-fired + {manual} hand-given = {expect}")], None
+                       f"{est} rule-fired + {manual} hand-given = {expect}"
+                       f"{_uncertain_text(b)}")], None
     return [], None
 
 
@@ -657,10 +677,11 @@ def check_free_rewards(b: BundleInputs, sid: str, reward_ms: Sequence[int]
     manual = ((b.summary or {}).get("manual_water") or {}).get("pulses")
     if not isinstance(manual, int):
         return [], "no hand-given pulse count in the summary"
-    if len(reward_ms) != manual:
+    if not _pulses_fit(b, len(reward_ms), manual):
         return [_issue("rewards", ERROR, sid, "serial_vs_expected",
                        f"the capture has {len(reward_ms)} reward pulses; expected "
-                       f"{manual} hand-given (a Free Recording runs no task)")], None
+                       f"{manual} hand-given{_uncertain_text(b)} "
+                       "(a Free Recording runs no task)")], None
     return [], None
 
 
@@ -682,6 +703,63 @@ def check_manual_pulses(b: BundleInputs, sid: str) -> Tuple[List[Issue], Optiona
                        f"the manual-pulse file has {counted} counted presses, the "
                        f"summary's manual_water {manual}")], None
     return [], None
+
+
+def check_deliveries(b: BundleInputs, sid: str, idx, carried: Sequence[dict] = ()
+                     ) -> Tuple[List[Issue], Optional[str]]:
+    """The delivery ledger agrees with the files built from the same sends
+    (docs/decisions/0307): its sent R2 presses are the summary's
+    ``manual_water``, every manual-pulse row is one of its manual rows, each
+    echo it credited is in the serial capture, and each prime's
+    ``reward_cmd_fw_ms`` is the echo it credited to a task command."""
+    rows = b.delivery_rows
+    if rows is None:
+        return [], "no deliveries file (format < 11, ADR-0307)"
+    out: List[Issue] = []
+
+    def cell(r, k):
+        return str(r.get(k, "")).strip()
+
+    manual = ((b.summary or {}).get("manual_water") or {}).get("pulses")
+    sent_r2 = sum(1 for r in rows if cell(r, "source") == "manual"
+                  and cell(r, "sol") == "1" and cell(r, "outcome") == "sent")
+    if isinstance(manual, int) and sent_r2 != manual:
+        out.append(_issue("deliveries", ERROR, sid, "manual_vs_summary",
+                          f"the deliveries file has {sent_r2} sent R2 presses, the "
+                          f"summary's manual_water {manual}"))
+    by_id = {cell(r, "delivery"): r for r in rows}
+    for p in b.manual_pulse_rows or ():
+        ref = cell(p, "delivery")
+        r = by_id.get(ref)
+        if not ref or r is None or cell(r, "source") != "manual" or any(
+                cell(r, k) != cell(p, k) for k in ("port", "sol", "pulse_ms", "outcome")):
+            out.append(_issue("deliveries", ERROR, sid, f"press:{cell(p, 'press')}",
+                              f"manual press {cell(p, 'press')} has no matching manual "
+                              f"row in the deliveries file (delivery '{ref}')"))
+    if b.serial_rows and not b.serial_filtered:
+        echoes = {(p[0].strip(), p[1].strip(), ms) for ms, p in idx.get("SOL", [])
+                  if len(p) >= 2}
+        echoes |= {(p[0].strip(), "1", ms) for ms, p in idx.get("REWARD", [])
+                   if len(p) >= 2 and p[1].strip() == "MANUAL"}
+        for r in rows:
+            fw = _int(r.get("fw_ms"))
+            if cell(r, "ack") == "acknowledged" and \
+                    (cell(r, "port"), cell(r, "sol"), fw) not in echoes:
+                out.append(_issue("deliveries", ERROR, sid,
+                                  f"ack:{cell(r, 'delivery')}",
+                                  f"delivery {cell(r, 'delivery')} is acknowledged at "
+                                  f"firmware ms {cell(r, 'fw_ms')}, which is not a valve "
+                                  "echo in the capture"))
+    task_acks = {_int(r.get("fw_ms")) for r in rows
+                 if cell(r, "source") == "task" and cell(r, "ack") == "acknowledged"}
+    carried_ids = {id(r) for r in carried}
+    for t in b.trial_rows:
+        x = _int(t.get("reward_cmd_fw_ms"))
+        if x is not None and x not in task_acks and id(t) not in carried_ids:
+            out.append(_issue("deliveries", ERROR, sid, f"prime:{t.get('trial')}",
+                              f"trial {t.get('trial')} has reward_cmd_fw_ms {x}, which the "
+                              "deliveries file credits to no task command"))
+    return out, None
 
 
 def check_valve_liquids(b: BundleInputs, sid: str) -> Tuple[List[Issue], Optional[str]]:
@@ -893,6 +971,10 @@ def audit_bundle(b: BundleInputs) -> BundleAudit:
     res.issues += issues
     if why:
         res.not_checked["manual"] = why
+    issues, why = check_deliveries(b, sid, idx, carried)
+    res.issues += issues
+    if why:
+        res.not_checked["deliveries"] = why
     issues, why = check_valve_liquids(b, sid)
     res.issues += issues
     if why:

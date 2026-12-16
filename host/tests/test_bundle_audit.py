@@ -61,6 +61,34 @@ def serial_for(rows, *, manual=0, extra=()):
     return [(i + 1, iso(ms / 1000), f"{ms},{body}") for i, (ms, body) in enumerate(lines)]
 
 
+def press(n, sol, *, counted):
+    """Manual-pulse row ``n``; its ledger row is ``m<n>``."""
+    return {"press": str(n), "counted": "1" if counted else "0", "port": "2",
+            "sol": str(sol), "pulse_ms": "300", "outcome": "sent", "delivery": f"m{n}"}
+
+
+def deliveries_for(rows, *, manual=0):
+    """The ledger those trials and presses would have produced: each prime and
+    top-up credited with its REWARD echo, each manual R2 press with its own,
+    and the drain press with none (ADR-0307)."""
+    out = []
+    for r in rows:
+        if r["rewarded"] != "1":
+            continue
+        s = int(r["choice_cue_on_fw_ms"]) // 1000 - 1
+        for k in range(1 + int(r["topups"])):
+            out.append({"delivery": f"t{len(out)}", "source": "task", "port": "2",
+                        "sol": "1", "pulse_ms": "300", "outcome": "sent",
+                        "ack": "acknowledged", "fw_ms": str(s * 1000 + 4000 + k * 300)})
+    for k in range(manual):
+        out.append({"delivery": f"m{k + 1}", "source": "manual", "port": "2", "sol": "1",
+                    "pulse_ms": "300", "outcome": "sent", "ack": "acknowledged",
+                    "fw_ms": str(500 + k)})
+    out.append({"delivery": f"m{manual + 1}", "source": "manual", "port": "2", "sol": "3",
+                "pulse_ms": "300", "outcome": "sent", "ack": "none", "fw_ms": ""})
+    return out
+
+
 def good_bundle(n_trials=3, manual=1) -> ba.BundleInputs:
     rows = [trial(i + 1, 10 + 20 * i, topups=1 if i == 0 else 0) for i in range(n_trials)]
     end = 10 + 20 * n_trials + 10
@@ -90,7 +118,9 @@ def good_bundle(n_trials=3, manual=1) -> ba.BundleInputs:
     b.camera_stats = {"counters": {"grabbed": 100, "saved": 100, "src_drops": 0,
                                    "incomplete": 0, "queue_drops": 0}}
     # The hand-given pulses plus one drain press, which is not counted.
-    b.manual_pulse_rows = [{"counted": "1"} for _ in range(manual)] + [{"counted": "0"}]
+    b.manual_pulse_rows = [press(k + 1, 1, counted=True) for k in range(manual)] + \
+        [press(manual + 1, 3, counted=False)]
+    b.delivery_rows = deliveries_for(rows, manual=manual)
     b.valve_liquids = valve_liquids.render(valve_liquids.default_grid("10% sucrose"),
                                            session_id=SID, task_valves=["center"])
     return b
@@ -253,6 +283,7 @@ class TestRewards(unittest.TestCase):
     def test_a_rewarded_trial_without_its_pulse(self):
         b = good_bundle()
         b.trial_rows[1]["reward_cmd_fw_ms"] = "999999"
+        b.delivery_rows = None
         self.assertEqual({"rewards:no_pulse:2"}, keys(ba.audit_bundle(b)))
 
     def test_summary_disagreeing_with_the_trial_csv(self):
@@ -263,6 +294,7 @@ class TestRewards(unittest.TestCase):
     def test_old_summaries_counted_every_pulse_as_manual(self):
         b = good_bundle(manual=1)
         b.summary["schema_version"] = 4
+        b.delivery_rows = None
         b.summary["manual_water"]["pulses"] = 3 + 1 + 1     # all pulses, pre-ADR-0084
         self.assertEqual([], ba.audit_bundle(b).issues)
 
@@ -293,6 +325,37 @@ class TestManualPulses(unittest.TestCase):
         b = good_bundle(manual=0)
         b.manual_pulse_rows = []
         self.assertEqual([], ba.audit_bundle(b).issues)
+
+
+class TestDeliveries(unittest.TestCase):
+    """The delivery ledger against the files built from the same sends (ADR-0307)."""
+
+    def test_a_bundle_without_the_ledger_is_not_checked(self):
+        b = good_bundle()
+        b.delivery_rows = None
+        a = ba.audit_bundle(b)
+        self.assertEqual([], a.issues)
+        self.assertIn("deliveries", a.not_checked)
+
+    def test_sent_presses_must_match_the_summary(self):
+        b = good_bundle(manual=2)
+        b.summary["manual_water"]["pulses"] = 1
+        self.assertIn("deliveries:manual_vs_summary", keys(ba.audit_bundle(b)))
+
+    def test_a_press_needs_its_ledger_row(self):
+        b = good_bundle()
+        b.manual_pulse_rows[0]["delivery"] = "m9"
+        self.assertEqual({"deliveries:press:1"}, keys(ba.audit_bundle(b)))
+
+    def test_a_credited_echo_must_be_in_the_capture(self):
+        b = good_bundle()
+        b.delivery_rows[-2]["fw_ms"] = "777"
+        self.assertEqual({f"deliveries:ack:m1"}, keys(ba.audit_bundle(b)))
+
+    def test_a_prime_stamp_must_be_a_credited_task_echo(self):
+        b = good_bundle()
+        b.delivery_rows = [r for r in b.delivery_rows if r["fw_ms"] != "14000"]
+        self.assertEqual({"deliveries:prime:1"}, keys(ba.audit_bundle(b)))
 
 
 class TestCarriedOverTrials(unittest.TestCase):
@@ -366,6 +429,7 @@ class TestSerial(unittest.TestCase):
         rows = serial_for(b.trial_rows, manual=1, extra=[(75000, "PONG")])
         b.serial_rows = [r for r in rows if not 30 <= int(r[2].split(",")[0]) / 1000 < 70]
         b.trial_rows = b.trial_rows[:1]
+        b.delivery_rows = None
         b.summary["estimated_water"]["pulses"] = 2
         b.summary["cued_task"] = {"completed": 1, "correct": 1}
         self.assertEqual({"serial:silence"}, keys(ba.audit_bundle(b)))
@@ -615,6 +679,7 @@ class TestSessionModes(unittest.TestCase):
         b = mode_bundle("free", manual=1, summary_pulses=None)
         b.summary["manual_water"]["pulses"] = 0
         b.manual_pulse_rows = [{"counted": "0"}]
+        b.delivery_rows = None
         a = ba.audit_bundle(b)
         self.assertEqual({"rewards:serial_vs_expected"}, keys(a))
         self.assertEqual(a.issues[0].severity, "error")

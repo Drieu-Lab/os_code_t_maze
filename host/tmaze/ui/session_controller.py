@@ -117,8 +117,11 @@ from tmaze.core.records import daily_log
 from tmaze.core.records import note_tags
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
+from tmaze.core.reward import deliveries
+from tmaze.core.reward import reward_calibration
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward import valve_liquids
+from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.session import plan_record
 from tmaze.core.session import session_plan
 from tmaze.core.session import manual_pulse_log
@@ -185,6 +188,13 @@ SESSION_META_STREAM_KEY = "session_meta"
 SESSION_META_FILENAME = "session_meta.json"
 # Every Solenoid-test press sent during the recording, in task/ (docs/decisions/0257).
 MANUAL_PULSES_STREAM_KEY = manual_pulse_log.STREAM_KEY
+# Every valve command of the recording, task and manual, in task/ (ADR-0307).
+DELIVERIES_STREAM_KEY = deliveries.STREAM_KEY
+# The operator's reward-spout valve (SOLENOID_TABLE column of R2): its presses
+# are the summary's manual_water, matching the firmware's REWARD echo.
+MANUAL_REWARD_SOL = reward_calibration.VALVES.index(reward_calibration.TASK_VALVE)
+# Bundle files whose failure stops manual reward until fixed (ADR-0307).
+_MANUAL_RECORD_SLOTS = ("serial", "manual_pulses", "deliveries")
 # The liquid in each reward valve, locked at Start, in config/ (ADR-0306).
 VALVE_LIQUIDS_STREAM_KEY = valve_liquids.STREAM_KEY
 SESSION_META_DEFAULTS_PATH = os.path.join(str(host_dir()), "session_meta.json")
@@ -387,18 +397,31 @@ class SessionControlView:
         # Open handle for the per-session filtered serial file (None when idle).
         self._serial_file = None
         self._serial_path: Optional[str] = None
-        # (port, pulse width ms) of the OPERATOR GUI-button reward dispenses (the
-        # "Solenoid test" reward spout) fired while a session is active; totalled
-        # into the summary's manual_water on Stop. Collected at the source via
-        # note_operator_reward() rather than parsed from the wire, because the
-        # firmware echoes task and operator fires identically as REWARD,MANUAL, so
-        # the wire cannot tell them apart (docs/decisions/0084, supersedes 0078).
-        # Reset at each Start.
+        # (port, pulse width ms, uL or None) of each sent Solenoid-test R2 press
+        # during a recording, totalled into the summary's manual_water on Stop;
+        # uL None = an uncalibrated valve. Collected at the press (operator_press)
+        # rather than from the wire, because task and operator R2 fires echo
+        # identically (docs/decisions/0084, 0307). Sent R1/R3 presses are only
+        # counted. Both reset at each Start.
         self._operator_pulses: list = []
+        self._operator_other_valves = 0
         # The same presses, every valve, with their firmware echo time, written
         # to task/manual_pulses_<id>.csv (docs/decisions/0257). None when idle.
         self._pulse_log: Optional[manual_pulse_log.ManualPulseLog] = None
         self._pulse_path: Optional[str] = None
+        # Every valve command of the recording and the evidence for each, in
+        # task/deliveries_<id>.csv; the shared dispatcher holds the same ledger
+        # from Start to Stop (docs/decisions/0307). Manual presses go through
+        # the dispatcher too, or a local one headless.
+        self._ledger: Optional[deliveries.DeliveryLedger] = None
+        self._deliveries_path: Optional[str] = None
+        self._deliveries_written = -1
+        self._local_valves = RewardDispatcher(None)
+        # Whether the operator may press an uncalibrated reward valve during an
+        # experimental recording; off at every Start and Stop (ADR-0307).
+        self._allow_uncalibrated = False
+        self._idle_book_key = None
+        self._idle_book: Optional[deliveries.ValveBook] = None
         # Operator notes for the current session as timestamped, editable entries
         # (docs/decisions/0074). The log buffers entries even before Start (so a
         # note jotted while setting up is not lost); on Start it is bound to a
@@ -426,8 +449,8 @@ class SessionControlView:
         # ACTUATION thread, so they hand us intervention events through this
         # thread-safe queue rather than touching the note log directly. We drain it
         # on the Tk-thread session poll (_resolve_paths) and fold each into the note
-        # log as an ``auto:`` NoteEntry. Manual rewards are handled at their own Tk
-        # seam (note_operator_reward), so they don't go through this queue.
+        # log as an ``auto:`` NoteEntry. Manual rewards are noted at the press on
+        # the Tk thread (operator_press), so they don't go through this queue.
         self._intervention_q: "queue.Queue[dict]" = queue.Queue()
         for tab in (self._phase3, self._rules):
             if tab is not None:
@@ -531,8 +554,9 @@ class SessionControlView:
         Note: reward water is NOT collected from the wire here. The firmware
         echoes both task and operator fires as REWARD,MANUAL (they are the same
         R<port>1,<ms> command), so the wire cannot attribute them; operator feeds
-        are collected at their source instead (see note_operator_reward,
-        docs/decisions/0084)."""
+        are collected at their source instead (operator_press,
+        docs/decisions/0084). Valve echoes only go to the delivery ledger, which
+        credits each to the one command it can belong to (docs/decisions/0307)."""
         # The next Free or Rules Start needs the current board mode even
         # when this line is outside the recording (including a Stop retry).
         fw_mode = getattr(info, "mode", None)
@@ -584,8 +608,11 @@ class SessionControlView:
         # per session over the filtered set. Stamped at host receipt (ADR-0175).
         if self._active and self._serial_file is not None and info.raw:
             self._write_serial(info.raw, recv_wall=info.recv_wall)
-        if self._active and info.sol is not None:
-            self._pulse_echo(info)
+        if self._active and (info.sol is not None or info.reward is not None):
+            self._valve_echo(info)
+        elif self._active and self._ledger is not None \
+                and getattr(info, "recv_wall", None) is not None:
+            self._ledger.expire(info.recv_wall)
 
     def reward_declaration(self) -> LiquidDeclarations:
         """The valve grid shared with the preparation screens (ADR-0293, 0306)."""
@@ -608,62 +635,219 @@ class SessionControlView:
         except Exception:
             pass
 
-    def note_operator_reward(self, ms: float, port=2) -> None:
-        """Record one OPERATOR reward dispense (the "Solenoid test" reward-spout
-        button) fired at its pulse width ``ms`` on ``port`` (firmware index or
-        label; the summary converts it on that port's curve, docs/decisions/0238)
-        - called only once the command reached the wire - so the summary's manual_water
-        totals only operator-triggered water - disjoint from and additive with
-        the task estimate (docs/decisions/0084).
+    # ------------------------------------------- manual valve presses (0307)
+    @property
+    def _valves(self):
+        """The shared dispatcher, or a local one with no task (headless)."""
+        return self._dispatcher if self._dispatcher is not None else self._local_valves
 
-        Attributing at the source (the button handler calls this) is what fixes
-        the old double-count: task and operator fires are the same R<port>1,<ms>
-        command and echo identically as REWARD,MANUAL on the wire, so they can
-        only be told apart here. A no-op unless a session is active. Runs on the
-        Tk thread like the button handler, so no locking is needed.
+    def allow_uncalibrated(self) -> bool:
+        return self._allow_uncalibrated
 
-        Also drops an ``auto:manual_reward`` marker on the note timeline (source=
-        "auto"; docs/decisions/0111), so each manual boost is recoverable with its
-        timestamp + trial linkage - distinct from and additive with the manual_water
-        volume total (which is what _operator_pulses feeds; ADR-0084)."""
-        if self._active and not self.is_stopping():
-            self._operator_pulses.append((port, float(ms)))
-            self._add_auto_note(session_notes.AUTO_MANUAL_REWARD,
-                                f"manual reward {float(ms):.0f} ms (port {port})")
+    def set_allow_uncalibrated(self, allow: bool) -> None:
+        """The Solenoid-test toggle; it lasts until the next Start or Stop."""
+        self._allow_uncalibrated = bool(allow)
 
-    def note_operator_pulse(self, port: int, sol: int, ms: int, *,
-                            counted: bool) -> None:
-        """Record one SENT Solenoid-test press, any valve, in the session's
-        manual-pulse file (docs/decisions/0257). ``counted`` = a reward-spout
-        press, which :meth:`note_operator_reward` also adds to ``manual_water``.
-        A no-op unless a session is active; Tk thread, like the button."""
-        if not self._active or self.is_stopping() or self._pulse_log is None:
-            return
-        ul = None
-        if counted:
+    def _experimental(self) -> bool:
+        """A recording of a rat (any mode but a bench run)."""
+        return self._active and not self._session_bench
+
+    def _book(self) -> Optional[deliveries.ValveBook]:
+        """The recording's frozen valve book, else one for the current grid
+        and calibration file (for the panel's hint between recordings)."""
+        if self._ledger is not None:
+            return self._ledger.book
+        path = reward_calibration.default_calibration_path()
+        try:
+            key = (self._liquids.get(), os.path.getmtime(path))
+        except OSError:
+            key = (self._liquids.get(), None)
+        if key != self._idle_book_key:
             try:
-                ul = reward_volume.reward_volume_ul(
-                    ms, port=port, liquid=self._prepared_liquid or self._center_liquid())
-            except Exception:
-                ul = None
-        trial = self._current_trial_index()
-        self._pulse_log.add(host_iso=self._now_iso(), wall=time.time(),
-                            port=port, sol=sol, pulse_ms=ms, counted=counted,
-                            ul=ul, trial=trial + 1 if trial is not None else None)
-        self._write_pulse_log()
+                data = path.read_bytes() if key[1] is not None else None
+            except OSError:
+                data = None
+            self._idle_book_key = key
+            self._idle_book = deliveries.ValveBook(key[0], data)
+        return self._idle_book
 
-    def _pulse_echo(self, info) -> None:
-        """Bind a SOL echo to the press it answers, if any (docs/decisions/0257)."""
-        if self._pulse_log is None or not self._pulse_log.rows \
-                or info.sol is None or info.parsed is None:
+    def valve_blocked(self, port: int, sol: int) -> bool:
+        """Whether the Solenoid-test button R<port><sol> is greyed out: an
+        uncalibrated reward valve during an experimental recording, unless
+        the operator allowed it. Drain and rinse are never blocked."""
+        if not deliveries.is_reward_valve(sol) or not self._experimental() \
+                or self._allow_uncalibrated:
+            return False
+        book = self._book()
+        return not (book is not None and book.calibrated(port, sol))
+
+    def valve_hint(self, ms: float) -> str:
+        """What ``ms`` gives on each calibrated valve, for the pulse box."""
+        try:
+            book = self._book()
+            return book.hint(ms) if book is not None else ""
+        except Exception:
+            return ""
+
+    def _manual_refusal(self, port: int, sol: int) -> str:
+        """Why a press may not be sent now, or "" (Tk thread and socket hand-off)."""
+        name = f"R{port}{sol}"
+        if self.is_stopping():
+            return "NOT SENT - Stop incomplete. Finish Stop first."
+        if not self._active or not deliveries.is_reward_valve(sol):
+            return ""
+        if self.valve_blocked(port, sol):
+            return (f"{name} NOT SENT - uncalibrated valve during a recording; tick "
+                    "'Allow uncalibrated reward valves' to use it (volume unknown)")
+        failed = sorted(self._write_errors[s] for s in _MANUAL_RECORD_SLOTS
+                        if s in self._write_errors)
+        if failed:
+            return (f"{name} NOT SENT - recording failed ({', '.join(failed)}); "
+                    "no manual reward until it is fixed")
+        return ""
+
+    def operator_press(self, port: int, sol: int, ms: int, *,
+                       send: Callable[..., bool],
+                       uncertain: Optional[Callable[[], bool]] = None) -> str:
+        """One Solenoid-test press of R<port><sol> for ``ms``: check it, send it
+        and, during a recording, record it (docs/decisions/0084, 0257, 0307).
+        Returns the panel's status text, "" for a sent calibrated press.
+
+        ``send(cmd, may_send=...)`` is the rig client's send; permission is
+        rechecked under the socket lock, so Stop or a recording failure that
+        lands in between still refuses it. Manual presses are allowed during a
+        Pause. A write that failed part-way may have opened the valve: it is
+        recorded as uncertain, counted as no water and never retried."""
+        port, sol, ms = int(port), int(sol), int(ms)
+        name = f"R{port}{sol}"
+        refusal = self._manual_refusal(port, sol)
+        if refusal:
+            return refusal
+        sid = self._session_id
+        active = self._active
+
+        def may_send() -> bool:
+            return (self._active == active and self._session_id == sid
+                    and not self._manual_refusal(port, sol))
+
+        outcome, row = self._valves.manual(port, sol, ms, send=send,
+                                           may_send=may_send, uncertain=uncertain)
+        if outcome == deliveries.STOPPED:
+            return self._manual_refusal(port, sol) or f"{name} NOT SENT"
+        if active and self._pulse_log is not None:
+            self._record_press(port, sol, ms, outcome, row)
+        if outcome == deliveries.FAILED:
+            return f"{name} NOT SENT (broker link down) - no pulse, no water counted"
+        if outcome == deliveries.UNCERTAIN:
+            return (f"{name} UNCERTAIN - write failed part-way, the valve may have "
+                    "opened; not retried, no water counted")
+        if deliveries.is_reward_valve(sol) and row is not None and not row.calibrated:
+            return f"{name} sent - uncalibrated valve: liquid and volume unknown"
+        return ""
+
+    def _record_press(self, port, sol, ms, outcome, row) -> None:
+        """Add one press to the manual-pulse file, manual_water and the notes."""
+        calibrated = bool(row is not None and row.calibrated)
+        ul = row.ul if row is not None else None
+        liquid = row.liquid if row is not None else None
+        counted = sol == MANUAL_REWARD_SOL and outcome == deliveries.SENT
+        trial = self._current_trial_index()
+        press = self._pulse_log.add(
+            host_iso=self._now_iso(), port=port, sol=sol, pulse_ms=ms,
+            counted=counted, ul=ul, trial=trial + 1 if trial is not None else None,
+            liquid=liquid, calibrated=calibrated, outcome=outcome,
+            delivery=row.delivery if row is not None else None)
+        if row is not None:
+            log = self._pulse_log
+
+            def acked(r, press=press.press, log=log):
+                if self._pulse_log is log and log.acked(press, r.fw_ms):
+                    self._write_pulse_log()
+            row.on_ack = acked
+        self._write_pulse_log()
+        self._write_deliveries()
+        if not deliveries.is_reward_valve(sol) or outcome == deliveries.FAILED:
+            return
+        if counted:
+            self._operator_pulses.append((port, float(ms), ul if calibrated else None))
+        elif outcome == deliveries.SENT:
+            self._operator_other_valves += 1
+        if outcome == deliveries.UNCERTAIN:
+            what = "write failed part-way, the valve may have opened; no water counted"
+        elif calibrated and ul is not None:
+            what = f"{ul:.0f} uL {reward_calibration.liquid_label(liquid)}"
+        else:
+            what = "uncalibrated valve, liquid and volume unknown"
+        self._add_auto_note(session_notes.AUTO_MANUAL_REWARD,
+                            f"manual reward R{port}{sol} {float(ms):.0f} ms "
+                            f"(port {port}; {what})")
+
+    def _valve_echo(self, info) -> None:
+        """Hand a ``SOL`` or ``REWARD,<port>,MANUAL`` echo to the delivery
+        ledger (docs/decisions/0307)."""
+        if self._ledger is None or info.parsed is None or info.parsed.ms is None:
             return
         fields = info.parsed.fields
-        dur = fields[2].strip() if len(fields) > 2 else ""
-        port, sol = info.sol
-        wall = info.recv_wall if info.recv_wall is not None else time.time()
-        if self._pulse_log.echo(port, sol, info.parsed.ms, wall,
-                                dur_ms=int(dur) if dur.isdigit() else None):
-            self._write_pulse_log()
+        if info.sol is not None:
+            port, sol = info.sol
+            dur = fields[2].strip() if len(fields) > 2 else ""
+            dur_ms = int(dur) if dur.isdigit() else None
+        else:
+            manual, dur_ms = info.reward
+            first = fields[0].strip() if fields else ""
+            if not manual or not first.isdigit():
+                return
+            port, sol = int(first), MANUAL_REWARD_SOL
+        self._ledger.echo(port, sol, dur_ms, info.parsed.ms,
+                          getattr(info, "recv_wall", None))
+        self._write_deliveries()
+
+    def _write_deliveries(self, *, force: bool = False) -> None:
+        """Rewrite task/deliveries_<id>.csv when the ledger changed (Tk thread)."""
+        ledger, path = self._ledger, self._deliveries_path
+        if ledger is None or path is None:
+            return
+        if not force and ledger.version == self._deliveries_written:
+            return
+        version = ledger.version
+        try:
+            self._atomic_write(path, ledger.render())
+        except OSError as exc:
+            self._record_write_result("deliveries", path, exc)
+        else:
+            self._deliveries_written = version
+            self._record_write_result("deliveries", path, None)
+
+    def _open_deliveries(self, task_dir: str, config_dir: str, prepared) -> None:
+        """Freeze the valve book and bind a fresh ledger to the dispatcher."""
+        data = dict(prepared.proposed.inputs).get("reward_calibration.csv") \
+            if prepared else None
+        if data is None:
+            for path in (os.path.join(config_dir, "reward_calibration.csv"),
+                         reward_calibration.default_calibration_path()):
+                try:
+                    with open(path, "rb") as fh:
+                        data = fh.read()
+                    break
+                except OSError:
+                    continue
+        book = deliveries.ValveBook(self._liquids.get(), data)
+        self._ledger = deliveries.DeliveryLedger(self._session_id, book)
+        self._deliveries_path = os.path.join(
+            task_dir, deliveries.filename(self._session_id))
+        self._deliveries_written = -1
+        self._write_deliveries(force=True)
+        self._set_stream_path(DELIVERIES_STREAM_KEY, self._deliveries_path)
+        self._valves.set_ledger(self._ledger)
+
+    def _close_deliveries(self) -> None:
+        """At Stop (or a failed Start): nothing more is owed an echo."""
+        if self._ledger is not None:
+            self._valves.set_ledger(None)
+            self._ledger.finish()
+            self._write_deliveries(force=True)
+        self._ledger = None
+        self._deliveries_path = None
 
     def _write_pulse_log(self) -> None:
         if self._pulse_log is None or self._pulse_path is None:
@@ -2005,6 +2189,7 @@ class SessionControlView:
                 os.remove(marker)
                 self._last_summary = None
                 self._operator_pulses = []
+                self._operator_other_valves = 0
                 self._session_timer.reset()
                 self._session_timer.start(self._manifest.t0["wall"])
                 self._active = True
@@ -2157,6 +2342,10 @@ class SessionControlView:
         # itself is not written on Start (ADR-0243).
         if not self._write_config_snapshot(config_dir, snapshot):
             notes.append("config snapshot incomplete (optional sources)")
+        # Every valve command from here on is one ledger row, with the liquid
+        # and calibration frozen now (docs/decisions/0307).
+        self._allow_uncalibrated = False
+        self._open_deliveries(task_dir, config_dir, prepared)
         if self._write_errors:
             raise OSError(self._write_warn())
         if self._camera_path():
@@ -2205,6 +2394,8 @@ class SessionControlView:
             except Exception as error:
                 runtime_errors.report("video_close", error)
         self._close_serial()
+        self._close_deliveries()
+        self._allow_uncalibrated = False
         if self._session_dir == folder and self._manifest_path and os.path.isfile(self._manifest_path):
             try:
                 os.replace(self._manifest_path, os.path.join(folder, "UNPUBLISHED.json"))
@@ -2279,6 +2470,8 @@ class SessionControlView:
         # Capture the final resolved paths and stamp the end anchor.
         self._resolve_paths(reschedule=False)
         self._close_serial()
+        self._close_deliveries()
+        self._allow_uncalibrated = False
         self._write_pulse_log()
         self._pulse_log = None
         self._pulse_path = None
@@ -2412,6 +2605,8 @@ class SessionControlView:
         # Fold any Phase 3 intervention events queued since the last poll into the
         # note log (docs/decisions/0111) - this poll is the Tk-thread drain point.
         self._drain_interventions()
+        # Task rewards are added to the ledger on the actuation threads.
+        self._write_deliveries()
         changed = False
 
         video = self._owned_video()
@@ -2662,7 +2857,8 @@ class SessionControlView:
                 session_id=self._session_id, animal=self._manifest.animal,
                 t0=self._manifest.t0, t_end=self._manifest.t_end,
                 notes=notes, reward_liquid=self._prepared_liquid or self._center_liquid(),
-                manual_pulses=self._operator_pulses, **inputs)
+                manual_pulses=self._operator_pulses,
+                other_valve_pulses=self._operator_other_valves, **inputs)
             self._last_summary = summary
             summary_dir = os.path.join(self._session_dir, SUMMARY_SUBDIR)
             json_path = os.path.join(

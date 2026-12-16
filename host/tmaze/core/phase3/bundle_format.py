@@ -30,6 +30,7 @@ from tmaze.core.cue_command import STIMULI
 from tmaze.core.phase3 import excursion_log, phase3_log
 from tmaze.core.phase3.phase3_task import ABANDONED, CORRECT, INCORRECT, UNCUED
 from tmaze.core.phase3.trial_sequence import HIGH, LEFT, LOW, RIGHT
+from tmaze.core.reward import deliveries
 from tmaze.core.reward import valve_liquids
 from tmaze.core.session import manual_pulse_log
 
@@ -71,7 +72,11 @@ from tmaze.core.session import manual_pulse_log
 # v10 (ADR-0306): a new config/valve_liquids.json records the liquid declared in
 # every reward valve (R1-R3 of each port) and the task's reward valves
 # (``files.valve_liquids``). An older bundle's settings ``loaded`` map is R2.
-FORMAT_VERSION = 10
+# v11 (ADR-0307): a new task/deliveries_<id>.csv records every valve command,
+# task and manual, with its outcome and the firmware echo credited to it
+# (``files.deliveries``); manual_pulses gains liquid, calibrated, outcome and
+# delivery columns (its proto 2), and manual_water gains unknown_pulses.
+FORMAT_VERSION = 11
 
 # The firmware serial protocol version at/after which the body-beam (S) and lick
 # (L) state bit is CORRECTED (1 = broken/contact); below it the recorded meaning
@@ -136,8 +141,9 @@ _COLUMN_DOC: Dict[str, str] = {
     "choice_cue_on_fw_ms": "firmware hardware-clock ms of the choice cue onset, "
                            "from the CUE,ON echo (see docs/decisions/0165)",
     "reward_cmd_fw_ms": "firmware hardware-clock ms of the prime reward pulse, from "
-                        "the first reward-spout SOL or REWARD echo; drain/rinse "
-                        "echoes never count (see docs/decisions/0165, 0256)",
+                        "the SOL echo that only this prime could have produced; "
+                        "blank when its echo was lost or ambiguous (see "
+                        "docs/decisions/0165, 0256, 0307)",
     "return_cue_on_fw_ms": "firmware hardware-clock ms of the return cue onset, from "
                            "the CUE,ON echo (blank when the return cue is disabled; "
                            "see docs/decisions/0166)",
@@ -302,10 +308,20 @@ def _files() -> Dict[str, Dict[str, Any]]:
             "columns": list(RULES_LOG_COLUMNS)},
         manual_pulse_log.STREAM_KEY: {
             "path": "task/manual_pulses_<id>.csv",
-            "what": "every Experiment Control Solenoid-test press sent while "
+            "what": "every Experiment Control Solenoid-test press tried while "
                     "recording, any valve; '#' header lines; counted=1 rows are "
-                    "the summary's manual_water (format 9+, docs/decisions/0257)",
+                    "the summary's manual_water; liquid/ul blank when the valve "
+                    "is uncalibrated (format 9+, docs/decisions/0257, 0307)",
             "columns": list(manual_pulse_log.COLUMNS)},
+        deliveries.STREAM_KEY: {
+            "path": "task/deliveries_<id>.csv",
+            "what": "every valve command of the recording, task and manual: "
+                    "outcome (sent/uncertain/failed/stopped/backstop), the "
+                    "firmware SOL echo credited to it alone (ack, fw_ms), event "
+                    "linking top-ups to their reward, liquid/ul from the grid "
+                    "and calibration frozen at Start; '#' header lines "
+                    "(format 11+, docs/decisions/0307)",
+            "columns": list(deliveries.COLUMNS)},
         "serial_full": {
             "path": "serial/serial_<id>.csv",
             "what": "every firmware line received, verbatim, stamped at receipt; '#' "

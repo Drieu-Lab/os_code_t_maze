@@ -137,7 +137,12 @@ if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
 # Start. Older summaries have no such key. The count limit uses the non-probe
 # scored trials (cued) or the counted rewards (rules); other scored choices
 # are in ``cued_task``.
-SCHEMA_VERSION = 15
+# v16: ``manual_water`` adds ``unknown_pulses`` (R2 presses on a valve with no
+# declared liquid or no measured curve, counted in ``pulses`` but not in ``ul``)
+# and ``other_valve_pulses`` (sent R1/R3 presses, liquid and volume unknown, not
+# in ``pulses``) (docs/decisions/0307). Older summaries estimated every R2 press
+# on the center liquid's curve and did not count R1/R3.
+SCHEMA_VERSION = 16
 
 # Both inputs are measured from the Phase 3 arm edge, not Session Start (see the
 # module docstring + docs/future-work.md FW-0028); recorded so a reader knows what
@@ -184,8 +189,10 @@ class SessionSummary:
     # their source (docs/decisions/0084) - NOT off the wire, since task and
     # operator fires echo identically as REWARD,MANUAL - and this core totals them
     # into the ``manual_water`` figure, each on its own port's curve
-    # (docs/decisions/0238). [] when none occurred.
-    manual_pulses: List[Tuple[str, float]] = field(default_factory=list)
+    # (docs/decisions/0238), or with its own volume as a third item, None when
+    # that valve is uncalibrated (docs/decisions/0307). [] when none occurred.
+    manual_pulses: List[tuple] = field(default_factory=list)
+    other_valve_pulses: int = 0
     # Count of trials whose start stamp precedes session_t0 - i.e. run while Phase
     # 3 was armed BEFORE Session Start (docs/decisions/0066; review finding L7).
     # None when unknown (no rows / no anchor); 0 in the normal arm-then-Start flow.
@@ -384,12 +391,30 @@ class SessionSummary:
         Always returns a definite figure (``0`` pulses / ``0.0`` uL when no manual
         dispenses occurred), unlike ``estimated_water`` which is None when it
         can't be computed. Each pulse is converted on ITS port's curve for the
-        session's liquid (docs/decisions/0238)."""
+        session's liquid (docs/decisions/0238).
+
+        From docs/decisions/0307 the shell passes ``(port, pulse_ms, ul)``
+        with the press's own volume from the valve grid and calibration frozen
+        at Start; ``ul`` None = that valve is uncalibrated, so the press is
+        counted in ``unknown_pulses`` and adds nothing to ``ul``.
+        ``other_valve_pulses`` counts sent R1/R3 presses: a liquid the task
+        never uses, of unknown volume, kept out of ``pulses`` (which the audit
+        compares with the board's R2 ``REWARD`` lines)."""
         total = 0.0
-        for port, ms in self.manual_pulses:
+        unknown = 0
+        for entry in self.manual_pulses:
+            if len(entry) > 2:
+                if entry[2] is None:
+                    unknown += 1
+                else:
+                    total += float(entry[2])
+                continue
+            port, ms = entry[0], entry[1]
             total += reward_volume.reward_volume_ul(
                 ms, port=port, liquid=self.reward_liquid)
-        return {"ul": round(total, 1), "pulses": len(self.manual_pulses)}
+        return {"ul": round(total, 1), "pulses": len(self.manual_pulses),
+                "unknown_pulses": unknown,
+                "other_valve_pulses": int(self.other_valve_pulses)}
 
     def _task_pulse_ul(self, pulse_ms: float) -> float:
         """Volume (uL) of one task reward pulse on the session's (port, liquid)
@@ -533,6 +558,7 @@ def build_summary(*, session_id: str, animal: str,
                   params: Optional[Dict[str, Any]] = None,
                   notes: Optional[List[Dict[str, Any]]] = None,
                   manual_pulses: Optional[List[Tuple[Any, float]]] = None,
+                  other_valve_pulses: int = 0,
                   pre_start_trials: Optional[int] = None,
                   session_cap: Optional[Dict[str, Any]] = None,
                   water_target: Optional[Dict[str, Any]] = None,
@@ -546,8 +572,9 @@ def build_summary(*, session_id: str, animal: str,
     """Build a :class:`SessionSummary` from the session metadata + the two frozen
     stat readouts, plus the folded task ``params``, the operator ``notes``
     (an ordered list of timestamped entry dicts; docs/decisions/0074), and the
-    ``manual_pulses`` ``(port, pulse_ms)`` of any OPERATOR reward dispenses the
-    shell collected at their source (docs/decisions/0084). Pure: it stores and
+    ``manual_pulses`` ``(port, pulse_ms[, ul])`` of any OPERATOR reward
+    dispenses the shell collected at their source (docs/decisions/0084, 0307;
+    ``ul`` None = an uncalibrated valve). Pure: it stores and
     formats the inputs (deriving only the session-level scalars ``duration_s`` /
     ``estimated_water`` / ``manual_water``); it recomputes none of the stats
     cores' measures.
@@ -580,8 +607,9 @@ def build_summary(*, session_id: str, animal: str,
         tones=dict(tones) if tones else {},
         params=dict(params) if params else {},
         notes=list(notes) if notes else [],
-        manual_pulses=[(normalize_port(p), float(ms))
-                       for p, ms in (manual_pulses or [])],
+        manual_pulses=[(normalize_port(e[0]), float(e[1])) + tuple(e[2:3])
+                       for e in (manual_pulses or [])],
+        other_valve_pulses=int(other_valve_pulses or 0),
         pre_start_trials=pre_start_trials,
         session_cap=dict(session_cap) if session_cap else None,
         water_target=dict(water_target) if water_target else None,
@@ -693,8 +721,13 @@ def _rules_water_str(water: Dict[str, Any]) -> str:
 def _manual_water_str(water: Dict[str, Any]) -> str:
     """The operator (manual) reward water as a one-line string
     (docs/decisions/0084)."""
+    unknown = water.get("unknown_pulses") or 0
+    other = water.get("other_valve_pulses") or 0
+    extra = f", {unknown} of unknown volume" if unknown else ""
+    if other:
+        extra += f"; plus {other} on R1/R3, liquid and volume unknown"
     return (f"{reward_volume.format_volume(water['ul'])}   "
-            f"[{water['pulses']} manual pulses]")
+            f"[{water['pulses']} manual pulses{extra}]")
 
 
 def _water_target_str(target: Dict[str, Any]) -> str:

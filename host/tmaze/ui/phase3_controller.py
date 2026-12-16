@@ -143,11 +143,6 @@ VERSION_QUERY_INTERVAL_S = 5.0  # re-ask VERSION while an AM run waits on the bo
 PHASE3_TOPUP_COOLDOWN_MS = 0
 PHASE3_LICK_DEBOUNCE_MS = 150
 
-# SOL echoes that can stamp a trial's reward_cmd_fw_ms: the reward spouts R1-R3
-# (columns 0-2 of SOLENOID_TABLE in firmware/common/rig_config.h). Columns 3/4 are
-# the drain and rinse, which never carry reward (docs/decisions/0256).
-REWARD_SOLS = (0, 1, 2)
-
 # Preparation requires fresh originals. There is no fallback run (ADR-0294).
 PHASE3_PATH = os.path.join(str(host_dir()), "phase3.json")
 PHASE3_TASK_NAME = "Phase 3"
@@ -368,10 +363,8 @@ class Phase3ControlView(VisionActuator):
         self._last_wire_wall: Optional[float] = None   # see _dispatch_fire
         # RETURN cue echoes still owed, same shape and rule as the CHOICE list.
         self._pending_return_cue_acks: list = []
-        # The prime reward echo is a separate singleton: the firmware gives no
-        # id, so its attempt is remembered but attribution stays "the first
-        # echo after the prime" (docs/decisions/0303 limits).
-        self._pending_reward_acks: list = []
+        # The prime's echo is credited by the recording's delivery ledger,
+        # which hands it back with the trial and attempt (docs/decisions/0307).
         self._dispatch_started_wall: float = 0.0
         # (trial, attempt) of the cue now sounding, so its stop is stamped on
         # the attempt that started it, even after a re-run was archived.
@@ -587,13 +580,9 @@ class Phase3ControlView(VisionActuator):
                     self._enqueue_act(("return_cue_ack", info.parsed.ms, seed,
                                        getattr(info, "recv_wall", None)))
             return
-        # A solenoid / reward echo carries the reward pulse on the firmware clock
-        # (docs/decisions/0165); route its ms to stamp the trial's reward_cmd_fw_ms.
-        # A drain/rinse SOL echo is not a reward and must not stamp it (ADR-0256).
-        reward_sol = info.sol is not None and info.sol[1] in REWARD_SOLS
-        if (info.reward is not None or reward_sol) and info.parsed is not None:
-            self._enqueue_act(("reward_ack", info.parsed.ms,
-                               getattr(info, "recv_wall", None)))
+        # Valve echoes go to the session's delivery ledger, which calls back
+        # the one prime each can belong to (docs/decisions/0165, 0307).
+        if info.reward is not None or info.sol is not None:
             return
         lick = info.lick
         if lick is not None and self._center_lick is not None:
@@ -865,7 +854,7 @@ class Phase3ControlView(VisionActuator):
             self._process_return_cue_ack(item[1], item[2] if len(item) > 2 else None,
                                          item[3] if len(item) > 3 else None)
         elif item[0] == "reward_ack":
-            self._process_reward_ack(item[1], item[2] if len(item) > 2 else None)
+            self._process_reward_ack(item[1], item[2], item[3])
         elif item[0] == "firmware_reset":
             self._process_firmware_reset(item[1], item[2])
         else:
@@ -913,7 +902,6 @@ class Phase3ControlView(VisionActuator):
             self._cue_off_pending = (*self._cue_off_pending[:2], False)
         self._pending_cue_acks = []
         self._pending_return_cue_acks = []
-        self._pending_reward_acks = []
         # A fresh run starts with a fresh cap budget (docs/decisions/0198, 0262).
         self._anchor_cap_for_new_run(snap)
         animal = snap.animal
@@ -1179,7 +1167,6 @@ class Phase3ControlView(VisionActuator):
         if drop_echoes:
             self._pending_cue_acks = []
             self._pending_return_cue_acks = []
-            self._pending_reward_acks = []
         self._gate.reset()
         # Drop any pending credential prime + open well visit, so an interrupted
         # trial can't carry a stale top-up window into the next one (ADR-0069).
@@ -1536,15 +1523,15 @@ class Phase3ControlView(VisionActuator):
                 # backstop may drop one too soon after the last (ADR-0054).
                 fired = self._well.prime_at_credential(task_frame.now) \
                     if self._well is not None else None
-                if fired is not None and self._dispatch_fire(fired):
+                # The ledger hands back this prime's own firmware echo, if
+                # exactly one fits it (docs/decisions/0165, 0307).
+                acked = (dec.trial_index,
+                         self._log.attempt_of(dec.trial_index) if self._log else 1)
+                if fired is not None and self._dispatch_fire(
+                        fired, on_ack=lambda row, a=acked: self._enqueue_act(
+                            ("reward_ack", a[0], a[1], row.fw_ms))):
                     self._reward_count += 1
                     self._reward_trial_index = dec.trial_index
-                    # Await the firmware SOL/REWARD echo to stamp this trial's
-                    # reward on the firmware clock (docs/decisions/0165).
-                    self._pending_reward_acks = self._owe_ack(
-                        self._pending_reward_acks, dec.trial_index,
-                        self._log.attempt_of(dec.trial_index) if self._log else 1,
-                        self._last_wire_wall or self._dispatch_started_wall)
                     # Record the RAW prime width for the per-trial reward magnitude
                     # (ADR-0110); bind locals so the deferred call captures values.
                     ti, prime_ms = dec.trial_index, fired.ms
@@ -1901,18 +1888,11 @@ class Phase3ControlView(VisionActuator):
         rest = [e for i, e in enumerate(owed) if i != pick and i not in stale]
         return rest, owed[pick]
 
-    def _process_reward_ack(self, fw_ms, recv_wall=None) -> None:
-        """Bind the first firmware SOL/REWARD echo after a prime to the pending
-        trial's reward_cmd_fw_ms (docs/decisions/0165). First echo wins, so a
-        later lick top-up echo does not overwrite the prime's firmware time; an
-        echo with no pending prime is ignored. The echo has no command id, so
-        this stays "the first echo after the prime": a manual pulse echoed
-        first would be taken for it (a documented limit, docs/decisions/0303)."""
-        self._pending_reward_acks, taken = self._take_ack(
-            self._pending_reward_acks, recv_wall)
-        if taken is None:
-            return
-        idx, attempt, _sent = taken
+    def _process_reward_ack(self, idx: int, attempt: int, fw_ms) -> None:
+        """Stamp a prime's reward_cmd_fw_ms with the echo the delivery ledger
+        credited to that prime alone (docs/decisions/0165, 0307). A top-up or
+        a manual press has its own ledger row, so it cannot lend its echo; a
+        prime whose echo was lost or ambiguous keeps a blank cell."""
         if self._log is not None:
             self._log.reward_acked(idx, fw_ms, attempt=attempt)
             self._write_log()
@@ -2224,7 +2204,7 @@ class Phase3ControlView(VisionActuator):
         except Exception:
             return False
 
-    def _dispatch_fire(self, fire) -> bool:
+    def _dispatch_fire(self, fire, on_ack=None) -> bool:
         """Route a dispenser ``FireReward`` (prime or top-up) through the shared
         dispatcher; return whether it actually fired (the global backstop may
         suppress it) and accumulate the dispensed volume. Falls back to a direct
@@ -2245,28 +2225,33 @@ class Phase3ControlView(VisionActuator):
         rec = self._dispatcher.fire(
             fire.port, fire.ms, reason=f"phase3_{fire.reason}", rule_id="phase3",
             min_interval_ms=self._act_snapshot.reward_min_interval_ms,
-            may_send=self._may_send)
+            may_send=self._may_send, on_ack=on_ack)
         if rec.fired:
             self._reward_ul += rec.volume_ul
             self._reward_pulses += 1
             self._last_wire_wall = rec.sent_wall
         elif rec.suppressed_reason == "send_failed":
             self._note_reward_send_failed(fire)
+        elif rec.suppressed_reason == reward_dispatcher.SEND_UNCERTAIN:
+            # Not counted and never retried; a prime gets no top-ups.
+            self._note_reward_send_failed(fire, uncertain=True)
         return rec.fired
 
-    def _note_reward_send_failed(self, fire) -> None:
-        """A reward command did not reach the wire (docs/decisions/0238): nothing
-        is counted, so bump the status-line counter and leave an
-        ``auto:send_failed`` note saying why this trial has no reward."""
+    def _note_reward_send_failed(self, fire, *, uncertain: bool = False) -> None:
+        """A reward command did not reach the wire, or failed part-way
+        (``uncertain``; docs/decisions/0238, 0307): nothing is counted, so bump
+        the status-line counter and leave an ``auto:send_failed`` note saying
+        why this trial has no counted reward."""
         self._send_fails += 1
         runtime_errors.report(
             "phase3_reward_send",
             reward_dispatcher.send_failed_badge_text(
-                fire.reason, fire.port, fire.ms))
+                fire.reason, fire.port, fire.ms, uncertain=uncertain))
+        text = (reward_dispatcher.send_uncertain_note_text if uncertain
+                else reward_dispatcher.send_failed_note_text)
         self._emit_intervention(
             AUTO_SEND_FAILED,
-            reward_dispatcher.send_failed_note_text(
-                fire.reason, fire.port, fire.ms),
+            text(fire.reason, fire.port, fire.ms),
             self._task.index if self._task is not None else 0, _now_iso())
 
     # ---------------------------------------------------------------- gating
@@ -3545,7 +3530,6 @@ class Phase3ControlView(VisionActuator):
         self._well = None
         self._pending_cue_acks = []
         self._pending_return_cue_acks = []
-        self._pending_reward_acks = []
         self._publish_state(armed=False)
         if self._state is not None:
             self._state = replace(self._state, finished=True, cap_reached=None)

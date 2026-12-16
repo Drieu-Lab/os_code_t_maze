@@ -12,7 +12,8 @@
   `.cursor/rules/conventions.mdc`, `docs/architecture.dot`,
   `docs/design/cross-stream-sync-design.md`
 - **Supersedes / Superseded by:** — (narrows ADR-0165's "first SOL/REWARD echo";
-  ADR-0165 is otherwise unchanged)
+  ADR-0165 is otherwise unchanged). Superseded in part by ADR-0307: only the
+  prime's own echo, credited by the delivery ledger, stamps `reward_cmd_fw_ms`.
 
 ## Context
 

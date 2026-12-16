@@ -14,7 +14,9 @@
   (`manual` check), the golden fixture's `config/format.json`,
   `docs/bundle-data-dictionary.md`, `docs/operator-runbook.md`
 - **Supersedes / Superseded by:** — (adds to ADR-0084 / 0238; their
-  `manual_water` totals are unchanged)
+  `manual_water` totals are unchanged). Superseded in part by ADR-0307: the
+  0.5 s `SOL` match is replaced by the delivery ledger's unique match, and
+  rows gain liquid, calibration and outcome columns.
 
 ## Context
 

@@ -65,7 +65,13 @@ Entry = Union[str, Callable[..., str]]
 TIPS: Dict[str, Entry] = {
     # ---- experiment_control.py: solenoid test ----
     "sol.button": solenoid,           # fmt: port=, sol=
-    "sol.pulse": "Pulse width per valve click, in ms (1-5000).",
+    "sol.pulse": ("Pulse width per valve click, in ms (1-5000). The line below "
+                  "shows what it gives on each calibrated reward valve."),
+    "sol.allow_uncalibrated": (
+        "During a rat recording, reward valves with no declared liquid or no "
+        "measured calibration are greyed out. Tick to use them anyway: each "
+        "press is recorded with liquid and volume unknown. Off again at every "
+        "Start and Stop. Drain and rinse are never greyed out."),
     "sol.header.reward": "Reward valves R1/R2/R3 for this port.",
     "sol.header.drain": "Drain valve for this port.",
     "sol.header.rinse": "Rinse valve for this port.",

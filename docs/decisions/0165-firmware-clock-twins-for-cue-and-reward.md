@@ -8,7 +8,9 @@
   `host/tools/make_golden_bundle.py` + `host/tests/fixtures/.../` (fixture regen),
   `host/tmaze/ui/phase3_controller.py` (echo capture + binding, separate commit),
   and the `drieu_lab_analysis` data dictionary (separate commit).
-- **Supersedes / Superseded by:** — (addresses `docs/future-work.md` S2/L5)
+- **Supersedes / Superseded by:** — (addresses `docs/future-work.md` S2/L5).
+  Superseded in part by ADR-0307: `reward_cmd_fw_ms` comes from the prime's
+  own echo in the delivery ledger, not the first reward echo.
 
 ## Context
 

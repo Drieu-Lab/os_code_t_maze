@@ -131,7 +131,7 @@ and Tk. Each module's docstring has the details.
 | `session_limit.py` | The task-neutral session-limit check (a count or minutes, either may be blank), the `m:ss` clock text and the countdown token (ADR-0190, 0264). |
 | `task_interface.py`, `task_summary.py` | The one list of what the Session panel asks a task tab, the "no task" stand-in, and each task's summary inputs (ADR-0265). |
 | `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |
-| `manual_pulse_log.py` | The bundle's `task/manual_pulses_<id>.csv`: Solenoid-test presses during the recording, with their firmware echo time (ADR-0257). |
+| `manual_pulse_log.py` | The bundle's `task/manual_pulses_<id>.csv`: Solenoid-test presses during the recording, with the valve's liquid, calibration status and credited echo time (ADR-0257, ADR-0307). |
 | `session_summary.py`, `session_notes.py`, `session_timer.py` | Behavioural summary, operator notes log, and session timer (ADR-0071, 0074). |
 | `session_registry.py` | The cross-session index `session_registry.csv`; excludes attempts marked `START_FAILED.txt` (ADRs 0081, 0297). |
 | `session_detail.py` | One session as shown in the Records Manager. |
@@ -151,7 +151,8 @@ and Tk. Each module's docstring has the details.
 |--------|----------------|
 | `reward_calibration.py`, `reward_volume.py` | Measured pulse -> volume curves per liquid (ADR-0091); `width_for_volume` is the one volume -> valve time step both task tabs arm with, and says whether the curve was measured (ADR-0264); `cannot_size_text` is the refusal both tabs show, and a curve with measured rows ignores its seed rows (ADR-0270). |
 | `valve_liquids.py` | The liquid declared in each port's R1–R3 valve: the grid, its `rig_prefs.json` entry and `config/valve_liquids.json` file, the R2 port → liquid map the plan reads, and the Task-tab readout text (ADR-0306). |
-| `reward_dispatcher.py`, `reward_dispenser.py` | Shared reward sending and well visits; canceled primes cannot enable top-ups (ADR-0068, 0299). |
+| `reward_dispatcher.py`, `reward_dispenser.py` | Shared reward sending (task and manual) and well visits; canceled primes cannot enable top-ups; an uncertain write is never retried (ADR-0068, 0299, 0307). |
+| `deliveries.py` | The delivery ledger: every task and manual valve command with its outcome and the one echo credited to it, the per-valve liquid/calibration book, and the bundle's `task/deliveries_<id>.csv` (ADR-0307). |
 | `first_reward.py` | A shaping profile's one-off first reward per recording (ADR-0272). |
 | `training_clock.py` | The training clock: starts at Start, subtracts pauses only, latches the first count or time limit that fires and reports the reason and times; supplied times only (ADR-0300). |
 | `shaping_limit.py` | A shaping profile's session limit: read `session_limit`, count the rewards from Start, say when N rewards or M minutes are reached (ADR-0273). |

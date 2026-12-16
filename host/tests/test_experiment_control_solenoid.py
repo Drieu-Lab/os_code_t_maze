@@ -1,85 +1,47 @@
-"""Manual solenoid fires: operator water is attributed only when the command
-actually left the PC (docs/decisions/0238). Headless; no Tk window needed."""
+"""Manual solenoid presses (docs/decisions/0238, 0307). Headless; no Tk window
+needed except for the tally."""
 
 import unittest
 import unittest.mock
 
-from tmaze.ui.experiment_control import fire_solenoid
-
-REWARD_SOL = 1
+from tmaze.ui.experiment_control import press_solenoid
 
 
-class FireSolenoidTest(unittest.TestCase):
-    def setUp(self):
-        self.sent = []
-        self.attributed = []
+class PressSolenoidTest(unittest.TestCase):
+    def test_without_a_session_panel_it_is_a_plain_send(self):
+        client = unittest.mock.Mock()
+        client.send.return_value = True
+        self.assertEqual(press_solenoid(client, None, 0, 1, 300), "")
+        client.send.assert_called_once_with("R01,300")
+        client.send.return_value = False
+        self.assertIn("NOT SENT", press_solenoid(client, None, 2, 1, 300))
 
-    def _fire(self, port, sol, ms, result=True):
-        def send(cmd):
-            self.sent.append(cmd)
-            return result
-        return fire_solenoid(send, port, sol, ms, reward_sol=REWARD_SOL,
-                             on_reward_fire=lambda p, m: self.attributed.append((p, m)))
+    def test_a_send_that_raises_is_not_sent(self):
+        client = unittest.mock.Mock()
+        client.send.side_effect = OSError("socket closed")
+        self.assertIn("NOT SENT", press_solenoid(client, None, 2, 1, 300))
 
-    def test_sent_reward_fire_is_attributed_with_its_port(self):
-        self.assertTrue(self._fire(0, REWARD_SOL, 300))
-        self.assertEqual(self.sent, ["R01,300"])
-        self.assertEqual(self.attributed, [(0, 300)])
+    def test_with_a_session_panel_the_press_goes_through_it(self):
+        client = unittest.mock.Mock()
+        session = unittest.mock.Mock()
+        session.operator_press.return_value = "status"
+        self.assertEqual(press_solenoid(client, session, 2, 3, 150), "status")
+        session.operator_press.assert_called_once_with(
+            2, 3, 150, send=client.send, uncertain=client.last_send_uncertain)
+        client.send.assert_not_called()
 
-    def test_failed_send_is_not_attributed(self):
-        self.assertFalse(self._fire(2, REWARD_SOL, 300, result=False))
-        self.assertEqual(self.sent, ["R21,300"])
-        self.assertEqual(self.attributed, [])
-
-    def test_send_that_raises_is_a_failed_send(self):
-        def boom(_cmd):
-            raise OSError("socket closed")
-        self.assertFalse(fire_solenoid(
-            boom, 2, REWARD_SOL, 300, reward_sol=REWARD_SOL,
-            on_reward_fire=lambda p, m: self.attributed.append((p, m))))
-        self.assertEqual(self.attributed, [])
-
-    def test_none_result_counts_as_sent(self):
-        """Older send doubles return None; only an explicit False is a failure."""
-        self.assertTrue(self._fire(2, REWARD_SOL, 300, result=None))
-        self.assertEqual(self.attributed, [(2, 300)])
-
-    def test_non_reward_solenoid_is_not_operator_water(self):
-        self.assertTrue(self._fire(2, 0, 300))
-        self.assertEqual(self.sent, ["R20,300"])
-        self.assertEqual(self.attributed, [])
-
-    def test_every_sent_fire_is_reported_for_the_pulse_file(self):
-        """ADR-0257: any valve, drain/rinse included; a failed send is not."""
-        fired = []
-
-        def fire(sol, result=True):
-            return fire_solenoid(lambda _c: result, 2, sol, 150,
-                                 reward_sol=REWARD_SOL,
-                                 on_fire=lambda *a: fired.append(a))
-        fire(REWARD_SOL)
-        fire(3)
-        fire(4)
-        fire(REWARD_SOL, result=False)
-        self.assertEqual(fired, [(2, 1, 150, True), (2, 3, 150, False),
-                                 (2, 4, 150, False)])
-
-    def test_a_failing_hook_reaches_the_error_badge(self):
+    def test_a_failing_session_reaches_the_error_badge(self):
         """A press that can't be recorded is reported, not dropped silently."""
         import io
         from tmaze.core import runtime_errors
-
-        def boom(*_a):
-            raise RuntimeError("disk gone")
+        session = unittest.mock.Mock()
+        session.operator_press.side_effect = RuntimeError("disk gone")
         runtime_errors.clear()
         self.addCleanup(runtime_errors.clear)
         with unittest.mock.patch("sys.stderr", io.StringIO()):
-            self.assertTrue(fire_solenoid(lambda _c: True, 2, REWARD_SOL, 150,
-                                          reward_sol=REWARD_SOL,
-                                          on_reward_fire=boom, on_fire=boom))
-        err = runtime_errors.get("manual_pulse")
-        self.assertEqual(err.count, 2)
-        self.assertIn("disk gone", err.last_text)
+            text = press_solenoid(unittest.mock.Mock(), session, 2, 1, 150)
+        self.assertIn("not recorded", text)
+        self.assertIn("disk gone", runtime_errors.get("manual_pulse").last_text)
 
 
 class ManualPulseDefaultTest(unittest.TestCase):

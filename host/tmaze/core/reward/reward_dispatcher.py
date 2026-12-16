@@ -61,7 +61,11 @@ def send_failed_note_text(reason: str, port: int, ms: int) -> str:
             f"R{port}1,{ms} not delivered, no water counted")
 
 
-def send_failed_badge_text(reason: str, port: int, ms: int) -> str:
+def send_failed_badge_text(reason: str, port: int, ms: int, *,
+                           uncertain: bool = False) -> str:
+    if uncertain:
+        return (f"R{port}1,{ms} ({reason}) write failed part-way - valve may have "
+                "opened, not retried, no water counted")
     return f"R{port}1,{ms} ({reason}) not sent - no water counted"
 
 
@@ -95,6 +99,18 @@ class RewardRecord:
     # lick against the reward it could actually have collected (ADR-0303).
     sent_wall: Optional[float] = None
     sent_mono: Optional[float] = None   # the same instant, monotonic clock
+    # Row number in the recording's delivery ledger (docs/decisions/0307).
+    delivery: Optional[int] = None
+
+
+# The write failed part-way: the valve may have opened, so the request is
+# spent and never retried, but no water is counted (docs/decisions/0307).
+SEND_UNCERTAIN = "send_uncertain"
+
+
+def send_uncertain_note_text(reason: str, port: int, ms: int) -> str:
+    return (f"Reward {reason} send uncertain (write failed part-way) - "
+            f"R{port}1,{ms} may have opened the valve; not retried, no water counted")
 
 
 class RewardDispatcher:
@@ -105,8 +121,13 @@ class RewardDispatcher:
                  active_liquid: str = DEFAULT_REWARD_LIQUID,
                  clock: Callable[[], float] = time.monotonic,
                  send_stamp: Optional[Callable[[], Optional[float]]] = None,
-                 send_mono_stamp: Optional[Callable[[], Optional[float]]] = None) -> None:
+                 send_mono_stamp: Optional[Callable[[], Optional[float]]] = None,
+                 send_uncertain: Optional[Callable[[], bool]] = None) -> None:
         self._send = send
+        self._send_uncertain = send_uncertain
+        # The recording's delivery ledger (deliveries.DeliveryLedger), set by
+        # the session from Start to Stop; None between recordings.
+        self._ledger = None
         self._send_stamp = send_stamp
         self._send_mono_stamp = send_mono_stamp
         self._min_interval_ms = int(min_interval_ms)
@@ -136,9 +157,63 @@ class RewardDispatcher:
     def active_liquid(self) -> str:
         return self._active_liquid
 
+    def set_ledger(self, ledger) -> None:
+        """Bind (Start) or release (Stop) the recording's delivery ledger."""
+        with self._lock:
+            self._ledger = ledger
+
+    @property
+    def ledger(self):
+        return self._ledger
+
+    def manual(self, port: int, sol: int, ms: int, *, send: Callable[..., bool],
+               may_send: Callable[[], bool],
+               uncertain: Optional[Callable[[], bool]] = None, ref: str = ""):
+        """Send one operator Solenoid-test press and record it in the ledger.
+
+        Manual presses are not rate limited. ``send(cmd, may_send=...)`` is
+        the rig client's send; ``may_send`` is rechecked under the socket lock.
+        Returns ``(outcome, row)`` with outcome ``sent`` / ``uncertain`` /
+        ``failed`` / ``stopped``; ``row`` is None without a ledger."""
+        from tmaze.core.reward import deliveries as dl
+        cmd = f"R{int(port)}{int(sol)},{int(ms)}"
+        with self._lock:
+            ledger = self._ledger
+            if not may_send():
+                if ledger is not None:
+                    ledger.held(source=dl.SOURCE_MANUAL, reason="manual", rule_id="",
+                                port=port, sol=sol, ms=ms, outcome=dl.STOPPED, ref=ref)
+                return dl.STOPPED, None
+            row = (ledger.open(source=dl.SOURCE_MANUAL, reason="manual", rule_id="",
+                               port=port, sol=sol, ms=ms, ref=ref)
+                   if ledger is not None else None)
+            try:
+                ok = bool(send(cmd, may_send=may_send))
+            except Exception:
+                ok = False
+            if ok:
+                outcome = dl.SENT
+            elif uncertain is not None and _ask(uncertain):
+                outcome = dl.UNCERTAIN
+            elif not _ask(may_send):
+                outcome = dl.STOPPED
+            else:
+                outcome = dl.FAILED
+            if row is not None:
+                ledger.close(row, outcome, self._stamp(self._send_stamp))
+            return outcome, row
+
+    @staticmethod
+    def _stamp(fn):
+        try:
+            return fn() if fn else None
+        except Exception:
+            return None
+
     def fire(self, port: int, ms: int, *, reason: str, rule_id: str,
              min_interval_ms: Optional[int] = None,
-             may_send: Optional[Callable[[], bool]] = None) -> RewardRecord:
+             may_send: Optional[Callable[[], bool]] = None,
+             on_ack: Optional[Callable] = None) -> RewardRecord:
         """Dispense one reward pulse, subject to the global rate backstop.
 
         ``min_interval_ms`` is the calling task's own backstop; ``None`` uses
@@ -155,50 +230,69 @@ class RewardDispatcher:
         If the send itself raises (serial hiccup), NO reward was delivered, so
         the record is ``fired=False`` + ``suppressed_reason="send_failed"`` and
         the backstop timer is NOT advanced (so accounting stays truthful and an
-        immediate retry isn't blocked; ADR-0122).
+        immediate retry isn't blocked; ADR-0122). A write that failed part-way
+        may have opened the valve: ``suppressed_reason="send_uncertain"``, the
+        timer IS advanced and the caller must not retry (ADR-0307).
+
+        During a recording every outcome is also a ledger row; ``on_ack`` is
+        called with that row when the firmware echo is credited to it.
         """
+        from tmaze.core.reward import deliveries as dl
         port = int(port)
         ms = int(ms)
         with self._lock:
+            ledger = self._ledger
             gap_ms = (self._min_interval_ms if min_interval_ms is None
                       else int(min_interval_ms))
             now = self._clock()
-            if self._last_fire_now is not None and \
-                    (now - self._last_fire_now) * 1000.0 < gap_ms:
+
+            def held(outcome, why):
+                row = (ledger.held(source=dl.SOURCE_TASK, reason=reason,
+                                   rule_id=rule_id, port=port, sol=1, ms=ms,
+                                   outcome=outcome)
+                       if ledger is not None else None)
                 return RewardRecord(
                     fired=False, reason=reason, rule_id=rule_id, port=port,
-                    pulse_ms=ms, volume_ul=0.0,
-                    suppressed_reason="global_backstop")
+                    pulse_ms=ms, volume_ul=0.0, suppressed_reason=why,
+                    delivery=row.delivery if row is not None else None)
+
+            if self._last_fire_now is not None and \
+                    (now - self._last_fire_now) * 1000.0 < gap_ms:
+                return held(dl.BACKSTOP, "global_backstop")
             # Stop can overtake work waiting for this lock. Check at the
             # last hand-off, not just on entry to the task (ADR-0287).
             if may_send is not None and not may_send():
-                return RewardRecord(
-                    fired=False, reason=reason, rule_id=rule_id, port=port,
-                    pulse_ms=ms, volume_ul=0.0, suppressed_reason="stopped")
+                return held(dl.STOPPED, "stopped")
+            row = (ledger.open(source=dl.SOURCE_TASK, reason=reason, rule_id=rule_id,
+                               port=port, sol=1, ms=ms, on_ack=on_ack)
+                   if ledger is not None else None)
+            delivery = row.delivery if row is not None else None
             # Send BEFORE advancing the timer so a failed send neither counts as
             # a delivered reward nor blocks the next attempt (ADR-0122).
             failure = self._send_failure(f"R{port}1,{ms}")
+            sent_wall = self._stamp(self._send_stamp)
+            sent_mono = self._stamp(self._send_mono_stamp)
             if failure:
+                if failure == SEND_UNCERTAIN:
+                    self._last_fire_now = now
+                if row is not None:
+                    ledger.close(row, {"stopped": dl.STOPPED,
+                                       SEND_UNCERTAIN: dl.UNCERTAIN}.get(
+                                           failure, dl.FAILED), sent_wall)
                 return RewardRecord(
                     fired=False, reason=reason, rule_id=rule_id, port=port,
-                    pulse_ms=ms, volume_ul=0.0, suppressed_reason=failure)
+                    pulse_ms=ms, volume_ul=0.0, suppressed_reason=failure,
+                    delivery=delivery)
             self._last_fire_now = now
-            try:
-                sent_wall = self._send_stamp() if self._send_stamp else None
-            except Exception:
-                sent_wall = None
-            try:
-                sent_mono = (self._send_mono_stamp()
-                             if self._send_mono_stamp else None)
-            except Exception:
-                sent_mono = None
+            if row is not None:
+                ledger.close(row, dl.SENT, sent_wall)
             return RewardRecord(
                 fired=True, reason=reason, rule_id=rule_id, port=port,
                 pulse_ms=ms,
                 volume_ul=reward_volume_ul(ms, port=port,
                                            liquid=self._active_liquid),
                 suppressed_reason=None, sent_wall=sent_wall,
-                sent_mono=sent_mono)
+                sent_mono=sent_mono, delivery=delivery)
 
     def _send_failure(self, cmd: str) -> Optional[str]:
         """Send once and return the reason if unsuccessful. Only the final
@@ -213,4 +307,13 @@ class RewardDispatcher:
             return "stopped"
         except Exception:
             return "send_failed"
-        return "send_failed" if result is False else None
+        if result is False:
+            return SEND_UNCERTAIN if _ask(self._send_uncertain) else "send_failed"
+        return None
+
+
+def _ask(fn) -> bool:
+    try:
+        return bool(fn()) if fn is not None else False
+    except Exception:
+        return False

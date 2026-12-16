@@ -1654,6 +1654,7 @@ class RulesControlView(VisionActuator):
         if rec.suppressed_reason == "stopped":
             self._after_reward(fire, False, owed)
             return
+        linked = {"delivery": rec.delivery} if rec.delivery is not None else {}
         if rec.fired:
             if getattr(rec, "sent_mono", None) is not None:
                 self._last_sent_mono = rec.sent_mono
@@ -1662,15 +1663,20 @@ class RulesControlView(VisionActuator):
             # doesn't hold (docs/decisions/0245).
             self._log_event(LogEvent(rec.reason, rec.rule_id,
                                      {"port": rec.port, "pulse_ms": rec.pulse_ms,
-                                      "volume_ul": round(rec.volume_ul, 2)}),
+                                      "volume_ul": round(rec.volume_ul, 2),
+                                      **linked}),
                             session_pulse=(rec.port, rec.pulse_ms))
         else:
             self._log_event(LogEvent("suppressed", rec.rule_id,
                                      {"reason": rec.suppressed_reason,
-                                      "intended": rec.reason, "port": rec.port}))
+                                      "intended": rec.reason, "port": rec.port,
+                                      **linked}))
             if rec.suppressed_reason == "send_failed":
                 self._note_reward_send_failed(fire)
-        self._after_reward(fire, rec.fired, owed)
+            elif rec.suppressed_reason == reward_dispatcher.SEND_UNCERTAIN:
+                self._note_reward_send_failed(fire, uncertain=True)
+        self._after_reward(fire, rec.fired, owed,
+                           spent=rec.suppressed_reason == reward_dispatcher.SEND_UNCERTAIN)
 
     # ------------------------------------------- session limit (0273)
     def _limit_refuses(self, reason: str) -> bool:
@@ -1735,19 +1741,22 @@ class RulesControlView(VisionActuator):
             return bool(self._session_id) and not self._session_rewarded
 
     def _after_reward(self, fire: FireReward, delivered: bool,
-                      owed_before: bool) -> None:
+                      owed_before: bool, *, spent: bool = False) -> None:
         """Tell the engine how a reward went (actuation thread). A blocked
         first reward stays owed for the next arrival; a delivered reward of
         any kind ends the first reward at once, so no stale "owed" reaches
         the next tick; an earned reward delivered first leaves a
-        ``first_reward_skipped`` row."""
+        ``first_reward_skipped`` row. ``spent`` = the write failed part-way
+        and the valve may have opened: never retried, and a prime gets no
+        top-ups (docs/decisions/0307)."""
         engine = self._engine
         if engine is None:
             return
         if fire.reason == REASON_FIRST_REWARD:
-            engine.first_reward_delivered(fire.rule_id, delivered)
+            engine.first_reward_delivered(fire.rule_id, delivered or spent)
         elif fire.reason == "prime" and not delivered:
             engine.cancel_prime(fire.rule_id)
+        delivered = delivered or spent
         if not (delivered and owed_before):
             return
         engine.set_first_reward_allowed(False)
@@ -1757,21 +1766,22 @@ class RulesControlView(VisionActuator):
                                      {"reason": "earned_first",
                                       "earned": fire.reason}))
 
-    def _note_reward_send_failed(self, fire: FireReward) -> None:
-        """A reward command did not reach the wire: nothing was counted, so
-        raise the error badge, add one to the status-line counter and hand the
-        Session panel an ``auto:send_failed`` note, as Phase 3 does
-        (docs/decisions/0268, 0238, 0255). Never raises: it runs on the
-        actuation thread."""
+    def _note_reward_send_failed(self, fire: FireReward, *,
+                                 uncertain: bool = False) -> None:
+        """A reward command did not reach the wire, or failed part-way
+        (``uncertain``): nothing was counted, so raise the error badge, add one
+        to the status-line counter and hand the Session panel an
+        ``auto:send_failed`` note, as Phase 3 does (docs/decisions/0268, 0238,
+        0255, 0307). Never raises: it runs on the actuation thread."""
         with self._log_lock:
             self._send_fails += 1
         runtime_errors.report(
             "rules_reward_send",
             reward_dispatcher.send_failed_badge_text(
-                fire.reason, fire.port, fire.ms))
-        self._emit_note(AUTO_SEND_FAILED,
-                        reward_dispatcher.send_failed_note_text(
-                            fire.reason, fire.port, fire.ms))
+                fire.reason, fire.port, fire.ms, uncertain=uncertain))
+        text = (reward_dispatcher.send_uncertain_note_text if uncertain
+                else reward_dispatcher.send_failed_note_text)
+        self._emit_note(AUTO_SEND_FAILED, text(fire.reason, fire.port, fire.ms))
 
     def _emit_note(self, tag: str, text: str, *, stamp=None) -> None:
         """Hand one ``auto:`` note to the Session panel's enqueue-only sink;
