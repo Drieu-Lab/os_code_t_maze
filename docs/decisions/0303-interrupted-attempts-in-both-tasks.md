@@ -97,6 +97,12 @@ empty (DC07B-LIMIT-REASON).
      2 s older than a newer one that an echo now matches is taken as lost and its
      cells stay blank. A manual pulse echoed before a prime's is still a
      documented limit.
+   - *Checkpoint correction (DC08b).* A later reward closes an earlier one:
+     only the newest reward can still be open for collection, so Stop and Pause
+     label at most that one, and a lick is never searched for past the newest
+     reward sent before it. This replaces "every outstanding collection,
+     including one behind an incorrect trial" in (5) of the second round. See
+     [ADR-0305](0305-remove-the-phase3-repeat-button.md).
    - *UNCUED* shows as a muted "NO CUE" in the ribbon, never a red wrong choice.
 
 ## Alternatives considered

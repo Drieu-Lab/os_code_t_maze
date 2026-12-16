@@ -104,7 +104,6 @@ from tmaze.core.session.session_notes import (
     AUTO_DEBIAS_END,
     AUTO_DEBIAS_START, AUTO_FIRMWARE_RESET, AUTO_PROBE_DISABLED,
     AUTO_PAUSE_RETRY, AUTO_PROBE_ENABLED, AUTO_PROBE_END, AUTO_PROBE_START,
-    AUTO_REPEAT,
     AUTO_RESUME, AUTO_SEND_FAILED, AUTO_SKIP, AUTO_UNCUED)
 from tmaze.core import task_gate
 from tmaze.core.phase3.phase3_task import (
@@ -325,8 +324,8 @@ class Phase3ControlView(VisionActuator):
         # Auto-event sink (docs/decisions/0111): a thread-safe callable(event: dict)
         # the Session controller attaches (set_intervention_sink) to receive an
         # operator-intervention record whenever a trial-control override fires on
-        # this actuation thread (debias / de-alternation edges, Back / Skip /
-        # Repeat). The sink only enqueues the event.
+        # this actuation thread (debias / de-alternation edges, Skip). The sink
+        # only enqueues the event.
         self._on_intervention: Optional[Callable[[dict], None]] = None
         self.frame = ttk.Frame(parent)
         self._mode = ""                   # last firmware MODE token
@@ -685,17 +684,13 @@ class Phase3ControlView(VisionActuator):
 
     # ------------------------------------------------ operator button seams
     # The Rig-view trial-control buttons (docs/decisions/0058) call these from the
-    # Tk thread. Skip/Repeat/Extend enqueue a command the actuation
+    # Tk thread. Skip/Extend enqueue a command the actuation
     # thread applies (it is the sole task-state mutator); Pause is a Tk-thread bool
     # folded into the snapshot. All are no-ops when the tab is unavailable.
     def skip_current_trial(self) -> None:
         """Abandon the current trial, stop the cues, advance to the next (pending
         the rat's return to the hub)."""
         self._enqueue_act(("cmd", "skip"))
-
-    def repeat_current_trial(self) -> None:
-        """Abandon the current trial and re-run the SAME trial (don't advance)."""
-        self._enqueue_act(("cmd", "repeat"))
 
     def extend_trials(self) -> None:
         """Append one balanced block of trials to the live plan (docs/decisions/0059)."""
@@ -956,7 +951,7 @@ class Phase3ControlView(VisionActuator):
         """Apply one Rig-view trial-control command (docs/decisions/0058).
 
         Runs on the actuation thread like every other core call, so it is the sole
-        mutator of the task state. Skip/Repeat cut any sounding tone and clear
+        mutator of the task state. Skip cuts any sounding tone and clear
         the per-trip cue/gate state, so the (new) current trial is "pending start"
         - its choice cue only re-arms once the rat is back at the hub and heads up
         the stem again."""
@@ -1022,10 +1017,6 @@ class Phase3ControlView(VisionActuator):
             self._task.abandon_current()
             self._emit_intervention(AUTO_SKIP, "trial skipped (abandoned)",
                                     idx, iso)
-        elif name == "repeat":
-            self._supersede_trial(idx, "repeat", AUTO_REPEAT,
-                                  "trial repeated", iso)
-            self._task.repeat_current()
         else:
             return
         self._silence_and_rearm()
@@ -1143,7 +1134,7 @@ class Phase3ControlView(VisionActuator):
 
     def _supersede_trial(self, index: int, edit: str, tag: str, text: str,
                          iso: str) -> None:
-        """Archive-not-erase a trial edit (Repeat / Back): preserve the animal's
+        """Archive-not-erase a trial re-run (Pause, uncued trip): preserve the animal's
         real attempt (docs/decisions/0119) and reconcile the live tallies.
 
         The pure log keeps the real attempt as a superseded row and opens a fresh
@@ -1153,7 +1144,8 @@ class Phase3ControlView(VisionActuator):
         stay in the session's water total. In a closed-loop run the scheduler has
         already consumed the outcome and has no single-step undo (FW-0044), so we
         flag on the operator note that re-running a scored trial may perturb the
-        auto-schedule."""
+        auto-schedule. Since Repeat and Back were removed (docs/decisions/0304,
+        0305) no caller re-runs a scored attempt; the un-count is defensive."""
         result = self._log.supersede_trial(index, edit) if self._log else None
         if result is not None:
             if result.outcome == CORRECT:
@@ -1212,9 +1204,9 @@ class Phase3ControlView(VisionActuator):
         stage = log.open_stage(idx)
         if stage is not None:
             log.attempt_interrupted(idx, iso, stage, cause)
-        # Every reward still awaiting its first lick, however many trials ago:
-        # an incorrect or uncued trial in between does not close it. The
-        # current attempt's own stage label (above) wins over collection.
+        # The newest reward, if it still awaits its first lick (a later reward
+        # closes an earlier one; docs/decisions/0303). The current attempt's
+        # own stage label (above) wins over collection.
         for i in log.open_collections():
             if i != idx or stage is None:
                 log.attempt_interrupted(i, iso, STAGE_COLLECTION, cause)

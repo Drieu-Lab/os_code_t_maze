@@ -2416,33 +2416,18 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIsNone(self.phase3._active_cue)
         self.assertIsNotNone(self.phase3._log._rows[0].choice_cue_off_iso)
 
-    def test_repeat_during_owed_cue_off_does_not_stamp_the_rerun_row(self):
-        """Repeat while a failed CUE_OFF is still being retried: the silence keeps
-        being retried, but the owed stop stamp belonged to the interrupted
-        attempt and must not land on the re-run row."""
-        link = {"off_ok": True}
-        self._flaky_sends(lambda cmd: cmd == "CUE_OFF" and not link["off_ok"])
+    def test_a_stray_repeat_or_back_command_changes_nothing(self):
+        """Repeat and Back were removed (docs/decisions/0304, 0305): a command
+        still queued under either name is ignored."""
         self._prepare()
         self._start_at(0)
-        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
-        self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM,
-                            entered=CENTRAL_STEM, exited=HUB, valid=True,
-                            confidence=1.0))
-        link["off_ok"] = False
-        self._feed(RatState(zone=LEFT_CHOICE, entered=LEFT_CHOICE, valid=True,
-                            confidence=1.0))
-        self.assertIsNotNone(self.phase3._cue_off_pending)
-
+        self._run_a_trial()
+        before = (self.phase3._task.index, list(self.phase3._log._archive))
         self.phase3._publish_snapshot()
-        self.phase3._process_command("repeat", self.phase3._act_snapshot)
-        self.assertIsNotNone(self.phase3._cue_off_pending, "silence still owed")
-
-        link["off_ok"] = True
-        self._feed(RatState(zone=LEFT_CHOICE, valid=True, confidence=1.0))
-        self.assertIsNone(self.phase3._cue_off_pending)
-        self.assertIsNone(self.phase3._active_cue)
-        self.assertTrue(all(r.choice_cue_off_iso is None
-                            for r in self.phase3._log._rows))
+        for name in ("repeat", "back"):
+            self.phase3._process_command(name, self.phase3._act_snapshot)
+        self.assertEqual((self.phase3._task.index, list(self.phase3._log._archive)),
+                         before)
 
     def test_operator_rewards_reach_the_summary_on_their_own_ports(self):
         """The manual-water chain past the solenoid button: each operator pulse

@@ -38,7 +38,7 @@ from typing import Any, Dict, List, Optional
 # Note ORIGIN (docs/decisions/0111). ``operator`` = a human free-text note / tag
 # press (the default, so every pre-0111 record reads as operator on load);
 # ``auto`` = a machine-emitted intervention event (a manual reward, a debias / alt
-# block edge, a Back/Skip/Repeat) recorded on the SAME timeline so it is recoverable
+# block edge, a Skip; Back/Repeat in older sessions) recorded on the SAME timeline so it is recoverable
 # per session yet stays distinguishable from a human note.
 OPERATOR_SOURCE = "operator"
 AUTO_SOURCE = "auto"

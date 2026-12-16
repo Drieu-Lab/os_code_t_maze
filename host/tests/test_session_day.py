@@ -1600,17 +1600,52 @@ class SessionDay(presets._Harness):
         self.assertEqual((self._live(0).ended_by, self._live(0).interrupt_stage),
                          ("interrupted", "collection"))
 
+    def _unlicked_then_licked_reward(self):
+        self._use_tab()
+        self._prepare()
+        self._start_session()
+        self._run_correct_trial()                         # reward, never licked
+        self._run_correct_trial()                         # a later reward...
+        self._echo(f"11000,L,{self.phase3._center_lick},1")   # ...collected
+        self.assertIsNone(self._live(0).lick_time_iso)
+        self.assertIsNotNone(self._live(1).lick_time_iso)
+
+    def test_stop_does_not_label_an_old_unlicked_reward(self):
+        """Review B (DC08b checkpoint) P1: a later reward closes an earlier
+        reward's collection, so Stop labels nothing that already finished."""
+        self._unlicked_then_licked_reward()
+        self._stop()
+        self.assertEqual([self._live(i).ended_by for i in (0, 1)], [None, None])
+
+    def test_stop_labels_only_the_newest_of_two_unlicked_rewards(self):
+        self._use_tab()
+        self._prepare()
+        self._start_session()
+        self._run_correct_trial()
+        self._run_correct_trial()
+        self._stop()
+        self.assertIsNone(self._live(0).ended_by)
+        self.assertEqual(self._live(1).ended_by, "interrupted")
+        self.assertEqual(self._live(1).interrupt_stage, "collection")
+
+    def test_pause_does_not_label_an_old_unlicked_reward(self):
+        self._unlicked_then_licked_reward()
+        self._pause()
+        self.assertEqual([self._live(i).ended_by for i in (0, 1)], [None, None])
+
     def test_pause_resume_pause_keeps_the_first_pause_time(self):
         """P1-2: a second Pause before the worker handled the first one."""
         self._prepare()
         self._start_session()
         self._depart()
-        self.phase3.set_paused(True)
-        first = self.phase3._interrupt_iso
-        time.sleep(0.02)
-        self.phase3.set_paused(False)
-        self.phase3.set_paused(True)
-        self.assertEqual(self.phase3._interrupt_iso, first)
+        with mock.patch.object(self.phase3, "_handle_pending_interrupt",
+                               return_value=None):    # the worker has not looked
+            self.phase3.set_paused(True)
+            first = self.phase3._interrupt_iso
+            time.sleep(0.02)
+            self.phase3.set_paused(False)
+            self.phase3.set_paused(True)
+            self.assertEqual(self.phase3._interrupt_iso, first)
         self._at_hub()
         self.assertEqual(self._live().interrupt_iso, first)
 
@@ -1974,7 +2009,6 @@ class SessionDay(presets._Harness):
         self._echo("10000,REWARD,2,MANUAL,365")
         self._echo(f"11000,L,{self.phase3._center_lick},1")
         self.phase3.skip_current_trial()
-        self.phase3.repeat_current_trial()
         self.phase3.extend_trials()
         self._settle()
         self.assertEqual(self.commands, [])

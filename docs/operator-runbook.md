@@ -193,9 +193,10 @@ is the only way to activate a task in dev. There is no Arm step
      chosen, the choice keeps its score and the task moves on to the next trial;
      a reward already earned is still counted. Neither is retried once the time
      limit has passed (ADR-0303).
-   - **No Back button in Phase 3** (ADR-0304): to run a trial again use
-     **Repeat trial**; a trial the rat already started still finishes after
-     the time limit, even if it went back to the hub first.
+   - **No Back or Repeat button in Phase 3** (ADR-0304, ADR-0305): to run an
+     unchosen trial again use Pause and Resume; a trial the rat already
+     started still finishes after the time limit, even if it went back to the
+     hub first.
 
 ### 5. Session panel (Rig view, bottom right)
 

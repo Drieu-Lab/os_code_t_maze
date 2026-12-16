@@ -1,6 +1,6 @@
 # ADR 0058: Rig-view trial-control buttons via an actuation-thread command channel
 
-- **Status:** Accepted
+- **Status:** Accepted (Back part superseded by [ADR-0304](0304-remove-back-and-keep-a-started-trial-past-the-limit.md); Repeat part by [ADR-0305](0305-remove-the-phase3-repeat-button.md))
 - **Date:** 2026-07-24
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/trial_control_bar.py` (new), `host/phase3_controller.py`, `host/phase3_task.py`, `host/phase3_log.py`, `host/phase3_stats.py`, `host/trial_ribbon_view.py`, `host/experiment_control.py`, `host/tooltip_text.py`

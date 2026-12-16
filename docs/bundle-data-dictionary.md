@@ -93,9 +93,11 @@ numbers of fields per line type, so read it line by line.
 
 ### Trap 2 - superseded attempts and `UNCUED` trials
 
-The trial file keeps every attempt. When the operator presses Repeat (or Back, in files before
-[ADR-0304](decisions/0304-remove-back-and-keep-a-started-trial-past-the-limit.md) removed it),
-or the rat makes a trial trip with no cue, the old attempt stays with
+The trial file keeps every attempt. When a trial is run again after a Pause, the rat makes
+a trial trip with no cue, or (in files before
+[ADR-0304](decisions/0304-remove-back-and-keep-a-started-trial-past-the-limit.md) and
+[ADR-0305](decisions/0305-remove-the-phase3-repeat-button.md) removed them) the operator
+pressed Repeat or Back, the old attempt stays with
 `superseded = 1` and the re-run gets `attempt = 2` and an `edit` of
 `repeat` / `back` / `uncued` / `pause` ([ADR-0119](decisions/0119-trial-edit-append-only-history.md),
 [0171](decisions/0171-uncued-commit-is-not-a-trial.md)). **Drop `superseded == 1` rows
@@ -122,7 +124,10 @@ an interrupted `collection` the completed return stays recorded. Neither is re-r
 retried; after it the trial continues and the next one starts.** A collection
 lick received before the Pause but delivered after it is still recorded for the
 reward it collected. Stop labels only an attempt still in
-progress. An interruption is independent of the
+progress. Only the newest reward can be labelled `collection`: an earlier reward
+that was never licked and was followed by a later reward stays unlabelled, which
+says nothing about whether the rat drank it
+([ADR-0305](decisions/0305-remove-the-phase3-repeat-button.md)). An interruption is independent of the
 choice: an unscored attempt is not an incorrect one and does not enter accuracy,
 a scored choice stays scored when the return was interrupted, and
 `interrupt_iso` is never a return or a collection time. A missing

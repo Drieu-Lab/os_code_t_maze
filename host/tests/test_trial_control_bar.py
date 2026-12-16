@@ -1,10 +1,8 @@
 """Tests for the Rig-view trial-control bar's enable rules (tmaze.ui.trial_control_bar).
 
-Focus: the Increment-6c guard (docs/decisions/0187) that DISABLES the hand
-Repeat/Back buttons while an intervention or probe block is actually running - so
-re-running a scored trial can't change the running block's length - while leaving
-them enabled in NORMAL (including under a closed-loop generator, where any
-bias-window drift is instead surfaced by the ADR-0119 note).
+Focus: which buttons exist and when they are enabled. Repeat and Back were
+removed (docs/decisions/0304, 0305), so the ADR-0187 block guard no longer has
+a button to disable.
 
 These drive the pure ``_refresh()`` against a fake published snapshot, so they
 assert the button state without a live session. Skipped cleanly when Tk has no
@@ -54,7 +52,7 @@ class TestTrialControlBarEnable(unittest.TestCase):
         self.bar = TrialControlBar(
             self.root,
             callbacks={k: (lambda: None) for k in
-                       ("skip", "repeat", "back", "extend",
+                       ("skip", "extend",
                         "pause", "debias", "alt", "probe")},
             state_getter=lambda: self._snap,
             paused_getter=lambda: False,
@@ -68,10 +66,10 @@ class TestTrialControlBarEnable(unittest.TestCase):
         self._snap = _state(**over)
         self.bar._refresh()
 
-    def test_normal_balanced_run_allows_repeat(self):
+    def test_normal_balanced_run_allows_skip_and_extend(self):
         self._refresh_with()  # armed, balanced, NORMAL
-        self.assertEqual(self._btn_state("repeat"), "normal")
         self.assertEqual(self._btn_state("skip"), "normal")
+        self.assertEqual(self._btn_state("extend"), "normal")
 
     def test_final_results_disable_every_edit(self):
         self._refresh_with(armed=False, finished=True, probe_enabled=True)
@@ -82,35 +80,24 @@ class TestTrialControlBarEnable(unittest.TestCase):
         """DC06c (docs/decisions/0298): Stop then Start replaces Restart."""
         self.assertNotIn("restart", self.bar._buttons)
 
-    def test_closed_loop_generator_in_normal_still_allows_edits(self):
-        # A closed-loop generator is SELECTED but no block is running: the edit is
-        # still allowed (the ADR-0119 note covers the small bias-window drift).
-        self._refresh_with(generator="intervention_blocks", debias_state="NORMAL")
-        self.assertEqual(self._btn_state("repeat"), "normal")
-
-    def test_active_intervention_block_disables_repeat(self):
+    def test_active_block_keeps_skip_and_extend(self):
+        # Skip / +Trials stay live so the operator can still steer a block.
         self._refresh_with(generator="intervention_blocks",
                            debias_state="INTERVENTION", active_kind="side_bias")
-        self.assertEqual(self._btn_state("repeat"), "disabled")
-        # Skip / +Trials stay live so the operator can still steer the block.
         self.assertEqual(self._btn_state("skip"), "normal")
         self.assertEqual(self._btn_state("extend"), "normal")
 
-    def test_active_probe_block_disables_repeat_under_any_generator(self):
-        # Probe is orthogonal to the generator: an ACTIVE probe block locks edits
-        # even under the balanced generator.
-        self._refresh_with(generator="balanced", probe_enabled=True,
-                           probe_state="ACTIVE")
-        self.assertEqual(self._btn_state("repeat"), "disabled")
-
-    def test_there_is_no_back_button(self):
-        """Back was removed (owner, 2026-12-16; FW-0115): it could abandon an
-        unfinished return and lose that attempt's evidence."""
+    def test_there_is_no_back_or_repeat_button(self):
+        """Back and Repeat were removed (owner, 2026-12-16; docs/decisions/0304,
+        0305): each could replace an attempt whose return or collection was
+        still going on."""
         self.assertNotIn("back", self.bar._buttons)
+        self.assertNotIn("repeat", self.bar._buttons)
 
     def test_disarmed_disables_edits_regardless(self):
         self._refresh_with(armed=False)
-        self.assertEqual(self._btn_state("repeat"), "disabled")
+        self.assertEqual(self._btn_state("skip"), "disabled")
+        self.assertEqual(self._btn_state("extend"), "disabled")
 
 
 if __name__ == "__main__":

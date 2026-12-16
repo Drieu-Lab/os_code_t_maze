@@ -3,7 +3,7 @@ trial_control_bar.py - operator trial-control buttons for the Rig view.
 
 A small Tk widget: a vertical column of buttons the operator uses to steer a live
 host-owned Phase 3 run (docs/decisions/0046) without leaving the Rig view - Skip,
-Repeat, +Trials, and Pause/Resume (no Restart: Stop, then Start). It fills the empty right-hand
++Trials, and Pause/Resume (no Restart: Stop, then Start). It fills the empty right-hand
 area beside the trial ribbon and the live-stats panel (docs/decisions/0058).
 
 It owns no task state: each button calls a callback wired to the live Phase 3
@@ -40,7 +40,6 @@ POLL_INTERVAL_MS = 150
 # selects the enable rule in _refresh().
 _BUTTONS = (
     ("skip", "Skip trial", "phase3.skip"),
-    ("repeat", "Repeat trial", "phase3.repeat"),
     ("extend", "+Trials", "phase3.extend"),
     ("pause", "Pause", "phase3.pause"),
     # Manual override of the closed-loop debias scheduler (debias_blocks /
@@ -148,10 +147,8 @@ class TrialControlBar:
 
     def _refresh(self) -> None:
         """Enable/disable each button from the published snapshot and switch the
-        Pause label. Skip/Repeat/Extend/Pause need a live (armed) session.
-        Repeat is additionally DISABLED while an intervention or probe block
-        is running, so a re-scored trial can't change the block's length
-        (docs/decisions/0187).
+        Pause label. Skip/Extend/Pause need a live (armed) session. There is
+        no Repeat or Back (docs/decisions/0304, 0305).
         """
         try:
             state = self._state_getter() if self._state_getter else None
@@ -159,7 +156,6 @@ class TrialControlBar:
             state = None
         has_state = state is not None
         armed = bool(has_state and state.armed)
-        current = state.current_index if has_state else 0
         # The debias toggle is live under any closed-loop generator; the alt toggle
         # only under intervention_blocks (the snapshot carries the generator, the
         # current scheduler state, and which kind owns the active block).
@@ -172,21 +168,8 @@ class TrialControlBar:
         # The toggle changes a live run, never the pre-Start plan (ADR-0295).
         probe_enabled = bool(has_state and getattr(state, "probe_enabled", False))
         probe_armed = bool(getattr(state, "probe_armed", True)) if has_state else True
-        probe_active = bool(has_state
-                            and getattr(state, "probe_state", "NORMAL") == "ACTIVE")
-        # Hand Repeat is DISABLED while a closed-loop scheduler block is
-        # actually running - an intervention block (side-bias / de-alternation) or a
-        # probe block. Re-running a SCORED trial would feed the scheduler a second
-        # outcome for that index, and inside a block that also perturbs the
-        # 3-correct exit counter, changing the block's LENGTH (the sensitive case).
-        # We only guard the ACTIVE-block window: in NORMAL the edit is still allowed
-        # and any bias-window drift is surfaced by the ADR-0119 note in
-        # _supersede_trial. See docs/decisions/0187 (and FW-0044 for a fuller
-        # rollback, deferred). Steer an active block with the block overrides / Skip.
-        editing_locked = in_block or probe_active
         enabled = {
             "skip": armed,
-            "repeat": armed and not editing_locked,
             "extend": armed,
             "pause": armed or self._rules_pausable(),
             "debias": armed and debias_on,

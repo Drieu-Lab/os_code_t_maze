@@ -418,7 +418,7 @@ class SessionControlView:
         # existing one instead of stacking duplicates.
         self._notes_win: Optional[tk.Toplevel] = None
         # Auto-event seam (docs/decisions/0111): Phase 3's trial-control overrides
-        # (debias / de-alternation block edges, Back / Skip / Repeat) fire on its
+        # (debias / de-alternation block edges, Skip) fire on its
         # ACTUATION thread, so they hand us intervention events through this
         # thread-safe queue rather than touching the note log directly. We drain it
         # on the Tk-thread session poll (_resolve_paths) and fold each into the note

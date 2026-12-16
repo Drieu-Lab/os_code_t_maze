@@ -1,6 +1,6 @@
 # ADR 0119: Trial edits (Repeat/Back) preserve history append-only, never erase it
 
-- **Status:** Accepted
+- **Status:** Accepted (Back part superseded by [ADR-0304](0304-remove-back-and-keep-a-started-trial-past-the-limit.md); Repeat part by [ADR-0305](0305-remove-the-phase3-repeat-button.md))
 - **Date:** 2026-08-26
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/core/phase3/phase3_log.py`, `host/tmaze/ui/phase3_controller.py`, `host/tmaze/core/phase3/phase3_log_reader.py`, `host/tmaze/analysis/bundle_reader.py`, `host/tests/test_phase3_log.py`, `host/tests/test_phase3_log_reader.py`, `host/tests/test_analysis_bundle_reader.py`

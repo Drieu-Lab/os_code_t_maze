@@ -411,7 +411,7 @@ class TrialRibbonView:
         else:
             cell["ret"].pack_forget()
         if row.outcome == ABANDONED:
-            # Operator-abandoned trial (Skip / Repeat): neutral, not a scored
+            # Operator-abandoned trial (Skip): neutral, not a scored
             # correct/incorrect (docs/decisions/0058).
             cell["outcome"].configure(bg=bg, fg=_FG_MUTED, text="SKIP")
         elif row.outcome == UNCUED:

@@ -1,6 +1,6 @@
 # ADR 0187: Disable hand Repeat/Back while an intervention or probe block is running
 
-- **Status:** Accepted
+- **Status:** Accepted (Phase 3 Repeat/Back guard moot: both buttons removed by [ADR-0304](0304-remove-back-and-keep-a-started-trial-past-the-limit.md) and [ADR-0305](0305-remove-the-phase3-repeat-button.md))
 - **Date:** 2026-09-20
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/ui/trial_control_bar.py` (enable rule),

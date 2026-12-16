@@ -49,8 +49,8 @@ _ARM_OF_SIDE = {"left": LEFT, "right": RIGHT}
 
 CORRECT = "CORRECT"
 INCORRECT = "INCORRECT"
-# Outcome for a trial the operator abandoned mid-run (Skip / Repeat buttons on
-# the Rig view; docs/decisions/0058). Distinct from a scored CORRECT/INCORRECT so
+# Outcome for a trial the operator abandoned mid-run (Skip button on the Rig
+# view; docs/decisions/0058). Distinct from a scored CORRECT/INCORRECT so
 # the stats readout can exclude it from accuracy and the ribbon can mark it
 # neutrally.
 ABANDONED = "ABANDONED"
@@ -186,7 +186,7 @@ class Phase3Task:
         return True
 
     def repeat_current(self) -> int:
-        """Abandon the current trial but stay on it, to be re-run (Repeat button).
+        """Abandon the current trial but stay on it, to be re-run (Pause re-run).
 
         Clears the awaiting-return latch so the SAME trial can be re-scored on the
         next up-the-stem excursion; the cursor does not move. Returns the index."""

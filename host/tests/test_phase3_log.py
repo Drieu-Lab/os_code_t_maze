@@ -232,6 +232,17 @@ class TestLickOrder(unittest.TestCase):
         self.assertFalse(log.lick_precedes_reward(99, _t(0.5)))   # no such trial
         self.assertFalse(log.lick_precedes_reward(1, _t(0.5)))    # no reward yet
 
+    def test_a_lick_after_a_replaced_newer_reward_is_not_an_older_collection(self):
+        """Review B (DC08b checkpoint) P1: trial 0 rewarded, never licked; trial
+        1 rewarded, then its attempt replaced without a cut time. The next lick
+        belongs to trial 1's reward or to nothing, never to trial 0's."""
+        log = _log(n=3)
+        log.reward_fired(0, _t(1.0))
+        log.reward_fired(1, _t(3.0))
+        log.supersede_trial(1, "repeat")
+        self.assertFalse(log.lick(_t(3.1), 3100))
+        self.assertIsNone(log._rows[0].lick_time_iso)
+
     def test_interrupted_attempt_without_later_lick_has_no_collection(self):
         log = self._rewarded()
         log.supersede_trial(0, "repeat")

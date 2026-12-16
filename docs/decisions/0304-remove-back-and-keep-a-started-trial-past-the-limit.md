@@ -1,6 +1,6 @@
 # ADR 0304: Remove the Phase 3 Back button; a started trial still finishes after the limit
 
-- **Status:** Accepted
+- **Status:** Accepted (the "Repeat stays" part superseded by [ADR-0305](0305-remove-the-phase3-repeat-button.md))
 - **Date:** 2026-12-16
 - **Author / Agent:** Agent (Cursor) on behalf of Céline Drieu
 - **Affects:** `host/tmaze/ui/trial_control_bar.py` (Back button removed), `host/tmaze/ui/experiment_control.py` (control wiring), `host/tmaze/ui/phase3_controller.py` (`step_back_trial` and the worker's `back` command removed), `host/tmaze/core/phase3/phase3_task.py` (`step_back` removed), `host/tmaze/ui/tooltip_text.py`; the departure-edge limit check in `phase3_controller.py` is unchanged (WP-DC08b)

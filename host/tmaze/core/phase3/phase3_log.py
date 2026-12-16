@@ -19,13 +19,14 @@ Layout (one row per trial ATTEMPT):
 
 Trial edits never erase behavior (docs/decisions/0119, bug #260810). The live
 table stays one row per trial INDEX (so the ribbon/stats/readers key on it
-unchanged), but a Repeat/Back on a trial that already recorded behavior does not
+unchanged), but a re-run (Pause, uncued trip; Repeat/Back in older files) of a
+trial that already recorded behavior does not
 clear that row - it ARCHIVES the animal's real attempt (append-only) and starts a
 fresh attempt in the live row. ``render_csv`` emits every attempt, so the file is
 one row per (trial, attempt): the ``attempt`` column counts 1.. per trial, the
 ``superseded`` column marks a preserved (replaced) attempt, and the ``edit``
-column names the operator action that created a later attempt (``repeat`` /
-``back``). Readers that want only the trials that COUNT drop ``superseded`` rows.
+column names what created a later attempt (``pause`` / ``uncued``; ``repeat`` /
+``back`` in older files). Readers that want only the trials that COUNT drop ``superseded`` rows.
 
 Timestamp definitions (the corrected Phase 3 timeline):
   - ``trial_start`` = the first HUB->stem transition after the previous trial end.
@@ -155,9 +156,9 @@ COLUMNS = (
     # Trial-edit lifecycle (docs/decisions/0119, bug #260810): with append-only
     # trial edits the file is one row per (trial, ATTEMPT). ``attempt`` is the
     # 1-based attempt number for that trial; ``superseded`` is "1" on a preserved
-    # attempt that a later Repeat/Back replaced (blank on the current attempt);
-    # ``edit`` names the operator action that created a >1 attempt ("repeat" /
-    # "back"; blank on the natural first attempt). These are lifecycle metadata,
+    # attempt that a later re-run replaced (blank on the current attempt);
+    # ``edit`` names what created a >1 attempt ("pause" / "uncued"; "repeat" /
+    # "back" in older files; blank on the natural first attempt). These are lifecycle metadata,
     # not trial data, so they live on the row here rather than in ``_Row``.
     "attempt", "superseded", "edit",
     # Per-cue noise seed (proto 13, docs/decisions/0222): from the firmware's AM
@@ -387,7 +388,7 @@ class Phase3StateSnapshot:
     # (superseded) attempts so it survives the re-run overwriting the live row.
     uncued: int = 0
     # Preserved (superseded) trial attempts from the archive (docs/decisions/0119):
-    # each a Phase3RowView of an earlier attempt that a later Repeat/Back replaced,
+    # each a Phase3RowView of an earlier attempt that a later re-run replaced,
     # one per (trial, attempt) that recorded behavior. DELIBERATELY separate from
     # ``rows`` (which stays one-per-trial so the ribbon/traces/seq-list/reader are
     # unaffected): only the water tally reads these, to count reward pulses the
@@ -538,7 +539,7 @@ class Phase3Log:
         # current attempt number and the operator action that created it per trial
         # index. ``_archive`` holds preserved (superseded) attempts as
         # (index, attempt, edit, row-copy), append-only, rendered alongside the
-        # live rows so a Repeat/Back never erases the animal's real behavior.
+        # live rows so a re-run never erases the animal's real behavior.
         self._attempt: List[int] = [1] * len(self._rows)
         self._edit: List[str] = [""] * len(self._rows)
         self._archive: List[Tuple[int, int, str, _Row]] = []
@@ -770,7 +771,7 @@ class Phase3Log:
             r.trial_end_iso = iso
 
     def trial_abandoned(self, index: int, iso: str) -> None:
-        """Mark a trial the operator abandoned mid-run (Skip / Repeat buttons;
+        """Mark a trial the operator abandoned mid-run (Skip button;
         docs/decisions/0058). Always stamps the end time if it is still blank -
         including when the trial was ALREADY scored and then Skipped (T3), so the
         row carries a real ``trial_end_iso`` for the ITI/dead-time math instead of
@@ -837,13 +838,19 @@ class Phase3Log:
         """True while trial ``index`` has a reward command but no first lick yet
         and its attempt carries no ending label (collection still open)."""
         r = self._row(index)
-        return (r is not None and (index, self._attempt[index]) in self._rewards
+        # A later reward on the wire closes the collection of every earlier
+        # one: the rat has moved on, so only the newest reward can still be
+        # in progress. A late lick can still be attributed to an earlier
+        # reward (:meth:`lick`); it just is not labelled as interrupted.
+        return (r is not None and bool(self._rewards)
+                and self._rewards[-1] == (index, self._attempt[index])
                 and r.reward_cmd_iso is not None and r.lick_time_iso is None
                 and r.ended_by is None)
 
     def open_collections(self) -> List[int]:
-        """Trial indexes (live attempts) whose reward still awaits its first lick
-        and carries no ending label, oldest first, however many trials ago."""
+        """Trial indexes (live attempts) whose collection is still open: at most
+        the newest reward, when it awaits its first lick and carries no ending
+        label (a reward followed only by unrewarded trials stays open)."""
         seen: List[int] = []
         for index, attempt in self._rewards:
             if (attempt == self._attempt[index] and index not in seen
@@ -871,8 +878,8 @@ class Phase3Log:
         reward-lick pointer aimed at it, so a stale lick can't attach to the reset
         row.
 
-        This is the DESTRUCTIVE clear (it does not preserve the row). The Repeat /
-        Back buttons now go through :meth:`supersede_trial`, which archives the
+        This is the DESTRUCTIVE clear (it does not preserve the row). Re-runs
+        (Pause, uncued trips) go through :meth:`supersede_trial`, which archives the
         real attempt first (docs/decisions/0119); this stays for callers/tests
         that want a plain clear."""
         r = self._row(index)
@@ -884,7 +891,7 @@ class Phase3Log:
 
     def supersede_trial(self, index: int, edit: str) -> Optional[SupersedeResult]:
         """Preserve the animal's real attempt for ``index`` and open a fresh one
-        for a re-run, instead of erasing it (the Repeat / Back buttons; bug
+        for a re-run, instead of erasing it (Pause, uncued trips; bug
         #260810, docs/decisions/0119).
 
         If the live row recorded any behavior, a copy is appended to the archive
@@ -965,27 +972,30 @@ class Phase3Log:
 
     def _collecting_reward(self, iso: str) -> Optional[Tuple[int, int]]:
         """The (trial, attempt) whose collection a lick received at ``iso``
-        belongs to: the latest reward command on the wire at or before it. A
-        reward whose time cannot be ordered against the lick is kept as a
-        candidate (evidence is not dropped; the audit flags it)."""
+        belongs to: the latest reward command on the wire at or before it, or
+        None. A reward whose time cannot be ordered against the lick is kept as
+        a candidate (evidence is not dropped; the audit flags it). A later
+        reward closes every earlier one, so the search never falls back past it
+        to an older reward."""
         lick = _instant(iso)
         for key in reversed(self._rewards):
             r = self._row_of_attempt(*key)
             if r is None or r.reward_cmd_iso is None:
                 continue
-            if key[1] != self._attempt[key[0]]:
-                # An archived attempt can still be owed a lick that was received
-                # before its Pause but delivered after it; a lick received after
-                # the cut (or with no cut recorded) is not its collection.
-                cut = _instant(r.interrupt_iso)
-                if lick is None or cut is None or lick >= cut:
-                    continue
             start = _instant(r.reward_cmd_iso)
             wire = _instant(self._wire_iso.get(key))
             if wire is not None and (start is None or wire > start):
                 start = wire
-            if lick is None or start is None or start <= lick:
-                return key
+            if lick is not None and start is not None and start > lick:
+                continue                    # sent after this lick was received
+            if key[1] != self._attempt[key[0]]:
+                # An archived attempt can still be owed a lick that was received
+                # before its Pause but delivered after it; a lick received after
+                # the cut (or with no cut recorded) is nobody's collection.
+                cut = _instant(r.interrupt_iso)
+                if lick is None or cut is None or lick >= cut:
+                    return None
+            return key
         return None
 
     def lick(self, iso: str, fw_ms: Optional[int]) -> bool:
@@ -1034,7 +1044,7 @@ class Phase3Log:
             for i, r in enumerate(self._rows)
         )
         # Preserved (superseded) attempts as views, keyed to their trial (docs/
-        # decisions/0119); read only by the water tally so a Repeat/Back on a
+        # decisions/0119); read only by the water tally so a re-run of a
         # rewarded trial still counts the reward the animal drank (docs/decisions/
         # 0172). Kept OUT of ``rows`` to leave the one-per-trial contract intact.
         superseded_rows = tuple(

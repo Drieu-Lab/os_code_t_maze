@@ -138,11 +138,12 @@ _COLUMN_DOC: Dict[str, str] = {
                            "the CUE,ON echo (blank when the return cue is disabled; "
                            "see docs/decisions/0166)",
     "attempt": "1-based attempt number for this trial (append-only edits)",
-    "superseded": "1 on a preserved attempt a later Repeat/Back/Pause re-run replaced. "
+    "superseded": "1 on a preserved attempt a later re-run replaced (pause, uncued; "
+                  "repeat/back in older files). "
                   "Leave these out of behaviour counts (accuracy, trial numbers) but "
                   "NOT out of water: a preserved attempt may carry a paid reward "
                   "(reward_cmd_iso, topups); see docs/decisions/0303",
-    "edit": "action that created a >1 attempt: operator repeat/back, 'uncued' (auto: no cue that trip; see docs/decisions/0171), or 'pause' (auto: the trial was paused before its choice and re-run after a fresh departure; see docs/decisions/0303)",
+    "edit": "action that created a >1 attempt: 'repeat'/'back' (operator, older files only), 'uncued' (auto: no cue that trip; see docs/decisions/0171), or 'pause' (auto: the trial was paused before its choice and re-run after a fresh departure; see docs/decisions/0303)",
     "choice_cue_seed": "noise seed of the AM choice cue, from its CUE,ON echo (blank "
                        "for a tone; see docs/decisions/0221, 0222)",
     "return_cue_seed": "noise seed of the AM return cue, from its CUE,ON echo (blank "
