@@ -224,6 +224,16 @@ class DispatcherLedgerTest(unittest.TestCase):
             may_send=lambda: True, uncertain=lambda: True)
         self.assertEqual((outcome, row.outcome), (dl.UNCERTAIN, dl.UNCERTAIN))
 
+    def test_a_sent_reward_reports_the_ledger_volume(self):
+        """ADR-0309: the task logs get the frozen ledger volume, not the
+        dispatcher's own curve; an uncalibrated valve gives none."""
+        rec = self.disp.fire(2, 300, reason="prime", rule_id="r", min_interval_ms=0)
+        self.assertAlmostEqual(rec.volume_ul, 60.0)
+        self.assertAlmostEqual(rec.volume_ul, self.ledger.rows()[0].ul)
+        rec = self.disp.fire(0, 300, reason="prime", rule_id="r", min_interval_ms=0)
+        self.assertTrue(rec.fired)
+        self.assertEqual(rec.volume_ul, 0.0)
+
     def test_without_a_ledger_nothing_is_recorded(self):
         self.disp.set_ledger(None)
         rec = self.disp.fire(2, 300, reason="prime", rule_id="r", min_interval_ms=0)

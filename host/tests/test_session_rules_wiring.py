@@ -3671,6 +3671,51 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.session._drain_interventions()
         return self._auto_notes(session_notes.AUTO_CAP_REACHED)
 
+    def test_limit_and_water_follow_the_ledger(self):
+        """ADR-0309: only sent center-R2 events advance the limit, and the
+        summary's task water is each delivery's volume frozen at Start, not
+        the calibration file as it stands at Stop."""
+        self._use_limit(max_rewards=3)
+        self._ready()
+        self.session._start_session()
+        self._rule_reward()                                   # event 1
+        real_send = self.dispatcher._send
+
+        def boom(_cmd):
+            raise OSError("serial hiccup")
+        self.dispatcher._send = boom                          # failed
+        self.assertFalse(self._fire("prime"))
+        self.dispatcher._send = lambda _cmd: False            # part-way
+        self.dispatcher._send_uncertain = lambda: True
+        self.assertFalse(self._fire("prime"))
+        self.dispatcher._send, self.dispatcher._send_uncertain = real_send, None
+        # Someone edits the calibration during the recording.
+        with open(self.cal_path, "w", encoding="utf-8") as fh:
+            fh.write(_CALIBRATION_CSV.replace("55.666666666666664", "99"))
+        reward_volume.reload_calibration(self.cal_path)
+        self._rule_reward()                                   # event 2
+        self._rule_reward(reason="topup")                     # not an event
+        self.assertIsNone(self.rules.limit_reached())
+        self.session._stop_session()
+        summary = self._summary()
+        self.assertEqual(summary["session_limit"]["rewards"], 2)
+        water = summary["estimated_water"]
+        self.assertEqual(water["pulses"], 3)
+        self.assertAlmostEqual(water["ul"], round(3 * 55.666666666666664, 1))
+        with open(os.path.join(self.session._session_dir, "task",
+                               f"deliveries_{self.session._session_id}.csv"),
+                  encoding="utf-8") as fh:
+            rows = deliveries.parse_csv(fh.read())
+        self.assertEqual(sorted(r["outcome"] for r in rows),
+                         ["failed", "sent", "sent", "sent", "uncertain"])
+        with open(os.path.join(self.session._session_dir, "summary",
+                               f"session_summary_{self.session._session_id}.txt"),
+                  encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("Water (all):", text)
+        self.assertIn("Uncertain:   1 send may have opened a valve", text)
+        self.assertNotIn("deliveries", {i.check for i in self._audit().issues})
+
     def test_no_reward_is_sent_after_the_limit(self):
         self._use_limit(max_rewards=3, max_minutes=45)
         self._ready()
@@ -3973,7 +4018,8 @@ class SessionRulesWiringTest(unittest.TestCase):
                          ["first_reward", "session_limit_reached",
                           "first_reward_topup", "suppressed"])
         limit = self._summary()["session_limit"]
-        self.assertEqual(limit["rewards"], 2)          # the top-up counts
+        # Design §6, ADR-0309: the top-up is not an event.
+        self.assertEqual(limit["rewards"], 1)
 
     def test_the_clock_starts_at_session_start_not_at_preview(self):
         self._use_limit(max_minutes=45)

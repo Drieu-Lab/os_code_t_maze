@@ -229,8 +229,9 @@ Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
   to `first_reward_max_topups` lick top-ups (default 0). Shipped on for
   Phase 1 and Habituation (ADR-0272, ADR-0290).
 - `session_limit` on a profile, `{"max_rewards": N, "max_minutes": M}`, stops
-  the rules after N counted rewards (`prime`, `first_reward`,
-  `first_reward_topup`; not top-ups or manual presses) or M minutes after
+  the rules after N reward events (a sent `prime` or `first_reward` on the
+  center port's R2 valve; never top-ups, manual presses, failed or uncertain
+  sends, or other ports and valves; ADR-0309) or M training minutes after
   Session Start; the last reward keeps its lick top-ups. Either side may be left out; no block = no limit. Shipped:
   150 rewards / 45 min on Phase 1, 2a and 2b. Edited in the Rules editor's
   **Session limit** row (an empty box removes that side). Read at Session

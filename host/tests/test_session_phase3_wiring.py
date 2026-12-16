@@ -2700,6 +2700,33 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self.phase3._reward_ul,
             rv.reward_volume_ul(float(row.prime_ms), port=2, liquid="sucrose_10pct"))
 
+    def test_summary_water_is_the_volume_frozen_at_start(self):
+        """ADR-0309: a calibration edit during the recording changes neither
+        the task's tally nor the summary's water; both are the ledger's."""
+        from tmaze.core.reward import reward_volume as rv
+        from tmaze.core.reward.reward_dispatcher import RewardDispatcher
+        self._flaky_sends(lambda cmd: False)
+        disp = RewardDispatcher(lambda _cmd: True, min_interval_ms=0)
+        self.session._dispatcher = self.phase3._dispatcher = disp
+        self._prepare()
+        folder = self._start_at(0)
+        self._run_correct_trial()
+        path = self.host / "reward_calibration.csv"
+        original = path.read_bytes()
+        self.addCleanup(rv.reload_calibration, rv.default_calibration_path())
+        self.addCleanup(path.write_bytes, original)
+        path.write_text(
+            "# schema_version=1\n"
+            "port,liquid,pulse_ms,volume_ul,n_pulses,measured_ul,date,operator,notes\n"
+            "center,sucrose_10pct,100,150,10,1500,2026-12-16,RJ,\n"
+            "center,sucrose_10pct,900,190,10,1900,2026-12-16,RJ,\n", encoding="utf-8")
+        rv.reload_calibration(str(path))
+        frozen = self.session._ledger.rows()[0].ul
+        self.assertAlmostEqual(self.phase3._reward_ul, frozen)
+        self._stop_and_settle()
+        water = self._summary_of(folder)["estimated_water"]
+        self.assertEqual((water["pulses"], water["ul"]), (1, round(frozen, 1)))
+
     # ---------------------------------------- firmware reset (S8, ADR-0184)
     def test_firmware_reboot_is_detected_and_reasserts_cue_vision(self):
         """docs/decisions/0184 (S8): a fresh PROTO handshake after the firmware

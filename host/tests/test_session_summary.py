@@ -21,7 +21,7 @@ import unittest
 from types import SimpleNamespace
 
 from tmaze.core.phase3 import phase3_stats
-from tmaze.core.reward import reward_volume
+from tmaze.core.reward import reward_accounting, reward_volume
 from tmaze.core.reward.reward_calibration import CalibrationPoint, write_points
 from tmaze.core.session import session_summary
 from tmaze.core.behavior_stats import BehaviorStats
@@ -404,6 +404,62 @@ class TestRewardLiquidAndPort(unittest.TestCase):
     def test_liquid_and_port_are_required(self):
         with self.assertRaises(TypeError):
             session_summary.build_summary(session_id="s", animal="a", t0=_T0)
+
+
+def _ledger_row(reason, outcome="sent", ul="70.0", source="task", port="2"):
+    return {"source": source, "reason": reason, "port": port, "sol": "1",
+            "outcome": outcome, "ack": "", "ul": ul,
+            "calibrated": "1" if ul else "0", "liquid": "sucrose_10pct"}
+
+
+class TestLedgerWater(unittest.TestCase):
+    """docs/decisions/0309: with the recording's delivery ledger, task water
+    is its supported volume (frozen per delivery), in both tasks; the JSON
+    keys are unchanged."""
+
+    def setUp(self):
+        self.account = reward_accounting.account([
+            _ledger_row("prime"), _ledger_row("topup", ul="35.0"),
+            _ledger_row("prime", outcome="failed"),
+            _ledger_row("prime", outcome="uncertain"),
+            _ledger_row("prime", ul=""),                       # unknown volume
+            _ledger_row("manual", source="manual", ul="20.0")])
+
+    def test_rules_water_is_the_ledger_volume(self):
+        summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      session_mode="rules", rules_pulses=[(2, 999)] * 3,
+                      reward_account=self.account)
+        water = summ.estimated_water
+        self.assertEqual((water["pulses"], water["ul"]), (3, 105.0))
+        before = set(json.loads(_build(
+            session_id="s", animal="a", t0=_T0, t_end=_T_END,
+            session_mode="rules", rules_pulses=[(2, 999)] * 3).render_json()))
+        self.assertEqual(set(json.loads(summ.render_json())), before)
+
+    def test_phase3_water_is_the_ledger_volume(self):
+        cued = SimpleNamespace(rewarded=2, topups=1,
+                               reward_pulses_by_ms={"999": 3})
+        summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      cued=cued, reward_account=self.account)
+        water = summ.estimated_water
+        self.assertEqual((water["pulses"], water["ul"], water["per_pulse_ul"]),
+                         (3, 105.0, 35.0))
+
+    def test_text_shows_combined_and_uncertain(self):
+        summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      session_mode="rules", rules_pulses=[(2, 300)] * 3,
+                      manual_pulses=[(2, 300, 20.0)],
+                      reward_account=self.account)
+        text = summ.render_text()
+        self.assertIn("Water (all): ", text)
+        self.assertIn("125", text)
+        self.assertIn("Uncertain:   1 send may have opened a valve, up to ", text)
+
+    def test_no_ledger_keeps_the_estimate_and_adds_no_lines(self):
+        summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      session_mode="rules", rules_pulses=[])
+        self.assertNotIn("Water (all)", summ.render_text())
+        self.assertEqual(summ.estimated_water["ul"], 0.0)
 
 
 class TestRulesSession(unittest.TestCase):

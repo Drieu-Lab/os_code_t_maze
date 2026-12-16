@@ -107,7 +107,9 @@ class RewardAccount:
 
     @property
     def reward_events(self) -> int:
-        """Earned + free: what a Rules Shaping limit counts (design §6)."""
+        """Earned + free on any port (design §6). A Rules Shaping limit
+        counts only those on the center port's R2 valve
+        (``shaping_limit.counts``, docs/decisions/0309)."""
         return self.earned + self.free
 
     @property

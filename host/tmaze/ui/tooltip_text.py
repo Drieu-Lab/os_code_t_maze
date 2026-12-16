@@ -349,8 +349,10 @@ TIPS: Dict[str, Entry] = {
                                                   "visit (0 = none).",
     "rules.editor.limit.max_rewards": "Session limit: after this many rewards "
                                       "in a recording (earned rewards and the "
-                                      "first reward; lick top-ups do not "
-                                      "count) the rig sends no more. Empty = "
+                                      "first reward sent at the center port; "
+                                      "lick top-ups, button presses and failed "
+                                      "sends do not count) the rig sends no "
+                                      "more. Empty = "
                                       "no reward limit. Saved to rules.json; "
                                       "a recording keeps the limit it started "
                                       "with.",

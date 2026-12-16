@@ -118,6 +118,7 @@ from tmaze.core.records import note_tags
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
 from tmaze.core.reward import deliveries
+from tmaze.core.reward import reward_accounting
 from tmaze.core.reward import reward_calibration
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward import valve_liquids
@@ -416,6 +417,9 @@ class SessionControlView:
         self._ledger: Optional[deliveries.DeliveryLedger] = None
         self._deliveries_path: Optional[str] = None
         self._deliveries_written = -1
+        # The closed ledger, classified at Stop for the summary's water
+        # (docs/decisions/0309); None when the recording had no ledger.
+        self._closed_account: Optional[reward_accounting.RewardAccount] = None
         self._local_valves = RewardDispatcher(None)
         # Whether the operator may press an uncalibrated reward valve during an
         # experimental recording; off at every Start and Stop (ADR-0307).
@@ -842,10 +846,12 @@ class SessionControlView:
 
     def _close_deliveries(self) -> None:
         """At Stop (or a failed Start): nothing more is owed an echo."""
+        self._closed_account = None
         if self._ledger is not None:
             self._valves.set_ledger(None)
             self._ledger.finish()
             self._write_deliveries(force=True)
+            self._closed_account = reward_accounting.account(self._ledger.rows())
         self._ledger = None
         self._deliveries_path = None
 
@@ -2858,7 +2864,12 @@ class SessionControlView:
                 t0=self._manifest.t0, t_end=self._manifest.t_end,
                 notes=notes, reward_liquid=self._prepared_liquid or self._center_liquid(),
                 manual_pulses=self._operator_pulses,
-                other_valve_pulses=self._operator_other_valves, **inputs)
+                other_valve_pulses=self._operator_other_valves,
+                # Task sends reach the ledger only through the shared
+                # dispatcher; a local one holds the presses alone.
+                reward_account=(self._closed_account
+                                if self._dispatcher is not None else None),
+                **inputs)
             self._last_summary = summary
             summary_dir = os.path.join(self._session_dir, SUMMARY_SUBDIR)
             json_path = os.path.join(

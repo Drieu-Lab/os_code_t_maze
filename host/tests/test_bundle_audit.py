@@ -9,9 +9,11 @@ Run from host/:  python -m unittest tests.test_bundle_audit
 import json
 import os
 import unittest
+from types import SimpleNamespace
 
 from tmaze.core.reward import valve_liquids
 from tmaze.core.session import bundle_audit as ba
+from tmaze.core.session.session_meta import MODE_RULES
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 
 SID = "600_20260901_120000"
@@ -356,6 +358,38 @@ class TestDeliveries(unittest.TestCase):
         b = good_bundle()
         b.delivery_rows = [r for r in b.delivery_rows if r["fw_ms"] != "14000"]
         self.assertEqual({"deliveries:prime:1"}, keys(ba.audit_bundle(b)))
+
+    def _with_volumes(self):
+        """good_bundle with 70 uL per calibrated R2 row and matching summary
+        water: 4 task deliveries, 1 manual press (ADR-0309)."""
+        b = good_bundle()
+        for r in b.delivery_rows:
+            cal = r["sol"] == "1"
+            r.update(calibrated="1" if cal else "0", ul="70.0" if cal else "",
+                     liquid="sucrose_10pct" if cal else "")
+        b.summary["estimated_water"]["ul"] = 280.0
+        b.summary["manual_water"]["ul"] = 70.0
+        return b
+
+    def test_summary_water_must_be_the_ledger_volume(self):
+        self.assertEqual(set(), keys(ba.audit_bundle(self._with_volumes())))
+        b = self._with_volumes()
+        b.summary["estimated_water"]["ul"] = 300.0
+        b.summary["manual_water"]["ul"] = 60.0
+        self.assertEqual({"deliveries:task_ul", "deliveries:manual_ul"},
+                         keys(ba.audit_bundle(b)))
+
+    def test_rules_limit_count_must_be_the_ledger_events(self):
+        rows = [{"source": "task", "reason": r, "port": "2", "sol": "1",
+                 "outcome": o} for r, o in (("first_reward", "sent"),
+                                            ("first_reward_topup", "sent"),
+                                            ("prime", "sent"), ("prime", "failed"))]
+        b = SimpleNamespace(summary={"session_limit": {"rewards": 2}},
+                            tags=SimpleNamespace(session_mode=MODE_RULES))
+        self.assertEqual([], ba._check_ledger_totals(b, SID, rows))
+        b.summary["session_limit"]["rewards"] = 3       # top-up counted
+        [issue] = ba._check_ledger_totals(b, SID, rows)
+        self.assertIn("limit_events", issue.key)
 
 
 class TestCarriedOverTrials(unittest.TestCase):

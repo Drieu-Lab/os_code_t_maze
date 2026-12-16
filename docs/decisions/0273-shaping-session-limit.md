@@ -12,7 +12,9 @@
   `host/tmaze/ui/session_controller.py` (hands the Rules tab the Start time),
   `host/rules.json`
   (Phase 1, 2a, 2b)
-- **Supersedes / Superseded by:** —
+- **Supersedes / Superseded by:** What counts is partly superseded by
+  [ADR-0309](0309-limits-and-session-water-from-the-delivery-ledger.md):
+  the free reward's top-ups no longer count, and only events on center R2 do.
 
 ## Context
 

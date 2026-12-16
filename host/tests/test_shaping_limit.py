@@ -15,6 +15,8 @@ import unittest
 
 from tmaze.core.reward import shaping_limit as sl
 
+CENTER = 2
+
 
 def _limit(rewards=150, minutes=45.0, t0=1000.0):
     lim = sl.ShapingLimit()
@@ -112,18 +114,44 @@ class TestEditorWriteBack(unittest.TestCase):
 
 class TestCounting(unittest.TestCase):
     def test_what_counts(self):
+        # Design §6, ADR-0308/0309: earned and free events on center R2;
+        # never top-ups (of either), presses, other ports or other valves.
         lim = _limit()
-        for reason in ("prime", "first_reward", "first_reward_topup"):
-            self.assertTrue(lim.note_reward(reason), reason)
-        for reason in ("topup", "manual", "suppressed", ""):
-            self.assertFalse(lim.note_reward(reason), reason)
-        self.assertEqual(lim.rewards, 3)
+        for reason in ("prime", "first_reward"):
+            self.assertTrue(lim.note_reward(reason, CENTER), reason)
+        for reason in ("topup", "first_reward_topup", "manual", "suppressed", ""):
+            self.assertFalse(lim.note_reward(reason, CENTER), reason)
+        for port in (0, 1):
+            self.assertFalse(lim.note_reward("prime", port), port)
+            self.assertFalse(lim.note_reward("first_reward", port), port)
+        for sol in (0, 2):
+            self.assertFalse(lim.note_reward("prime", CENTER, sol), sol)
+        self.assertEqual(lim.rewards, 2)
+
+    def test_free_reward_with_topups_is_one_event(self):
+        lim = _limit()
+        for reason in ("first_reward", "first_reward_topup", "first_reward_topup"):
+            lim.note_reward(reason, CENTER)
+        self.assertEqual(lim.rewards, 1)
+
+    def test_saved_ledger_counts_the_same_events(self):
+        def row(reason, port="2", sol="1", outcome="sent", source="task"):
+            return {"source": source, "reason": reason, "port": port,
+                    "sol": sol, "outcome": outcome}
+        rows = [row("first_reward"), row("first_reward_topup"),
+                row("first_reward_topup"), row("prime"), row("topup"),
+                row("prime", outcome="failed"), row("prime", outcome="uncertain"),
+                row("prime", outcome="backstop"), row("prime", outcome="stopped"),
+                row("prime", port="0"), row("prime", sol="0"),
+                row("manual", source="manual"), row("prime", port="x")]
+        self.assertEqual(sl.events_in_rows(rows), 2)
+        self.assertEqual(sl.events_in_rows(None), 0)
 
     def test_nothing_counts_without_a_limit(self):
         lim = sl.ShapingLimit()
-        self.assertFalse(lim.note_reward("prime"))
+        self.assertFalse(lim.note_reward("prime", CENTER))
         lim.start(None, 0.0)
-        self.assertFalse(lim.note_reward("prime"))
+        self.assertFalse(lim.note_reward("prime", CENTER))
         self.assertIsNone(lim.check(10_000.0))
         self.assertFalse(lim.refuses("prime"))
         self.assertIsNone(lim.summary_block())
@@ -132,10 +160,10 @@ class TestCounting(unittest.TestCase):
     def test_the_last_allowed_reward_reaches_the_limit(self):
         lim = _limit(rewards=3)
         for _ in range(2):
-            lim.note_reward("prime")
+            lim.note_reward("prime", CENTER)
             self.assertIsNone(lim.check(1010.0, "t"))
             self.assertFalse(lim.refuses("prime"))
-        lim.note_reward("prime")
+        lim.note_reward("prime", CENTER)
         hit = lim.check(1010.0, "2026-12-10T10:00:10")
         self.assertEqual(hit, {
             "reason": "rewards", "iso": "2026-12-10T10:00:10", "rewards": 3,
@@ -144,7 +172,7 @@ class TestCounting(unittest.TestCase):
 
     def test_reached_only_once(self):
         lim = _limit(rewards=1)
-        lim.note_reward("prime")
+        lim.note_reward("prime", CENTER)
         self.assertIsNotNone(lim.check(1001.0))
         self.assertIsNone(lim.check(1002.0))
         self.assertTrue(lim.refuses("prime"))
@@ -157,13 +185,13 @@ class TestCounting(unittest.TestCase):
 
     def test_count_wins_the_tie(self):
         lim = _limit(rewards=1, minutes=1.0)
-        lim.note_reward("prime")
+        lim.note_reward("prime", CENTER)
         self.assertEqual(lim.check(1000.0 + 60.0)["reason"], "rewards")
 
     def test_a_blank_side_never_fires(self):
         lim = _limit(rewards=None, minutes=1.0)
         for _ in range(500):
-            lim.note_reward("prime")
+            lim.note_reward("prime", CENTER)
         self.assertIsNone(lim.check(1030.0))
         self.assertEqual(lim.check(1060.0)["reason"], "time")
         lim = _limit(rewards=2, minutes=None)
@@ -171,7 +199,7 @@ class TestCounting(unittest.TestCase):
 
     def test_start_begins_afresh(self):
         lim = _limit(rewards=1)
-        lim.note_reward("prime")
+        lim.note_reward("prime", CENTER)
         lim.check(1001.0)
         lim.start(sl.ShapingLimitConfig(1, None), 2000.0)
         self.assertEqual((lim.rewards, lim.reached), (0, None))
@@ -181,7 +209,7 @@ class TestCounting(unittest.TestCase):
         # Owner, 2026-12-11: like the cued task, the rules stop after the
         # limit, but the last reward keeps its lick top-ups.
         lim = _limit(rewards=1)
-        lim.note_reward("prime")
+        lim.note_reward("prime", CENTER)
         lim.check(1001.0)
         for reason in ("topup", "first_reward_topup", "topup"):
             self.assertFalse(lim.refuses(reason), reason)
@@ -205,11 +233,11 @@ class TestCounting(unittest.TestCase):
 
     def test_summary_block(self):
         lim = _limit(rewards=2)
-        lim.note_reward("prime")
+        lim.note_reward("prime", CENTER)
         self.assertEqual(lim.summary_block(), {
             "max_rewards": 2, "max_minutes": 45.0, "rewards": 1,
             "reached": None})
-        lim.note_reward("first_reward")
+        lim.note_reward("first_reward", CENTER)
         lim.check(1005.0, "iso")
         self.assertEqual(lim.summary_block()["reached"]["reason"], "rewards")
 
@@ -218,7 +246,7 @@ class TestWords(unittest.TestCase):
     def test_countdown(self):
         lim = _limit()
         for _ in range(87):
-            lim.note_reward("prime")
+            lim.note_reward("prime", CENTER)
         self.assertEqual(lim.countdown(1000.0 + 22 * 60 + 10),
                          "cap: 87/150 \u00b7 22:10/45:00")
         self.assertEqual(_limit(rewards=None).countdown(1000.0),
@@ -267,8 +295,8 @@ class TestShapingClock(unittest.TestCase):
 
     def test_resume_never_reopens_a_fired_limit(self):
         lim = self.limit(max_rewards=2)
-        lim.note_reward("prime")
-        lim.note_reward("prime")
+        lim.note_reward("prime", CENTER)
+        lim.note_reward("prime", CENTER)
         self.assertIsNotNone(lim.check(1010.0, "iso"))
         lim.pause(1020.0)
         lim.resume(1030.0)

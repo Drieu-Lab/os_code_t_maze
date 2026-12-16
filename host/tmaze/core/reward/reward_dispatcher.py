@@ -226,7 +226,9 @@ class RewardDispatcher:
         record has ``fired=False`` + ``suppressed_reason="global_backstop"``.
         ``may_send``, when provided, checks the task still permits the send.
         Otherwise ``R<port>1,<ms>`` is sent; on a successful send the timer
-        advances and the record carries the calibrated ``volume_ul`` (ADR-0019).
+        advances and the record carries the calibrated ``volume_ul`` (ADR-0019):
+        during a recording the ledger row's frozen volume, 0.0 for an
+        uncalibrated valve (docs/decisions/0309).
         If the send itself raises (serial hiccup), NO reward was delivered, so
         the record is ``fired=False`` + ``suppressed_reason="send_failed"`` and
         the backstop timer is NOT advanced (so accounting stays truthful and an
@@ -286,11 +288,15 @@ class RewardDispatcher:
             self._last_fire_now = now
             if row is not None:
                 ledger.close(row, dl.SENT, sent_wall)
+                # The ledger's frozen volume; an uncalibrated valve adds none
+                # (docs/decisions/0309).
+                volume = row.ul if row.calibrated and row.ul is not None else 0.0
+            else:
+                volume = reward_volume_ul(ms, port=port, liquid=self._active_liquid)
             return RewardRecord(
                 fired=True, reason=reason, rule_id=rule_id, port=port,
                 pulse_ms=ms,
-                volume_ul=reward_volume_ul(ms, port=port,
-                                           liquid=self._active_liquid),
+                volume_ul=volume,
                 suppressed_reason=None, sent_wall=sent_wall,
                 sent_mono=sent_mono, delivery=delivery)
 

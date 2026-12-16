@@ -60,6 +60,15 @@ between Session Start and Stop (``rules_pulses``), reported in the same
 ``estimated_water`` block - with an explicit ``pulses: 0`` when no rule fired -
 so the registry and the bundle checker read one field for both session kinds.
 
+From docs/decisions/0309 (no schema bump: same keys) the shell also passes
+the recording's classified delivery ledger, and ``estimated_water.ul`` of
+both tasks is then the ledger's supported task volume - each sent command's
+volume frozen at Start, nothing for an uncalibrated valve - rather than the
+counts re-estimated on the current curve. ``pulses`` and ``by_ms`` still
+count the task's sends. A Rules summary's ``session_limit.rewards`` counts
+reward events (sent ``prime`` / ``first_reward`` on center R2), no longer
+the free reward's top-ups.
+
 Headless tests: python -m unittest test_session_summary.
 """
 
@@ -83,6 +92,7 @@ from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
     from tmaze.core.behavior_stats import BehaviorSnapshot
     from tmaze.core.phase3.phase3_stats import Phase3Stats
+    from tmaze.core.reward.reward_accounting import RewardAccount
 
 # Bump when the summary JSON layout changes so an offline reader can branch on it.
 # v2 adds the operator ``notes``, the folded ``task_params``, and the estimated
@@ -227,6 +237,11 @@ class SessionSummary:
     # The training clock's saved block (``TrainingClock.record``; ADR-0301);
     # None when the task kept none.
     training_clock: Optional[Dict[str, Any]] = None
+    # The recording's delivery ledger, classified (reward_accounting.account;
+    # docs/decisions/0309). When set, task water is the ledger's supported
+    # volume, frozen per delivery at Start; None (no ledger) keeps the
+    # estimate from counts on the current curve. Not written to the JSON.
+    reward_account: Optional["RewardAccount"] = None
     generated_iso: Optional[str] = None
     schema_version: int = SCHEMA_VERSION
     scope: str = SCOPE
@@ -315,6 +330,7 @@ class SessionSummary:
                 pulses += count
             if pulses == 0:
                 return None
+            total_ul = self._ledger_task_ul(total_ul)
             display = (widths[0][0] if len(widths) == 1
                        else ",".join(w for w, _ in widths))
             return {
@@ -337,14 +353,22 @@ class SessionSummary:
             return None
         pulses = rewarded + topups
         per_pulse = self._task_pulse_ul(pulse_ms)
+        total_ul = self._ledger_task_ul(per_pulse * pulses)
         return {
-            "ul": round(per_pulse * pulses, 1),
+            "ul": round(total_ul, 1),
             "pulses": pulses,
             "rewarded": rewarded,
             "topups": topups,
             "pulse_ms": pulse_raw,
-            "per_pulse_ul": round(per_pulse, 1),
+            "per_pulse_ul": round(total_ul / pulses, 1) if pulses else round(per_pulse, 1),
         }
+
+    def _ledger_task_ul(self, estimate: float) -> float:
+        """The ledger's supported task volume when the shell passed an
+        account, else ``estimate`` (docs/decisions/0309)."""
+        if self.reward_account is None:
+            return estimate
+        return float(self.reward_account.task.supported_ul)
 
     def _rules_water(self) -> Dict[str, Any]:
         """Water delivered by RULE-FIRED rewards in a Rules Shaping session
@@ -364,6 +388,7 @@ class SessionSummary:
             key = _ms_key(ms)
             by_ms[key] = by_ms.get(key, 0) + 1
         pulses = len(self.rules_pulses)
+        total = self._ledger_task_ul(total)
         widths = sorted(by_ms.items(), key=lambda kv: _as_float(kv[0]))
         return {
             "ul": round(total, 1),
@@ -531,6 +556,7 @@ class SessionSummary:
         manual = self.manual_water
         if manual["pulses"] or self.session_mode == MODE_FREE:
             lines.append(f"  Water (man): {_manual_water_str(manual)}")
+        lines.extend(_ledger_lines(self.reward_account, self.estimated_water, manual))
         if self.water_target:
             lines.append(f"  Water target: {_water_target_str(self.water_target)}")
 
@@ -568,6 +594,7 @@ def build_summary(*, session_id: str, animal: str,
                   rules_first_reward_pulses: int = 0,
                   session_limit: Optional[Dict[str, Any]] = None,
                   training_clock: Optional[Dict[str, Any]] = None,
+                  reward_account: Optional["RewardAccount"] = None,
                   generated_iso: Optional[str] = None) -> SessionSummary:
     """Build a :class:`SessionSummary` from the session metadata + the two frozen
     stat readouts, plus the folded task ``params``, the operator ``notes``
@@ -589,7 +616,9 @@ def build_summary(*, session_id: str, animal: str,
     (docs/decisions/0272). ``session_limit`` is the recording's shaping limit
     block (docs/decisions/0273). ``session_mode="free"`` is a Free Recording:
     no task water, scope "Session Start to Stop" (docs/decisions/0284). The
-    default is a Phase 3 summary, unchanged.
+    default is a Phase 3 summary, unchanged. ``reward_account`` is the
+    recording's classified delivery ledger: when given, task water is its
+    supported volume (docs/decisions/0309).
     ``generated_iso`` defaults to now (the moment the summary was built)."""
     mode = str(session_mode or MODE_PHASE3)
     return SessionSummary(
@@ -614,6 +643,7 @@ def build_summary(*, session_id: str, animal: str,
         session_cap=dict(session_cap) if session_cap else None,
         water_target=dict(water_target) if water_target else None,
         restart_water=dict(restart_water) if restart_water else None,
+        reward_account=reward_account,
         generated_iso=generated_iso or now_iso(timespec="seconds"))
 
 
@@ -728,6 +758,26 @@ def _manual_water_str(water: Dict[str, Any]) -> str:
         extra += f"; plus {other} on R1/R3, liquid and volume unknown"
     return (f"{reward_volume.format_volume(water['ul'])}   "
             f"[{water['pulses']} manual pulses{extra}]")
+
+
+def _ledger_lines(account, est: Optional[Dict[str, Any]],
+                  manual: Dict[str, Any]) -> list:
+    """Task + manual water of this session, and any sends that may have
+    opened a valve without being counted (docs/decisions/0309); [] with no
+    delivery ledger."""
+    if account is None:
+        return []
+    total = float((est or {}).get("ul") or 0.0) + float(manual.get("ul") or 0.0)
+    lines = [f"  Water (all): {reward_volume.format_volume(total)}   "
+             "[task + manual, this session]"]
+    uncertain = account.combined
+    if uncertain.uncertain:
+        n = uncertain.uncertain
+        upto = (f", up to {reward_volume.format_volume(uncertain.uncertain_ul)}"
+                if uncertain.uncertain_ul else "")
+        lines.append(f"  Uncertain:   {n} send{'s' if n != 1 else ''} may have "
+                     f"opened a valve{upto}; not counted")
+    return lines
 
 
 def _water_target_str(target: Dict[str, Any]) -> str:

@@ -92,7 +92,7 @@ from tmaze.core.rules_engine import (
 )
 from tmaze.core import rules_defaults, rules_tab
 from tmaze.core.records import animals, file_mtime
-from tmaze.core.reward import reward_volume, shaping_limit
+from tmaze.core.reward import reward_accounting, reward_volume, shaping_limit
 from tmaze.core.session import session_start, settings_switch, task_summary
 from tmaze.core.session import session_plan, session_preview
 from tmaze.ui.session_preview_view import PreviewPanel, shaping_summary
@@ -1705,18 +1705,25 @@ class RulesControlView(VisionActuator):
             pulses = list(self._session_pulses) if hit else []
         if hit is None:
             return
-        earned = 0.0
-        try:
-            liquid = self._reward_liquid()
-            earned = sum(reward_volume.reward_volume_ul(ms, port=port,
-                                                        liquid=liquid)
-                         for port, ms in pulses)
-        except Exception:
-            pass
+        earned = self._task_water_ul(pulses)
         self._log_event(LogEvent("session_limit_reached", "", dict(hit)),
                         stamp=cutoff)
         self._emit_note(AUTO_CAP_REACHED,
                         shaping_limit.reached_note_text(hit, earned), stamp=cutoff)
+
+    def _task_water_ul(self, pulses) -> float:
+        """The recording's task water so far: the delivery ledger's supported
+        volume (docs/decisions/0309), or, with no ledger bound, ``pulses`` on
+        the current curve. Never raises."""
+        try:
+            ledger = self._dispatcher.ledger if self._dispatcher is not None else None
+            if ledger is not None:
+                return reward_accounting.account(ledger.rows()).task.supported_ul
+            liquid = self._reward_liquid()
+            return sum(reward_volume.reward_volume_ul(ms, port=port, liquid=liquid)
+                       for port, ms in pulses)
+        except Exception:
+            return 0.0
 
     def _limit_status(self) -> str:
         """The limit on the status line while recording: the countdown, or
@@ -1943,7 +1950,7 @@ class RulesControlView(VisionActuator):
             self._session_rewarded = True
             if reason in FIRST_REWARD_REASONS:
                 self._session_first_pulses += 1
-            self._limit.note_reward(reason)
+            self._limit.note_reward(reason, pulse[0])
 
     def _count_session_pulse(self, port, ms, reason: str = "") -> None:
         """``_count_pulse_locked`` for the no-dispatcher path, which writes no

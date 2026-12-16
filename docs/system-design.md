@@ -206,8 +206,9 @@ or 60 training minutes.
   See [ADR-0190](decisions/0190-phase3-session-cap.md) and
   [ADR-0205](decisions/0205-cap-counts-normal-trials-only.md).
 - **Rules Shaping:** count one **reward event** for the initial free reward
-  and one for each earned reward whose command was sent. Neither top-ups nor manual rewards advance
-  the limit. Allow eligible top-ups for the final event, but no new event.
+  and one for each earned reward whose command was sent, on the center
+  port's R2 valve ([ADR-0309](decisions/0309-limits-and-session-water-from-the-delivery-ledger.md)).
+  Neither top-ups nor manual rewards advance the limit. Allow eligible top-ups for the final event, but no new event.
   This changes how [ADR-0273](decisions/0273-shaping-session-limit.md)
   counts top-ups of the initial free reward.
 - **Free Recording:** no automatic task, scoring or training limit.

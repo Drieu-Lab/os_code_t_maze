@@ -375,7 +375,21 @@ Session Start. It differs from a Phase 3 bundle in these places:
   max_minutes, rewards, reached}` (the limit, the rewards counted, and the
   `session_limit_reached` detail or `null`), or `null` for a profile without
   a limit (ADR-0273). `cued_task`, `locomotion`, `session_cap`, `water_target`,
-  `pre_start_trials` and `seed` are `null`.
+  `pre_start_trials` and `seed` are `null`. From ADR-0309 (schema still 16)
+  `session_limit.rewards` counts reward events only: each sent `prime` or
+  `first_reward` on center R2. Earlier summaries also counted the free
+  reward's top-ups.
+
+From ADR-0309 (schema still 16, same keys), when the session ran with the
+shared dispatcher, `estimated_water.ul` of a Phase 3 or Rules Shaping summary
+is the supported task volume in `task/deliveries_<id>.csv`: the volume frozen
+at Start for each sent command, summed once, with nothing for an
+uncalibrated valve. Earlier summaries re-estimated the counted pulses on the
+calibration file as it stood at Stop. `pulses`, `by_ms` and the other fields
+still count the task's sends. The bundle checker compares both `ul` figures
+and `session_limit.rewards` with the deliveries file. The text summary adds a
+`Water (all)` line (task + manual) and, when any send was uncertain, an
+`Uncertain` line; the JSON is unchanged.
 
 ### A Free Recording bundle (`session_mode: "free"`; ADR-0284)
 

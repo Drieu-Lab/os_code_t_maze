@@ -53,7 +53,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 from tmaze.core.cue_command import format_rate
 from tmaze.core.phase3 import phase3_log as p3
 from tmaze.core.phase3.phase3_config import to_trial_config
-from tmaze.core.reward import valve_liquids
+from tmaze.core.reward import reward_accounting, shaping_limit, valve_liquids
 from tmaze.core.reward.reward_calibration import TASK_VALVE, normalize_port
 from tmaze.core.session.settings_used import rows_to_nested
 from tmaze.core.session.session_meta import (MODE_FREE, MODE_PASSIVE,
@@ -759,7 +759,37 @@ def check_deliveries(b: BundleInputs, sid: str, idx, carried: Sequence[dict] = (
             out.append(_issue("deliveries", ERROR, sid, f"prime:{t.get('trial')}",
                               f"trial {t.get('trial')} has reward_cmd_fw_ms {x}, which the "
                               "deliveries file credits to no task command"))
+    out.extend(_check_ledger_totals(b, sid, rows))
     return out, None
+
+
+def _check_ledger_totals(b: BundleInputs, sid: str, rows: List[dict]) -> List[Issue]:
+    """The summary's water and Rules limit count are the ledger's
+    (docs/decisions/0309): task and manual ``ul`` equal its supported volume
+    (within the CSV's 0.1 uL rounding per row) and ``session_limit.rewards``
+    its center-R2 reward events."""
+    summ = b.summary or {}
+    acc = reward_accounting.account(rows)
+    out: List[Issue] = []
+    for key, totals, label in (("estimated_water", acc.task, "task"),
+                               ("manual_water", acc.manual, "manual")):
+        ul = (summ.get(key) or {}).get("ul")
+        if not isinstance(ul, (int, float)) or isinstance(ul, bool):
+            continue
+        slack = 0.05 * totals.supported + 0.1
+        if abs(float(ul) - totals.supported_ul) > slack:
+            out.append(_issue("deliveries", ERROR, sid, f"{label}_ul",
+                              f"the summary's {key} is {float(ul):.1f} uL, the deliveries "
+                              f"file's supported {label} volume {totals.supported_ul:.1f} uL"))
+    limit = summ.get("session_limit")
+    if b.tags.session_mode == MODE_RULES and isinstance(limit, dict):
+        counted = _int(limit.get("rewards"))
+        events = shaping_limit.events_in_rows(rows)
+        if counted is not None and counted != events:
+            out.append(_issue("deliveries", ERROR, sid, "limit_events",
+                              f"the summary's session limit counted {counted} rewards, the "
+                              f"deliveries file has {events} sent center-R2 reward events"))
+    return out
 
 
 def check_valve_liquids(b: BundleInputs, sid: str) -> Tuple[List[Issue], Optional[str]]:

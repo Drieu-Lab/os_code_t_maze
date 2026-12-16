@@ -132,7 +132,7 @@ and Tk. Each module's docstring has the details.
 | `task_interface.py`, `task_summary.py` | The one list of what the Session panel asks a task tab, the "no task" stand-in, and each task's summary inputs (ADR-0265). |
 | `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |
 | `manual_pulse_log.py` | The bundle's `task/manual_pulses_<id>.csv`: Solenoid-test presses during the recording, with the valve's liquid, calibration status and credited echo time (ADR-0257, ADR-0307). |
-| `session_summary.py`, `session_notes.py`, `session_timer.py` | Behavioural summary, operator notes log, and session timer (ADR-0071, 0074). |
+| `session_summary.py`, `session_notes.py`, `session_timer.py` | Behavioural summary (task water from the delivery ledger, ADR-0309), operator notes log, and session timer (ADR-0071, 0074). |
 | `session_registry.py` | The cross-session index `session_registry.csv`; excludes attempts marked `START_FAILED.txt` (ADRs 0081, 0297). |
 | `session_detail.py` | One session as shown in the Records Manager. |
 | `bundle_audit.py`, `bundle_audit_inputs.py` | Read-only integrity checks inside each bundle (ADR-0204). |
@@ -156,7 +156,7 @@ and Tk. Each module's docstring has the details.
 | `reward_accounting.py` | Reward events (earned, free) and delivered volume (supported, unknown, uncertain, not delivered) per source from the delivery ledger rows, live or saved (ADR-0308). |
 | `first_reward.py` | A shaping profile's one-off first reward per recording (ADR-0272). |
 | `training_clock.py` | The training clock: starts at Start, subtracts pauses only, latches the first count or time limit that fires and reports the reason and times; supplied times only (ADR-0300). |
-| `shaping_limit.py` | A shaping profile's session limit: read `session_limit`, count the rewards from Start, say when N rewards or M minutes are reached (ADR-0273). |
+| `shaping_limit.py` | A shaping profile's session limit: read `session_limit`, count reward events (sent `prime` / `first_reward` on center R2) from Start, live or from the saved ledger, say when N rewards or M minutes are reached (ADR-0273, 0309). |
 | `arm_inputs.py` | Historical Arm input and file-stamp helpers (ADR-0264); current tasks check the preview at Start. |
 
 | `core/sync/` | What it is for |

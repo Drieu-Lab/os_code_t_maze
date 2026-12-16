@@ -13,10 +13,13 @@ The profile block::
     "session_limit": {"max_rewards": 150, "max_minutes": 45}
 
 Either side may be left out (no limit of that kind); a profile without the
-block has no limit. What counts: the earned reward (``prime``) and the first
-reward with its top-ups (docs/decisions/0272). Lick top-ups of an earned
-reward, operator button presses and rewards before Start do not count, and
-neither does a reward that did not reach the wire.
+block has no limit. What counts is one reward event (design §6,
+docs/decisions/0308, 0309): an earned reward (``prime``) or the profile's one
+free reward (``first_reward``), sent on the center port's R2 valve. Lick
+top-ups (of either), operator button presses, rewards before Start, rewards
+on any other port or valve, and a reward whose command was not sent (failed,
+uncertain, held, stopped) do not count. The same rule counts the saved
+delivery ledger (:func:`events_in_rows`).
 
 The limit is fixed at Session Start for the whole recording: a Phase switch,
 Save or Reload during the recording applies from the next one. The arithmetic
@@ -33,15 +36,19 @@ import math
 from dataclasses import dataclass
 from typing import Optional
 
-from tmaze.core.reward.first_reward import FIRST_REWARD_REASONS
+from tmaze.core.reward import deliveries as dl
+from tmaze.core.reward.first_reward import REASON_FIRST_REWARD
 from tmaze.core.reward.reward_volume import format_volume
 from tmaze.core.session import session_limit
 from tmaze.core.session.training_clock import TrainingClock
 
 SESSION_LIMIT_KEY = "session_limit"
 LIMIT_FIELDS = ("max_rewards", "max_minutes")
-# The reward reasons the limit counts (owner, 2026-12-10).
-COUNTED_REASONS = ("prime",) + tuple(FIRST_REWARD_REASONS)
+# The reward events the limit counts: earned and free, not top-ups (design
+# §6; docs/decisions/0308), on center R2 only (owner, 2026-12-16; ADR-0309).
+COUNTED_REASONS = ("prime", REASON_FIRST_REWARD)
+COUNTED_PORT = dl.PORT_NAMES.index("center")
+COUNTED_SOL = 1   # R2, the only valve a task reward uses
 # Lick top-ups: still given after the limit, for the last reward only
 # (owner, 2026-12-11).
 TOPUP_REASONS = ("topup", "first_reward_topup")
@@ -231,9 +238,10 @@ class ShapingLimit:
         self.stopped = True
         return True
 
-    def note_reward(self, reason: str) -> bool:
-        """A reward of ``reason`` reached the wire; True when it counts."""
-        if not self.active or reason not in COUNTED_REASONS:
+    def note_reward(self, reason: str, port: int, sol: int = COUNTED_SOL) -> bool:
+        """A reward of ``reason`` was sent on ``port``/``sol``; True when it
+        counts (:func:`counts`)."""
+        if not self.active or not counts(reason, port, sol):
             return False
         self.rewards += 1
         return True
@@ -278,6 +286,29 @@ class ShapingLimit:
         block["rewards"] = int(self.rewards)
         block["reached"] = dict(self.reached) if self.reached else None
         return block
+
+
+def counts(reason: str, port, sol=COUNTED_SOL) -> bool:
+    """Whether a SENT task reward of ``reason`` on ``port``/``sol`` is one
+    reward event for the limit."""
+    try:
+        return (reason in COUNTED_REASONS and int(port) == COUNTED_PORT
+                and int(sol) == COUNTED_SOL)
+    except (TypeError, ValueError):
+        return False
+
+
+def events_in_rows(rows) -> int:
+    """The limit's count over saved delivery-ledger rows (parsed CSV dicts):
+    sent task rows that :func:`counts`."""
+    n = 0
+    for r in rows or ():
+        cell = {k: str(r.get(k, "")).strip() for k in
+                ("source", "reason", "port", "sol", "outcome")}
+        if cell["source"] == dl.SOURCE_TASK and cell["outcome"] == dl.SENT \
+                and counts(cell["reason"], cell["port"], cell["sol"]):
+            n += 1
+    return n
 
 
 def limit_text(reached: dict) -> str:

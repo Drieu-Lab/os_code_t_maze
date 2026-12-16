@@ -660,8 +660,9 @@ used. Untick "Active" on the Roster tab to retire a rat (ADR-0242).
 One reward the task granted and sent: an earned reward or the shaping
 profile's free reward. Its lick top-ups belong to it and are not new events;
 manual presses are never events. A Rules Shaping limit counts events, not
-valve openings. A reward whose command failed or was uncertain is not an
-event. See [delivery ledger](#delivery-ledger), ADR-0308.
+valve openings, and only those on the center port's R2 valve. A reward whose
+command failed or was uncertain is not an event. See
+[delivery ledger](#delivery-ledger), ADR-0308, ADR-0309.
 
 ### Rig log
 The list of notes about the rig or lab environment rather than one session or one
