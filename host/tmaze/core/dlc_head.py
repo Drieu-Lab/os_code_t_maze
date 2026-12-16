@@ -133,6 +133,7 @@ class DlcHeadSample:
     crop_w: Optional[int] = None
     crop_h: Optional[int] = None
     crop_src: str = ""
+    grab_mono: Optional[float] = None  # host-only source time, not a file or wire field
 
     @property
     def head_center(self) -> Optional[Tuple[float, float]]:

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import math
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, Optional, Tuple
 
 from tmaze.core.camera_health import block_id_step
@@ -68,6 +68,7 @@ class TaskPoint:
     y: Optional[float]
     source: str
     likelihood: Optional[float] = None
+    grab_mono: Optional[float] = None  # original DLC frame, including while held
 
     @property
     def xy(self) -> Optional[Point]:
@@ -92,6 +93,18 @@ def dlc_override(track_result) -> Optional[TaskPoint]:
     return tp
 
 
+def observed_since(track_result, frame_mono: float, opening: float) -> bool:
+    """Both the enclosing frame and any DLC point must belong to this opening.
+
+    A head answer arrives on a later frame. Holding it or reusing it must
+    never refresh its source time. Unknown origin cannot authorize an
+    automatic decision (ADR-0299); raw video/sidecar observations are unchanged.
+    """
+    head = dlc_override(track_result)
+    source = frame_mono if head is None else getattr(head, "grab_mono", None)
+    return source is not None and opening <= source <= frame_mono
+
+
 def _finite(v) -> bool:
     try:
         return math.isfinite(float(v))
@@ -111,7 +124,7 @@ class TaskPositionSelector:
         self._enabled = False
         self.max_lag_frames = int(max_lag_frames)
         self.hold_s = float(hold_s)
-        self._held: Optional[Tuple[float, float, float]] = None   # x, y, likelihood
+        self._held: Optional[TaskPoint] = None
         self._held_t = 0.0
         # Frames per source, over the last few seconds and since reset_counts.
         self._tally = RecentTally()
@@ -163,11 +176,11 @@ class TaskPositionSelector:
             else:
                 head = self._fresh_head(block_id, sample)
                 if head is not None:
-                    self._held, self._held_t = head, now
-                    point = TaskPoint(head[0], head[1], SRC_DLC, head[2])
+                    point = TaskPoint(head[0], head[1], SRC_DLC, head[2],
+                                      getattr(sample, "grab_mono", None))
+                    self._held, self._held_t = point, now
                 elif self._held is not None and now - self._held_t <= self.hold_s:
-                    h = self._held
-                    point = TaskPoint(h[0], h[1], SRC_DLC_HOLD, h[2])
+                    point = replace(self._held, source=SRC_DLC_HOLD)
                 else:
                     self._held = None
                     point = _com_point(com, SRC_COM_FALLBACK)

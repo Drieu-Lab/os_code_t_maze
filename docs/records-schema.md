@@ -288,7 +288,7 @@ copy and manifest entry below. The base path still has a settings record.
 - `config/phase3_presets.json` — the original presets file used for the
   plan, not a version with session edits applied. Listed in `config_snapshot.json`.
 - Manifest `provenance.cued_preset` — `{name, file, sha256}`: the preset's
-  name, the presets file's name and the SHA-256 of the file as read at Arm.
+  name, the presets file's name and the SHA-256 of the file checked at Start.
 
 ### A Phase 3 bundle for a rat that already ran today (ADR-0285)
 
@@ -337,16 +337,17 @@ Session Start. It differs from a Phase 3 bundle in these places:
   the plain file copy. A Phase 3 bundle's `rules.json` is always the plain
   copy.)
 - `config/session_settings_used.json` — the shaping settings the session ran
-  with, each with its source (ADR-0280; layout below). Written only when the
-  rules were armed at Start and `rules.json` had loaded.
-- Notes: an `auto:rules_pre_start` entry when the rules had already given
-  reward between being armed and Start. It gives the number of pulses and the
-  estimated volume; that water is in no session's `estimated_water`.
+  with, each with its source (ADR-0280; layout below). Required at Start.
+- Historical `auto:rules_pre_start` notes give the number and estimated
+  volume of pulses before recording, excluded from `estimated_water`.
+  [ADR-0299](decisions/0299-start-only-activation.md) retires this path;
+  no pre-session rule events or water are carried into a new recording.
 - Manifest `provenance.rules` — `{profile, label, nonstem_reward_prob, armed,
   rewards}` as they were at Start: the profile key and label, the non-stem
   reward probability the engine was running (`null` for a profile with no
-  "choice" rule), whether "Arm rules" was ticked, and the reward each enabled
-  rule was sized to at arm (ADR-0263; `[]` when not armed). Each `rewards`
+  "choice" rule), the retained `armed` flag (plan installed at Start;
+  historically the Arm checkbox), and each enabled rule's prepared reward.
+  Old unarmed records have `[]`. Each `rewards`
   item is `{rule_id, port, reward_ul, pulse_ms, source, liquid, animal,
   ignored_pulse_ms}`: `source` is `roster` (the rat's `reward_ul`),
   `profile_ul` (the rule's `reward_ul`) or `profile_ms` (the rule's typed
@@ -420,7 +421,7 @@ summaries have the same contents as in schema 13; only their
 
 Both [Rules Shaping](decisions/0293-shaping-preview.md) and
 [Phase 3 Cued](decisions/0294-prepared-cued-session.md) write the
-[prepared plan](decisions/0292-record-prepared-plan.md) held at Arm.
+[prepared plan](decisions/0292-record-prepared-plan.md) checked at Start.
 Start requires all prepared copies and their index; a failed write leaves
 its partial folder and does not start a recording. No existing session
 is converted. Free keeps its explicit empty v2 list.

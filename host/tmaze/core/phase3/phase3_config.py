@@ -117,7 +117,7 @@ _ARCHIVE_ONLY_KEYS = frozenset({
 
 # The settings a mid-session change applies to at once: only the reward gap,
 # read from the loaded file at every reward. Every other value is fixed at a
-# fresh Arm outside a recording and kept for the whole recording (owner,
+# Session Start and kept for the whole recording (owner,
 # docs/decisions/0279; was the cue-gate fields and the session cap too under
 # 0210, 0243).
 LIVE_APPLIED_KEYS = frozenset({"reward.min_interval_ms"})
@@ -126,7 +126,7 @@ LIVE_APPLIED_KEYS = frozenset({"reward.min_interval_ms"})
 # explains itself (mirrors rules.json's ``_schema``). Preserved on round-trip.
 _SCHEMA = {
     "note": ("Host-owned Phase 3 config (FW-0024, ADR-0070). Do not delete this "
-             "file: Phase 3 will not arm without it (docs/decisions/0271). "
+             "file: Phase 3 will not start without it (docs/decisions/0271). "
              "Every value the Phase 3 tab has a box for (reward incl. the "
              "default 'reward_ul', null = use pulse_ms; cue; tone pitches; "
              "noise rates; side; generator and bias blocks; probe window and "

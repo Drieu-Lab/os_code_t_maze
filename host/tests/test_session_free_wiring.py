@@ -267,41 +267,36 @@ class SessionFreeWiringTest(unittest.TestCase):
 
 
 class FreeSelectorTest(unittest.TestCase):
-    """The Task tab offers Free Recording as a third entry; picking it
-    disarms both task controllers (ADR-0284)."""
+    """Switching to Free releases the selected preview; neither task starts."""
 
     class _Child:
         def __init__(self, parent, **_kw):
             import tkinter.ttk as ttk
             self.frame = ttk.Frame(parent)
-            self.disarmed = 0
+            self.released = 0
 
         def widget(self):
             return self.frame
 
         def release_for_switch(self):
+            self.released += 1
             return True
-
-        def disarm(self):
-            self.disarmed += 1
 
     def setUp(self):
         self.root = _tk_root()
         self.addCleanup(self.root.destroy)
         _stub_dialogs(self)
 
-    def test_third_entry_disarms_both_tabs(self):
+    def test_third_entry_releases_only_the_outgoing_preview(self):
         task = TaskControlView(self.root, phase3_cls=self._Child,
                                rules_cls=self._Child)
         self.assertEqual([label for label, _ in task._panels],
                          ["Phase 3 Cued", "Rules Shaping", "Free Recording"])
         self.assertEqual(task.session_mode(), "phase3")   # default unchanged
-        before = (task.phase3.disarmed, task.rules.disarmed)
         task._selector_var.set("Free Recording")
         task._on_select()
         self.assertEqual(task.session_mode(), "free")
-        self.assertEqual((task.phase3.disarmed, task.rules.disarmed),
-                         (before[0] + 1, before[1] + 1))
+        self.assertEqual((task.phase3.released, task.rules.released), (1, 0))
 
     def test_free_recording_alone_when_no_controller_loaded(self):
         task = TaskControlView(self.root)

@@ -622,6 +622,9 @@ class CameraView:
             self._track_on.set()
         else:
             self._track_on.clear()
+        if self._pipeline is not None:
+            self._pipeline.gate_changed()  # revoke pending sends before the next poll
+        if not on:
             # Drop any pending frame + stale result so the overlay/sidecar clear.
             self._track_slot.clear()
             self._track_pub.clear()
@@ -1414,6 +1417,9 @@ class CameraView:
                 try:
                     grab = camera.RetrieveResult(
                         RETRIEVE_TIMEOUT_MS, pylon.TimeoutHandling_Return)
+                    # The gate can reopen during conversion. Use receipt of
+                    # the buffer, not completion of processing (ADR-0299).
+                    grab_mono = time.monotonic()
                 except Exception as exc:   # e.g. cable pulled: say so (ADR-0255)
                     runtime_errors.report("camera_grab", exc)
                     continue
@@ -1460,7 +1466,7 @@ class CameraView:
                     # sharing the reference across threads read-only is safe.
                     if self._tracker is not None and self._track_on.is_set():
                         skipped = self._track_slot.put(
-                            frame, block_id, cam_ts, time.monotonic())
+                            frame, block_id, cam_ts, grab_mono)
                         if skipped:
                             with self._counters_lock:
                                 self._counters.track_skips += 1
@@ -1521,6 +1527,13 @@ class CameraView:
                 continue
             t0 = time.perf_counter()
             try:
+                # Only the track worker knows when it has reached the first
+                # eligible grab. Resetting in the GUI could let a pending old
+                # frame seed the new position estimate (ADR-0299).
+                if hasattr(tracker, "begin_motion_period") and self._pipeline is not None:
+                    opening = self._pipeline.motion_opening(mono_ts)
+                    if opening is not None:
+                        tracker.begin_motion_period(opening)
                 result = tracker.process(frame)   # never let a hiccup kill the worker
             except Exception as exc:
                 runtime_errors.report("tracker", exc)
@@ -1548,7 +1561,7 @@ class CameraView:
                     get_roi = getattr(tracker, "get_roi_polygon", None)
                     dlc.submit(block_id, frame,
                                result.centroid if result is not None else None,
-                               get_roi() if get_roi is not None else None)
+                               get_roi() if get_roi is not None else None, mono_ts)
                 except Exception as exc:
                     runtime_errors.report("dlc_submit", exc)
 

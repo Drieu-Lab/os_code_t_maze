@@ -16,13 +16,13 @@ Why this exists:
     id source, read by Phase 3 (its data-file name + log header) and by the
     Session panel (the session_id + manifest), and auto-filled from the firmware
     `ANIMAL` handshake.
-  - The selector is EXCLUSIVE: only the chosen controller is shown, and
-    switching disarms the other, so at most one controller can actuate reward.
+  - Only the selected controller is shown. Session Start can enable
+    only that controller, after recording is confirmed (ADR-0299).
   - The selector is also the SESSION MODE (docs/decisions/0245): "Phase 3
     Cued" or "Rules Shaping" is what Session Start records. It cannot be
     changed while a session is recording, so a bundle is one kind of session
     from Start to Stop. A third entry, "Free Recording", is a recording with
-    no task: picking it disarms both controllers (docs/decisions/0284).
+    no task: both workers stay closed (docs/decisions/0284).
 
 This module holds no task logic; it composes the two child controllers (built
 by dependency injection - the class objects are passed in by experiment_control,
@@ -195,9 +195,7 @@ class TaskControlView:
         return shutdown_pending(self.phase3, self.rules)
 
     def prepare_shutdown(self) -> bool:
-        """Withdraw both permissions before waiting for either worker (ADR-0287)."""
-        if self.rules is not None:
-            self.rules.begin_shutdown()
+        """Session already withdrew permission before closing either worker."""
         ready = False
         try:
             if self.phase3 is not None and not self.phase3.prepare_shutdown():
@@ -274,8 +272,7 @@ class TaskControlView:
         self._show(label)
 
     def _show(self, label: str, *, recovery=False) -> None:
-        """Show the selected controller and disarm every other one (exclusive:
-        only the visible controller may actuate; docs/decisions/0053)."""
+        """Switch previews. Only Session Start can activate a task (ADR-0299)."""
         if label == self._current_label:
             return
         # Hiding a panel is not enough: an earlier frame can still be
@@ -303,9 +300,3 @@ class TaskControlView:
                             padx=2, pady=2)
             else:
                 widget.pack_forget()
-                disarm = getattr(module, "disarm", None)
-                if callable(disarm):
-                    try:
-                        disarm()
-                    except Exception:
-                        pass

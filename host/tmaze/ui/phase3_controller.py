@@ -19,8 +19,8 @@ and turns their decisions into firmware commands:
     random per-onset pick); see docs/decisions/0047.
   - a rewarded choice -> ``R<port>1,<ms>`` at the central well.
 
-It also writes a per-session data file (host/data/phase3_<animal>_<ts>.csv): the
-planned Nx3 cue matrix is written on arm and each trial's choice/outcome/reward
+It writes the trial file in the recording (task/phase3_<session_id>.csv): the
+planned Nx3 cue matrix is written at Start and each trial's choice/outcome/reward
 and event timestamps are filled in as it resolves. The pure ``phase3_log.Phase3Log``
 core owns the table + CSV rendering; this shell only detects the events (from the
 gate/task decisions it already computes, plus center-well lick lines snooped in
@@ -32,19 +32,19 @@ runs inline on the tracking worker and only ENQUEUES the bundle; a dedicated
 actuation thread drains the queue and is the SOLE caller of CueGate.step /
 TaskEvents.update / Phase3Task.update / self._send, keeping the vision->tone/
 reward path off the ~100 ms Tk poll. The Tk poll only publishes an atomic
-snapshot (armed + firmware mode + tracking + tunables + seed) and renders status.
+snapshot (recording gate + firmware mode + tracking + fixed settings).
 
-DAC authority handshake (as the Cue tab): on the gate's rising edge send
-``CUE,VISION`` (host owns the DAC) and build a fresh sequence + task from the
-seed; on the falling edge send ``CUE_OFF`` then ``CUE,BEAM``.
+Session creates the sequence and logs once. On the first open frame, send
+``CUE,VISION`` (host owns the DAC); when the gate closes, silence cues
+and restore firmware control. Reopening continues the same recording.
 
 Module contract (like the other tabs):
     widget() -> a Tk widget to place in its tab
     apply(line: str) -> None   handle each serial line (mode + CUE echo)
     close() -> None            stop the thread and silence the tone
 
-Safety (this drives reward + the DAC): OFF by default behind an explicit "Arm"
-checkbox; the gate additionally requires the firmware to be in Free Roam (the FSM
+Only confirmed Session Start enables the worker (ADR-0299).
+Execution additionally requires the firmware to be in Free Roam (the FSM
 is off, so the host is the sole task authority) and tracking + a zone map. When
 the gate closes the tone is cut and firmware autonomy is restored.
 """
@@ -92,7 +92,6 @@ from tmaze.core.phase3.excursion_log import (
     ExcursionLog, OUTCOME_SCORED, classify as classify_excursion)
 from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
 from tmaze.core.session import task_summary
-from tmaze.core.session.session_log import clock_snapshot
 from tmaze.core.session.session_meta import MODE_PHASE3
 from tmaze.core.session.task_interface import StartChecks, collect_parts
 from tmaze.core.session.session_notes import (
@@ -149,8 +148,7 @@ PHASE3_PATH = os.path.join(str(host_dir()), "phase3.json")
 PHASE3_TASK_NAME = "Phase 3"
 PHASE3_RELOAD_LABEL = "Reload"
 
-# The name the presets file's stamp is kept under; Start's "changed since
-# arm" refusal shows it (docs/decisions/0275).
+# Name used for the preview input and its recorded hash.
 PRESETS_STAMP = cued_presets.PRESETS_FILE_NAME
 
 # The cue-type buttons' labels, also used by the "set by preset" badge.
@@ -160,10 +158,6 @@ _STIM_TEXT = {cue_command.STIM_TONE: "Tone",
 SIDE_LEFT = "left"
 SIDE_RIGHT = "right"
 _SIDE_VALUE = {SIDE_LEFT: True, SIDE_RIGHT: False}
-# Phase 3 writes its trial + excursion CSVs ONLY into a live session's task/
-# folder (docs/decisions/0049); when armed WITHOUT a session it keeps the planned
-# matrix in memory until Start binds a folder (Increment 4b, docs/decisions/0177)
-# - so there is no host/data orphan and no such module-level fallback dir.
 
 # Physical return arm ("left"/"right", from CueGate) -> trial_sequence side int,
 # to look up that arm's planned return cue (see docs/decisions/0047).
@@ -230,7 +224,7 @@ class _RunValues:
 class _Phase3Snapshot:
     """Atomic, immutable Tk->thread hand-off (read whole by the actuation thread).
 
-    ``gate_open`` folds armed + firmware-mode + tracking readiness; the rest are
+    ``gate_open`` folds recording readiness + firmware-mode + tracking readiness; the rest are
     the tunables the thread needs so it never touches Tk state.
     """
     gate_open: bool = False
@@ -240,32 +234,25 @@ class _Phase3Snapshot:
     seed: int = 0
     reward_incorrect: bool = False
     # Reward dispensing (ADR-0069): the correct-choice prime pulse width and the
-    # number of lick-triggered top-ups allowed at the well after it. Applied on
-    # arm (like the seed / reward_incorrect), so a mid-session edit takes effect on
-    # the next arm.
+    # number of lick-triggered top-ups are fixed by the plan at Start.
     reward_pulse_ms: int = 500
     max_topups: int = DEFAULT_MAX_TOPUPS
     reward_port: int = 2
     # Phase 3's own reward backstop from phase3.json (docs/decisions/0243),
     # passed with each fire so the Rules tab's setting no longer decides it.
     reward_min_interval_ms: int = DEFAULT_GLOBAL_MIN_INTERVAL_MS
-    # Where ``reward_pulse_ms`` came from (docs/decisions/0191): "config" (the
-    # tab field / phase3.json), "animals.json:reward_ul" (an explicit per-animal
-    # volume, which wins) or "animals.json:daily_water_ml" (derived from the
-    # animal's daily target under the session cap). ``daily_water_ml`` is the
-    # target itself (None when the animal has none) for the water-target readout,
-    # whichever source sized the reward.
+    # Recorded pulse source and daily target (readout only, ADR-0289).
     reward_pulse_source: str = session_cap.SOURCE_CONFIG
     daily_water_ml: Optional[float] = None
     # Resolved schedule/tone config from phase3.json (FW-0024/ADR-0070); the
-    # sequence is built from this on arm instead of the hardcoded default.
+    # sequence is built from this at Start instead of the hardcoded default.
     trial_config: TrialConfig = field(default_factory=TrialConfig)
     # Where the resolved cue->side mapping came from (ADR-0186): "config"
     # (phase3.json) or "animals.json"; ``cue_mapping_overrides`` is True when a
     # per-animal value disagreed with phase3.json (surfaced to the operator).
     cue_mapping_source: str = "config"
     cue_mapping_overrides: bool = False
-    # Tone or AM noise for this session (docs/decisions/0222); fixed at arm.
+    # Tone or AM noise for this session (docs/decisions/0222); fixed at Start.
     stimulus: CueStimulus = field(default_factory=CueStimulus)
     # Which point the task uses as the rat's position, "com" or "dlc_head"
     # (the Tracking tab switch; docs/decisions/0230).
@@ -276,7 +263,7 @@ class _Phase3Snapshot:
     # Canonical session anchor (manifest t0 = host wall+mono+iso at Start Session),
     # handed down from the Session controller so the Phase 3 header can self-anchor
     # to the one instant every stream shares (docs/decisions/0124). None before
-    # Start Session / on a manual arm.
+    # Start Session.
     session_t0: Optional[dict] = None
     # Operator "pause cues" toggle (Rig-view button; docs/decisions/0058). When
     # set, the actuation thread silences any tone and freezes trial progress
@@ -286,12 +273,6 @@ class _Phase3Snapshot:
     # Session Start, whichever first, then a soft stop. Resolved from phase3.json
     # on the Tk poll like the other tunables.
     session_cap: SessionCapConfig = field(default_factory=SessionCapConfig)
-    # How many times the operator has unticked the Arm checkbox (counted on the Tk
-    # side by a variable trace, so an untick while tracking is off and no frames
-    # flow is still seen). A gate rising edge whose count differs from the one the
-    # run was armed/resumed with is an operator re-arm, not a flicker
-    # (docs/decisions/0210).
-    disarm_count: int = 0
 
 
 class Phase3ControlView(VisionActuator):
@@ -317,7 +298,7 @@ class Phase3ControlView(VisionActuator):
         # direct send fallback (no backstop) so the tab still works standalone.
         self._dispatcher = dispatcher
         # The single host-side animal-id source (the Task tab's shared field;
-        # docs/decisions/0053). None -> no id (manual arms fall back to "unknown").
+        # docs/decisions/0053). None -> no id (standalone uses fall back to "unknown").
         self._animal_id = animal_id
         self._host = Path(PHASE3_PATH).parent
         self._roster_path = Path(roster_path or animals.animals_json_path())
@@ -329,13 +310,11 @@ class Phase3ControlView(VisionActuator):
         self._editing = self._shared = None
         self._dirty = self._filling = False
         self._stamp = None
-        self._was_armed = False
         # Auto-event sink (docs/decisions/0111): a thread-safe callable(event: dict)
         # the Session controller attaches (set_intervention_sink) to receive an
         # operator-intervention record whenever a trial-control override fires on
         # this actuation thread (debias / de-alternation edges, Back / Skip /
-        # Repeat). Enqueue-only on the callee's side; None when unattached (a manual
-        # arm, or a standalone tab) -> the events are simply not recorded.
+        # Repeat). The sink only enqueues the event.
         self._on_intervention: Optional[Callable[[dict], None]] = None
         self.frame = ttk.Frame(parent)
         self._mode = ""                   # last firmware MODE token
@@ -346,7 +325,7 @@ class Phase3ControlView(VisionActuator):
         self._last_fw_ms: Optional[int] = None
         # Firmware serial protocol from the ``0,PROTO`` handshake or a VERSION
         # reply (reader thread writes, Tk reads a plain int). An AM-noise session
-        # will not arm until this is known and new enough (docs/decisions/0222).
+        # will not start until this is known and new enough (docs/decisions/0222).
         self._fw_proto: Optional[int] = None
         self._version_asked_mono = 0.0
         self._closed = False
@@ -355,17 +334,17 @@ class Phase3ControlView(VisionActuator):
         self._gate = CueGate()
         self._task: Optional[Phase3Task] = None
         self._seq: Optional[TrialSequence] = None
-        self._task_events = TaskEvents() if TaskEvents is not None else None
+        self._task_events = TaskEvents(recording=True) if TaskEvents is not None else None
         self._gate_was_open = False
         self._last_fw_cue = ""            # last firmware CUE echo (for status)
-        # The armed run's cue stimulus (docs/decisions/0222), fixed at arm.
+        # The current run's cue stimulus (docs/decisions/0222), fixed at Start.
         self._stimulus = CueStimulus()
         # Trial index awaiting a firmware-clock echo (docs/decisions/0165): set on
         # the actuation thread when the CHOICE cue / prime reward is COMMANDED, then
         # bound to the trial's *_fw_ms cell when the firmware CUE,ON / SOL,REWARD
         # echo comes back (routed from the serial thread via _enqueue_act). First
         # echo wins, then cleared. Actuation-thread state; init here so an echo that
-        # arrives before a session is armed is a harmless no-op.
+        # arrives before the run is initialized is a harmless no-op.
         self._pending_cue_ack_index: Optional[int] = None
         self._pending_return_cue_ack_index: Optional[int] = None
         self._pending_reward_ack_index: Optional[int] = None
@@ -386,14 +365,12 @@ class Phase3ControlView(VisionActuator):
         # relative cue-zone dwell (choice_time - cue_on; ADR-0108). Per-trip: it is
         # cleared on each (re)arm / silence-and-rearm.
         self._choice_cue_on_iso: Optional[str] = None
-        # Shared session id when armed via the Session controller (docs/decisions/
-        # 0048); "" on a manual arm. Set on the Tk thread, snapshotted to the thread.
+        # Set by Session before activation; cleared at the end of the run.
         self._session_id = ""
-        # Session output dir (the session's task/ folder; docs/decisions/0049); ""
-        # -> the default host/data/ location for a manual arm.
+        # No fallback directory outside a recording.
         self._session_out_dir = ""
         # Canonical session anchor (manifest t0) once Start Session hands it down
-        # via set_session_context; stamped into the log header on rebind (ADR-0124).
+        # via set_session_context; stamped into the log header at Start (ADR-0124).
         self._session_t0: Optional[dict] = None
         self._initial_gate_pending = False  # plan recorded before first tracking frame
         self._active_cue: Optional[str] = None
@@ -412,43 +389,28 @@ class Phase3ControlView(VisionActuator):
         # Session cap state (docs/decisions/0190). ``_cap_reached`` is None while
         # running; once a limit is met it holds ``{reason, iso, trial_index,
         # completed, elapsed_s}`` and the actuation thread behaves as if paused
-        # (no cue, no reward). Stop disarms and keeps the final cap result
-        # for the summary. The next arm starts fresh (ADR-0287).
-        # ``_cap_base_done`` is the scored count at Start, so the trial
-        # limit counts from Start, not Arm. During a run only the actuation
-        # thread writes the cap state after the Start handoff (ADR-0297).
-        # It is read by the cap check
-        # directly, never through a snapshot copy that could still hold the
-        # previous run's start (docs/decisions/0262). The Tk status poll reads it.
+        # (no cue, no reward). Stop keeps the result through the summary.
+        # Only the worker writes cap state after activation (ADR-0297).
         self._cap_reached: Optional[dict] = None
         # What the trial limit counts: NORMAL scored trials only (correct or
         # incorrect, ``not dec.probe``). The whole unrewarded probe block (trigger +
         # forced trials) runs ON TOP of the limit, so the rat always gets
         # ``max_trials`` chances at reward (docs/decisions/0205).
         self._cap_scored = 0
-        self._cap_base_done = 0
-        self._cap_anchored = False
         self._cap_t0: Optional[dict] = None
         # How many times a mid-session gate REOPEN was resumed rather than treated
-        # as a fresh arm (docs/decisions/0120). Surfaced in the status line so the
+        # as a new recording (docs/decisions/0120). Surfaced in the status line so the
         # operator knows a tracking flicker did not restart / overwrite the run;
-        # reset on every real (re)arm.
+        # reset on every Start.
         self._reopen_resumes = 0
-        # Operator re-arm detection (docs/decisions/0210). ``_disarm_count`` is
-        # Tk-written (the Arm checkbox trace); the other three are actuation-thread
-        # state: the count and the plan settings the live run was armed (or last
-        # resumed) with, and whether a resume left changed settings unapplied.
-        self._disarm_count = 0
-        self._armed_disarm_count = 0
-        self._armed_settings: Optional[tuple] = None
-        self._unapplied_settings = False
+        self._last_opening = None
         # The center-well lick channel (reward-collection lick), from the shared
         # rig-config pin map (ADR-0021/0022); None if unavailable -> no lick times.
         self._center_lick = load_rig_config().lick_index_by_role.get("center")
         # Shared reward dispenser (ADR-0068): owns the correct-choice prime + the
         # lick top-up mechanics at the central well, driven with prime_on=
         # "credential" so the pulse fires the instant a choice is scored (out at
-        # the choice arm, as today) and licks at the well top up. Built on arm from
+        # the choice arm, as today) and licks at the well top up. Built at Start from
         # the snapshot's reward knobs; None until then. Its FireReward intents are
         # routed through the shared dispatcher (rate backstop + volume record).
         self._well: Optional[WellDispenser] = None
@@ -468,7 +430,7 @@ class Phase3ControlView(VisionActuator):
         # trip scores UNCUED. Shown in the status line so a dropped cue is visible.
         self._send_fails = 0
         # Mid-session firmware reboots detected + survived this run (S8,
-        # docs/decisions/0184); shown in the status line, counted from a real arm.
+        # docs/decisions/0184); shown in the status line, counted from Start.
         self._fw_resets = 0
         # Unrewarded probe-trial tallies (probe_blocks.py): scored probe trials and
         # of those how many were correct, for the conditional status segment.
@@ -481,14 +443,13 @@ class Phase3ControlView(VisionActuator):
         # Latest immutable table snapshot for cross-tab readers (the stats panel +
         # trial ribbon; docs/decisions/0050). Published by the actuation thread via
         # atomic reference assignment, read by published_state(); no lock needed
-        # (mirrors the _snapshot Tk<->thread hand-off, ADR-0043). None until armed.
+        # (mirrors the _snapshot Tk<->thread hand-off, ADR-0043). None before the first run.
         self._state: Optional[Phase3StateSnapshot] = None
 
         # Widget construction only; a failed preparation never runs defaults.
         self._config_path = PHASE3_PATH
         self._config = default_config()
         self._report_base_problem()
-        self._refusing_arm = False
         # Disk-write failures we could not persist (slot -> failing file name). A
         # failed atomic write of the trial CSV or the excursion log means data is
         # NOT on disk; rather than swallow it (the old silent `except OSError:
@@ -548,6 +509,8 @@ class Phase3ControlView(VisionActuator):
         # INITIAL startup handshake (clock still 0) is not mistaken for a reset.
         if protocol.is_boot_handshake(info.raw):
             self._fw_proto = protocol.proto_version_from(info.parsed)
+            if self._session_id:
+                self._publish_snapshot()
             if self._last_fw_ms is not None and self._last_fw_ms > 0:
                 self._enqueue_act(("firmware_reset", self._last_fw_ms, _now_iso()))
             self._last_fw_ms = 0
@@ -556,9 +519,13 @@ class Phase3ControlView(VisionActuator):
             self._last_fw_ms = info.parsed.ms
         if info.version is not None:
             self._fw_proto = info.version[0]
+            if self._session_id:
+                self._publish_snapshot()
             return
         if info.mode is not None:
             self._mode = info.mode.upper()
+            if self._session_id:
+                self._publish_snapshot()
             return
         if info.cue is not None:
             state, kind, freq = info.cue
@@ -596,49 +563,27 @@ class Phase3ControlView(VisionActuator):
                 self._enqueue_act(("lick", iso, fw_ms, time.monotonic()))
 
     def is_stopping(self) -> bool:
-        """Socket-safe check, including Quit between Arm and Start (ADR-0287)."""
+        """Socket-safe check, including Quit before Start (ADR-0287)."""
         return self._closing or self._quit_pending
 
     def silence_pending(self) -> bool:
-        """Disarming alone cannot confirm that a sounding cue was stopped."""
+        """Stopping alone cannot confirm that a sounding cue was stopped."""
         return self._cue_off_pending is not None
 
     def release_for_switch(self, *, review=False) -> bool:
-        """Close pre-Start work without treating a switch as a recorded Stop."""
-        if not self.prepare_shutdown(switching=True):
+        if self._session_id or self.is_stopping() or (self._cue_off_pending and not self._cue_off()):
             return False
-        if hasattr(self, "_enable_var"):
-            self.disarm()
+        if hasattr(self, "_panel"):
             if review:
-                self._refresh_preview()  # keep the draw and still-applicable edits
+                self._refresh_preview()
             else:
                 self._reset_draft()
-        self._quit_pending = False  # the old worker stays sealed until Arm
         return True
 
-    def prepare_shutdown(self, *, switching=False) -> bool:
-        """Keep the broker and Tk retries alive until silence is sent (ADR-0287)."""
+    def prepare_shutdown(self) -> bool:
+        """Only an outstanding silence request may survive Stop."""
         self._quit_pending = True
-        if self._session_id:
-            return False  # the recording must finish first
-        # Until Arm is retired, a cue may also be playing before Start.
-        # Stop that worker's run once, just as for a recording.
-        if self._armed_at is not None and not self._withdrawn:
-            self.withdraw_permission(clock_snapshot())
-        if self._closing:
-            if not self.finish_pending():
-                self._enable_var.set(False)  # cannot Start while Quit waits
-                return False
-            self.on_stop()
-            if switching:
-                self._closing = False  # no new seed or settings reset on a switch
-            else:
-                self.after_stop()
-        if self._cue_off_pending and not self._cue_off():
-            return False
-        # Rules may still be finishing a send. Don't admit a new Arm while
-        # the shared shutdown can still pause on that worker.
-        return True
+        return not self._session_id and (not self._cue_off_pending or self._cue_off())
 
     def close(self) -> None:
         self._closed = True
@@ -656,98 +601,22 @@ class Phase3ControlView(VisionActuator):
         self._quit_pending = False
 
     # ----------------------------------------------- Session controller seams
-    def is_armed(self) -> bool:
-        """Whether the "Arm Phase 3" checkbox is on. The Session controller now
-        REQUIRES Phase 3 to be armed before a session can start (it no longer arms
-        Phase 3 itself); see docs/decisions/0060. False if the tab is unavailable
-        (no ``_enable_var``)."""
-        if not hasattr(self, "_enable_var"):
-            return False
-        try:
-            return bool(self._enable_var.get())
-        except tk.TclError:
-            return False
-
-    def set_session_context(self, session_id: str = "", out_dir: str = "",
-                            session_t0: Optional[dict] = None) -> None:
-        """Record the coordinated session's id + output folder WITHOUT arming.
-
-        The Session controller calls this on Start once it has confirmed Phase 3 is
-        already armed (docs/decisions/0060), and again with no arguments on Stop to
-        RELEASE the context. The ``session_id`` is threaded into the data-file name
-        + header so it correlates with the video + manifest, and ``out_dir`` is the
-        session's ``task/`` folder the data file is written into (docs/decisions/
-        0049). ``session_t0`` is the manifest anchor (host wall+mono+iso at Start
-        Session) stamped into the header on rebind so the file self-anchors to the
-        one shared instant (docs/decisions/0124). Unlike the old ``arm()`` this does
-        NOT flip the Arm checkbox.
-
-        Session holds the worker while binding. A frame queue may drop work,
-        so never enqueue this write or defer it until Stop (ADR-0297)."""
-        if not hasattr(self, "_enable_var"):
-            if session_id:
-                raise RuntimeError("Phase 3 unavailable")
-            return
-        self._session_id = session_id or ""
-        self._session_out_dir = out_dir or ""
+    def set_session_context(self, session_id="", out_dir="", session_t0=None):
+        """Create the two task files once, before Session grants permission."""
+        if not self._sealed or (session_id and (self._session_id or not self._run)):
+            raise RuntimeError("Phase 3 is not ready for a fresh recording")
+        self._session_id = session_id
+        self._session_out_dir = out_dir
         self._session_t0 = session_t0
         if not session_id:
             self._log_path = self._excursion_path = None
-            self._initial_gate_pending = False
+            return
         self._publish_snapshot()
-        if session_id:
-            if not self._sealed or self._run is None:
-                raise RuntimeError("Phase 3 did not hand back the prepared run")
-            snap = self._act_snapshot
-            if self._log is None:
-                # Tracking may not have delivered even one frame yet. Save
-                # the plan now, but don't take cue control until the gate opens.
-                self._initial_gate_pending = True
-                self._arm_session(snap, preparing=True)
-            else:
-                self._take_cap_anchor(snap)
-                self._rebind_session_output(snap)
-            if self._write_errors:
-                raise OSError(self._write_warn())
-
-    def arm(self, session_id: str = "", out_dir: str = "") -> None:
-        """Arm Phase 3, recording an optional coordinated ``session_id`` / ``out_dir``
-        (see docs/decisions/0048, 0060).
-
-        Records the shared ``session_id`` (threaded into the data-file name +
-        header so it correlates with the video + manifest) and, optionally, the
-        session's ``out_dir`` (its ``task/`` folder, docs/decisions/0049) that the
-        data file is written into; then flips the Arm checkbox. The task still
-        starts only once the gate opens (Free Roam + tracking + a valid zone map),
-        exactly as a manual arm. No-op if the tab is unavailable (no pipeline).
-
-        Note: the Session controller no longer calls this - it requires Phase 3 to
-        be armed first and only sets the session context (set_session_context);
-        this remains for a direct/programmatic arm. See docs/decisions/0060.
-        """
-        if not hasattr(self, "_enable_var"):
-            return
-        self._session_id = session_id or ""
-        self._session_out_dir = out_dir or ""
-        self._enable_var.set(True)
-
-    def disarm(self) -> None:
-        """Disarm Phase 3. No-op if tab unavailable.
-
-        Switching away also retires the final display. Session Stop itself
-        keeps the final results available (ADR-0287)."""
-        if not hasattr(self, "_enable_var"):
-            return
-        self._enable_var.set(False)
-        if self._state is not None and self._state.finished:
-            self._state = None
-            self._status_text = "phase 3: off"
-            self._clear_cap_anchor()  # Stop handed the run back to Tk
-        else:
-            self._enqueue_act(("cmd", "cap_clear"))
-        self._session_id = ""
-        self._session_out_dir = ""
-        self._session_t0 = None
+        self._initial_gate_pending = True
+        self._last_opening = None
+        self._create_run(self._act_snapshot)
+        if self._write_errors:
+            raise OSError(self._write_warn())
 
     def current_log_path(self) -> Optional[str]:
         """Path of the in-progress session data file, or None until the gate
@@ -756,11 +625,15 @@ class Phase3ControlView(VisionActuator):
 
     def published_state(self) -> Optional[Phase3StateSnapshot]:
         """Latest immutable Phase 3 table snapshot for cross-tab readers (the
-        stats panel + trial ribbon), or None until a session is armed. Thread-safe:
+        stats panel + trial ribbon), or None until the run is initialized. Thread-safe:
         the actuation thread publishes a fresh immutable snapshot by atomic
         reference assignment; this getter just returns the current reference
         (docs/decisions/0050; mirrors the _snapshot hand-off, ADR-0043)."""
-        return self._state
+        state = self._state
+        if state is not None and self._session_id:
+            return replace(state, arm_mono=self._started_at, gate_times=self._gate_times,
+                           armed=state.armed and self._act_snapshot.gate_open)
+        return state
 
     # ------------------------------------------------ operator button seams
     # The Rig-view trial-control buttons (docs/decisions/0058) call these from the
@@ -786,8 +659,9 @@ class Phase3ControlView(VisionActuator):
 
     def set_paused(self, paused: bool) -> None:
         """Mute/unmute the cues (freezes trial progress without disarming)."""
-        if not self._withdrawn:
+        if self._session_id and not self._sealed and not self._withdrawn:
             self._paused = bool(paused)
+            self._publish_snapshot()
 
     def toggle_paused(self) -> bool:
         """Flip the pause state; return the new value (for the toggle button)."""
@@ -870,7 +744,7 @@ class Phase3ControlView(VisionActuator):
 
     def probe_override_allowed(self) -> bool:
         """Before Start only the preview can change the probe choice (ADR-0295)."""
-        return bool(self._session_id) and not self._withdrawn
+        return bool(self._session_id) and not self._sealed and not self._withdrawn
 
     def toggle_probe_armed(self) -> None:
         """Flip probes mid-recording only, even if the button hasn't refreshed."""
@@ -882,13 +756,12 @@ class Phase3ControlView(VisionActuator):
         """Sole caller of CueGate.step / TaskEvents.update / Phase3Task.update /
         self._send (ADR-0043). Called by the shared VisionActuator loop with the
         atomic snapshot; splits frames from routed center-well lick edges."""
-        # Only received evidence survives Stop (ADR-0287).
-        if self._withdrawn and (not self._session_id or item[0] in ("frame", "cmd")):
+        if item == ("cmd", "version"):
+            self._send_cmd("VERSION")
             return
-        if (self._state is not None and self._state.finished
-                and item[0] != "frame" and item != ("cmd", "version")):
-            # A fresh Arm may need VERSION to open the gate for noise cues.
-            # Nothing else should edit the previous table before that frame.
+        # Only received evidence survives Stop (ADR-0287).
+        if not self._session_id or ((self._withdrawn or self._sealed)
+                                    and item[0] in ("frame", "cmd")):
             return
         if item[0] == "lick":
             self._process_lick(item[1], item[2], item[3])
@@ -905,10 +778,8 @@ class Phase3ControlView(VisionActuator):
         else:
             self._process_frame(item[1], snap)
 
-    def _arm_session(self, snap: _Phase3Snapshot, *,
-                     preparing: bool = False) -> None:
-        """Rising-edge setup: fresh sequence + task from the seed; take the DAC.
-"""
+    def _create_run(self, snap: _Phase3Snapshot) -> None:
+        """Create the planned matrix while inactive. First movement takes cue control."""
         self._gate.reset()
         if self._task_events is not None:
             self._task_events.reset()
@@ -933,9 +804,6 @@ class Phase3ControlView(VisionActuator):
         self._levels = snap.levels
         self._run_liquid = snap.liquid
         self._active_seed = snap.seed
-        self._armed_disarm_count = snap.disarm_count
-        self._armed_settings = self._plan_settings(snap)
-        self._unapplied_settings = False
         self._correct = self._incorrect = self._reward_count = 0
         self._uncued = 0
         self._send_fails = 0
@@ -953,20 +821,9 @@ class Phase3ControlView(VisionActuator):
         self._pending_return_cue_ack_index = None
         self._pending_reward_ack_index = None
         # A fresh run starts with a fresh cap budget (docs/decisions/0198, 0262).
-        # Its anchor is normally taken at the first Session Start; a run that
-        # begins inside a recording is anchored here instead.
         self._anchor_cap_for_new_run(snap)
-        # Start a fresh session data file: the planned matrix is written now, then
-        # each trial's outcome is filled in as it resolves (ADR-0047). When armed
-        # via the Session controller the shared session_id names the file (so the
-        # video + Phase 3 file share the stamp) and is stamped into the header;
-        # otherwise fall back to <animal>_<stamp> (docs/decisions/0048).
-        animal = snap.animal or "unknown"
-        if snap.session_id:
-            base = _trial_basename(snap.session_id)
-        else:
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            base = f"phase3_{protocol.sanitize_animal_id(animal)}_{stamp}"
+        animal = snap.animal
+        base = _trial_basename(snap.session_id)
         self._log = Phase3Log(self._seq, animal=animal, session_start_iso=_now_iso(),
                               reward_incorrect=snap.reward_incorrect,
                               reward_pulse_ms=snap.reward_pulse_ms,
@@ -982,19 +839,8 @@ class Phase3ControlView(VisionActuator):
                               stimulus=snap.stimulus,
                               noise_gain_pct=self._levels.get("noise_gain_pct"),
                               position_source=snap.position_source)
-        # Bind + write into the session's task/ folder ONLY when armed via a
-        # session (docs/decisions/0049). When armed WITHOUT one (the ADR-0060
-        # arm-before-Start order, or a standalone tab), keep the planned matrix IN
-        # MEMORY: _log_path stays None so _write_log is a no-op and no host/data
-        # orphan is created. The Start rebind (_rebind_session_output) binds the
-        # real path and does the first write, which renders the WHOLE table - so
-        # any trials run between arm and Start are preserved (docs/decisions/0066,
-        # 0177 Increment 4b).
-        if snap.session_out_dir:
-            self._log_path = os.path.join(snap.session_out_dir, f"{base}.csv")
-            self._write_log()
-        else:
-            self._log_path = None            # in memory until a session exists
+        self._log_path = os.path.join(snap.session_out_dir, f"{base}.csv")
+        self._write_log()
         # Fresh excursion-event log alongside the trial CSV (ADR-0109), named in
         # lockstep with the trial file.
         self._excursion_log = ExcursionLog(
@@ -1004,9 +850,7 @@ class Phase3ControlView(VisionActuator):
         self._choice_cue_on_iso = None
         if self._excursion_path is not None:
             self._write_excursion_log()
-        self._publish_state(armed=not preparing)
-        if not preparing:
-            self._send_cmd("CUE,VISION")     # host owns the DAC; suppress auto-tone
+        self._publish_state(armed=False)
 
     # ------------------------------------------------- operator button commands
     def _process_command(self, name: str, snap: _Phase3Snapshot) -> None:
@@ -1019,12 +863,6 @@ class Phase3ControlView(VisionActuator):
         the stem again."""
         if name == "extend":
             self._extend_trials(snap)
-            return
-        if name == "cap_clear":
-            self._clear_cap_anchor()
-            return
-        if name == "version":
-            self._send_cmd("VERSION")
             return
         if self._task is None or self._seq is None or self._log is None:
             return
@@ -1104,7 +942,7 @@ class Phase3ControlView(VisionActuator):
         """Hand one operator-intervention event to the attached sink (the Session
         controller's note-log drain; docs/decisions/0111). Runs on the actuation
         thread, so it only builds the event + calls the enqueue-only sink; a
-        missing sink (manual arm / standalone) or a raising sink is swallowed so a
+        missing sink (standalone) or a raising sink is swallowed so a
         note never disturbs the task. ``extra`` merges in event-specific fields the
         sink may act on beyond the note (e.g. firmware_reset's ``last_fw_ms`` that
         the Session controller records in the manifest; docs/decisions/0184)."""
@@ -1256,94 +1094,6 @@ class Phase3ControlView(VisionActuator):
         self._write_log()
         self._publish_state(armed=snap.gate_open)
 
-    def _rebind_session_output(self, snap: _Phase3Snapshot) -> None:
-        """Re-point an already-open data file at the session that now owns it.
-
-        ADR-0060 has the operator arm Phase 3 *before* Start Session, so the gate is
-        already open when the session mints its folder and no rising edge fires to
-        re-run ``_arm_session``. Without this, ``_log_path`` keeps whatever the last
-        arm chose - the ``host/data/`` fallback on the first arm, or a previous
-        (already stopped) session's ``task/`` folder - so the session's own ``task/``
-        stayed empty and its manifest recorded another session's file. Start now
-        re-points the path and the header's session id; since ``_write_log`` renders
-        the WHOLE table, the session's file is complete from its first write,
-        including any trials run between arming and Start. See docs/decisions/0066.
-
-        No-op before the first arm (the gate then binds the right folder itself) and
-        on the Stop release, which clears the context rather than moving the file.
-        """
-        if self._log is None or not snap.session_id or not snap.session_out_dir:
-            return
-        # The position switch locks once recording starts at Start, so take its
-        # value now in case it changed after arming (docs/decisions/0230).
-        source_changed = self._log.position_source != snap.position_source
-        self._log.position_source = snap.position_source
-        # The session's task/ folder starts empty, so this run takes the plain name.
-        new_path = os.path.join(
-            snap.session_out_dir,
-            _trial_basename(snap.session_id) + ".csv")
-        if new_path == self._log_path:
-            # Path already correct (unusual in the ADR-0060 flow). Still stamp the
-            # canonical anchor if it only just arrived, then re-render (ADR-0124).
-            if snap.session_t0 and self._log.session_t0 != snap.session_t0:
-                self._log.session_t0 = snap.session_t0
-                self._write_log()
-            elif source_changed:
-                self._write_log()
-            self._stamp_excursion_t0(snap.session_t0)
-            return
-        self._log.session_id = snap.session_id   # the header's correlation id
-        # Stamp the canonical session anchor now that Start Session has captured it,
-        # so the header self-anchors to the one shared instant (docs/decisions/0124).
-        if snap.session_t0:
-            self._log.session_t0 = snap.session_t0
-        self._log_path = new_path
-        self._write_log()
-        # Re-point the excursion log at the session that now owns it too, keeping
-        # any rows appended between arm and Start (ADR-0109; mirrors _log rebind).
-        if self._excursion_log is not None:
-            self._excursion_log.session_id = snap.session_id
-            if snap.session_t0:
-                self._excursion_log.session_t0 = snap.session_t0
-            self._excursion_path = self._excursion_path_for(new_path)
-            self._write_excursion_log()
-        self._publish_state(armed=snap.gate_open)
-
-    def _stamp_excursion_t0(self, session_t0: Optional[dict]) -> None:
-        """Give the excursion file the same canonical anchor as the trial CSV
-        once Start has captured it (docs/decisions/0124, 0239)."""
-        log = self._excursion_log
-        if log is None or not session_t0 or log.session_t0 == session_t0:
-            return
-        log.session_t0 = session_t0
-        self._write_excursion_log()
-
-    def _is_session_reopen(self, snap) -> bool:
-        """Whether a gate RISING edge is a mid-session reopen (tracking toggled or
-        a brief firmware mode change) rather than the first arm of a run.
-
-        True when a session is already armed AND the snapshot's session context
-        matches the one the live log was armed with, so the SAME session is still
-        active (docs/decisions/0120). A different (or absent) ``session_id`` -
-        e.g. a new coordinated session, or a re-arm after Stop cleared the context
-        - is a genuinely new run and re-arms.
-
-        An operator untick/retick of the Arm checkbox (``disarm_count`` moved since
-        the run was armed/resumed) re-arms fresh when NOT recording, so a new seed
-        or changed settings take effect; during a recording it still resumes, to
-        protect the session's data file (docs/decisions/0210)."""
-        if self._log is None or snap.session_id != self._log.session_id:
-            return False
-        operator_rearm = snap.disarm_count != self._armed_disarm_count
-        return not (operator_rearm and not snap.session_id)
-
-    @staticmethod
-    def _plan_settings(snap: _Phase3Snapshot) -> tuple:
-        """The settings a run applies only at arm (sequence + reward), compared on a
-        resume to tell the operator when an edit was not applied (ADR-0210)."""
-        return (snap.seed, snap.trial_config, snap.reward_incorrect,
-                snap.reward_pulse_ms, snap.max_topups, snap.stimulus)
-
     def _resume_after_reopen(self, snap) -> None:
         """Resume the SAME session after a gate reopen instead of re-arming it
         (FW-0026, docs/decisions/0120): keep the task, sequence, trial index, and
@@ -1356,14 +1106,8 @@ class Phase3ControlView(VisionActuator):
         self._silence_and_rearm()            # CUE_OFF + per-trip cue/gate/well reset
         self._send_cmd("CUE,VISION")         # host re-owns the DAC (suppress auto-tone)
         self._reopen_resumes += 1
-        self._armed_disarm_count = snap.disarm_count
         idx = self._task.index if self._task is not None else 0
         text = "tracking reopened mid-session - resumed (data preserved)"
-        if self._plan_settings(snap) != self._armed_settings:
-            # Seed / sequence / reward / cue-type edits only apply at arm (ADR-0210).
-            self._unapplied_settings = True
-            text += ("; seed/sequence/reward/cue-type settings changed while "
-                     "disarmed were NOT applied - Stop, then Start to apply them")
         self._emit_intervention(AUTO_RESUME, text, idx, _now_iso())
         self._publish_state(armed=True)
 
@@ -1397,17 +1141,16 @@ class Phase3ControlView(VisionActuator):
         self._publish_state(armed=self._gate_was_open)
 
     def _process_frame(self, bundle, snap) -> None:
-        # Gate edges own the DAC-authority handshake + a clean session (re)start.
-        if snap.gate_open and not self._gate_was_open:
-            # A mid-session reopen resumes (no data loss); a first/new arm re-arms.
+        # Reopening between two frames also breaks trip continuity.
+        opening = self._gate_opened_at()
+        if snap.gate_open and (not self._gate_was_open or opening != self._last_opening):
+            self._last_opening = opening
             if self._initial_gate_pending:
                 self._initial_gate_pending = False
                 self._send_cmd("CUE,VISION")
                 self._publish_state(armed=True)
-            elif self._is_session_reopen(snap):
-                self._resume_after_reopen(snap)
             else:
-                self._arm_session(snap)
+                self._resume_after_reopen(snap)
         elif not snap.gate_open and self._gate_was_open:
             closed = getattr(bundle, "mono_ts", None)
             if closed is None:
@@ -1416,27 +1159,16 @@ class Phase3ControlView(VisionActuator):
             self._send_cmd("CUE,BEAM")       # restore firmware autonomy
             self._gate.reset()
             self._publish_state(armed=False, closed=closed)
-        elif snap.gate_open and self._log is not None \
-                and snap.disarm_count != self._armed_disarm_count:
-            # Untick + re-tick inside one Tk poll: the gate never looked closed,
-            # so there was no rising edge. Not recording, it is the operator's
-            # re-arm, applied now; recording, it resumes like any mid-recording
-            # re-arm (ADR-0210). See docs/decisions/0262.
-            if snap.session_id:
-                self._armed_disarm_count = snap.disarm_count
-            else:
-                self._silence_and_rearm()
-                self._arm_session(snap)
         self._gate_was_open = snap.gate_open
 
         # A CUE_OFF that failed on an earlier frame is resent FIRST, whatever the
-        # arm/pause state, so a stuck tone is silenced before any new cue (the
+        # gate/pause state, so a stuck tone is silenced before any new cue (the
         # firmware ignores CUE_ON while a tone plays; docs/decisions/0238).
         if self._retry_cue_off():
             self._write_log()
             self._publish_state(armed=snap.gate_open)
 
-        if self._withdrawn:
+        if self._withdrawn or (snap.gate_open and not snap.paused and not self._may_send()):
             return
         if not snap.gate_open or self._task is None or self._seq is None:
             self._publish_status(snap)
@@ -1457,7 +1189,7 @@ class Phase3ControlView(VisionActuator):
         # gate keeps the cue re-arm consistent with that.
         # The session cap has fired (docs/decisions/0190): a SOFT stop - same
         # silence/freeze as pause, but not operator-clearable; it lifts only on a
-        # fresh arm / the next Session Start. The operator removes the rat
+        # new Session Start. The operator removes the rat
         # and clicks Stop as usual (the recording is not auto-closed, ADR-0060).
         if snap.paused or self._cap_reached is not None:
             if self._active_cue is not None:
@@ -1607,6 +1339,8 @@ class Phase3ControlView(VisionActuator):
                     self._log_call(
                         lambda: self._log.reward_fired(ti, iso, prime_ms))
                     changed = True
+                elif fired is not None:
+                    self._well.cancel_prime()
             # Advance the well-visit lifecycle every tick so licks can top up on
             # arrival (credential mode fires nothing here; ADR-0068).
             if self._well is not None:
@@ -1667,17 +1401,13 @@ class Phase3ControlView(VisionActuator):
         # not out on a genuine trial trip - so a trial in flight when the clock
         # runs out always finishes (the rat heard the cue; withholding its reward
         # would be an unearned punishment). The trial limit is naturally met on the
-        # advance that completes the Nth trial. Only counts once a session has been
-        # started (needs the cap anchor); a manual/unrecorded arm is uncapped.
-        # The anchor
-        # is the run's own, not the snapshot's copy, which on the frame of a
-        # re-arm still holds the previous rat's Start (docs/decisions/0262).
+        # advance that completes the Nth trial. The anchor is this session's Start.
         if self._cap_reached is None and snap.session_cap.enabled \
                 and self._cap_t0 and task_frame is not None \
                 and self._active_cue is None \
                 and not self._task.awaiting_return \
                 and not task_frame.trial_trip:
-            completed = self._cap_scored - self._cap_base_done
+            completed = self._cap_scored
             elapsed_s = self._session_elapsed_s(snap)
             status = session_cap.evaluate(completed, elapsed_s, snap.session_cap)
             if status.reached:
@@ -1729,39 +1459,17 @@ class Phase3ControlView(VisionActuator):
         """Forget the cap budget: no anchor, nothing counted, not reached."""
         self._cap_reached = None
         self._cap_scored = 0
-        self._cap_base_done = 0
-        self._cap_anchored = False
         self._cap_t0 = None
 
-    def _take_cap_anchor(self, snap: _Phase3Snapshot) -> None:
-        """Anchor the cap during the Start handoff. Trials run between
-        arm and Start don't count (docs/decisions/0262, 0297)."""
-        if not snap.session_id or self._cap_anchored:
-            return
-        self._cap_base_done = self._cap_scored
-        self._cap_t0 = snap.session_t0
-        self._cap_anchored = True
-        self._cap_reached = None
-
     def _anchor_cap_for_new_run(self, snap: _Phase3Snapshot) -> None:
-        """A fresh run's cap budget (docs/decisions/0262, 0298).
-
-        Not recording: no anchor yet; the next Session Start takes it. Recording
-        and the run began after Start (tracking came on late): the clock runs
-        from this recording's Start and trials count from this run's first."""
+        """Every fresh recording starts with the entire budget."""
         self._clear_cap_anchor()
         if not snap.session_id:
             return
         self._cap_t0 = snap.session_t0
-        self._cap_anchored = self._cap_t0 is not None
 
     def _session_elapsed_s(self, snap: _Phase3Snapshot) -> float:
-        """Seconds since the cap anchor - the Start of the recording - from
-        that anchor's monotonic clock
-        (docs/decisions/0124/0198/0262); 0.0 with no anchor (unrecorded arm).
-        Reads the run's own ``_cap_t0``, never a snapshot copy, which can still
-        hold the previous run's start on the frame of a re-arm. ``snap`` is
-        unused; kept so tests can substitute a clock."""
+        """Monotonic seconds since Start. Tests can substitute a clock."""
         t0 = self._cap_t0 or {}
         mono = t0.get("mono")
         if mono is None:
@@ -1812,7 +1520,7 @@ class Phase3ControlView(VisionActuator):
         changed = False
         if self._log is not None and self._log.lick(iso, fw_ms):
             changed = True
-        if not self._withdrawn and self._well is not None and self._center_lick is not None:
+        if self._may_send() and self._well is not None and self._center_lick is not None:
             res = self._well.on_lick(self._center_lick, mono, credit_pending=False)
             for fire in res.actions:
                 if self._dispatch_fire(fire):
@@ -1892,7 +1600,7 @@ class Phase3ControlView(VisionActuator):
         if not armed and closed is None and self._state is not None:
             closed = self._state.gate_closed_mono
         self._state = log.snapshot(idx, armed=armed, cap_reached=cap,
-                                   excursions=ex, arm_mono=self._armed_at,
+                                   excursions=ex, arm_mono=self._started_at,
                                    gate_closed_mono=closed)
 
     def _record_write_result(self, slot: str, path: Optional[str],
@@ -2042,14 +1750,9 @@ class Phase3ControlView(VisionActuator):
         if not snap.gate_open:
             self._status_text = warn + task_gate.gated_text(self._gate_reason())
             return
-        # Armed but no session owns a folder yet: the task runs and the plan is
-        # held in memory, but nothing is on disk until Start binds task/ (Increment
-        # 4b, docs/decisions/0177). Say so loudly so a run isn't mistaken for one
-        # that is being recorded.
-        rec = "" if self._log_path is not None else "NOT RECORDING - start a session  "
         if snap.paused:
             self._status_text = (
-                warn + rec + "PAUSED  (cues muted; still armed - press Resume)")
+                warn + "PAUSED  (cues muted; press Resume)")
             return
         n = len(self._seq) if self._seq is not None else 0
         idx = self._task.index if self._task is not None else 0
@@ -2063,7 +1766,7 @@ class Phase3ControlView(VisionActuator):
                      if hit["reason"] == session_cap.REASON_TRIALS
                      else f"{session_cap.mmss(hit['max_minutes'] * 60.0)} min")
             self._status_text = (
-                warn + rec +
+                warn +
                 f"CAP REACHED ({limit}) - {hit['completed']} normal trials in "
                 f"{session_cap.mmss(hit['elapsed_s'])}  "
                 f"correct:{self._correct}/{done} ({acc:.0f}%)  "
@@ -2076,7 +1779,7 @@ class Phase3ControlView(VisionActuator):
         # top; ADR-0205), elapsed / limit.
         if snap.session_cap.enabled and self._cap_t0:
             extra += "  " + session_cap.format_countdown(
-                snap.session_cap, self._cap_scored - self._cap_base_done,
+                snap.session_cap, self._cap_scored,
                 self._session_elapsed_s(snap))
         # UNCUED trips (a commit with no cue this trip; docs/decisions/0171) never
         # scored/rewarded - show the count when any occurred so the operator sees
@@ -2093,8 +1796,6 @@ class Phase3ControlView(VisionActuator):
         # show the count so the operator knows the run survived the reopen.
         if self._reopen_resumes:
             extra += f"  resumes:{self._reopen_resumes}"
-        if self._unapplied_settings:
-            extra += "  !! settings changed while disarmed NOT applied - Stop, then Start to apply"
         # Mid-session Due reboots the host caught and re-asserted through (ADR-0184):
         # show the count so a survived reset isn't invisible (the matching
         # auto:firmware_reset notes + manifest carry the detail).
@@ -2130,7 +1831,7 @@ class Phase3ControlView(VisionActuator):
         elif probe_enabled and not probe_armed:
             probe += "  [PROBE OFF]"
         self._status_text = (
-            warn + rec +
+            warn +
             f"ARMED  seed:{self._active_seed}  trial:{min(idx + 1, n)}/{n}  "
             f"correct:{self._correct}/{done} ({acc:.0f}%)  "
             f"rewards:{self._reward_count} ({format_volume(self._reward_ul)}){probe}  "
@@ -2169,7 +1870,8 @@ class Phase3ControlView(VisionActuator):
         raised. Callers that log a command as done - the cue-onset stamps - gate
         that logging on this return so the trial CSV never records a cue that did
         not actually play."""
-        if self._send is None or (self._withdrawn and cmd not in ("CUE_OFF", "CUE,BEAM")):
+        if self._send is None or (cmd not in ("CUE_OFF", "CUE,BEAM", "VERSION")
+                                  and not self._may_send()):
             return False
         try:
             return bool(self._send(cmd))
@@ -2182,7 +1884,7 @@ class Phase3ControlView(VisionActuator):
         suppress it) and accumulate the dispensed volume. Falls back to a direct
         R<port> send (no backstop; fired only if the send reached the wire) if no
         dispatcher is wired. ADR-0054/0068/0238."""
-        if self._withdrawn:
+        if not self._may_send():
             return False
         if self._dispatcher is None:
             if not self._send_cmd(f"R{fire.port}1,{fire.ms}"):
@@ -2248,8 +1950,8 @@ class Phase3ControlView(VisionActuator):
         """Why the task may not run now, or None when it may: the one list
         behind both the yes/no and the status text, in the order the status
         line names them (docs/decisions/0265)."""
-        if not self._enable_var.get():
-            return "not armed"
+        if not self._session_id:
+            return "waiting for Start"
         if self._run is None:
             return "no prepared procedure"
         return self._stimulus_block() or self._shared_gate_block()
@@ -2388,7 +2090,7 @@ class Phase3ControlView(VisionActuator):
                 put(var, bool(value) if key == "enabled" else value)
 
     def _current_stimulus(self) -> CueStimulus:
-        """The cue stimulus the run uses, or the next Arm would use
+        """The cue stimulus the run uses, or the next Start would use
         (docs/decisions/0222, 0275, 0279)."""
         return self._shown_values().stimulus
 
@@ -2406,7 +2108,7 @@ class Phase3ControlView(VisionActuator):
 
 
     def _current_max_topups(self) -> int:
-        """Max lick top-ups the run uses, or the next Arm would use."""
+        """Max lick top-ups the run uses, or the next Start would use."""
         return self._effective_config()["reward"]["max_topups"]
 
     # ---------------------------------------------- debias (closed-loop) fields
@@ -2503,7 +2205,7 @@ class Phase3ControlView(VisionActuator):
         except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
             error = (config_problems.missing_file_text(path.name)
                      if isinstance(exc, FileNotFoundError) else str(exc))
-            config_problems.report(path.name, path, config_problems.will_not_arm_note(
+            config_problems.report(path.name, path, config_problems.will_not_start_note(
                 error, PHASE3_TASK_NAME))
         else:
             config_problems.resolve(path.name)
@@ -2516,8 +2218,6 @@ class Phase3ControlView(VisionActuator):
     def _liquid_changed(self, *_):
         if self._session_id:
             return
-        if self.is_armed():
-            self._enable_var.set(False)
         self._refresh_preview()
 
     def _locked(self):
@@ -2536,8 +2236,6 @@ class Phase3ControlView(VisionActuator):
         if not hasattr(self, "_panel") or self._session_id or self._filling:
             return
         if self._selection_now() != self._selection:
-            if self.is_armed():
-                self._enable_var.set(False)
             self._refresh_preview()
 
     def _reset_draft(self):
@@ -2617,7 +2315,7 @@ class Phase3ControlView(VisionActuator):
             self._filling = False
 
     def _refresh_preview(self):
-        """Poll for file changes, but always read fresh bytes on Arm."""
+        """Poll for file changes, but always read fresh bytes at Start."""
         if not hasattr(self, "_panel") or self._locked():
             return
         # An explicit key outranks the roster. Never carry it (or the
@@ -2765,8 +2463,8 @@ class Phase3ControlView(VisionActuator):
         self._reload_settings()
 
     def _refresh_seq_info(self) -> None:
-        """Update the read-only summary of what the run uses (or the next Arm
-        would use), with the reason Arm would refuse it, if any
+        """Update the read-only summary of what the run uses (or the next Start
+        would use), with the reason Start would refuse it, if any
         (docs/decisions/0275, 0279). Runs on every poll; the label is only
         rewritten when the text changes."""
         if not self._shown_values() or self._shared or not hasattr(self, "_seq_info_var"):
@@ -2810,7 +2508,7 @@ class Phase3ControlView(VisionActuator):
 
     def _refresh_probe_start(self) -> None:
         """Update the Task tab's probe-start line (docs/decisions/0233): before
-        arming, preview the start drawn from the Seed field; once armed, read the
+        Start, preview the start drawn from the Seed field; once running, read the
         published snapshot's drawn start and whether the probe is waiting, has
         fired, or was disabled."""
         var = getattr(self, "_probe_start_var", None)
@@ -2940,20 +2638,12 @@ class Phase3ControlView(VisionActuator):
 
         self._tab_widgets: list = []
 
-        arm_row = ttk.Frame(root)
-        arm_row.grid(row=0, column=0, columnspan=2, sticky="w", **pad)
-        self._enable_var = tk.BooleanVar(value=False)
-        arm = ttk.Checkbutton(
-            arm_row, text="Arm Phase 3",
-            variable=self._enable_var)
-        self._enable_var.trace_add("write", self._on_enable_write)
-        arm.pack(side=tk.LEFT)
-        tip(arm, "phase3.arm")
-
+        procedure_row = ttk.Frame(root)
+        procedure_row.grid(row=0, column=0, columnspan=2, sticky="w", **pad)
         self._procedure_var = tk.StringVar()
         self._dummy_side_var = tk.StringVar()
-        ttk.Label(arm_row, text="Procedure (blank = roster):").pack(side="left")
-        self._procedure_box = ttk.Combobox(arm_row, textvariable=self._procedure_var, width=24)
+        ttk.Label(procedure_row, text="Procedure (blank = roster):").pack(side="left")
+        self._procedure_box = ttk.Combobox(procedure_row, textvariable=self._procedure_var, width=24)
         self._procedure_box.pack(side="left")
         self._procedure_var.trace_add("write", self.selection_changed)
         cue_box = ttk.Frame(root)
@@ -3374,7 +3064,7 @@ class Phase3ControlView(VisionActuator):
             if self._shown_values():
                 self._maybe_ask_version()
             self._sync_settings_locks()
-            self._status_var.set(self._status_text)
+            self._status_var.set(self._display_status())
             self._refresh_seq_info()
             self._refresh_progress()
         except tk.TclError:
@@ -3384,16 +3074,24 @@ class Phase3ControlView(VisionActuator):
         except tk.TclError:
             return
 
+    def _display_status(self) -> str:
+        """A closed gate may stop all frames, including the next status update."""
+        if self._session_id and not self._withdrawn and self._cap_reached is None:
+            if not self._act_snapshot.gate_open:
+                return self._write_warn() + task_gate.gated_text(self._gate_reason())
+            if self._last_opening != self._gate_opened_at():
+                return self._write_warn() + "waiting for tracking frame"
+        return self._status_text
+
     def _publish_snapshot(self) -> None:
         """Tk poll: snapshot the gate + tunables the actuation thread needs, so
         the thread never reads Tk state (ADR-0043)."""
         if self._run is None:
-            self._act_snapshot = replace(self._act_snapshot, gate_open=False,
-                                         disarm_count=self._disarm_count)
+            self._set_snapshot(replace(self._act_snapshot, gate_open=False))
             return
         values = self._run
         pulse_ms, pulse_source, daily_water_ml = self._resolve_reward_pulse()
-        self._act_snapshot = _Phase3Snapshot(
+        self._set_snapshot(_Phase3Snapshot(
             gate_open=self._gate_open(),
             params=self._current_params(),
             seed=self._current_seed(),
@@ -3415,142 +3113,34 @@ class Phase3ControlView(VisionActuator):
             session_out_dir=self._session_out_dir,
             session_t0=self._session_t0,
             paused=self._paused,
-            session_cap=self._current_session_cap(),
-            disarm_count=self._disarm_count)
+            session_cap=self._current_session_cap()))
 
-    def _on_enable_write(self, *_args) -> None:
-        try:
-            armed = bool(self._enable_var.get())
-        except tk.TclError:
-            return
-        if self._refusing_arm:
-            return                          # our own untick below; never armed
-        if armed and self._quit_pending:
-            self._refuse_arm("Quit paused. Confirm silence and retry Quit before training.")
-            return
-        if armed and self._closing:
-            self._refuse_arm("Stop incomplete. Finish Stop before arming again.")
-            return
-        if armed and self._sealed and self._cue_off_pending:
-            # The stopped run still belongs to Tk. Don't hand it back to
-            # frame-driven retries: tracking may be off indefinitely.
-            if not self._cue_off():
-                self._refuse_arm("CUE_OFF not sent. Check sound and the broker "
-                                 "connection before arming again.")
-                return
-        if not armed:
-            self._disarm_count += 1
-            if not self._session_id:
-                self._end_run_values()
-            self._publish_snapshot()
-        elif not self._was_armed:
-            if self._run is None:
-                self._refresh_preview()
-                if self._shared or not self._next:
-                    self._refuse_arm("Finish the shared edit" if self._shared else self._problem)
-                    return
-                shown = self._preview.current
-                plan = shown.proposed
-                try:
-                    data = self._roster_path.read_bytes()
-                    if sha256(data).hexdigest() != plan.roster_sha256:
-                        raise ValueError("Roster changed. Review the preview again.")
-                    self._animal_registry = animals.AnimalRegistry(
-                        animals.normalize_records(json.loads(data)["animals"]))
-                    use_prepared_calibration(dict(plan.inputs)["reward_calibration.csv"])
-                except (OSError, ValueError) as exc:
-                    self._refuse_arm(str(exc))
-                    return
-                self._prepared, self._run = shown, self._next
-            problem = self._stimulus_block()
-            if problem:
-                self._refuse_arm(problem)
-                return
-            self._publish_snapshot()
-            if not self._session_id:
-                self._allow_new_run()
-        self._was_armed = armed
-        self._sync_settings_locks()
-
-    def _end_run_values(self):
-        self._run = self._prepared = None
-
-    def _refuse_arm(self, text):
-        self._refusing_arm = True
-        try:
-            self._enable_var.set(False)
-        finally:
-            self._refusing_arm = False
-        if not self._session_id:
-            self._end_run_values()
-        self._was_armed = False
-        self._publish_snapshot()
-        messagebox.showerror(f"Arm {PHASE3_TASK_NAME}", text)
-
-    def files_changed_since_arm(self):
-        if not self._prepared:
-            return []
-        plan = self._prepared.proposed
-        paths = self._paths()
-        changed = []
-        for name, data in (*plan.inputs, ("animals.json", None)):
-            try:
-                current = paths[name].read_bytes()
-                if name == "animals.json":
-                    if sha256(current).hexdigest() == plan.roster_sha256:
-                        continue
-                elif current == data:
-                    continue
-            except OSError:
-                pass
-            changed.append(name)
-        return changed
-
-    def armed_animal(self) -> Optional[str]:
-        """The animal id of the run Start would take over (its trial file's
-        ``animal=``), or None when Arm is unticked or no run exists yet.
-
-        Gate open or closed does not matter: Start re-points the existing run
-        at the new session either way, and a gate that opens afterwards
-        resumes it (``_is_session_reopen``). Read from the published snapshot,
-        so it is safe on the Tk thread. Session Start refuses a different rat
-        (docs/decisions/0261)."""
-        state = self._state
-        if state is None or not self.is_armed():
-            return None
-        return state.animal
-
-    def rearm_pending(self) -> bool:
-        """True when the operator unticked Arm since the current run was armed
-        and has ticked it again, but the fresh run has not begun - it begins on
-        the next frame with the gate open (Free Roam + tracking). Session Start
-        refuses meanwhile, so the recording never takes over the previous run
-        and its session-limit state (docs/decisions/0262). Safe on the Tk
-        thread: two ints compared, one written by each thread."""
-        return (self.is_armed() and self._log is not None
-                and self._disarm_count != self._armed_disarm_count)
-
-    def armed_registry(self):
-        """The animal registry this tab resolves the cue mapping and reward
-        from, read at the last arm. Session Start uses it to check the typed id,
-        so both agree on the roster (ADR-0248)."""
-        return self._animal_registry
-
-    # ---------------------------------------------------- task interface
-    # The rest of what the Session panel asks a task tab
-    # (task_interface.SessionTask, docs/decisions/0265). Tk thread.
     mode = MODE_PHASE3
 
+    def preview_registry(self):
+        return self._animal_registry
+
     def start_checks(self) -> StartChecks:
-        return StartChecks(files_changed=self.files_changed_since_arm(),
-                           rearm_pending=bool(self.rearm_pending()),
-                           prepared=self._prepared if self.is_armed() else None,
-                           reward_sized_for=self._run.animal if self._run and self.is_armed() else None)
+        if self._cue_off_pending and not self._cue_off():
+            return StartChecks(problem="CUE_OFF not sent. Check sound and the broker connection.")
+        if self._shared or self._dirty or not self._next or not self._preview.current:
+            return StartChecks(problem="Finish the shared edit" if self._shared else self._problem)
+        shown = self._preview.current
+        data = self._roster_path.read_bytes()
+        if sha256(data).hexdigest() != shown.proposed.roster_sha256:
+            return StartChecks(problem="Roster changed. Check the new selection.")
+        self._animal_registry = animals.AnimalRegistry(
+            animals.normalize_records(json.loads(data)["animals"]))
+        return StartChecks(prepared=shown, problem=self._stimulus_block() or "")
 
     def preview_matches(self, shown) -> bool:
-        return (self._prepared is shown and not self._stimulus_block()
-                and self._preview.matches_start(
-                    shown, self._selection_now(), {2: self._liquid_var.get()}))
+        return self._preview.matches_start(shown, self._selection_now(), {2: self._liquid_var.get()})
+
+    def install_plan(self, shown):
+        use_prepared_calibration(dict(shown.proposed.inputs)["reward_calibration.csv"])
+        self._prepared = shown
+        self._run = _RunValues.from_preview(shown)
+        self._sync_settings_locks()
 
     def withdraw_permission(self, cutoff: dict) -> None:
         self._stop_silenced_iso = None
@@ -3582,8 +3172,7 @@ class Phase3ControlView(VisionActuator):
         return True
 
     def on_stop(self) -> Optional[str]:
-        """Disarm and freeze the results after the worker hands back the run."""
-        self._enable_var.set(False)
+        """Freeze the results after the worker hands back the run."""
         self._paused = False
         self._well = None
         self._pending_cue_ack_index = self._pending_return_cue_ack_index = None
@@ -3600,7 +3189,9 @@ class Phase3ControlView(VisionActuator):
     def after_stop(self) -> None:
         """Release writers and prepare fresh defaults before the next click."""
         self.set_session_context()
-        self._end_run_values()
+        self._run = self._prepared = None
+        self._clear_cap_anchor()
+        self._publish_snapshot()
         self._closing = False
         self._reset_draft()
 
@@ -3642,9 +3233,6 @@ class Phase3ControlView(VisionActuator):
     def limit_reached(self) -> Optional[dict]:
         return self.cap_reached()
 
-    def pre_start_rewards(self) -> list:
-        return []
-
     def _session_cap_block(self) -> dict:
         """The summary's ``session_cap`` block: the armed cap plus the limit
         that fired, or None when the operator stopped first (ADR-0190)."""
@@ -3671,7 +3259,7 @@ class Phase3ControlView(VisionActuator):
         return reward_min_interval_ms(self._effective_config())
 
     def _current_session_cap(self) -> SessionCapConfig:
-        """The prepared limit, fixed at Arm (ADR-0294)."""
+        """The prepared limit, fixed at Start (ADR-0294)."""
         return self._shown_values().session_cap
 
     def _current_animal(self) -> str:
@@ -3727,7 +3315,7 @@ class Phase3ControlView(VisionActuator):
         docs/decisions/0262, 0298) vs the current animal's daily target (docs/decisions/0191), or None when it has
         no recorded target. Read on the Tk thread at Stop for the summary, not
         from the last snapshot. While armed the target is the one kept with
-        the reward at the tick of Arm, so it belongs to the rat the reward was
+        the reward at Start, so it belongs to the rat the reward was
         sized for; Start refuses a box that names another rat
         (docs/decisions/0270)."""
         _ms, _source, daily = self._resolve_reward_pulse()
@@ -3737,7 +3325,7 @@ class Phase3ControlView(VisionActuator):
     # -------------------------------------------------- progress visualization
     def ribbon_state(self):
         """Preview never becomes live scoring or final-session evidence."""
-        if self._run and self._state and not self._state.finished and not self.rearm_pending():
+        if self._run and self._state and not self._state.finished:
             return self._state
         if self._next and not self._shared:
             return self._token.schedule.state

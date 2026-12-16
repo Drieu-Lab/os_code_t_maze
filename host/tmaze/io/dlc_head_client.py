@@ -163,7 +163,8 @@ class DlcHeadClient:
         self.info: dict = {}
         self.parts: list = []
         self._planner = DH.CropPlanner(cfg.crop_px, cfg.hold_s, cfg.roi_fallback)
-        self._in_flight: Optional[Tuple[Optional[int], DH.CropPlan, float]] = None
+        # Block, crop, helper timeout origin, original frame grab (ADR-0299).
+        self._in_flight: Optional[Tuple[Optional[int], DH.CropPlan, float, Optional[float]]] = None
         self._latest: Optional[DH.DlcHeadSample] = None
         self._latest_mono = 0.0
         # Crops sent / skipped (helper busy) and each answer's delay, over the
@@ -288,7 +289,7 @@ class DlcHeadClient:
 
     # ------------------------------------------------------------- per frame
     def submit(self, block_id: Optional[int], frame, com: Optional[Tuple[float, float]],
-               roi_norm=None) -> None:
+               roi_norm=None, grab_mono: Optional[float] = None) -> None:
         """Send this frame's crop (see ``DH.CropPlanner``) unless the helper is
         busy. ``frame`` is the full BGR frame, ``com`` the tracker's CoM in
         full-frame px or None, ``roi_norm`` the tracker's normalised ROI
@@ -310,7 +311,7 @@ class DlcHeadClient:
         crop = frame[plan.y0:plan.y0 + plan.h, plan.x0:plan.x0 + plan.w]
         msg = P.encode_crop(block_id, plan.x0, plan.y0, crop.shape[0], crop.shape[1],
                             crop.tobytes())
-        self._in_flight = (block_id, plan, now)
+        self._in_flight = (block_id, plan, now, grab_mono)
         try:
             with self._send_lock:
                 sock = self._sock
@@ -336,6 +337,8 @@ class DlcHeadClient:
                 return
             flight = self._in_flight
             if flight is not None:
+                if sample.block_id == flight[0]:
+                    sample.grab_mono = flight[3]
                 plan = flight[1]
                 sample.crop_x0, sample.crop_y0 = plan.x0, plan.y0
                 sample.crop_w, sample.crop_h, sample.crop_src = plan.w, plan.h, plan.source

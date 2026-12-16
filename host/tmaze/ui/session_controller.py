@@ -32,7 +32,7 @@ On Start it creates a per-session folder tree under the recordings root
 The panel records two kinds of session, chosen by the Task tab's Controller
 selector (docs/decisions/0245): **Phase 3 Cued**, described below, and **Rules
 Shaping** (the Phase 1 / 2a / 2b reward rules). A Rules Shaping session does not
-need Phase 3: Start instead requires the rules to be armed and the firmware to
+need Phase 3: Start requires a validated plan and the firmware to
 be in Free Roam (the only mode the rules give reward in; docs/decisions/0281),
 labels the bundle ``session_mode: "rules"`` with the stage taken from the active
 Rules profile, has the Rules tab write its event log into ``task/`` (manifest
@@ -41,8 +41,8 @@ summary's ``estimated_water``. Nothing of Phase 3 (stats, cap, water target, cue
 mapping) is written into such a bundle. The mode is fixed from Start to Stop.
 
 A third choice, **Free Recording** (docs/decisions/0284), records camera,
-serial and settings with no task: both task tabs are disarmed, Start requires
-Free Roam and nothing armed, the bundle is labelled ``session_mode: "free"``
+serial and settings with no task. Start requires Free Roam.
+The bundle is labelled ``session_mode: "free"``
 with stage "Free", and the summary holds only the hand-given water.
 
 Any kind can be a **Bench / Test Run** (the yellow switch; docs/decisions/
@@ -51,23 +51,18 @@ root (a folder no records tool scans), labelled ``test: true``, and Start asks
 no weight. With an Animal ID the roster knows, Start asks first. The switch is
 off at every launch and locked while a session records.
 
-In Phase 3 Cued mode,
-Start REQUIRES Phase 3 to already be armed (the "Arm Phase 3" checkbox on); if it
-is not, Start refuses and does nothing. Stop disarms the task and leaves the
-final results visible but read-only (docs/decisions/0287).
+Start alone activates the selected task (ADR-0299). Stop leaves the
+final results visible but read-only (ADR-0287).
 The button's Start/Stop times also drive the
 Phase 3 stats panel's session clock (exposed via ``session_timing``).
 
-On Start (once Phase 3 is confirmed armed) it holds the task worker,
+On Start the panel installs the validated plan on the idle worker,
 confirms the required recordings, then releases it (ADR-0297). In detail:
   - mints a ``session_id`` (``<animal>_<stamp>``) and captures ``t0`` in the three
     host clocks (wall/mono/iso, via session_log.clock_snapshot);
   - starts the camera recording into ``video/`` (``camera.start_recording(id, out_dir)``)
     and hands Phase 3 the session id + ``task/`` folder so its data file correlates
-    with the video + manifest (``phase3.set_session_context(id, out_dir)`` - it does
-    NOT arm Phase 3, which the operator has already done; docs/decisions/0060).
-    Phase 3 re-points an already-open data file into that folder, since its gate
-    opened before this moment and so cannot bind it (docs/decisions/0066);
+    with the video and manifest. No running task changes destinations;
   - opens a per-session raw-serial file in ``serial/`` holding the **complete**
     verbatim stream: while the session is active it appends EVERY line it sees via
     ``apply()`` (body-beam + all lick edges, reward/solenoid acks, cue echoes,
@@ -489,6 +484,12 @@ class SessionControlView:
         """Whether a session is recording (the mode bar locks Free Roam while
         it is; docs/decisions/0239)."""
         return self._active
+
+    def command_permission(self):
+        """Check the selected run at the socket, without touching widgets."""
+        if not self._active or self.is_stopping() or self._mode == session_meta.MODE_FREE:
+            return None
+        return self._session_task().command_permission()
 
     def is_stopping(self) -> bool:
         """Also read at the broker hand-off; no widget access here.
@@ -1073,8 +1074,7 @@ class SessionControlView:
         """Compact Start/Stop control with a status line below, sized to sit in
         the Rig view bottom strip beside Training mode. The animal id comes from
         the Task tab's single shared field (docs/decisions/0053), not here. Start
-        requires Phase 3 to be armed first (docs/decisions/0060) - or, for a
-        Rules Shaping session, the firmware in Free Roam (docs/decisions/0245)."""
+        validates the selected preview before creating any files (ADR-0299)."""
         root = self.frame
 
         self._start_btn = ttk.Button(root, text="Start session",
@@ -1698,11 +1698,7 @@ class SessionControlView:
         registry is unavailable (resources repo absent) it can't validate, so it
         just sanitizes without warning. See docs/decisions/0075.
 
-        The registry is the task tab's, read at its last arm, so a rat added
-        to the roster since this window opened is recognised (ADR-0248,
-        0265). A retired rat
-        (``active: false``) starts, with a warning (ADR-0242).
-        """
+        Use the selected preview roster, including aliases added since launch."""
         registry = self._current_registry()
         canonical = registry.normalize(raw) if raw else None
         if canonical is not None:
@@ -1718,12 +1714,9 @@ class SessionControlView:
         return slug, None
 
     def _current_registry(self, mode: Optional[str] = None):
-        """The roster copy the task tab of ``mode`` (default: the mode in
-        force now) read at its last arm - Phase 3's in Phase 3 mode, the
-        rules' in Rules mode - else the copy this panel loaded at start-up
-        (docs/decisions/0248, 0265)."""
+        """Use the current task roster, or the panel roster for Free."""
         task = self._task(mode or self._display_mode())
-        reg = self._ask(task, task.armed_registry, None)
+        reg = self._ask(task, task.preview_registry, None)
         return self._animals if reg is None else reg
 
     def _collect_pre_session_state(self, animal: str, date: str, *, ask: bool,
@@ -1870,7 +1863,7 @@ class SessionControlView:
         self._set_stream_path(SESSION_META_STREAM_KEY, path)
 
     def _review_start(self, task, refusal=None, reason="") -> bool:
-        """Do not keep an outdated pre-Start run live while showing the revision."""
+        """Refresh the preview and require a new click; never accept a different plan."""
         released = self._ask(task, task.release_for_switch, False, review=True)
         if not released or refusal is None:
             refusal = session_start.review_refusal(task.mode, released=released, reason=reason)
@@ -1881,15 +1874,12 @@ class SessionControlView:
         if self._active:
             return  # includes a Stop still waiting for its task
         if self.is_stopping():
-            # A paused Quit still blocks the shared sender, even if the
-            # previous task was only armed. Never admit a silent new run.
             self._set_status("Quit paused. Keep the rat off the maze, confirm "
                              "silence and retry Quit before training.")
             return
         # The kind of session to record: the Task tab's Controller selector
         # (docs/decisions/0245). It is fixed from here until Stop.
         mode = self._selected_mode()
-        rules_mode = mode == session_meta.MODE_RULES
         # A Free Recording has no task tab to tie to the recording
         # (docs/decisions/0284).
         free_mode = mode == session_meta.MODE_FREE
@@ -1897,48 +1887,19 @@ class SessionControlView:
         # Stop, the other tab is left alone (docs/decisions/0245, 0265).
         task = self._task(mode)
         task_errors_before = self._task_error_counts()
-        # Whether the task is armed, which files it read at arm changed since,
-        # and which rat it was armed for. A check that raises refuses Start
-        # rather than count as "nothing to object to" (docs/decisions/0265).
+        refusal = session_start.start_refusal(mode, firmware_mode=self._firmware_mode)
+        if refusal:
+            self._show_refusal(refusal)
+            return
         try:
-            armed = task.is_armed()
             checks = task.start_checks()
-            armed_animal = task.armed_animal()
         except Exception as exc:
             self._report_task_error(task, exc, "start checks")
             self._show_refusal(session_start.check_failed_refusal(mode, exc))
             return
-        # Keep the specific Arm, pending hand-off and Free Roam refusals
-        # ahead of the full preview comparison (ADR-0295).
-        refusal = (
-            session_start.start_refusal(
-                mode, phase3_armed=None if rules_mode or free_mode else armed,
-                firmware_mode=self._firmware_mode,
-                rules_armed=armed if rules_mode else None)
-            or session_start.phase3_files_changed_refusal(
-                mode, checks.files_changed)
-            or session_start.rearm_pending_refusal(
-                mode, rearm_pending=checks.rearm_pending))
-        if refusal is None:
-            normalize = self._current_registry(mode).normalize
-            refusal = (
-                session_start.animal_mismatch_refusal(
-                    mode, start_animal=self._animal_text(),
-                    armed_animal=armed_animal, normalize=normalize)
-                or session_start.phase3_reward_animal_refusal(
-                    mode, start_animal=self._animal_text(),
-                    sized_for=checks.reward_sized_for, normalize=normalize)
-                or session_start.rules_files_changed_refusal(
-                    mode, checks.files_changed)
-                or session_start.rules_animal_mismatch_refusal(
-                    mode, start_animal=self._animal_text(),
-                    armed_animal=armed_animal, normalize=normalize))
         prepared = checks.prepared
-        if refusal is not None:
-            if prepared and checks.files_changed:
-                self._review_start(task, refusal)
-            else:
-                self._show_refusal(refusal)
+        if not free_mode and (prepared is None or checks.problem):
+            self._review_start(task, reason=checks.problem)
             return
 
         raw_liquid = self._reward_type_var.get()
@@ -1947,7 +1908,6 @@ class SessionControlView:
         # Bench / Test Run (docs/decisions/0254): fixed here until Stop. A
         # rostered rat's id asks first, before anything exists on disk.
         bench = self._display_bench()
-        needs_plan = rules_mode or hasattr(task, "bind_liquid") or prepared is not None
 
         def recheck(latest=None):
             # Modal dialogs let Tk process selection and device events.
@@ -1961,15 +1921,14 @@ class SessionControlView:
                         or self._reward_type_var.get() != raw_liquid):
                     return self._review_start(task)
                 blocked = session_start.start_refusal(
-                    mode, firmware_mode=self._firmware_mode, phase3_armed=None)
+                    mode, firmware_mode=self._firmware_mode)
                 if blocked:
                     return self._review_start(task, blocked)
-                if not needs_plan:
+                if free_mode:
                     return True
                 if latest is None:
                     latest = task.start_checks()
-                if (prepared is None or latest.prepared is not prepared or not task.is_armed()
-                        or latest.files_changed or latest.rearm_pending
+                if (latest.prepared is not prepared or latest.problem
                         or prepared.proposed.selection.task != mode
                         or prepared.proposed.selection.animal != animal
                         or self._animal_text() != raw_animal
@@ -2008,11 +1967,6 @@ class SessionControlView:
             _reserve_session_folder(folder)
         except OSError as exc:
             # Never mark or touch a directory we didn't reserve (ADR-0286).
-            if not self._ask(task, task.release_for_switch, False):
-                self._set_status(f"Start failed: cannot reserve {folder}. Keep the rat "
-                                 f"off the maze. {self._start_cleanup_warning(task)}")
-                messagebox.showerror("Start failed", self._status_var.get())
-                return
             self._show_refusal(session_start.storage_refusal(session_id, folder, exc))
             return
 
@@ -2024,6 +1978,8 @@ class SessionControlView:
         try:
             if not task.hold_for_start():
                 raise RuntimeError(f"{session_start.tab_name(mode)} not ready")
+            if not free_mode:
+                task.install_plan(prepared)
             notes, video = self._open_recording(
                 task, prepared, session_id, folder, animal, session_date, pre_state,
                 bench, id_warning, task_errors_before)
@@ -2156,12 +2112,6 @@ class SessionControlView:
             # (gate dry runs do this on purpose; docs/decisions/0254).
             notes.append("000: tick Bench / Test Run next time, or add this "
                          "id to host/session_ignore.json")
-        # Reward the task gave between arming and this Start (Rules Shaping)
-        # is in no session's water, so say so in the notes and the status line
-        # (docs/decisions/0245).
-        early = self._note_rewards_before_start(task)
-        if early:
-            notes.append(early)
         earlier = self._note_earlier_sessions(animal, session_date)
         if earlier:
             notes.append(earlier)
@@ -2267,7 +2217,7 @@ class SessionControlView:
             message += " Could not save the failure label."
         message += (" Keep the rat off the maze. If activity was possible, review trials "
                     "and rewards with the session lead before retrying. ")
-        message += ("Check storage and Camera, review the preview and arm again if applicable."
+        message += ("Check storage and Camera, review the preview before another Start."
                     if ready and not task.silence_pending() else self._start_cleanup_warning(task))
         self._set_status(message)
         messagebox.showerror("Start failed", self._status_var.get())
@@ -2733,30 +2683,6 @@ class SessionControlView:
                                   kind=runtime_errors.KIND_WRITE)
             self._write_errors["summary"] = (
                 f"session_summary_{self._session_id}.json")
-
-    def _note_rewards_before_start(self, task) -> Optional[str]:
-        """If the task gave reward between being armed and this Start (only
-        the rules do), put a note on the session timeline with the pulse count
-        and the estimated volume, and return a short text for the status line;
-        else None.
-
-        That water is not in this session's ``estimated_water`` (which counts
-        Start to Stop, the span the serial capture can confirm), so the
-        operator adds it to the day's water by hand (docs/decisions/0245)."""
-        pulses = list(self._ask(task, task.pre_start_rewards, []))
-        if not pulses:
-            return None
-        liquid = self._prepared_liquid or self._reward_type_var.get()
-        total_ul = sum(reward_volume.reward_volume_ul(ms, port=port, liquid=liquid)
-                       for port, ms in pulses)
-        n = len(pulses)
-        self._add_auto_note(
-            session_notes.AUTO_RULES_PRE_START,
-            f"{n} rule reward{'s' if n != 1 else ''} "
-            f"(about {reward_volume.format_volume(total_ul)}) "
-            f"{'were' if n != 1 else 'was'} given before Start, since the "
-            "rules were armed; not counted in this session's water")
-        return f"{n} rule reward{'s' if n != 1 else ''} before Start not counted"
 
     def _records_phase3(self) -> bool:
         """Whether the session being recorded is a real Phase 3 session (not

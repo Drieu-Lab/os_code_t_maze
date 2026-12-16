@@ -15,7 +15,7 @@ so a single actuation thread drains frames + licks in arrival order and is the o
 caller of ``engine.tick`` / ``engine.event`` / ``TaskEvents.update`` - the engine
 stays single-threaded with no lock on the hot path. This removes the ~100 ms Tk
 poll from the beam->reward path (the low-latency-position goal; extends ADR-0040/
-0041). The Tk poll now only publishes an atomic gate snapshot (armed/mode/scale/
+0041). The Tk poll now only publishes an atomic gate snapshot (recording/mode/scale/
 task-ready + landmarks + log dir) that the thread reads, and renders status.
 
 Module contract (like the other tabs):
@@ -30,18 +30,16 @@ bundle (so it exists even if no rule fires) and every reward pulse that reaches
 the wire is counted until the context is released at Stop. The Session panel
 reads the count (``session_reward_pulses``), the file path
 (``current_log_path``) and the settings in force (``resolved_settings``).
-Outside a session nothing changes: events go to a loose ``track_logs/`` file,
-opened on the first event.
+There is no task activity or loose event file outside a recording.
 
 The selected procedure and any differences for this session make one
-preview (docs/decisions/0293). Arm installs its calibrated widths. A
-re-tick inside a recording resumes the same run. Editing the shared
+preview (ADR-0293). Session installs the measured widths before opening
+the worker (ADR-0299). Editing the shared
 procedure always starts separately from the loaded file.
 
 Safety (this actuates the reward hardware):
-  - Disabled by default; explicit "Arm rules" checkbox.
-  - The engine is only enabled (evaluated) while ALL hold: armed, a valid scale
-    calibration exists, tracking is running, and the firmware is in Free Roam
+  - Only a confirmed Session Start can enable the engine (ADR-0299).
+  - Rules require tracking, any needed scale and zones, and Free Roam
     (so the firmware's own Full-task reward logic stays the sole authority in
     that mode). When the gate is closed the engine does not run, so no state
     advances and nothing fires.
@@ -93,13 +91,12 @@ from tmaze.core.rules_engine import (
     validate_profile_rules,
 )
 from tmaze.core import rules_defaults, rules_tab
-from tmaze.core.records import animals, changed_since, file_mtime, stamp_files
+from tmaze.core.records import animals, file_mtime
 from tmaze.core.reward import reward_volume, shaping_limit
 from tmaze.core.session import session_start, settings_switch, task_summary
 from tmaze.core.session import session_plan, session_preview
 from tmaze.ui.session_preview_view import PreviewPanel, shaping_summary
 from tmaze.core.session.bundle_audit import RULES_TASK_STREAM
-from tmaze.core.session.session_log import clock_snapshot
 from tmaze.core.session.session_meta import MODE_RULES
 from tmaze.core.session.task_interface import StartChecks
 from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID, declared_liquid
@@ -140,7 +137,6 @@ except Exception:  # pragma: no cover
 _HERE = str(host_dir())   # host/ - the per-rig config lives beside the package (ADR-0083)
 RULES_PATH = os.path.join(_HERE, "rules.json")       # versioned example config
 SCALE_PATH = os.path.join(_HERE, "rig_scale.json")   # per-rig scale (versioned, ADR-0072)
-RULE_LOG_SUBDIR = "track_logs"                        # shared with track logs
 
 POLL_INTERVAL_MS = 100        # gate-snapshot publish + status refresh (Tk)
 PREVIEW_INTERVAL_MS = 66      # ~15 fps live preview (only while the tab is visible)
@@ -149,11 +145,11 @@ PREVIEW_MAX_W = 640
 # A blocked preparation uses the same orange as the gate line.
 REWARD_NOT_ROSTER_COLOUR = "#a05000"
 
-# How this tab is named in the shared "settings file blocks arming" wording
+# How this tab is named in the shared "settings file blocks Start" wording
 # (core/config_problems.py, docs/decisions/0267).
 RULES_TASK_NAME = "the rules"
 RULES_RELOAD_LABEL = "Reload rules.json"
-REWARD_LINE_IDLE = "Reward: sized when Arm rules is ticked"
+REWARD_LINE_IDLE = "Reward: check the procedure preview before Start"
 
 
 def _box_text(value) -> str:
@@ -177,7 +173,7 @@ class _GateSnapshot:
 
     Published once per Tk poll (``_publish_gate_snapshot``) and read (whole) by the
     actuation thread, so the thread never touches Tk state or the live engine's
-    config. ``gate_open`` folds in arm/mode/tracking/scale/task readiness; the
+    config. ``gate_open`` folds in recording/mode/tracking/scale/task readiness; the
     thread guards every tick/event on it. ``landmarks`` + ``scale`` feed
     ``engine.tick``; ``needs_task`` decides whether to fold the shared RatState.
     """
@@ -211,13 +207,9 @@ class RulesControlView(VisionActuator):
         self._animal_registry = animal_registry
         self._registry_injected = animal_registry is not None
         self._animals_path = animals_path
-        # What the current arm sized (empty until a successful arm, and after
-        # every rebuild of the engine), the rat it was sized for, and the
-        # files read for it, stamped so Start can tell they changed.
-        self._armed_rewards: list = []
+        # Measured widths installed from the validated preview at Start.
+        self._prepared_rewards: list = []
         self._rewards_sized = False
-        self._armed_animal: Optional[str] = None
-        self._arm_stamps: dict = {}
         self._tracker = tracker
         self._camera = camera
         # Shared maze-state pipeline (ADR-0041/0042). This tab consumes the pipeline's
@@ -246,6 +238,7 @@ class RulesControlView(VisionActuator):
         self._defaults = None            # engine defaults from the loaded config
         self._task_events = None
         self._gate_was_open = False      # gate rising-edge detector (actuation thread)
+        self._last_opening = None
         self._log_file = None
         self._log_writer = None
         self._log_idx = 0
@@ -270,14 +263,8 @@ class RulesControlView(VisionActuator):
         # active profile's, fixed at bind, counted and checked under the same
         # lock. Kept after release so Stop's summary can read it.
         self._limit = shaping_limit.ShapingLimit()
-        # Reward pulses sent while NO session is bound, since the rules were
-        # last armed (or the last session ended): water the rat earned that no
-        # session counts. At the next bind they move to ``_pre_session_pulses``
-        # so Start can tell the operator. Same lock.
-        self._unbound_pulses: list = []
-        self._pre_session_pulses: list = []
         # Reward commands that did not reach the wire, for the status line;
-        # restarts with the count above: at a successful arm and at each bind
+        # restarts with the count above at Session Start
         # (docs/decisions/0268). The Session panel's note sink receives an
         # auto:send_failed event for each; it is enqueue-only, so the
         # actuation thread may call it.
@@ -304,8 +291,7 @@ class RulesControlView(VisionActuator):
         # Rule-event writes that failed, slot -> file name, shown in front of
         # the log line and on the red badge (docs/decisions/0269): "session"
         # = the session's own file could not be opened (Start fails),
-        # "loose" = a loose file could not be opened, "row" = a row could not
-        # be written (both cleared by the next success). Under ``_log_lock``.
+        # "row" = a row could not be written. Under ``_log_lock``.
         self._write_errors: dict = {}
         self._log_warn_text = ""
         self._closed = False
@@ -317,7 +303,6 @@ class RulesControlView(VisionActuator):
         # config change.
         self._init_actuator(thread_name="rules-actuation")
         self._act_snapshot = _GateSnapshot()
-        self._log_dir_str = self._log_dir()  # refreshed each Tk poll for the thread
         self._task_reset_pending = False
 
         missing = self._missing_dependency()
@@ -360,6 +345,8 @@ class RulesControlView(VisionActuator):
         ``engine.event`` in arrival order (ADR-0043)."""
         if info.mode is not None:
             self._mode = info.mode.upper()
+            if self._session_id:
+                self._publish_gate_snapshot()
             return
         if self._engine is None:
             return
@@ -380,18 +367,9 @@ class RulesControlView(VisionActuator):
     def silence_pending(self) -> bool:
         return False  # Rules has no cues.
 
-    def begin_shutdown(self) -> None:
-        """Cancel unsent Rules work before waiting on either tab (ADR-0287)."""
-        if not self._session_id and not self._withdrawn:
-            self.withdraw_permission(clock_snapshot())
-
     def release_for_switch(self, *, review=False) -> bool:
-        """The new tab may send only once the old worker has handed back."""
-        if not self.prepare_shutdown():
+        if self._session_id or self._closing:
             return False
-        if self._closing and self._armed_at is not None:
-            self._retire_engine()
-        self._closing = False  # Rules stays withdrawn until a fresh Arm
         if review and self._owner_text == self._current_animal():
             self._form_changed()
             self._sync_settings_locks()
@@ -400,15 +378,7 @@ class RulesControlView(VisionActuator):
         return True
 
     def prepare_shutdown(self) -> bool:
-        """Keep permission closed across retries, including before Start."""
-        if self._session_id:
-            return False
-        self.begin_shutdown()
-        if not self._closing:
-            return True  # the recording's Stop already finished this worker
-        finished = self.finish_pending()
-        self.disarm()
-        return finished
+        return not self._session_id and not self._closing
 
     def close(self) -> None:
         self._closed = True
@@ -417,27 +387,6 @@ class RulesControlView(VisionActuator):
         self._stop_log()
         self._closing = False
 
-    def disarm(self) -> None:
-        """Disarm the engine (clear the Arm checkbox). Called by the Task tab's
-        exclusive selector when this controller is switched away from, so only
-        the visible controller can actuate (docs/decisions/0053), and by the
-        Session panel when a Rules Shaping session stops (docs/decisions/0245).
-        No-op if the tab is unavailable (no Arm checkbox was built).
-
-        The closed gate is handed to the actuation thread at once rather than
-        on the next 100 ms poll: Session Stop keeps the Tk thread busy for up
-        to several seconds, during which that poll does not run. Outside a
-        recording the run's values are dropped, as for an untick
-        (docs/decisions/0281)."""
-        var = getattr(self, "_enable_var", None)
-        if var is not None:
-            try:
-                var.set(False)
-                self._publish_gate_snapshot()
-            except tk.TclError:
-                pass
-            if settings_switch.release_on_untick(self._recording()):
-                self._end_run()
 
     # ------------------------------------------------- recording-session seam
     # What the Session panel needs to record a Rules Shaping session
@@ -447,23 +396,9 @@ class RulesControlView(VisionActuator):
 
     def set_session_context(self, session_id: str = "", out_dir: str = "",
                             session_t0: Optional[dict] = None) -> None:
-        """Bind the rule-event log to a recording session, or release it.
-
-        With a ``session_id``: close any loose log, open
-        ``<out_dir>/rules_<session_id>.csv`` NOW with its header row (so a
-        session in which no rule fires still has its file), and start a fresh
-        count of reward pulses. The pulses sent before this moment, since the
-        rules were armed, are set aside for ``pre_session_reward_pulses``.
-        With no arguments: close the session's file and stop counting; the
-        count stays readable (``session_reward_pulses``). Only a fresh arm
-        can generate further automatic events.
-
-        A failed session file refuses Start; a standalone log cannot replace
-        the session's evidence (ADR-0297).
-
-        The armed run's session limit is fixed here for the whole recording,
-        its clock started at ``session_t0`` (Session Start;
-        docs/decisions/0273, 0281)."""
+        """Open one session event file or close it after the worker handoff."""
+        if not self._sealed or (session_id and (self._session_id or not self._run)):
+            raise RuntimeError("Rules not ready for a fresh recording")
         limit_cfg = self._limit_to_run() if session_id else None
         t0 = (session_t0 or {}).get("mono")
         with self._log_lock:
@@ -471,33 +406,22 @@ class RulesControlView(VisionActuator):
             self._clear_write_error()
             self._session_id = str(session_id or "")
             if self._session_id:
+                if self._task_events is not None:
+                    self._task_events.reset()  # sealed; new animal, new choice credit
                 self._session_pulses = []
                 self._session_rewarded = False
                 self._session_first_pulses = 0
                 self._limit.start(limit_cfg, float(t0) if t0 is not None
                                   else time.monotonic())
-                self._pre_session_pulses = self._unbound_pulses
-                self._unbound_pulses = []
                 self._send_fails = 0
                 self._open_log(os.path.join(
                     out_dir, f"rules_{self._session_id}.csv"))
                 if self._log_writer is None:
                     raise OSError(self._log_warn_text)
             else:
-                self._unbound_pulses = []
                 self._log_status_text = "log: off"
 
-    def is_armed(self) -> bool:
-        """Whether the "Arm rules" checkbox is on (False if the tab is
-        unavailable). Armed is not the same as firing: the gate also needs
-        tracking, Free Roam and a scale / zone map."""
-        var = getattr(self, "_enable_var", None)
-        if var is None:
-            return False
-        try:
-            return bool(var.get())
-        except tk.TclError:
-            return False
+        self._publish_gate_snapshot()
 
     def current_log_path(self) -> Optional[str]:
         """The rule-event file being written right now, or None when none is
@@ -511,14 +435,6 @@ class RulesControlView(VisionActuator):
         the last one's after release."""
         with self._log_lock:
             return list(self._session_pulses)
-
-    def pre_session_reward_pulses(self) -> list:
-        """``(port, pulse_ms)`` of the reward pulses sent BEFORE the current
-        (or last) session was bound, counted from when the rules were last
-        armed or the previous session ended. That water is in no session's
-        total, so Session Start reports it (docs/decisions/0245)."""
-        with self._log_lock:
-            return list(self._pre_session_pulses)
 
     def archived_config(self) -> Optional[dict]:
         """The completed rules the running engine was built from, with
@@ -544,16 +460,16 @@ class RulesControlView(VisionActuator):
         bundle's copy of that file alone would not say which profile the
         session ran under."""
         name, label = self.active_profile()
-        armed = self.is_armed()
+        armed = bool(self._run and self._session_id)  # historical manifest key
         return {
             "profile": name or None,
             "label": label or None,
             "nonstem_reward_prob": self._running_nonstem_prob(),
             "armed": armed,
-            # Each enabled rule's reward as sized at arm: volume, width and
+            # Each enabled rule's reward as sized at Start: volume, width and
             # where the volume came from (docs/decisions/0263). Empty when the
             # rules are not armed.
-            "rewards": ([r.as_dict() for r in self._armed_rewards]
+            "rewards": ([r.as_dict() for r in self._prepared_rewards]
                         if armed and self._rewards_sized else []),
             # The session limit: the bound recording's (fixed at Start), else
             # the active profile's; None = no limit (docs/decisions/0273).
@@ -585,54 +501,26 @@ class RulesControlView(VisionActuator):
             cfg = self._limit_to_run()
         return cfg.as_dict() if cfg is not None else None
 
-    def armed_animal(self) -> Optional[str]:
-        """Canonical animal from the prepared plan, or None while disarmed."""
-        if not self.is_armed() or not self._rewards_sized:
-            return None
-        return self._armed_animal
-
-    def files_changed_since_arm(self) -> list:
-        """Procedure, roster or calibration files changed since Arm; empty when the
-        rules are not armed. Session Start refuses meanwhile, as it does for
-        Phase 3 (docs/decisions/0263, 0248)."""
-        if not self.is_armed() or not self._arm_stamps:
-            return []
-        return changed_since(self._arm_stamps)
-
-    def armed_registry(self):
-        """The roster copy read at the last arm; Start checks the typed id
-        against it (docs/decisions/0265). Before the first arm, the injected
-        one, else ``animals.json`` read now (None if that fails)."""
-        if self._animal_registry is not None or self._registry_injected:
-            return self._animal_registry
-        try:
-            return animals.load_registry(self._animals_path or None)
-        except Exception:
-            return None
+    def preview_registry(self):
+        return self._animal_registry
 
     def start_checks(self) -> StartChecks:
-        prepared = self._run.prepared if self._run else None
-        return StartChecks(files_changed=list(self.files_changed_since_arm()), prepared=prepared)
+        if self._editing == "shared" or not self._shown or self._load_error:
+            return StartChecks(problem=self._load_error or "Check the shaping preview.")
+        self._animal_registry = animals.load_registry(self._animals_path or animals.animals_json_path())
+        return StartChecks(prepared=self._shown)
 
     def preview_matches(self, shown) -> bool:
-        return (self._run is not None and self._run.prepared is shown
-                and self._draft.matches_start(shown, self._selection_now(), self._loaded_ports()))
+        return self._draft.matches_start(shown, self._selection_now(), self._loaded_ports())
 
     def on_stop(self) -> Optional[str]:
-        """Untick "Arm rules", then close the session's rule-event file and
-        stop counting, at the moment Stop is pressed: the rat must not earn
-        water after Stop that no session counts (docs/decisions/0245). The
-        count stays readable for the summary."""
-        was_armed = self.is_armed()
+        """Close the event file; retain counts through the summary."""
         # All sends are accounted for now. Use the original Stop, not the
         # time a stalled worker finished or the operator pressed Stop again.
         self._poll_limit(final=True)
-        try:
-            self.disarm()
-        finally:
-            self._gate_was_open = False
-            self.set_session_context()
-        return "rules disarmed" if was_armed else None
+        self._gate_was_open = False
+        self.set_session_context()
+        return "Rules stopped"
 
     def after_stop(self) -> None:
         """Keep final counts but give the next animal fresh rules (ADR-0287)."""
@@ -669,7 +557,7 @@ class RulesControlView(VisionActuator):
 
     def settings_used(self):
         """The prepared record travels as a whole through StartChecks."""
-        if self._run and self.is_armed():
+        if self._run:
             return dict(settings_from="plan", settings=self._run.prepared.proposed.values()["settings"])
         return None
 
@@ -693,9 +581,6 @@ class RulesControlView(VisionActuator):
             if not self._session_id or self._limit.reached is None:
                 return None
             return dict(self._limit.reached)
-
-    def pre_start_rewards(self) -> list:
-        return self.pre_session_reward_pulses()
 
     def summary_inputs(self, ctx) -> dict:
         with self._log_lock:
@@ -746,22 +631,21 @@ class RulesControlView(VisionActuator):
             self._zone_map_error = _MAZE_STATE_IMPORT_ERROR or "maze_state unavailable"
             return
         try:
-            self._task_events = TaskEvents()
+            self._task_events = TaskEvents(recording=True)
         except Exception as e:
             self._task_events = None
             self._zone_map_error = f"{type(e).__name__}: {e}"
 
-    def _reset_state_pipeline(self) -> None:
-        """Reset only THIS tab's task-event history so an arming session starts
-        fresh. The shared estimator is global and is never reset by a consumer
-        (its RatState.history is global physical position; ADR-0041).
+    def _reset_state_pipeline(self, *, reopening=False) -> None:
+        """Reset this tab's task events. The pipeline owns fast localization
+        at gate opening; the display estimator is continuous (ADR-0041, 0299).
 
         Owned by the ACTUATION thread (ADR-0043): the thread calls this on the
         gate rising edge and when Tk requests a reset. Tk must NOT call it while
         the thread runs - use ``_request_task_reset`` instead."""
         try:
             if self._task_events is not None:
-                self._task_events.reset()
+                self._task_events.reset(reopening=reopening)
         except Exception:
             pass
 
@@ -795,7 +679,7 @@ class RulesControlView(VisionActuator):
             self._config_bytes = data
             self._defaults = EngineDefaults.from_dict(self._config.get("defaults"))
             self._profiles = self._config.get("profiles") or {}
-            # A limit block the rig cannot read refuses arming like any
+            # A limit block the rig cannot read blocks Start like any
             # broken rules.json (docs/decisions/0273, 0267).
             shaping_limit.validate_profiles(self._profiles)
             if self._profiles:
@@ -809,7 +693,7 @@ class RulesControlView(VisionActuator):
             self._build_engine_for_active()
             config_problems.resolve("rules.json")
         except Exception as e:
-            # Fall back to an empty engine so the tab still loads; arming is
+            # Fall back to an empty engine so the tab still loads; Start is
             # refused until a clean reload (docs/decisions/0267).
             self._engine = RulesEngine([], EngineDefaults())
             self._profiles = {}
@@ -822,7 +706,7 @@ class RulesControlView(VisionActuator):
                 else config_problems.missing_file_text("rules.json"))
             config_problems.report(
                 "rules.json", RULES_PATH,
-                config_problems.will_not_arm_note(self._load_error,
+                config_problems.will_not_start_note(self._load_error,
                                                   RULES_TASK_NAME))
             self._set_reward_line(*self._idle_reward_line())
         # The engine is always OFF until the user arms it (and the gate opens).
@@ -865,13 +749,13 @@ class RulesControlView(VisionActuator):
         self._request_task_reset()
 
     def _build_engine_for_active(self, rebuild_editor: bool = True) -> None:
-        """Build a disabled engine until a fresh Arm installs the plan."""
+        """Build a disabled engine until Start installs the plan."""
         engine, built, defaults = self._engine_from(self._config)
         self._install_engine(engine, built, defaults)
         # A rebuilt engine has unsized rewards (a volume rule fires 0 ms) until
-        # the next arm sizes them (docs/decisions/0263).
+        # the next Start sizes them (docs/decisions/0263).
         self._rewards_sized = False
-        self._armed_rewards = []
+        self._prepared_rewards = []
         self._set_reward_line(*self._idle_reward_line())
         if rebuild_editor:
             self._reset_editor()
@@ -978,7 +862,7 @@ class RulesControlView(VisionActuator):
             return bool(self._session_id)
 
     def _locked(self) -> bool:
-        return self.is_armed() or self._recording() or self._closing
+        return bool(self._run or self._recording() or self._closing)
 
     def _boxes_editable(self) -> bool:
         return bool(self._editing) and not self._locked()
@@ -1002,19 +886,13 @@ class RulesControlView(VisionActuator):
     def _liquid_changed(self, *_):
         if self._recording():
             return
-        if self.is_armed():
-            self.release_for_switch(review=True)
-        else:
-            self._form_changed()
+        self._form_changed()
 
     def animal_changed(self, *_):
         """Called synchronously, including partial ID writes before a redraw."""
         if self._recording() or self._current_animal() == self._owner_text:
             return
-        if self.is_armed():
-            self.release_for_switch()
-        else:
-            self._reset_editor()
+        self._reset_editor()
 
     def _reset_editor(self):
         if not hasattr(self, "_panel"):
@@ -1084,7 +962,7 @@ class RulesControlView(VisionActuator):
         if not self._liquid_var:
             raise ValueError("Declare the loaded liquid in Session")
         if self._editing == "shared":
-            self._panel.show(None, "Editing the shared procedure. Save or reset before arming.")
+            self._panel.show(None, "Editing the shared procedure. Save or reset before Start.")
             self._set_reward_line("Shared edit — not a session", False)
             return
         roster = Path(self._animals_path or animals.animals_json_path())
@@ -1106,7 +984,7 @@ class RulesControlView(VisionActuator):
                                     read_edits=read_edits if self._editing else None)
         plan = shown.proposed
         if dict(plan.inputs)["rules.json"] != self._config_bytes:
-            raise ValueError("rules.json changed; reload before arming")
+            raise ValueError("rules.json changed; reload before Start")
         if declared_liquid(loaded[2]) != plan.values()["liquid"]:
             raise ValueError("Session Reward differs from the procedure")
         self._shown = self._editor_token = shown
@@ -1135,12 +1013,6 @@ class RulesControlView(VisionActuator):
             _set_state(w, "normal" if editable else "disabled")
         for row in getattr(self, "_editor_rows", []):
             self._sync_editor_enable(row)
-
-    def _end_run(self) -> None:
-        """Outside recording, untick keeps this animal's draft only."""
-        run, self._run = self._run, None
-        if run is not None and not self._load_error:
-            self._build_engine_for_active(rebuild_editor=False)
 
     def _build_limit_editor(self, parent: tk.Misc) -> None:
         """The active profile's session limit (docs/decisions/0273): two
@@ -1260,8 +1132,7 @@ class RulesControlView(VisionActuator):
         """Save only a deliberately opened shared edit, never a draft."""
         title = "Save rules"
         if self._locked():
-            messagebox.showinfo(title, "Nothing saved: untick Arm rules (and "
-                                       "Stop any recording) first.")
+            messagebox.showinfo(title, "Nothing saved: Stop the recording first.")
             return
         if self._load_error or self._built_config is None:
             messagebox.showerror(
@@ -1337,7 +1208,7 @@ class RulesControlView(VisionActuator):
         messagebox.showinfo(
             title, f"Saved {len(changes)} value(s) to rules.json (phase: "
                    f"{self._active_profile or 'flat'}). They apply from the "
-                   "next Arm.")
+                   "next Start.")
 
     def _load_scale(self) -> None:
         if not os.path.exists(SCALE_PATH):
@@ -1363,14 +1234,8 @@ class RulesControlView(VisionActuator):
         self._preview = ttk.Label(viewcol, anchor="center")
         self._preview.pack(side=tk.TOP, fill=tk.BOTH, expand=True, **pad)
 
-        # Arm + reload.
-        top = ttk.LabelFrame(controls, text="Engine (actuates reward - off by default)")
+        top = ttk.LabelFrame(controls, text="Shaping procedure")
         top.pack(side=tk.TOP, fill=tk.X, **pad)
-        self._enable_var = tk.BooleanVar(value=False)
-        cb = ttk.Checkbutton(top, text="Arm rules", variable=self._enable_var,
-                             command=self._on_enable)
-        cb.pack(side=tk.LEFT, padx=4, pady=4)
-        tip(cb, "rules.enable")
         self._reload_btn = ttk.Button(top, text=RULES_RELOAD_LABEL,
                                       command=self._reload_rules)
         self._reload_btn.pack(side=tk.LEFT, padx=4)
@@ -1522,111 +1387,24 @@ class RulesControlView(VisionActuator):
         if self._active_profile in self._profile_keys:
             self._profile_cmb.current(self._profile_keys.index(self._active_profile))
 
-    def _on_enable(self) -> None:
-        if not self._enable_var.get():
-            if settings_switch.release_on_untick(self._recording()):
-                self._end_run()
-            return
-        if self._closing:
-            self._enable_var.set(False)
-            messagebox.showinfo("Arm rules", "Stop incomplete. Finish Stop before arming again.")
-            return
-        if not settings_switch.fresh_arm(self._run is not None):
-            # A re-tick inside a recording resumes the run: same rules,
-            # rewards and limit, nothing re-read (docs/decisions/0281).
-            with self._log_lock:
-                self._unbound_pulses = []
-                self._send_fails = 0
-            return
-        if self._load_error:
-            # No rules to arm: refuse, as Phase 3 does for phase3.json, so
-            # Start and the bundle never take the box as "armed"
-            # (docs/decisions/0267).
-            self._enable_var.set(False)
-            self._set_reward_line(*self._idle_reward_line())
-            messagebox.showerror(
-                "Arm rules",
-                config_problems.arm_refusal_text(
-                    "rules.json", self._load_error, RULES_TASK_NAME,
-                    RULES_RELOAD_LABEL))
-            return
-        self._enable_var.set(False)
-        try:
-            self.animal_changed()
-            if self._editing == "shared":
-                raise ValueError("Save or reset the shared edit first.")
-            roster = Path(self._animals_path or animals.animals_json_path())
-            host = Path(RULES_PATH).parent
-            stamps = stamp_files({"animals.json": roster, "rules.json": RULES_PATH,
-                                  "reward_calibration.csv": host / "reward_calibration.csv"})
-            previous = self._shown
-            shown = self._prepare_form()
-            plan = shown.proposed
-            if previous and (previous.proposed.inputs != plan.inputs
-                             or previous.proposed.values() != plan.values()):
-                messagebox.showinfo("Arm rules", "Inputs changed. Check the updated preview, then arm again.")
-                return
-            registry = animals.load_registry(roster)
-            if changed_since(stamps):
-                raise ValueError("Inputs changed during preparation; review again.")
-            engine, built, defaults = self._engine_from(plan.values()["config"])
-            rewards = session_plan.prepared_rewards(plan)
-            # Building a volume rule intentionally leaves it at 0 ms.
-            # Install the previewed widths once before opening the gate.
-            apply_rule_rewards(engine, rewards)
-            limit = shaping_limit.parse_session_limit(
-                built["profiles"][plan.procedure], plan.procedure)
-        except Exception as exc:
-            if isinstance(exc, session_plan.InvalidAssignment) and self._editing:
-                self._reset_editor()
-                messagebox.showerror("Arm rules", str(exc))
-                return
-            self._shown = None
-            self._panel.show(None, str(exc))
-            self._set_reward_line(f"Reward not sized: {exc}", False)
-            messagebox.showerror("Arm rules", f"{exc}\nThe rules were not armed.")
-            return
+    def install_plan(self, shown):
+        """Install the measured widths before creating the recording (ADR-0299)."""
+        plan = shown.proposed
+        engine, built, defaults = self._engine_from(plan.values()["config"])
+        rewards = session_plan.prepared_rewards(plan)
+        apply_rule_rewards(engine, rewards)
+        limit = shaping_limit.parse_session_limit(built["profiles"][plan.procedure], plan.procedure)
         if self._needs_scale(engine) and not self._scale.valid():
-            messagebox.showinfo(
-                "Arm rules",
-                "No scale calibration yet. Measure the cm/px scale (below) so "
-                "the engine can convert rule radii to pixels.")
-            self._enable_var.set(False)
-            return
+            raise ValueError("Measure the cm/px scale before Start.")
         if self._needs_task(engine) and not self._task_ready():
-            messagebox.showinfo(
-                "Arm rules",
-                "This phase needs a maze zone map (zones.json) and the maze-state "
-                "estimator. Define the zones in the Tracking tab first.")
-            self._enable_var.set(False)
-            return
-        # The dispatcher, cap note, manual pulse log and Stop summary
-        # share one reporting table. Refresh it from the same bytes that
-        # sized the command, after all gate checks and before enabling.
-        try:
-            reward_volume.use_prepared_calibration(dict(plan.inputs)["reward_calibration.csv"])
-        except Exception as exc:
-            messagebox.showerror("Arm rules", f"Cannot load prepared calibration: {exc}")
-            return
+            raise ValueError("This phase needs a maze zone map and maze-state estimator.")
+        reward_volume.use_prepared_calibration(dict(plan.inputs)["reward_calibration.csv"])
         self._install_engine(engine, built, defaults)
-        self._armed_rewards = list(rewards)
-        self._animal_registry = registry
-        self._arm_stamps = stamps
-        self._armed_animal = plan.selection.animal
+        self._prepared_rewards = list(rewards)
         self._run = _RulesRun(shown, limit)
         self._rewards_sized = True
-        self._enable_var.set(True)
         self._sync_settings_locks()
-        self._allow_new_run()
-        # Only an arm that succeeds starts a fresh count of the rewards given
-        # outside a session (see pre_session_reward_pulses): a refused tick
-        # must not drop rewards Start has not reported yet
-        # (docs/decisions/0267).
-        with self._log_lock:
-            self._unbound_pulses = []
-            self._send_fails = 0
 
-    # ------------------------------------------- reward size at arm (0263)
     def _current_animal(self) -> str:
         """The Animal ID box (Task tab), or "" with no getter wired."""
         if self._animal_id is None:
@@ -1644,11 +1422,11 @@ class RulesControlView(VisionActuator):
         return DEFAULT_REWARD_LIQUID
 
     def _idle_reward_line(self):
-        """``(text, plain)`` for the reward line before an arm: the lasting
+        """``(text, plain)`` for the reward line before Start: the lasting
         warning while rules.json could not be used (docs/decisions/0267),
         else the usual hint."""
         if self._load_error:
-            return (config_problems.arm_blocked_line(
+            return (config_problems.start_blocked_line(
                 "rules.json", self._load_error, RULES_TASK_NAME,
                 RULES_RELOAD_LABEL), False)
         return (REWARD_LINE_IDLE, True)
@@ -1668,8 +1446,7 @@ class RulesControlView(VisionActuator):
     def _reload_rules(self) -> None:
         """Reload by key and discard the draft. Never switch by label."""
         if self._locked():
-            messagebox.showinfo("Reload rules", "Untick Arm rules (and Stop "
-                                                "any recording) first.")
+            messagebox.showinfo("Reload rules", "Stop the recording first.")
             return
         self._load_zone_map()
         self._load_rules()
@@ -1722,15 +1499,15 @@ class RulesControlView(VisionActuator):
     def _gate_block(self) -> Optional[str]:
         """Why the engine may not actuate now, or None when it may: the one
         list behind both the yes/no and the status text (docs/decisions/0265).
-        "" = "Arm rules" is not ticked, which the status line leaves blank."""
-        if not self._enable_var.get():
+        An empty reason means the operator is still preparing the session."""
+        if not self._session_id or not self._run:
             return ""
         if self._limit_stopped():
             return "session cap reached - remove rat, Stop session"
         if self._engine is None or not self._engine.rules:
             return "no rules loaded"
         if not self._rewards_sized:
-            return "reward not sized - untick and re-tick Arm rules"
+            return "reward not sized - check the procedure"
         if self._needs_scale() and not self._scale.valid():
             return "no scale calibration"
         return self._shared_gate_block()
@@ -1742,7 +1519,7 @@ class RulesControlView(VisionActuator):
     def _gate_reason(self) -> str:
         block = self._gate_block()
         if block is None:
-            return "ARMED: firing enabled"
+            return "ACTIVE: firing enabled"
         return task_gate.gated_text(block) if block else ""
 
     # ------------------------------------------------------------- executor
@@ -1767,6 +1544,7 @@ class RulesControlView(VisionActuator):
         lick top-ups are sent; the first other reward is logged ``suppressed``
         with reason ``session_limit`` and the rules stop (docs/decisions/0273)."""
         if not self._may_send():
+            self._after_reward(fire, False, False)
             return
         owed = self._first_reward_owed()
         self._poll_limit()
@@ -1789,6 +1567,7 @@ class RulesControlView(VisionActuator):
             # not reach the wire (RigClient.send), so it is not counted for the
             # session and is reported like a dispatcher send failure.
             if self._send is None or self._withdrawn:
+                self._after_reward(fire, False, owed)
                 return
             try:
                 sent = self._send(f"R{fire.port}1,{fire.ms}") is not False
@@ -1805,6 +1584,7 @@ class RulesControlView(VisionActuator):
                                     min_interval_ms=self._min_interval_ms,
                                     may_send=self._may_send)
         if rec.suppressed_reason == "stopped":
+            self._after_reward(fire, False, owed)
             return
         if rec.fired:
             # Counted for the recording session and logged in one step, so a
@@ -1858,7 +1638,7 @@ class RulesControlView(VisionActuator):
         except Exception:
             pass
         self._log_event(LogEvent("session_limit_reached", "", dict(hit)),
-                        session_only=True, stamp=cutoff)
+                        stamp=cutoff)
         self._emit_note(AUTO_CAP_REACHED,
                         shaping_limit.reached_note_text(hit, earned), stamp=cutoff)
 
@@ -1896,6 +1676,8 @@ class RulesControlView(VisionActuator):
             return
         if fire.reason == REASON_FIRST_REWARD:
             engine.first_reward_delivered(fire.rule_id, delivered)
+        elif fire.reason == "prime" and not delivered:
+            engine.cancel_prime(fire.rule_id)
         if not (delivered and owed_before):
             return
         engine.set_first_reward_allowed(False)
@@ -1903,8 +1685,7 @@ class RulesControlView(VisionActuator):
                 engine.has_first_reward():
             self._log_event(LogEvent(FIRST_REWARD_SKIPPED, fire.rule_id,
                                      {"reason": "earned_first",
-                                      "earned": fire.reason}),
-                            session_only=True)
+                                      "earned": fire.reason}))
 
     def _note_reward_send_failed(self, fire: FireReward) -> None:
         """A reward command did not reach the wire: nothing was counted, so
@@ -1942,8 +1723,17 @@ class RulesControlView(VisionActuator):
         by the shared VisionActuator loop with the atomic gate snapshot; drains
         frames + licks in arrival order so the engine stays single-threaded."""
         engine = self._engine
-        if engine is None or self._withdrawn:
+        if engine is None or self._withdrawn or self._sealed:
             return
+        if snap.gate_open and not self._may_send():
+            return
+        # Mode loss can fall entirely between two frames. Do not let a
+        # departure seen before that gap earn a first reward after it.
+        opening = self._gate_opened_at()
+        if snap.gate_open and opening != self._last_opening:
+            self._last_opening = opening
+            self._gate_was_open = False
+            engine.set_first_reward_allowed(False)
         # Owed only while the gate is open, so a reopen re-checks where the
         # rat is (docs/decisions/0272).
         engine.set_first_reward_allowed(
@@ -1957,7 +1747,7 @@ class RulesControlView(VisionActuator):
                 self._task_reset_pending = False
                 self._reset_state_pipeline()
             if snap.gate_open and not self._gate_was_open:
-                self._reset_state_pipeline()
+                self._reset_state_pipeline(reopening=True)
             self._gate_was_open = snap.gate_open
             engine.enabled = snap.gate_open
             if not snap.gate_open:
@@ -1982,43 +1772,17 @@ class RulesControlView(VisionActuator):
             landmarks = self._tracker.get_landmarks()
         except Exception:
             landmarks = []
-        self._log_dir_str = self._log_dir()
-        self._act_snapshot = _GateSnapshot(
+        self._set_snapshot(_GateSnapshot(
             gate_open=self._gate_open(),
             needs_task=self._needs_task(),
             scale=self._scale,
-            landmarks=tuple(landmarks or ()))
+            landmarks=tuple(landmarks or ())))
 
     # ----------------------------------------------------- rule-event log
-    def _log_dir(self) -> str:
-        base = _RECORDINGS_DIR
-        if self._camera is not None:
-            try:
-                base = self._camera.get_output_dir()
-            except Exception:
-                pass
-        return os.path.join(base, RULE_LOG_SUBDIR)
-
-    def _ensure_log(self) -> None:
-        """Open the loose rule-event log lazily. Called under ``_log_lock`` from
-        either the actuation thread (on the first fire) or Tk (nonstem-prob
-        edit). A no-op while a log is open - including a recording session's
-        own file, opened at Start by ``set_session_context``."""
-        if self._log_writer is not None or self._session_id:
-            return
-        # Use the dir snapshotted on the Tk poll (camera.get_output_dir is a
-        # Tk-side read); the actuation thread must not touch it directly.
-        log_dir = self._log_dir_str or self._log_dir()
-        self._open_log(os.path.join(
-            log_dir, f"rules_{time.strftime('%Y%m%d_%H%M%S')}.csv"),
-            loose=True)
-
-    def _open_log(self, path: str, loose: bool = False) -> None:
+    def _open_log(self, path: str) -> None:
         """Open ``path`` as the rule-event log and write its header row. Called
         under ``_log_lock``. The header is flushed so the file is never empty
-        on disk, even if no event follows. ``loose`` = a ``track_logs/`` file,
-        not the session's own. A failure is recorded for the log line and the
-        red badge (docs/decisions/0269)."""
+        on disk, even if no event follows (ADR-0269)."""
         name = os.path.basename(path)
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -2029,9 +1793,8 @@ class RulesControlView(VisionActuator):
         except Exception as e:
             self._close_log_locked()
             self._log_status_text = "log: off"
-            self._write_failed("loose" if loose else "session", name, e)
+            self._write_failed("session", name, e)
             return
-        self._clear_write_error("loose")
         self._log_idx = 0
         self._log_path = path
         self._log_status_text = f"log: {name}"
@@ -2064,13 +1827,10 @@ class RulesControlView(VisionActuator):
         return self._log_warn_text + self._log_status_text
 
     def _count_pulse_locked(self, port, ms, reason: str = "") -> None:
-        """Add one reward pulse that reached the wire to the bound session's
-        count, or - with no session bound - to the pulses sent outside a
-        session (docs/decisions/0245). A pulse in the session also marks it
-        rewarded, and a first-reward pulse is counted apart for the summary
-        (docs/decisions/0272), and the session limit counts it if it is a
-        reward the limit counts (docs/decisions/0273). Called under
-        ``_log_lock``."""
+        """Count a sent pulse under the same lock as its event row.
+
+        The first-reward subtotal and limit use the same recording boundary.
+        """
         pulse = (int(port), float(ms))
         if self._session_id:
             self._session_pulses.append(pulse)
@@ -2078,8 +1838,6 @@ class RulesControlView(VisionActuator):
             if reason in FIRST_REWARD_REASONS:
                 self._session_first_pulses += 1
             self._limit.note_reward(reason)
-        else:
-            self._unbound_pulses.append(pulse)
 
     def _count_session_pulse(self, port, ms, reason: str = "") -> None:
         """``_count_pulse_locked`` for the no-dispatcher path, which writes no
@@ -2087,19 +1845,13 @@ class RulesControlView(VisionActuator):
         with self._log_lock:
             self._count_pulse_locked(port, ms, reason)
 
-    def _log_event(self, ev: LogEvent, session_pulse=None,
-                   session_only: bool = False, *, stamp=None) -> None:
-        # Under the lock: callable from both the actuation thread (fires) and Tk
-        # (the reward_sized rows at arm), so writes never interleave.
-        # ``session_pulse`` is the (port, pulse_ms) of a reward that reached the
-        # wire; it is counted under the same lock as its row is written.
-        # ``session_only`` rows are dropped unless a session is bound.
+    def _log_event(self, ev: LogEvent, session_pulse=None, *, stamp=None) -> None:
+        # Count a successful reward and write its row together, only in this session.
         with self._log_lock:
-            if session_only and not self._session_id:
+            if not self._session_id:
                 return
             if session_pulse is not None:
                 self._count_pulse_locked(*session_pulse, reason=ev.name)
-            self._ensure_log()
             if self._log_writer is None:
                 return
             detail = dict(ev.detail or {})
@@ -2312,22 +2064,6 @@ class RulesControlView(VisionActuator):
             self._form_changed()
         self._sync_settings_locks()
         self._log_status.set(self._log_status_line())
-        if not self._use_worker_actuation:
-            # Legacy fallback (no pipeline): proximity-only rules tick on the Tk
-            # poll off the freshest tracker result; task rules need the pipeline.
-            gate = not self._withdrawn and self._gate_open()
-            self._engine.enabled = gate
-            if gate and not self._gate_was_open:
-                self._reset_state_pipeline()
-            self._gate_was_open = gate
-            if gate and not self._needs_task():
-                try:
-                    res = self._tracker.snapshot_result()
-                    self._execute(self._engine.tick(
-                        res, self._tracker.get_landmarks(), self._scale,
-                        time.monotonic(), task=None))
-                except Exception:
-                    pass
         # Status line: per-rule state + gate reason.
         parts = []
         for st in self._engine.status():
@@ -2337,7 +2073,7 @@ class RulesControlView(VisionActuator):
                          f"(top-ups {st['topups']}/{st['max_topups']}, "
                          f"fires {st['fires']})")
         status = "  |  ".join(parts) if parts else "rules: none loaded"
-        if self._sealed and not self._recording():
+        if self._withdrawn and not self._recording():
             status = ("Rules stopped - final reward pulses sent: "
                       f"{len(self.session_reward_pulses())}")
         # Sends that never reached the wire (docs/decisions/0268); the

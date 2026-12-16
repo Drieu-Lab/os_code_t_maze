@@ -370,6 +370,8 @@ class Phase3StateSnapshot:
     arm_mono: Optional[float] = None
     # A closed gate still has observations waiting for the display to catch up.
     gate_closed_mono: Optional[float] = None
+    # Every opening/closure in this run, including those between UI polls.
+    gate_times: Tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)

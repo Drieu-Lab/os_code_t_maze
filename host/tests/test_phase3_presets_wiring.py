@@ -55,13 +55,11 @@ _CLOCK = re.compile(r"\b(session_t0_iso|session_t0_wall|session_t0_mono|"
 class _Harness(unittest.TestCase):
     """The wiring suite's fixture and helpers, without re-running its tests."""
     setUp = _W.setUp
-    _open_gate = _W._open_gate
-    _arm = _W._arm
+    _prepare = _W._prepare
     _feed = _W._feed
     _settle = _W._settle
     _start_session = _W._start_session
     _start_at = _W._start_at
-    _rearm = _W._rearm
     _bundle_phase3 = _W._bundle_phase3
     _bundle_settings_used = _W._bundle_settings_used
     _by_setting = staticmethod(_W._by_setting)
@@ -92,8 +90,8 @@ class _Harness(unittest.TestCase):
 
     def _no_preset_outputs(self, golden: dict, *, probe: bool = True,
                            second: int | None = None) -> dict:
-        """Arm rat 600 (no preset) on the golden input config, with the probe
-        tick as given, and start a session; return what it armed and saved,
+        """Prepare rat 600 (no preset) on the golden input config, with the probe
+        tick as given, and start a session; return what it ran and saved,
         in JSON-comparable form."""
         p3 = self.phase3
         cfg = _procedure(golden)
@@ -105,11 +103,10 @@ class _Harness(unittest.TestCase):
         p3._fw_proto = 13                       # AM noise needs protocol 11+
         self._tick_probe(probe)
         preview = p3._preview.current
-        self._arm()
-        self.assertTrue(p3.is_armed())
+        self._prepare()
+        session_dir = self._start_session() if second is None else self._start_at(second)
         self.assertIs(p3._prepared, preview)
         snap = p3._act_snapshot
-        session_dir = self._start_session() if second is None else self._start_at(second)
         self.assertTrue(self.session.is_active(), self.session._status_var.get())
         sid = os.path.basename(session_dir)
         header = [_CLOCK.sub(r"\1=<t>", line.replace(sid, "<sid>"))
@@ -181,12 +178,12 @@ class _Harness(unittest.TestCase):
     def _poll(self):
         self.phase3._refresh_preview()
 
-    def _untick(self) -> None:
-        self.phase3._enable_var.set(False)
-
     def _error_text(self) -> str:
         import tkinter.messagebox as mb
-        return mb.showerror.call_args.args[1] if mb.showerror.called else ""
+        if mb.showerror.called:
+            return mb.showerror.call_args.args[1]
+        return (self.phase3._problem or self.phase3.start_checks().problem or
+                (mb.showwarning.call_args.args[1] if mb.showwarning.called else ""))
 
 
 del _W        # a TestCase class at module level would be run again here
@@ -246,31 +243,31 @@ class NoPresetUnchangedTest(_Harness):
     def test_a_rat_without_a_preset_keeps_the_golden_session_values(self):
         self._assert_golden()
 
-    def test_a_session_after_stop_and_re_arm_arms_and_saves_the_same(self):
+    def test_a_session_after_stop_runs_and_saves_the_same(self):
         """Stop discards the draft; a file-pinned seed is reproducible."""
         self._assert_golden(second=0)
         first = self.phase3._prepared
         self.session._stop_session()
         self._settle()
-        self._untick()
+        self.phase3._refresh_preview()
         self.assertIsNone(self.phase3._prepared)
         self._assert_golden(second=1)
         self.assertIsNot(self.phase3._prepared, first)
 
-    def test_legacy_roster_volume_and_pulse_alone_no_longer_authorize_arm(self):
+    def test_legacy_roster_volume_and_pulse_alone_no_longer_authorize_start(self):
         """Strict preparation refuses the historical input as-is (ADR-0289)."""
         golden = self._golden()
         self._roster_file(golden["input_roster"])
         self.phase3._fw_proto = 13
         cfg = golden["input_phase3"]
         self._use_config(cfg)
-        self._open_gate()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.assertFalse(self.session.is_active())
         self.assertIn("liquid", self._error_text().lower())
         cfg["reward_liquid"] = "sucrose_10pct"
         self._use_config(cfg)
-        self._rearm()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.assertFalse(self.session.is_active())
         self.assertIn("reward_ul", self._error_text())
 
     def test_the_settings_used_hold_the_values_of_the_old_copy(self):
@@ -336,12 +333,13 @@ class NoPresetUnchangedTest(_Harness):
                 else {}, row["setting"])
 
 
-class PresetAppliedAtArmTest(_Harness):
+class PresetAppliedAtStartTest(_Harness):
     def test_rats_in_turn_get_their_own_preset_then_phase3_json_again(self):
         p3 = self.phase3
         self._cohort()
         self._tick_probe()                       # probe day for all three
-        self._arm()
+        self._prepare()
+        self._start_at(0)
         self.assertEqual(p3._prepared.proposed.procedure, "c2_tone")
         snap = p3._act_snapshot
         st, tc, cap = snap.stimulus, snap.trial_config, snap.session_cap
@@ -355,10 +353,11 @@ class PresetAppliedAtArmTest(_Harness):
         self.assertEqual(p3._act_snapshot.session_cap.max_trials, 100)
         self.assertEqual(p3._stimulus_var.get(), "tone")  # boxes show the run
 
-        self._untick()
+        self.session._stop_session()
         self.assertIsNone(p3._prepared)
         self._select("601")
-        self._arm()
+        self._prepare()
+        self._start_at(1)
         self.assertEqual(p3._prepared.proposed.procedure, "c2_noise")
         st, cap = p3._act_snapshot.stimulus, p3._act_snapshot.session_cap
         self.assertTrue(st.is_am)
@@ -366,9 +365,10 @@ class PresetAppliedAtArmTest(_Harness):
         self.assertFalse(p3._act_snapshot.trial_config.high_tone_is_left)
         self.assertEqual(cap.max_trials, 120)            # not in the preset
 
-        self._untick()
+        self.session._stop_session()
         self._select("602")
-        self._arm()
+        self._prepare()
+        self._start_at(2)
         self.assertEqual(p3._prepared.proposed.procedure, "phase3.json")
         snap = p3._act_snapshot
         st, tc, cap = snap.stimulus, snap.trial_config, snap.session_cap
@@ -377,7 +377,7 @@ class PresetAppliedAtArmTest(_Harness):
         self.assertEqual(tc.probe.windows, ((40, 100),))
         self.assertEqual((cap.max_trials, cap.max_minutes), (120, 60.0))
 
-    def test_each_refusal_undoes_the_tick(self):
+    def test_each_refusal_keeps_the_task_inactive(self):
         p3 = self.phase3
         self._cohort()
         cases = {
@@ -403,8 +403,9 @@ class PresetAppliedAtArmTest(_Harness):
                 import tkinter.messagebox as mb
                 mb.showerror.reset_mock()
                 self._roster_file([rec])
-                self._rearm()
-                self.assertFalse(p3._enable_var.get())
+                self._prepare()
+                self.session._start_session()
+                self.assertFalse(self.session.is_active())
                 self.assertIsNone(p3._prepared)
                 self.assertIsNone(p3._preview.current)
                 self.assertIn(words, self._error_text())
@@ -417,13 +418,15 @@ class PresetAppliedAtArmTest(_Harness):
         self._use_config(cfg)
         p3._fw_proto = 9
         self._select("602")                              # no preset: tones
-        self._open_gate()
+        self._prepare()
+        self._start_session()
         self.assertTrue(p3._gate_open())
-        self._untick()
+        self.session._stop_session()
         self._select("601")                              # noise preset
-        self._rearm()
+        self._prepare()
+        self._start_session()
         self.assertFalse(p3._gate_open())
-        self.assertFalse(p3.is_armed())
+        self.assertFalse(self.session.is_active())
         self.assertIn("AM noise needs firmware protocol", self._error_text())
 
     def test_daily_water_and_the_preset_limit_do_not_size_the_reward(self):
@@ -437,29 +440,31 @@ class PresetAppliedAtArmTest(_Harness):
         for rat, limit, daily in (("600", 100, 8.0), ("602", 120, 9.0)):
             with self.subTest(rat):
                 self._select(rat)
-                self._arm()
-                self.assertTrue(p3.is_armed())
+                self._prepare()
+                self._start_at(int(rat) - 600)
+                self.assertTrue(self.session.is_active())
                 snap = p3._act_snapshot
                 self.assertEqual((snap.session_cap.max_trials, snap.daily_water_ml),
                                  (limit, daily))
                 self.assertEqual(snap.reward_pulse_ms, self._golden()["outputs"]["reward"][0])
                 self.assertEqual(p3._prepared.proposed.values()["config"]["reward"]["reward_ul"], 70)
-                self._untick()
+                self.session._stop_session()
 
     def test_reload_keeps_the_presets_limit(self):
         p3 = self.phase3
         self._cohort()
-        self._arm()
+        self._prepare()
+        self._start_session()
         p3._reload_settings()
         p3._publish_snapshot()
         self.assertEqual(p3._act_snapshot.session_cap.max_trials, 100)
 
-    def test_save_is_greyed_and_refused_while_a_preset_is_armed(self):
-        """docs/decisions/0279: nothing can be saved while armed, so the
-        armed preset's values never reach phase3.json from a running run."""
+    def test_save_is_greyed_and_refused_while_a_preset_is_running(self):
+        """The preset must not leak into phase3.json through Save."""
         p3 = self.phase3
         self._cohort()
-        self._arm()                                      # tone preset armed
+        self._prepare()
+        self._start_session()
         paths = [self.host / name for name in ("phase3.json", "phase3_presets.json")]
         before = [path.read_bytes() for path in paths]
         p3._edit_shared()
@@ -467,19 +472,19 @@ class PresetAppliedAtArmTest(_Harness):
         p3._save_settings()
         self.assertEqual([path.read_bytes() for path in paths], before)
 
-    def test_an_untick_during_a_recording_keeps_the_preset_until_stop(self):
+    def test_a_refresh_during_a_recording_keeps_the_preset_until_stop(self):
         p3 = self.phase3
         self._cohort()
-        self._arm()
+        self._prepare()
         self._start_session()
         prepared = p3._prepared
-        self._untick()
+        self.phase3._refresh_preview()
         self.assertIs(p3._prepared, prepared)
         self.assertEqual(prepared.proposed.procedure, "c2_tone")
         self.assertFalse(p3._act_snapshot.stimulus.is_am)
-        self._rearm()
+        self._prepare()
         self.assertIs(p3._prepared, prepared)
-        self._untick()
+        self.phase3._refresh_preview()
         self.session._stop_session()
         self._settle()
         self.assertIsNone(p3._prepared)
@@ -492,7 +497,7 @@ class PresetDuringARecordingTest(_Harness):
         from tmaze.core.session.session_notes import AUTO_CONFIG_EDIT
         p3 = self.phase3
         self._cohort()
-        self._arm()
+        self._prepare()
         folder = self._start_at(0)
         frozen = p3._prepared
         cfg = _procedure(self._golden())
@@ -511,16 +516,17 @@ class PresetDuringARecordingTest(_Harness):
         self.assertEqual(self._used(folder)["cue.min_confidence"], (0.0, "phase3.json"))
         self.session._stop_session()
         self._settle()
-        self._arm()
+        self._prepare()
+        self._start_at(1)
         self.assertEqual(p3._act_snapshot.session_cap.max_minutes, 40.0)
         self.assertEqual(p3._act_snapshot.params.min_confidence, 0.9)
 
     def test_the_paused_line_shows_the_kept_preset_not_an_edited_file(self):
         p3 = self.phase3
         self._cohort()
-        self._arm()
+        self._prepare()
         self._start_session()
-        self._untick()
+        self.phase3._refresh_preview()
         edited = copy.deepcopy(PRESETS)
         edited["c2_tone"]["session_cap"]["max_trials"] = 90
         self._presets(edited)
@@ -529,40 +535,40 @@ class PresetDuringARecordingTest(_Harness):
         self.assertIn("8000/4000 Hz", p3._seq_info_var.get())
         self.assertIn("100 normal trials", p3._seq_info_var.get())
         self.assertEqual(p3._stimulus_var.get(), "tone")
-        self._rearm()                                    # resumes the same run
+        self._prepare()                                    # resumes the same run
         self.assertEqual(p3.resolved_session_cap()["max_trials"], 100)
 
-    def test_a_conflicting_change_blocks_the_next_arm_not_resume(self):
+    def test_a_conflicting_change_blocks_the_next_start_not_the_current_run(self):
         """WP-DC05d: resuming cannot recalculate the recorded procedure."""
         p3 = self.phase3
         self._cohort()
-        self._arm()
+        self._prepare()
         self._start_at(0)
         frozen = p3._prepared
-        self._untick()
+        self.phase3._refresh_preview()
         cfg = _procedure(self._golden())
         cfg["sequence"]["max_trials"] = 80             # below the preset's 100
         cfg["sequence"]["probe_blocks"]["windows"] = [[40, 60]]
         cfg["session_cap"]["max_trials"] = 60
         self._use_config(cfg)
-        self._rearm()
-        self.assertTrue(p3.is_armed())
+        self._prepare()
         self.assertTrue(self.session.is_active())
         self.assertIs(p3._prepared, frozen)
         self.assertEqual(frozen.proposed.procedure, "c2_tone")
         self.session._stop_session()
         self._settle()
-        self._open_gate()
-        self.assertFalse(p3._enable_var.get())
+        self._prepare()
+        self._start_session()
+        self.assertFalse(self.session.is_active())
         self.assertIn("exceeds schedule length", self._error_text())
 
     def test_two_sessions_back_to_back_each_record_their_own_preset(self):
         self._cohort()
         dirs = []
         for second, rat in enumerate(("600", "601", "602")):
-            self._untick()
+            self.phase3._refresh_preview()
             self._select(rat)
-            self._arm()
+            self._prepare()
             dirs.append(self._start_at(second))
             self.session._stop_session()
             self._settle()
@@ -589,7 +595,7 @@ class PresetDuringARecordingTest(_Harness):
         p3 = self.phase3
         self._cohort()
         self._tick_probe()
-        self._arm()
+        self._prepare()
         session_dir = self._start_session()
         header = dict(re.findall(r"(\w+)=(\S+)", "\n".join(
             line for line in p3._log.render_csv().splitlines()
@@ -616,13 +622,13 @@ class PresetDuringARecordingTest(_Harness):
 
 
 class PresetStartBlockTest(_Harness):
-    def test_a_presets_file_edited_after_arm_blocks_start(self):
+    def test_a_presets_file_edited_after_preview_blocks_start(self):
         self._cohort()
-        self._arm()
+        self._prepare()
         self._presets({**PRESETS, "extra": {}})
         self._assert_files_changed_refusal("phase3_presets.json")
-        self._untick()
-        self._arm()                                      # re-arm on the new file
+        self.phase3._refresh_preview()
+        self._prepare()
         self._start_session()
         self.assertTrue(self.session.is_active(),
                         self.session._status_var.get())
@@ -630,7 +636,7 @@ class PresetStartBlockTest(_Harness):
     def test_for_a_rat_without_a_preset_the_file_is_not_watched(self):
         self._cohort()
         self._select("602")
-        self._arm()
+        self._prepare()
         self._presets({**PRESETS, "extra": {}})
         self._start_session()
         self.assertTrue(self.session.is_active())
@@ -639,7 +645,7 @@ class PresetStartBlockTest(_Harness):
 class PresetRecordedTest(_Harness):
     def test_the_bundle_records_the_preset(self):
         self._cohort()
-        self._arm()
+        self._prepare()
         session_dir = self._start_session()
         used = self._used(session_dir)
         self.assertEqual(used["cue.stimulus"], ("tone", "preset:c2_tone"))
@@ -668,7 +674,7 @@ class PresetRecordedTest(_Harness):
     def test_a_session_without_a_preset_records_none(self):
         self._cohort()
         self._select("602")
-        self._arm()
+        self._prepare()
         session_dir = self._start_session()
         self.assertNotIn("cued_preset", self.session._manifest.provenance)
         self.assertNotIn("phase3_presets.json",
@@ -683,7 +689,7 @@ class PresetShownTest(_Harness):
     def _radio_states(self):
         return {str(rb.cget("state")) for rb in self.phase3._stimulus_radios}
 
-    def test_preview_follows_the_animal_id_and_arm_shows_the_run(self):
+    def test_preview_follows_the_animal_id_and_start_shows_the_run(self):
         p3 = self.phase3
         self._cohort()
         self._poll()
@@ -697,12 +703,14 @@ class PresetShownTest(_Harness):
         self.assertIn("AM noise 32/2 Hz (FAST=L)", p3._seq_info_var.get())
         self.assertEqual(p3._stimulus_var.get(), "am_noise")
         self.assertEqual(self._radio_states(), {"disabled"})
-        self._arm()
+        self._prepare()
+        self._start_at(0)
         self._poll()
         self.assertEqual(p3._prepared.proposed.procedure, "phase3.json")
-        self._untick()
+        self.session._stop_session()
         self._select("601")
-        self._rearm()
+        self._prepare()
+        self._start_at(1)
         self._poll()
         self.assertIn("c2_noise", p3._preset_var.get())
         info = p3._seq_info_var.get()
@@ -743,9 +751,9 @@ class PresetShownTest(_Harness):
         p3._procedure_var.set("pilot_auditory_am")
         self.assertIn("AM noise 32/24 Hz", p3._seq_info_var.get())
         p3._procedure_var.set("pilot_auditory_tones")
-        self._arm()
-        self.assertTrue(p3._act_snapshot.trial_config.probe.enabled)
+        self._prepare()
         record = self._bundle_settings_used(self._start_at(0))
+        self.assertTrue(p3._act_snapshot.trial_config.probe.enabled)
         self.assertEqual(record["procedure"], "pilot_auditory_tones")
         self.assertEqual(record["edits"], {})
         self.assertEqual(self._by_setting(record["settings"])["reward.reward_ul"],
@@ -796,11 +804,11 @@ class ProbeTickTest(_Harness):
         self._cohort()                           # 600: c2_tone, probe 8 in 20-60
         self._poll()
         self._tick_probe(False)                  # default on (phase3.json)
-        self._arm()
+        self._prepare()
         self.assertIsNone(p3._current_trial_config().probe)
-        self._untick()
+        self.phase3._refresh_preview()
         self._tick_probe()
-        self._arm()
+        self._prepare()
         probe = p3._current_trial_config().probe
         self.assertEqual((probe.enabled, probe.block_len, probe.windows),
                          (True, 8, ((20, 60),)))
@@ -822,10 +830,10 @@ class ProbeTickTest(_Harness):
         self._poll()
         self.assertTrue(p3._probe_tick_var.get())   # the preset's default
         self._tick_probe(False)
-        self._arm()
-        self.assertTrue(p3.is_armed())
-        self.assertIsNone(p3._current_trial_config().probe)
+        self._prepare()
         session_dir = self._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertIsNone(p3._current_trial_config().probe)
         used = self._used(session_dir)
         self.assertEqual(
             (used["sequence.probe_blocks.enabled"],
@@ -880,14 +888,14 @@ class ProbeTickTest(_Harness):
         self._cohort()
         self._poll()
         self._tick_probe(False)
-        self._arm()
+        self._prepare()
         self._start_session()
         self.session._stop_session()
-        self.assertFalse(p3.is_armed())
+        self.assertFalse(self.session.is_active())
         self.assertTrue(p3._probe_tick_var.get())        # the rat's default
         self.assertIsNone(p3._prepared)
         self.assertEqual(p3._preview.current.proposed.values()["edits"], {})
-        self._arm()
+        self._prepare()
         self.assertIsNotNone(p3._current_trial_config().probe)
 
     def _bundle_probe(self, session_dir) -> dict:
@@ -895,59 +903,56 @@ class ProbeTickTest(_Harness):
 
     def test_rat_a_unticked_then_rat_b_records_its_default(self):
         """End to end: rat A's probe unticked by hand, Stop, the next rat
-        re-armed without touching the tick; B's bundle has the probe its
+        recorded without touching the tick; B's bundle has the probe its
         default gives (on in this phase3.json; docs/decisions/0279)."""
         p3 = self.phase3
         self._cohort()
         self._select("602")
         self._poll()
         self._tick_probe(False)
-        self._arm()
+        self._prepare()
         d_a = self._start_session()
         self.session._stop_session()
         self._settle()
-        self._untick()
+        self.phase3._refresh_preview()
         self._select("600")
         self._poll()
-        self._arm()
+        self._prepare()
         d_b = self._start_session()
         self.assertEqual(
             (self._bundle_probe(d_a)["enabled"],
              self._bundle_probe(d_b)["enabled"]), (False, True))
         self.assertIsNotNone(p3._seq.cfg.probe)
 
-    def test_a_start_after_stop_waits_for_a_re_arm_with_default_probe(self):
+    def test_a_start_after_stop_uses_default_probe(self):
         """Stop resets the tick; the first bundle keeps the operator's choice."""
         p3 = self.phase3
         self._cohort()
         self._select("602")
         self._poll()
         self._tick_probe(False)
-        self._arm()
-        seq = p3._seq
+        self._prepare()
         d1 = self._start_at(0)
+        seq = p3._seq
         self.session._stop_session()
         self._settle()
         self._poll()
-        self.session._start_session()
-        self._settle()
-        self.assertFalse(self.session.is_active())       # refused
-        self.assertIn("arm Phase 3 first", self.session._status_var.get())
         self.assertTrue(p3._probe_tick_var.get())        # 602's default
-        self._arm()
+        self._prepare()
         d2 = self._start_at(1)
         self.assertIsNot(p3._seq, seq)                   # a fresh run
         self.assertNotEqual(d1, d2)
         self.assertFalse(self._bundle_probe(d1)["enabled"])
         self.assertTrue(self._bundle_probe(d2)["enabled"])
 
-    def test_the_tick_is_locked_while_armed_and_the_run_keeps_its_value(self):
+    def test_the_tick_is_locked_while_recording_and_the_run_keeps_its_value(self):
         p3 = self.phase3
         self._cohort()
         self._poll()
         self.assertEqual(str(p3._probe_tick_box.cget("state")), "normal")
         self._tick_probe()
-        self._arm()
+        self._prepare()
+        self._start_session()
         self._poll()
         self.assertEqual(str(p3._probe_tick_box.cget("state")), "disabled")
         p3._probe_tick_box.invoke()              # a disabled tick cannot change
@@ -955,19 +960,19 @@ class ProbeTickTest(_Harness):
         self._poll()
         self.assertTrue(p3._probe_tick_var.get())        # shows the run's
 
-    def test_a_paused_recording_keeps_the_first_arms_value(self):
+    def test_a_paused_recording_keeps_its_start_value(self):
         p3 = self.phase3
         self._cohort()
         self._poll()
         self._tick_probe()
-        self._arm()
+        self._prepare()
         self._start_session()
-        self._untick()                           # pause inside the recording
+        p3.set_paused(True)
         self._poll()
         self.assertEqual(str(p3._probe_tick_box.cget("state")), "disabled")
         frozen = p3._prepared
         p3._probe_tick_box.invoke()
-        self._rearm()                            # resume
+        p3.set_paused(False)
         self.assertIs(p3._prepared, frozen)
         self.assertTrue(p3._prepared.schedule.state.probe_enabled)
         self.assertIsNotNone(p3._current_trial_config().probe)

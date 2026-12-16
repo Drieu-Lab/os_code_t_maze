@@ -29,17 +29,17 @@ cue calibration and verify the sound on the empty rig before use.
 
 **Dev:** the standard cued reward is 70 µL of 10% sucrose at center
 (365 ms with the supplied calibration). Check the physical setup before
-arming. The [preparation checks](config-reference.md#experimental-preparation-in-dev-wp-dc04)
-can compare your declarations, not inspect a reservoir. **Arm is still
-required and can activate the task before Start.**
+Start. The [preparation checks](config-reference.md#experimental-preparation-in-dev-wp-dc04)
+can compare your declarations, not inspect a reservoir. **Start session**
+is the only way to activate a task in dev. There is no Arm step
+([ADR-0299](decisions/0299-start-only-activation.md)).
 
 - The rig PC is on, the Due is plugged in, and the camera is powered.
 - No rat is on the maze until the checklist says so.
 - **Roster or reward-calibration changes come before the rat, not during.** Don't
   save Roster changes in the Records Manager, and don't run `reward_calibrate`,
-  while a rat is on the maze. The rig reads both files when you arm Phase 3; a
-  change after that blocks the next **Start session** until you re-arm (see the
-  warnings table), and re-arming after a Stop restarts the trial sequence.
+  while a rat is on the maze. Both tasks recheck the preview at Start. If an
+  input has changed, check the revised plan before pressing Start again.
 - Never use the legacy `maze_gui` window to give water during a session: the
   session does not count that water.
 
@@ -93,14 +93,14 @@ required and can activate the task before Start.**
    - **Phase 3 Cued**: the cued left/right task.
    - **Rules Shaping**: the Phase 1 / 2a / 2b shaping rules.
    - **Free Recording**: the rat on the maze with no task. Camera, serial log and
-     settings are recorded; nothing is armed and the rig gives no reward on
+     settings are recorded; neither task is enabled. The host gives no reward on
      its own, so give water with **Solenoid test** (each press is counted).
-     Picking it disarms Phase 3 and the rules. Start needs `Mode: Free Roam`;
+     Start needs `Mode: Free Roam`;
      the stage is `Free`; the summary lists the hand-given water and the
      notes only (ADR-0284). Nothing else to set on the Task tab: go to the
      Session panel.
 
-   Before Start, switching controllers waits for the old controller to finish.
+   Switching controllers clears the old draft and checks for pending cue silence.
    If **Controller switch stopped** appears, the selection has not changed.
    Keep the rat off the maze, confirm silence, then use **Quit rig** and
    relaunch (step 9). Do not start another recording in that window.
@@ -117,7 +117,7 @@ required and can activate the task before Start.**
      sound pair, HIGH/FAST side, reward volume and calculated valve time,
      top-ups, trial and minute limits, probe window and drawn start.
      For tones, HIGH must exceed LOW both in the requested pitches and in
-     the calibrated commands. If refused, check both pairs before arming.
+     the calibrated commands. If refused, check both pairs before Start.
      Only dummy `000` lets you explicitly pick left or right. For a real
      animal with a missing or wrong side, correct the Roster, not the preview.
    - For one run, **Edit this session** unlocks the controls on the tab.
@@ -127,7 +127,7 @@ required and can activate the task before Start.**
      daily target stay put. Select an edited row and click **Undo selected**
      to revert it, or **Reset session edits** to revert all. Changing the
      animal, controller or procedure discards edits even if you switch back.
-   - **Probe this session** is a shortcut before Arm; no need to unlock
+   - **Probe this session** is a shortcut before Start; no need to unlock
      the other controls. Unticked means no probe. In the auditory pilots
      the drawn trial is the earliest possible trigger: the first eligible
      correct choice at or after it goes unrewarded, then the next ten
@@ -135,7 +135,7 @@ required and can activate the task before Start.**
      The Rig view's **Disable probes** button is available only during
      recording, when the change can be saved as a session note.
    - Check both trial ribbons (Rig and Task) and scroll **Planned trials**
-     before arming. They show the same initial order. **Provisional** means
+     before Start. They show the same initial order. **Provisional** means
      probes or corrections can change later trials. Refreshing or editing
      the reward keeps the seed; **New** deliberately redraws it.
    - For a lasting change, open **Settings and sources → Edit shared
@@ -145,12 +145,14 @@ required and can activate the task before Start.**
      affected roster assignments. A base change can affect everyone.
      **Reload** cancels the shared edit. If only some animals need a lasting
      difference, [create and assign a separate variant](config-reference.md#five-pilot-procedures-dev-preparation-only).
-   - Resolve any warning, check **This session**, then tick **Arm Phase 3**.
-     Arm fixes the settings, seed, sound calibration and reward duration.
-     Before Start, untick Arm to make changes, then recheck and re-arm.
-     During recording, re-ticking resumes the same run, with the same
-     settings. Stop before changing them. If Start reports a
-     partial folder, keep it, check storage and confirm the task is disarmed.
+   - Resolve any warning and check **This session**. Start fixes the seed,
+     settings, sound calibration and reward duration. Stop before changing
+     them. Recording can start while the task waits for Free Roam, tracking
+     or a valid zone map; check the task status as well as the recording.
+     `gated:` names a missing condition. `waiting for tracking frame`
+     means the checks passed but the task has not seen a new frame yet.
+     After Start or a gate reopening, the tracker must see the rat at
+     the hub before a departure up the stem can start a trial.
 4. **Rules Shaping (dev, [ADR-0293](decisions/0293-shaping-preview.md)):**
    choose the Animal ID and **Phase** by its key. Set **Reward** in the
    Session panel to the exact loaded liquid (normally `10% sucrose`).
@@ -159,7 +161,7 @@ required and can activate the task before Start.**
    - Compare **Usual** with **This session**. Check the volume, port and
      calculated duration, e.g. 70 µL = 365 ms on today's center curve.
      A conflicting roster volume, missing measurement or different liquid
-     blocks preparation. Resolve the discrepancy before arming.
+     blocks preparation. Resolve the discrepancy before Start.
    - For a temporary change choose **Edit this session**. Select a changed
      setting and click **Undo selected**, or **Reset session edits** for all.
      Changing animal, controller or procedure, Reload and Stop discard edits.
@@ -167,19 +169,16 @@ required and can activate the task before Start.**
      discarding temporary edits. **Save shared changes** lists the differences
      and potential users. Cancel unless this is intended for everyone who
      selects the procedure. Tell the developer about the tracked change.
-   - Check the preview, then tick **Arm rules**. Start still requires Arm.
-     Unticking and re-ticking inside a recording keeps the same run. Stop
-     before changing settings. If Start reports a partial folder, keep the
-     rat off the maze, retain the folder, check storage and confirm the task
-     is disarmed. If Stop is incomplete, use **Quit rig** before retrying.
+   - Check the preview and confirm Free Roam. Start fixes the rules and
+     reward settings for this recording. Stop before changing them.
    - **Phase 1** and **Habituation** give one free reward the first time the rat
      reaches the well after **Start session**. A rat already at the well gets
      it after it leaves the hub and comes back. The Stop summary lists it as
      "incl. 1 first-reward pulse".
    - **Habituation** starts with a 20-minute limit only. Other shipped
      shaping phases start with **150 rewards or 45 minutes** from **Start
-     session**, whichever comes first. The status line under
-     **Arm rules** counts down (`cap: 87/150 · 22:10/45:00`). Lick top-ups
+     session**, whichever comes first. The Rules status line counts down
+     (`cap: 87/150 · 22:10/45:00`). Lick top-ups
      and your **Solenoid test** presses are not counted. The Guided and
      Independent benchmark (105 earned in 45 training minutes) is separate
      from both limits. It never moves the animal on automatically.
@@ -188,7 +187,7 @@ required and can activate the task before Start.**
 
 1. **Trainer:** your initials. **Reward:** the liquid in the reservoir
    (`10% sucrose` or `water`). It must match the prepared procedure.
-   If it is wrong, disarm before correcting it and preparing again.
+   Correct any mismatch and check the revised preview before Start.
 2. Check the bold **Mode:** readout matches what you picked on the Task tab.
 3. Check **Disk: ... GB free** is not red.
 
@@ -200,19 +199,22 @@ required and can activate the task before Start.**
    session clock starts only after this box closes.
    Start checks the preview again after each question, including the Bench
    confirmation. If it changed, keep the rat off the maze. Check the revised
-   procedure, side, reward, limits and planned trials before arming again.
+   procedure, side, reward, limits and planned trials before pressing Start again.
    An invalid animal ID clears session edits, even an unfinished number.
    Check the ID and re-enter only the changes you still intend.
 3. Start checks the required files and waits for the video writer and frame
    log, including in Bench and Free. Do not start a separate camera recording.
    Wait for `ACTIVE <session id>`, check the ID and resolve any warnings in
    `[...]` before placing the rat on the maze. If Start is refused, keep the
-   rat off the maze. **An armed task can still run without recording.**
-   If the rat was already on the maze or the task may have run, disarm the
-   task, remove the rat if present and **do not simply retry**. Note any
-   possible trials and rewards in the rig log and review them with the session
-   lead before preparing a fresh run. Activity can be missing from the record
-   or carried into a retry; do not assume zero water.
+   rat off the maze. Neither host task runs during preparation or after a
+   failed Start. Check **Free Roam** and task readiness before training:
+   the board can run its own task in other modes. If any activity was
+   possible, remove the rat, note possible trials and rewards in the rig log
+   and review them with the session lead before retrying. Do not assume zero
+   water. Keep any partial folder (see warnings below).
+   For both tasks, the body tracker starts a fresh position estimate when
+   the task opens or reopens. It may briefly show `ACQUIRING`. Check that
+   tracking has locked onto this rat before expecting a choice to count.
 4. **Notes...** for anything about this rat and session. **Rig note...** for
    things about the rig itself (see "Rig notes" below).
 5. Give hand rewards from **Solenoid test** only after Start. From then until
@@ -230,13 +232,13 @@ required and can activate the task before Start.**
 
 1. Take the rat out, then press **Stop session** (or **STOP SESSION - cap
    reached**). Stop blocks automatic cues and rewards, finishes saving events
-   already received, unticks Arm and waits for video to finish. The Phase 3
+   already received and waits for video to finish. The Phase 3
    results stay visible, read-only. Wait for **session ended**. If you see
    **Stop incomplete**, keep the rat off the maze and press Stop again.
-   Start, Arm and **Solenoid test** are blocked until Stop finishes.
+   Start and **Solenoid test** are blocked until Stop finishes.
    If the warning persists, leave the window open and contact the session lead.
    If **CUE_OFF not sent** appears, keep the rat off the maze and check the
-   broker connection. The rig retries even without tracking. **Arm Phase 3**
+   broker connection. The rig retries even without tracking. **Start session**
    is refused while the command still cannot be sent. Confirm the tone has
    actually stopped before preparing another session or quitting.
 2. There is no summary pop-up. The water earned, the daily target and the
@@ -248,29 +250,27 @@ required and can activate the task before Start.**
 ### 8. Next rat
 
 - Change **Animal ID**.
-- **Phase 3 Cued: arm again for every rat.** Stop clears session edits.
+- **Phase 3 Cued:** Stop clears session edits.
   Check the procedure, cue side, reward, limits, probe and new schedule as
   in step 4. A pinned seed can repeat the order; **New** draws a fresh one.
-- Changing Animal ID before Start disarms Phase 3. Check the new
-  preview before re-arming.
+- Changing Animal ID clears the draft. Check the new preview.
 - Recording the *same* rat again (for example after a camera problem) also
-  needs a new Arm after Stop. Each recording gets its own trial order and
-  session limit, and **Probe this session** goes back to the rat's default.
+  gets a new trial order and session limit. **Probe this session** goes
+  back to the rat's default.
   To shorten only this run, click **Edit this session**, change the
-  limit, check the preview, then tick Arm. At Start a
+  limit and check the preview. At Start a
   note on the timeline names the rat's earlier Phase 3 sessions today (since
   Experiment Control was opened), with their trials, task water and probe;
   each session's summary counts only its own water, so add the day's
   summaries together when you set the supplement.
 - There is no **Restart** button (ADR-0298). To begin again, even for the same
-  rat, click **Stop**, re-arm and click **Start**: the new recording gets its
+  rat, click **Stop**, review the preview and click **Start**: the new recording gets its
   own folder, a fresh trial order and a fresh session limit, so a rat can never
   earn a second cap's worth of water inside one recording. Old recordings that
   used Restart (files ending `_r1`) still open and report their earlier runs'
   water as before.
-- Rules Shaping: Stop unticks **Arm rules**; tick it again **after** changing
-  the Animal ID and checking the preview. Start refuses a rat the rules were not armed for ("Session - re-arm
-  the rules for this rat").
+- **Rules Shaping:** check the animal, phase, liquid and reward line.
+  A new recording starts with fresh rule history and its own limit.
 - Repeat from step 5.
 
 ### 9. End of day
@@ -283,7 +283,7 @@ the maze and press **Stop** again. Wait for **session ended** before quitting
 again. If Stop still fails, leave the windows open and contact the session lead.
 If you see **Quit paused**, a cue may still be sounding, even before Start.
 Keep the rat off the maze and leave the windows open for the automatic silence
-retry. Changing controllers, arming and starting another recording are blocked.
+retry. Changing controllers, starting another recording are blocked.
 Check the broker connection, confirm silence and try quitting again. If it
 persists, contact the session lead. Relaunch before training.
 
@@ -308,27 +308,20 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 
 | You see | What to do |
 |---|---|
-| **Session - Phase 3 not armed** | Task tab, tick **Arm Phase 3**, press Start again. |
-| **Session - rig not in Free Roam** | Rig view, click **Free Roam**, press Start again. |
-| **Session - re-arm Phase 3 first** | A prepared input changed after Arm. Verify the updated preview, liquid, reward, calibration and mapping, then re-arm before Start. |
-| **Session - re-arm Phase 3 for this rat** | Disarm, check the Animal ID, procedure and preview, then arm for the correct animal. Confirm tracking is on and the rig is in Free Roam before Start. |
-| **Session - Phase 3 re-arm not applied yet** | You re-ticked **Arm Phase 3**, but the fresh run has not begun. It begins once the task can run: usually tracking on and the rig in Free Roam; the Phase 3 status line names what is missing. Fix it, wait a moment, press Start again. |
-| **Session - rules not armed** | Task tab, tick **Arm rules**, press Start again. For a recording with no rules, pick **Free Recording** instead. |
-| **Session - re-arm the rules for this rat** | The rules were armed for another rat (the message names both). Untick and re-tick **Arm rules**, check the reward line, press Start. |
-| **Session - re-arm the rules first** | A shaping input changed. Reload if prompted, check the phase and reward line, then arm again before Start. |
-| **Session - review changes** | Nothing was recorded. Check the ID, mode, Bench choice and any revised preview or error. Arm again for training, then press Start. |
+| **Session - rig not in Free Roam** | In Rig view click **Free Roam**, wait for `Mode: Free Roam`, recheck the preview and press Start again. |
+| **Session - review changes** | Nothing was recorded. Check the ID, mode, Bench choice, physical liquid, calibration and revised preview. Resolve errors and press Start again. |
 | **Session - shutdown incomplete** | Keep the rat off the maze, confirm cue silence and retry **Quit rig**. Do not start another session. |
-| **Session - check failed** | The task tab hit an error while checking its settings (the message names the tab and the error). Untick and re-tick **Arm Phase 3** or **Arm rules**, press Start. If it shows again, stop and report it with the message text. |
+| **Session - check failed** | Check the named task and preview. If the error repeats, stop and report the message. |
 | Session summary note: "the ... tab's task data could not be read" | The summary has no trials, task water or water target. Count the rewards by hand (the file in the session's `task` folder lists them) before setting the supplement, and report it. |
-| **Arm rules** or **Arm Phase 3**: "no measured curve" | Check the actual port and liquid against the declaration and procedure. If the measurement is missing, stop and ask for calibration. Do not choose a different liquid to get past the warning. |
-| **Reward** changed after Arm | Before Start this disarms Phase 3. Check the actual liquid and prepare again. During recording it cannot change the armed duration; Stop before changing the setup. |
+| **Task preview**: "no measured curve" | Check the actual port and liquid against the declaration and procedure. If the measurement is missing, stop and ask for calibration. Do not choose a different liquid to get past the warning. |
+| **Reward** changed | Check the liquid in the line and the revised preview. Stop before changing the setup during a recording. |
 | **Pre-session weight** | Enter today's weight, or confirm starting without one. |
-| **Arm Phase 3**: "phase3.json could not be used" | Check `host/phase3.json` for a typo or unknown key. Fix it, press **Reload**, check the preview and arm again. |
+| **Phase 3**: "phase3.json could not be used" | Check `host/phase3.json` for a typo or unknown key. Fix it, press **Reload**, check the preview and press Start again. |
 | **Phase 3**: unknown procedure or missing side | Verify **Procedure**, then the Roster's **cued preset** key and **cue mapping**. Check the named block in `host/phase3_presets.json`. Do not clear an assignment just to bypass a refusal. |
 | **Controller** / **Switch training mode**: "Stop the session first." | You tried to change the controller or the firmware mode mid-session. Stop first. |
-| **Start failed** | Keep the rat off the maze. Check that the task is disarmed and silent. If any activity was possible, follow step 6.3. Preserve the partial folder; never remove `START_FAILED.txt`, even if you see a manifest. Check the named file, storage and Camera. Finish any independent recording separately. Wait for the writer to close. Once resolved, review the preview and edits, arm the task again if applicable, then start a new recording. |
-| **Start failed: cue may still be sounding / cleanup incomplete** | Keep the rat off the maze. Check sound and the broker connection. Use **Quit rig** and retry Quit after reconnecting. Verify silence. Do not press Start or rearm to clear this warning. This also applies after a folder collision. |
-| **Session - recording already exists** | Recording did **not** start. Leave the existing folder untouched, even if empty. If the rat was on the maze or activity was possible, follow step 6.3 before retrying. Otherwise keep the rat off the maze, check Animal ID, wait a second, review the preview and arm the task again before Start. If this repeats, check the computer clock. |
+| **Start failed** | Keep the rat off the maze. Check that the task is inactive and silent. If any activity was possible, follow step 6.3. Preserve the partial folder; never remove `START_FAILED.txt`, even if you see a manifest. Check the named file, storage and Camera. Finish any independent recording separately. Wait for the writer to close. Once resolved, review the preview and edits, then start a new recording. |
+| **Start failed: cue may still be sounding / cleanup incomplete** | Keep the rat off the maze. Check sound and the broker connection. Use **Quit rig** and retry Quit after reconnecting. Verify silence. Do not press Start to clear this warning. This also applies after a folder collision. |
+| **Session - recording already exists** | Recording did **not** start. Leave the existing folder untouched, even if empty. If the rat was on the maze or activity was possible, follow step 6.3 before retrying. Otherwise keep the rat off the maze, check Animal ID, wait a second, review the preview before Start. If this repeats, check the computer clock. |
 | **Session - cannot create recording folders** | Recording did **not** start. Disarm any task and keep the rat off the maze. If the rat was on the maze or activity was possible, follow step 6.3. Leave partial folders untouched. Check **Storage...**, drive availability, free space and write access before preparing a new session. |
 | **Storage**: "Can't change the recordings folder while a session is running." | Change it between sessions. |
 | Camera: "The video writer has stopped - not recording." | Stop the session, restart Experiment Control. |
@@ -382,7 +375,7 @@ Recorded trials and pulse widths are still usable. An older recording marked
 
 ### A settings file is broken
 
-The start-up "settings files" list or the red arm line names it. For a file
+The start-up "settings files" list or the task warning names it. For a file
 tracked in git (most of `host/*.json`), see what changed and undo it:
 
 ```

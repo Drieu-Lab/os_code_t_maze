@@ -17,7 +17,8 @@ so the session records the settings it ran with.
 
 Both [shaping](decisions/0293-shaping-preview.md) and
 [cued](decisions/0294-prepared-cued-session.md) use the same prepared
-settings for preview, Arm and recording. Arm is still required.
+settings for preview and recording. Only [Start session](decisions/0299-start-only-activation.md)
+activates the selected task, after confirming the recording.
 
 At [Start](decisions/0295-recheck-session-preview.md) and after each
 confirmation, both tasks read the current inputs again. Changing even a
@@ -91,7 +92,7 @@ set its cue mapping and save. Leave **Procedure** blank to follow the roster.
 
 | Level | Files | Before the next live rat |
 |---|---|---|
-| **Between sessions** (through the GUI where one exists) | `resources:records/animal/animals.json` (Roster tab), `host/operators.json`, `host/note_tags.json`, `host/session_ignore.json`, `host/rig_log_categories.json`; geometry and cue calibration through their Setup tabs (`zones.json`, `roi_polygon.json`, `landmarks.json`, `rig_scale.json`, `cue_calibration.json`) | Check the preview and arm again. |
+| **Between sessions** (through the GUI where one exists) | `resources:records/animal/animals.json` (Roster tab), `host/operators.json`, `host/note_tags.json`, `host/session_ignore.json`, `host/rig_log_categories.json`; geometry and cue calibration through their Setup tabs (`zones.json`, `roi_polygon.json`, `landmarks.json`, `rig_scale.json`, `cue_calibration.json`) | Check the preview before pressing Start. |
 | **Test first** | `host/phase3.json`, `host/phase3_presets.json` (re-calibrate the speakers if a frequency changes), `host/rules.json`, `host/reward_calibration.csv` (measure with `reward_calibrate`), `host/dlc_head.json`, `host/recordings_roots.json`, `host/derivatives_root.json` | Run `host\run_tests.bat`, then a short session with animal `000` on the empty maze. |
 | **Developer review** | `firmware/common/rig_config.h` and the firmware, `host/led_board_layout.json`, `host/dlc_offline.json`, any Python file | A code change with review, then a gate (see [`../AGENTS.md`](../AGENTS.md)). |
 
@@ -104,7 +105,7 @@ set its cue mapping and save. Leave **Procedure** blank to follow the roster.
    365 ms on the supplied center sucrose curve). Never use a typed width,
    `daily_water_ml` or `water_at_chance_fraction` to size a prepared reward.
    Check **Reward** and each used port against what is physically loaded.
-   Changing a field or calibration after Arm cannot resize a running reward.
+   Changing a field or calibration after Start cannot resize a running reward.
 2. **HIGH tone / FAST noise side:** `animals.json` `high_tone_is_left`
    wins. A named procedure requires that mapping. Only the base procedure
    can fall back to `phase3.json` `sequence.high_tone_is_left` when unset.
@@ -112,7 +113,7 @@ set its cue mapping and save. Leave **Procedure** blank to follow the roster.
    override for a real animal.
 3. **Sound:** start with `phase3.json`, apply the selected preset, then
    permitted session edits. `cue_calibration.json` supplies the commanded
-   frequencies and gains for tones or the AM gain. Arm keeps these values
+   frequencies and gains for tones or the AM gain. Start keeps these values
    with the prepared schedule through Stop. Missing active calibration
    blocks preparation; there is no full-volume fallback.
 4. **Minimum gap between rewards:** Phase 3 uses `phase3.json`
@@ -139,10 +140,10 @@ silently:
 - Experiment Control lists it at start-up ("Experiment Control - settings
   files"), with what the rig does instead.
 - A broken or mistyped `host/phase3.json` (an unknown key is a typo) stops
-  Phase 3 from arming and saving. The Phase 3 tab says why. The same holds
+  Phase 3 from starting and saving. The Phase 3 tab says why. The same holds
   for `host/rules.json` and the Rules tab (ADR-0282).
 - A failed read of the roster or a required calibration blocks preparation.
-  Restore the input and check the preview before arming.
+  Restore the input and check the preview before Start.
 - A file that is simply missing usually means "use the defaults" (noted in each
   entry below).
 
@@ -193,7 +194,7 @@ for rats `600` and `601` (AM noise 32 / 2 Hz, probe on, 40-100 / 10 trials,
 limit 120 trials / 60 min: their settings of 2026-12-04 to 12-09), used once
 their roster cells name them.
 - Only a session using a named procedure depends on this file. After a
-  change to a required input, recheck the preview and arm again.
+  change to a required input, recheck the preview before pressing Start.
 
 **`host/rules.json`** (tracked; in the bundle, as the rules that ran). The
 Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
@@ -211,7 +212,7 @@ Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
   settings record show the values that run. Save completes the edited
   profile only. Required pilot settings cannot be supplied by legacy defaults.
 - Strict: an unknown key is refused (it is usually a typo); the tab has no
-  profiles, **Arm rules** is refused, and the start-up list names the file.
+  profiles, **Start session** is refused, and the start-up list names the file.
   The old names `cooldown_ms` and `prime_on_arrival` are refused too, with the
   new key to use. `min_confidence` belongs only in a landmark rule and in
   `defaults`. Keys starting with `_` are notes and are allowed. A `debias`
@@ -231,7 +232,7 @@ Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
   150 rewards / 45 min on Phase 1, 2a and 2b. Edited in the Rules editor's
   **Session limit** row (an empty box removes that side). Read at Session
   Start: a Save, Reload or Phase switch applies from the next recording. A
-  value the rig cannot read is a load error and **Arm rules** is refused
+  value the rig cannot read is a load error and **Start session** is refused
   (ADR-0273).
 - Broken: the Rules tab has no profiles and the start-up list names the file.
 
@@ -245,7 +246,7 @@ Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
 the resolved pulse width and its source). Measured dispensed volume per
 pulse width, per port and liquid.
 - Edit: `python -m tmaze.tools.reward_calibrate` (never with a rat on the maze).
-- Bad rows are skipped and named on the red arm line. Re-read at every arm.
+- Invalid calibration rows block preparation. Check the named row before Start.
 
 **`resources:records/animal/animals.json`** (records repo; not in the bundle;
 the rat's resolved values go into `config/animal_state.json` and the trial file
@@ -257,7 +258,7 @@ cued preset (blank = none; the Roster tab's "cued preset" drop-down). Schema v6 
 columns in [`records-schema.md`](records-schema.md).
 - Edit: Records Manager, **Roster** tab, then **Commit records**. Older rig code
   keeps fields it doesn't know (ADR-0242), except code from before Gate 1a.
-- Read at Session Start (id check) and at every Phase 3 arm.
+- Both tasks read the roster for the preview and check it again at Session Start.
 
 ### Maze geometry and tracking
 

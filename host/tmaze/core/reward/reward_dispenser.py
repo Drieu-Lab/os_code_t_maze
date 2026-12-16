@@ -352,6 +352,11 @@ class WellDispenser:
         self._credit_primed = True
         return self._fire(now, "prime")
 
+    def cancel_prime(self) -> None:
+        """An unsent prime cannot authorize a top-up here or on arrival (ADR-0299)."""
+        self._credit_primed = False
+        self._primed_this_visit = False
+
     # ------------------------------------------------------------------ tick
     def visit_tick(self, task, *, credit_pending: bool) -> DispenseResult:
         """Advance the OUTSIDE/AT_WELL visit lifecycle; prime on arrival if the

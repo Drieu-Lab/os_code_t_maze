@@ -1,11 +1,10 @@
 """Shaping reward typed in microlitres (docs/decisions/0263).
 
-The Rules tab sizes each rule's reward when "Arm rules" is ticked: the rat's
-roster ``reward_ul``, else the profile rule's ``reward_ul``, else its typed
-``pulse_ms``. A volume becomes a width through the measured calibration with
-the same two steps the cued task uses. These tests check that precedence, that
-70 uL of sucrose at the centre fires what the cued task would fire, and the
-refusals.
+These tests check reward sizing, including roster and profile precedence,
+calibration refusals and agreement with the cued task for 70 uL of sucrose
+at the centre. Session Start checks the actual preview, not an armed rule
+list (ADR-0299). See test_session_rules_wiring for changed animals, aliases,
+changed files and switching to Phase 3.
 
 Run from host/:  python -m unittest tests.test_rules_reward_ul
 """
@@ -19,8 +18,6 @@ import unittest
 from tmaze.core import rules_engine as re_
 from tmaze.core.phase3 import session_cap
 from tmaze.core.reward import reward_volume
-from tmaze.core.session import session_start
-from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
 
 HOST = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUCROSE = "sucrose_10pct"
@@ -249,7 +246,7 @@ class DescribeRuleRewardsTest(unittest.TestCase):
                 self.assertIn("(blank Animal ID)", text)
         self.assertEqual(re_.describe_rule_rewards([]), ("", False))
 
-    def test_a_tab_arm_says_the_reward_was_typed(self):
+    def test_a_typed_reward_names_the_rules_tab(self):
         text, from_roster = re_.describe_rule_rewards(
             [self._reward(re_.REWARD_SOURCE_PROFILE_UL)], typed=True)
         self.assertEqual(text, "Reward 70 uL = 365 ms (typed on the Rules "
@@ -293,38 +290,6 @@ class ShippedFilesTest(unittest.TestCase):
                                    r.ignored_pulse_ms) for r in rewards},
                                  {(re_.REWARD_SOURCE_PROFILE_UL, 70.0, 365,
                                    None)})
-
-
-class StartRefusalTest(unittest.TestCase):
-    def test_rules_armed_for_another_rat_are_refused(self):
-        refusal = session_start.rules_animal_mismatch_refusal(
-            MODE_RULES, start_animal="601", armed_animal="600")
-        self.assertEqual(refusal.status,
-                         "blocked: rules armed for 600 - re-arm for 601")
-
-    def test_same_rat_unarmed_or_phase3_is_not_refused(self):
-        for mode, start, armed in ((MODE_RULES, "600", "600"),
-                                   (MODE_RULES, "601", None),
-                                   (MODE_PHASE3, "601", "600")):
-            with self.subTest(mode=mode, start=start, armed=armed):
-                self.assertIsNone(session_start.rules_animal_mismatch_refusal(
-                    mode, start_animal=start, armed_animal=armed))
-
-    def test_aliases_are_compared_through_the_roster(self):
-        normalize = {"rat 600": "600", "600": "600"}.get
-        self.assertIsNone(session_start.rules_animal_mismatch_refusal(
-            MODE_RULES, start_animal="Rat 600", armed_animal="600",
-            normalize=lambda raw: normalize(raw.strip().lower())))
-
-    def test_a_file_changed_since_arm_is_refused(self):
-        refusal = session_start.rules_files_changed_refusal(
-            MODE_RULES, ["animals.json"])
-        self.assertIn("animals.json changed since the rules were armed",
-                      refusal.status)
-        self.assertIsNone(session_start.rules_files_changed_refusal(
-            MODE_RULES, []))
-        self.assertIsNone(session_start.rules_files_changed_refusal(
-            MODE_PHASE3, ["animals.json"]))
 
 
 if __name__ == "__main__":

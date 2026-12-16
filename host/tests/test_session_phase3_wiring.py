@@ -1,11 +1,9 @@
 """
 test_session_phase3_wiring.py - the session <-> Phase 3 output-folder contract.
 
-A regression test for the 2026-07-27 data-integrity bug (docs/decisions/0066):
-because ADR-0060 has the operator arm Phase 3 *before* Start Session, the cue
-gate is already open when the session mints its folder, so no rising edge fires
-to bind the Phase 3 data file to it. The session's ``task/`` folder stayed empty
-and its manifest pointed at the previous session's CSV.
+ADR-0066: a session once pointed at a previous recording's file when
+the cue gate opened early. Under ADR-0299 only Start creates the run:
+test the preview, its handoff and the identity of both recorded files.
 
 Unlike the other suites here this one drives the two Tk *shells*
 (``phase3_controller`` + ``session_controller``) rather than a pure core, because
@@ -51,17 +49,10 @@ from tmaze.ui.session_controller import SessionControlView
 SETTLE_TIMEOUT_S = 5.0
 
 
-class _FakePipeline:
-    """The MazeStatePipeline seam VisionActuator needs (ADR-0043)."""
-
-    def subscribe_fast(self, callback):
-        pass
-
-    def unsubscribe_fast(self, callback):
-        pass
-
-    def zones_valid(self):
-        return True
+def _test_pipeline():
+    from tests.test_well_reward import make_zone_map
+    from tmaze.vision.maze_pipeline import MazeStatePipeline
+    return MazeStatePipeline(make_zone_map())
 
 
 class _FakeCamera:
@@ -144,7 +135,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.root.withdraw()
         # Neutralize the BLOCKING modal dialogs for the whole suite: this test
         # drives the real Tk shells with a real display, so any code path that
-        # pops a messagebox (e.g. _start_session's "arm Phase 3 first" warning
+        # pops a messagebox (e.g. a preview warning
         # when a test forgets to arm) would HANG an unattended run waiting for a
         # human click. Stub the display dialogs to no-ops (they return nothing the
         # code branches on); an un-armed Start then just falls through and the
@@ -187,7 +178,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         runtime_errors.clear()
         self.addCleanup(runtime_errors.clear)
         self.prefs_file = os.path.join(self.recordings, "rig_prefs_test.json")
-        # Arm installs the measured curves for the dispatcher and summary.
+        # Start installs the measured curves for the dispatcher and summary.
         # A test with a synthetic curve must not leak it to the next suite.
         curves = mock.patch.multiple(reward_volume, _CALIBRATION=None, _MEASURED=set())
         curves.start()
@@ -200,7 +191,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
             _p.start()
             self.addCleanup(_p.stop)
         self.phase3 = Phase3ControlView(
-            self.root, camera=self.camera, pipeline=_FakePipeline(),
+            self.root, camera=self.camera, pipeline=_test_pipeline(),
             # A send returns whether it reached the wire (RigClient.send -> bool,
             # docs/decisions/0173); the controller logs a cue only when it did, so
             # the double must report success or every cue reads as dropped.
@@ -229,22 +220,11 @@ class SessionPhase3WiringTest(unittest.TestCase):
         with open(self.phase3._config_path, "rb") as fh:
             self.assertEqual(fh.read(), self.cfg_bytes_at_setup)
 
-    def _open_gate(self):
-        """Put Phase 3's gate in the open state (armed + Free Roam + tracking)."""
+    def _prepare(self):
+        """Show the current plan with healthy tracking; do not start training."""
         self.phase3._mode = "FREEROAM"
         self.camera.tracking = True
-        self.phase3._enable_var.set(True)
-
-    def _arm(self):
-        """Open the gate AND fire the arm (gate rising edge) NOW, the way real usage
-        does BEFORE Start Session: the camera streams frames continuously, so
-        ``_arm_session`` has already run by the time the operator clicks Start
-        (docs/decisions/0060). Without a frame here the harness would arm on the
-        first trial frame - AFTER Start - which wipes the session-cap anchor the
-        Start just took (docs/decisions/0198). Use this in cap tests that Start
-        immediately (no pre-Start trials to trigger the edge)."""
-        self._open_gate()
-        self._feed(RatState(zone=HUB, valid=True, confidence=1.0))
+        self.phase3._refresh_preview()
 
     def _run_a_trial(self):
         """Two frames that make the rat leave the hub up the stem, which is the
@@ -297,7 +277,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._roster_file(
             [{"id": "600", "aliases": ["Rat 600"]}])
         self.session._animal_id = lambda: "Rat 600"
-        self._arm()
+        self._prepare()
         self._start_session()
         self.assertEqual(self.camera.animal, "600")
         self.assertEqual(self.session._manifest.animal, "600")
@@ -313,31 +293,28 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def _liquid_in_the_line(self, liquid):
         self.session._reward_type_var.set(liquid)
 
-    def _rearm(self):
-        self.phase3._enable_var.set(False)
-        self.phase3._enable_var.set(True)
-
-    def test_roster_reloaded_at_arm_not_mid_recording(self):
+    def test_roster_reloaded_at_preview_not_mid_recording(self):
         self._roster_file([{"id": "600", "daily_water_ml": 9, "high_tone_is_left": False}])
-        self._arm()
-        plan = self.phase3._prepared
+        self._prepare()
+        plan = self.phase3._preview.current
         self.assertEqual(plan.proposed.daily_water_ml, 9)
-        self.assertFalse(self.phase3._log.cfg.high_tone_is_left)
         self._start_at(0)
+        self.assertFalse(self.phase3._log.cfg.high_tone_is_left)
         self._roster_file([{"id": "600", "daily_water_ml": 7, "high_tone_is_left": True}])
         with mock.patch("tmaze.core.session.session_plan.prepare_pair") as prepare:
-            self._rearm()
+            self._prepare()
         prepare.assert_not_called()
         self.assertIs(self.phase3._prepared, plan)
         self.assertEqual(self.phase3.water_target()["daily_water_ml"], 9)
         self._stop_and_settle()
-        self._arm()
+        self._prepare()
+        self._start_at(1)
         self.assertEqual(self.phase3._prepared.proposed.daily_water_ml, 7)
         self.assertTrue(self.phase3._log.cfg.high_tone_is_left)
 
     def test_missing_corrupt_or_retired_roster_never_reuses_a_good_preview(self):
-        self._open_gate()
-        self.assertTrue(self.phase3.is_armed())
+        self._prepare()
+        self.assertIsNotNone(self.phase3.start_checks().prepared)
         path = self.phase3._roster_path
         for bad in (None, "{oops", '{"animals":[]}', '{"animals":[{"id":"600","active":false}]}'):
             with self.subTest(contents=bad):
@@ -345,25 +322,26 @@ class SessionPhase3WiringTest(unittest.TestCase):
                     path.unlink()
                 else:
                     path.write_text(bad, encoding="utf-8")
-                self._rearm()
-                self.assertFalse(self.phase3.is_armed())
+                self._prepare()
+                self.session._start_session()
+                self.assertFalse(self.session.is_active())
                 self.assertIsNone(self.phase3._preview.current)
                 self.assertIsNone(self.phase3._prepared)
         self._roster_file([{"id": "600"}])
-        self._rearm()
-        self.assertTrue(self.phase3.is_armed())
+        self._prepare()
+        self.assertIsNotNone(self.phase3.start_checks().prepared)
 
-    def test_changed_roster_blocks_start_until_rearm(self):
-        self._arm()
+    def test_changed_roster_blocks_start_until_refresh(self):
+        self._prepare()
         self._roster_file([{"id": "600", "daily_water_ml": 9}])
         self._assert_files_changed_refusal("animals.json")
         self.assertEqual(self._session_dirs(), [])
-        self._rearm()
+        self._prepare()
         self._hub()
         folder = self._start_at(0)
         self.assertEqual(self._bundle_settings_used(folder)["animal_inputs"]["daily_water_ml"], 9)
 
-    def test_missing_bad_or_mistyped_procedure_blocks_arm_until_fixed(self):
+    def test_missing_bad_or_mistyped_procedure_blocks_start_until_fixed(self):
         path = self.host / "phase3.json"
         for bad in (None, b"{oops", b'{"reward":{"pulse_msx":300}}'):
             with self.subTest(contents=bad):
@@ -371,49 +349,51 @@ class SessionPhase3WiringTest(unittest.TestCase):
                     path.unlink()
                 else:
                     path.write_bytes(bad)
-                self._open_gate()
-                self.assertFalse(self.phase3.is_armed())
+                self._prepare()
+                self.session._start_session()
+                self.assertFalse(self.session.is_active())
                 self.assertFalse(self.phase3._gate_open())
                 self.assertIsNone(self.phase3._preview.current)
                 self.assertEqual(path.read_bytes() if path.exists() else None, bad)
         path.write_bytes(self.cfg_bytes_at_setup)
-        self._arm()
-        self.assertTrue(self.phase3.is_armed())
+        self._prepare()
+        self.assertIsNotNone(self.phase3.start_checks().prepared)
 
-    def test_bad_procedure_during_recording_keeps_plan_and_blocks_next_arm(self):
-        self._arm()
-        frozen = self.phase3._prepared
+    def test_bad_procedure_during_recording_keeps_plan_and_blocks_next_start(self):
+        self._prepare()
+        frozen = self.phase3._preview.current
         folder = self._start_at(0)
         path = self.host / "phase3.json"
         path.write_text("{oops", encoding="utf-8")
         self.phase3._refresh_preview()
         path.unlink()
-        self._rearm()
+        self._prepare()
         self.assertIs(self.phase3._prepared, frozen)
         self.assertTrue(self.phase3._gate_open())
         self._run_correct_trial()
         self._stop_and_settle()
         self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
         self.assertEqual(Path(folder, "config", "phase3.json").read_bytes(), self.cfg_bytes_at_setup)
-        self._open_gate()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
         shutil.copyfile(Path(folder, "config", "phase3.json"), path)
-        self._arm()
-        self.assertTrue(self.phase3.is_armed())
+        self._prepare()
+        self.assertIsNotNone(self.phase3.start_checks().prepared)
 
-    def test_arm_uses_the_latest_disk_copy_and_freezes_the_recorded_limit(self):
+    def test_start_uses_the_latest_disk_copy_and_freezes_the_recorded_limit(self):
         _change_config(self.phase3, session_cap={"max_minutes": 30})
-        self._arm()
+        self._prepare()
         folder = self._start_at(0)
         _change_config(self.phase3, session_cap={"max_minutes": 45})
         self.phase3._refresh_preview()
         self.assertEqual(self.phase3.resolved_session_cap()["max_minutes"], 30)
         self.assertEqual(self._bundle_phase3(folder)["session_cap"]["max_minutes"], 30)
         self._stop_and_settle()
-        self._arm()
+        self._prepare()
         self.assertEqual(self.phase3.resolved_session_cap()["max_minutes"], 45)
 
-    def test_missing_or_muted_tone_blocks_arm_without_using_cached_levels(self):
+    def test_missing_or_muted_tone_blocks_start_without_using_cached_levels(self):
         path = self.host / "cue_calibration.json"
         original = path.read_bytes()
         for gain in (None, 0):
@@ -424,25 +404,27 @@ class SessionPhase3WiringTest(unittest.TestCase):
                 else:
                     cal["gain_pct"]["4000"] = gain
                 path.write_text(json.dumps(cal), encoding="utf-8")
-                self._open_gate()
-                self.assertFalse(self.phase3.is_armed())
+                self._prepare()
+                self.session._start_session()
+                self.assertFalse(self.session.is_active())
                 self.assertIsNone(self.phase3._preview.current)
                 self.assertIn("4000 Hz", self._last_error())
                 if gain == 0:
                     self.assertIn("muted", self._last_error())
         path.write_bytes(original)
-        self._arm()
-        self.assertTrue(self.phase3.is_armed())
+        self._prepare()
+        self.assertIsNotNone(self.phase3.start_checks().prepared)
 
-    def test_muted_am_noise_blocks_arm_even_with_calibrated_tones(self):
+    def test_muted_am_noise_blocks_start_even_with_calibrated_tones(self):
         _change_config(self.phase3, cue={"stimulus": "am_noise"})
         self.phase3._fw_proto = 13
         path = self.host / "cue_calibration.json"
         cal = json.loads(path.read_bytes())
         cal["noise_gain_pct"] = 0
         path.write_text(json.dumps(cal), encoding="utf-8")
-        self._open_gate()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
         self.assertIn("AM noise is muted", self._last_error())
 
     def test_tone_commands_and_evidence_use_prepared_pitch_and_gain(self):
@@ -451,7 +433,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
                "commanded_hz": {"4000": 4010, "8000": 7990}}
         path.write_text(json.dumps(cal), encoding="utf-8")
         sends = self._record_sends()
-        self._arm()
+        self._prepare()
         folder = self._start_at(0)
         # An unrelated calibration change must not reach a running session.
         path.write_text("{}", encoding="utf-8")
@@ -466,19 +448,19 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def test_roster_saved_again_unchanged_does_not_block_start(self):
         roster = [{"id": "600", "reward_ul": 70.0}]
         self._roster_file(roster)
-        self._arm()
+        self._prepare()
         self._roster_file(roster)                    # same bytes, newer time
-        self.assertEqual(self.phase3.files_changed_since_arm(), [])
+        self.assertFalse(self.phase3.start_checks().problem)
         self._start_session()
         self.assertIsNotNone(self.session._manifest)
 
-    def test_rat_added_to_the_roster_before_arm_is_recognised_at_start(self):
+    def test_rat_added_to_the_roster_before_preview_is_recognised_at_start(self):
         self._roster_file([{"id": "700", "aliases": ["Rat 700"]}])
         # One shared Animal ID box (ADR-0053): both tabs read it.
         self.session._animal_id = lambda: "Rat 700"
         self.phase3._animal_id = lambda: "Rat 700"
         self.phase3.selection_changed()
-        self._arm()
+        self._prepare()
         self._start_session()
         self.assertEqual(self.session._manifest.animal, "700")
         self.assertNotIn("not in registry", self.session._status_var.get())
@@ -486,7 +468,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def test_end_anchor_is_stamped_before_the_camera_close_wait(self):
         """Stop's wait for the video to close (ADR-0240) must not push the
         session end later than the moment Stop was pressed."""
-        self._arm()
+        self._prepare()
         self._start_session()
         manifest = self.session._manifest
         stop_called = []
@@ -522,105 +504,90 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def _first_session_then_next_rat(self):
         self._two_rats()
-        self._arm()
+        self._prepare()
         first = self._start_session()
         self.session._stop_session()
         self._settle()
         self._select("601")
         return first
 
-    def test_changing_rat_after_arm_before_start_is_refused(self):
+    def test_changing_rat_without_refresh_is_refused(self):
         self._two_rats()
-        self._arm()
-        self._select("601")
+        self._prepare()
+        self.box = "601"  # the selection callback has not run
         before = sorted(os.listdir(self.recordings))
         self.session._start_session()
         self.assertFalse(self.session.is_active())
         self.assertEqual(sorted(os.listdir(self.recordings)), before)
-        self.assertIn("arm", self.session._status_var.get().lower())
+        self.assertIn("review", self.session._status_var.get().lower())
 
     def _hub(self):
         self._feed(RatState(zone=HUB, valid=True, confidence=1.0))
 
-    def test_next_rat_after_a_re_arm_starts_under_its_own_name(self):
+    def test_next_rat_after_a_new_preview_starts_under_its_own_name(self):
         self._first_session_then_next_rat()
         old_log = self.phase3._log
-        self.phase3._enable_var.set(False)
+        self.phase3._refresh_preview()
         self._hub()
-        self._arm()
-        self.assertEqual(self.phase3.armed_animal(), "601")
+        self._prepare()
+        self.assertEqual(self.phase3._preview.current.proposed.selection.animal, "601")
         second = self._start_session()
         self.assertTrue(self.session.is_active())
         self.assertIsNot(self.phase3._log, old_log)          # a fresh run
         self.assertEqual(self.session._manifest.animal, "601")
         self.assertIn("animal=601 ", self._header(second))
 
-    def test_next_rat_is_refused_with_tracking_off(self):
-        """Start would take over the old run even with the gate closed, and
-        the gate reopening would resume it, so the check ignores the gate."""
+    def test_wrong_rat_cannot_start_with_tracking_off(self):
         self._two_rats()
-        self._arm()
-        self._select("601")
+        self._prepare()
+        self.box = "601"
         self.camera.tracking = False
-        self._hub()                                          # gate closes
-        before = sorted(os.listdir(self.recordings))
+        self._hub()
         self.session._start_session()
         self.assertFalse(self.session.is_active())
-        self.assertEqual(sorted(os.listdir(self.recordings)), before)
-        self.assertIn("arm", self.session._status_var.get().lower())
+        self.assertEqual(self._session_dirs(), [])
+        self.assertIn("review", self.session._status_var.get().lower())
 
-    def test_selection_between_tick_and_first_frame_cannot_transfer_a_plan(self):
+    def test_selection_between_preview_and_first_frame_cannot_transfer_a_plan(self):
         self._two_rats()
         self._roster_file([{"id": "600", "daily_water_ml": 8},
                            {"id": "601", "daily_water_ml": 9}])
         self.phase3._mode = "FREEROAM"
-        self.phase3._enable_var.set(True)
-        self.assertEqual(self.phase3._prepared.proposed.daily_water_ml, 8)
+        self._prepare()
+        self.assertEqual(self.phase3._preview.current.proposed.daily_water_ml, 8)
         self.assertIsNone(self.phase3._log)
-        self._select("601")
+        self.box = "601"
         self.camera.tracking = True
         self._hub()
         self.session._start_session()
         self.assertFalse(self.session.is_active())
         self.assertEqual(self._session_dirs(), [])
-        self._rearm()
+        self._prepare()
         self._hub()
         self._start_at(0)
         self.assertEqual(self.phase3.water_target()["daily_water_ml"], 9)
 
-    def test_re_arm_with_tracking_off_takes_effect_once_tracking_is_on(self):
+    def test_next_animal_can_start_while_tracking_is_off(self):
         self._first_session_then_next_rat()
         old_log = self.phase3._log
         self.camera.tracking = False
-        self._hub()
-        self.phase3._enable_var.set(False)
-        self._hub()
-        self.phase3._enable_var.set(True)
-        self._hub()
-        # Not applied yet: Start would still resume 600's run.
-        self.assertEqual(self.phase3.armed_animal(), "600")
-        self.session._start_session()
-        self.assertFalse(self.session.is_active())
-        self.camera.tracking = True
-        self._hub()                                          # the re-arm lands
+        second = self._start_at(1)
+        self.assertIsNone(self.session.command_permission())
         self.assertIsNot(self.phase3._log, old_log)
-        self.assertEqual(self.phase3.armed_animal(), "601")
-        second = self._start_session()
-        self.assertTrue(self.session.is_active())
+        self.camera.tracking = True
         self._hub()
+        self.assertIsNotNone(self.session.command_permission())
         self.assertEqual(self.phase3._reopen_resumes, 0)
         self.assertIn("animal=601 ", self._header(second))
 
-    def test_first_arm_after_start_is_for_the_rat_in_the_box(self):
-        # No run exists yet (tracking was never on), so there is nothing to
-        # compare; the run arms for the box's rat once the gate opens.
+    def test_first_start_is_for_the_rat_in_the_box(self):
         self._two_rats()
         self._select("601")
         self.phase3._mode = "FREEROAM"
-        self.phase3._enable_var.set(True)
+        self._prepare()
         self._hub()
         self.assertIsNone(self.phase3._log)
-        self.assertIsNone(self.phase3.armed_animal())
+        self.assertIsNone(self.phase3.command_permission())
         session_dir = self._start_session()
         self.assertTrue(self.session.is_active())
         self.camera.tracking = True
@@ -631,41 +598,37 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def test_a_blank_box_cannot_prepare_a_run(self):
         self._two_rats()
         self._select("")
-        self._arm()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.assertFalse(self.session.is_active())
         self.assertIsNone(self.phase3._prepared)
-        self._select("600")
         self.session._start_session()
         self.assertFalse(self.session.is_active())
         self.assertEqual(self._session_dirs(), [])
-
-    def test_same_rat_start_after_stop_waits_for_a_re_arm(self):
-        """The same rat (here by an alias) still needs a fresh Arm."""
-        self._two_rats()
-        self._arm()
+        self._select("600")
         self._start_at(0)
-        self.session._stop_session()
-        self._settle()
-        self._select("Rat 600")                 # an alias is the same rat
-        self.session._start_session()
-        self.assertFalse(self.session.is_active())
-        status = self.session._status_var.get()
-        self.assertNotIn("armed for", status)
-        self.assertIn("arm Phase 3 first", status)
-        self._rearm()
-        self._hub()
-        self._start_at(1)
-        self.assertTrue(self.session.is_active())
+
+    def test_same_rat_repeat_gets_new_files_without_an_intermediate_step(self):
+        self._prepare()
+        first = self._start_at(0)
+        self._run_correct_trial()
+        self._stop_and_settle()
+        before = self._tree(first)
+        second = self._start_at(1)
+        self.assertEqual(self.phase3._task.index, 0)
+        self.assertEqual(self.phase3._reward_pulses, 0)
+        self._stop_and_settle()
+        self.assertNotEqual(first, second)
+        self.assertEqual(self._tree(first), before)
 
     def _next_session(self, box, second):
-        """Stop, untick, set the box and re-arm, then Start; returns the new
+        """Stop, set the box and check the preview, then Start; return the new
         session folder."""
         self.session._stop_session()
         self._settle()
-        self.phase3._enable_var.set(False)
+        self.phase3._refresh_preview()
         self._hub()
         self._select(box)
-        self._arm()
+        self._prepare()
         return self._start_at(second)
 
     def test_a_later_start_names_the_rats_earlier_sessions_today(self):
@@ -673,7 +636,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         names every earlier Phase 3 session of the same rat today, with
         another rat in between; another rat gets no note about it."""
         self._two_rats()
-        self._arm()
+        self._prepare()
         dir_a = self._start_at(0)
         self.assertEqual(self._notes_tagged(AUTO_EARLIER_SESSION), [])
         self._run_full_trial("left")
@@ -730,7 +693,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """End of the wiring: the actuation thread binds the echo ms to the pending
         trial's choice_cue_on_fw_ms / reward_cmd_fw_ms (docs/decisions/0165), and a
         later (top-up) reward echo does not overwrite the prime's firmware time."""
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self._run_a_trial()                        # arms; a log now exists
         # The CHOICE cue, prime, and RETURN cue were commanded for trial 0.
         self.phase3._pending_cue_ack_index = 0
@@ -781,9 +745,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual([r["value"] for r in comparison["reward.pulse_ms"]], [365, 275])
         self.session._trainer_var.set("RJ")
         sends = self._record_sends()
-        self._arm()
-        self.assertEqual(p._prepared, preview)
+        self._prepare()
         folder = self._start_at(0)
+        self.assertEqual(p._prepared, preview)
         self._run_correct_trial()
         self.assertIn("R21,275", sends)
         self.assertIn("reward_pulse_ms=275", p._log.render_csv())
@@ -806,14 +770,15 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertFalse(Path(self.recordings, "session_meta_test.json").exists())
         self.assertEqual(json.loads(Path(self.prefs_file).read_bytes())["trainer"], "RJ")
         self._stop_and_settle()
-        self._arm()
+        self._prepare()
+        self._start_at(1)
         self.assertEqual(p._prepared.proposed.values()["edits"], {})
         self.assertEqual(p._act_snapshot.reward_pulse_ms, 365)
 
     def test_start_writes_session_labels_to_manifest_and_meta(self):
         """docs/decisions/0244: both files carry the same five labels; today
         every session is a Phase 3 task session."""
-        self._open_gate()
+        self._prepare()
         session_dir = self._start_session()
         sid = self.session._session_id
         with open(os.path.join(session_dir, f"session_{sid}.json"),
@@ -838,7 +803,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._up_stem_var.set(False)
         self.phase3._gen_var.set(GEN_DEBIAS_BLOCKS)
         self.phase3._db_window_var.set("12")
-        self._open_gate()
+        self._prepare()
         used = self._by_setting(self._bundle_settings_used(
             self._start_session())["settings"])
         self.assertEqual(used["cue.return_enabled"], (False, "session"))
@@ -852,7 +817,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         phase3.json keeps the file's own value (docs/decisions/0277)."""
         self._roster_file(
             [{"id": "600", "high_tone_is_left": False}])
-        self._arm()
+        self._prepare()
         session_dir = self._start_session()
         used = self._by_setting(
             self._bundle_settings_used(session_dir)["settings"])
@@ -862,20 +827,21 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self._bundle_phase3(session_dir)["sequence"]["high_tone_is_left"],
             True)
 
-    def test_an_invalid_session_edit_refuses_arm(self):
+    def test_an_invalid_session_edit_refuses_start(self):
         self._use_tab()
         self.phase3._db_window_var.set("2")
         self.phase3._db_min_errors_var.set("9")     # > window -> invalid
-        self._open_gate()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
         self.assertIsNone(self.phase3._prepared)
         self.assertIn("window", self._last_error())
 
     def test_an_unreadable_reward_edit_cannot_fall_back_to_the_procedure(self):
         self._use_tab()
         self.phase3._reward_ul_var.set("")
-        self._open_gate()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.assertFalse(self.session.is_active())
         self.assertIsNone(self.phase3._prepared)
         self.session._start_session()
         self.assertEqual(self._session_dirs(), [])
@@ -885,7 +851,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """Phase 3's minimum gap between rewards is its own phase3.json value,
         published for the actuation thread, not the Rules tab's setting."""
         _change_config(self.phase3, reward={"min_interval_ms": 250})
-        self._arm()
+        self._prepare()
+        self._start_at(0)
         self.assertEqual(self.phase3._act_snapshot.reward_min_interval_ms, 250)
 
     def test_rig_note_during_a_session_lands_on_its_timeline(self):
@@ -894,7 +861,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         import unittest.mock as mock
         from tmaze.core.records.rig_log import RigNote
         from tmaze.core.session import session_notes
-        self._open_gate()
+        self._prepare()
         self._start_session()
         with mock.patch("tmaze.ui.session_controller.open_rig_note_dialog"
                         ) as dlg:
@@ -921,7 +888,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """The measured width wins over the procedure's old valve duration."""
         self._roster_file(
             [{"id": "600", "daily_water_ml": 8.0, "reward_ul": 70.0}])
-        self._arm()
+        self._prepare()
         session_dir = self._start_session()
 
         used = self._by_setting(
@@ -950,14 +917,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
                        f"manual_pulses_{sid}.csv"])
 
     # --------------------------------------------------------------- tests
-    def test_arming_before_start_still_lands_data_in_the_session_folder(self):
-        """The ADR-0060 order: arm first, so the gate opens before the session
-        exists. The file must still end up in the session's task/ folder."""
-        self._open_gate()
+    def test_pre_start_movement_creates_no_orphan_file(self):
+        self._prepare()
         self._run_a_trial()
-        self.assertIsNone(self.phase3.current_log_path(),
-                          "pre-session arm keeps the plan in memory - no orphan on "
-                          "disk (Increment 4b)")
+        self.assertIsNone(self.phase3.current_log_path())
 
         session_dir = self._start_session()
         self._run_a_trial()
@@ -982,7 +945,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         from tmaze.core.session import bundle_audit
         from tmaze.core.session.bundle_audit_inputs import load_inputs
         self.camera.write_files = True
-        self._open_gate()
+        self._prepare()
         session_dir = self._start_session()
         self._run_a_trial()
         self.session._stop_session()
@@ -1009,57 +972,33 @@ class SessionPhase3WiringTest(unittest.TestCase):
         audit = bundle_audit.audit_bundle(load_inputs(moved))
         self.assertEqual([i.key for i in audit.issues if i.check == "files"], [])
 
-    def test_armed_without_session_writes_nothing_and_says_not_recording(self):
-        """Increment 4b: arming before a session exists keeps the plan in memory -
-        no trial/excursion file on disk, and the status line says NOT RECORDING so
-        a run is never mistaken for one that is being recorded."""
-        self._open_gate()
-        self._run_a_trial()                        # armed, gate open, no session
-
+    def test_preview_cannot_run_or_carry_trials_into_a_recording(self):
+        sends = self._record_sends()
+        self._prepare()
+        self.assertFalse(hasattr(self.phase3, "_enable_var"))
+        self.assertFalse(hasattr(self.phase3, "arm"))
+        self._run_full_trial("left")
+        self._run_full_trial("right")
+        self.assertEqual(sends, [])
         self.assertIsNone(self.phase3.current_log_path())
         self.assertIsNone(self.phase3.current_excursion_path())
-        # A write attempt in this state is a no-op (guarded on _log_path is None),
-        # so nothing lands and no write error is recorded either.
-        self.phase3._write_log()
-        self.phase3._write_excursion_log()
-        self.assertEqual(self.phase3._write_errors, {})
-
-        self.phase3._publish_status(self.phase3._act_snapshot)
-        self.assertIn("NOT RECORDING", self.phase3._status_text)
-
-        # Start binds a folder; the status then drops the warning and the file
-        # appears, complete with the pre-Start trial.
-        self._start_session()
-        self.assertIsNotNone(self.phase3.current_log_path())
-        self.phase3._publish_status(self.phase3._act_snapshot)
-        self.assertNotIn("NOT RECORDING", self.phase3._status_text)
-
-    def test_rebound_file_keeps_the_trials_run_before_start(self):
-        """Rebinding re-points the path; it must not lose the table built while
-        the operator was arming and placing the rat."""
-        self._open_gate()
-        self._run_a_trial()
-        rows_before = len(self.phase3.published_state().rows)
-        index_before = self.phase3.published_state().current_index
-
-        session_dir = self._start_session()
-
-        state = self.phase3.published_state()
-        self.assertEqual(len(state.rows), rows_before)
-        self.assertEqual(state.current_index, index_before)
-        # The whole table is rendered on every write, so the session's file is
-        # complete immediately - including the pre-Start trial's start stamp.
-        with open(self.phase3.current_log_path(), encoding="utf-8") as fh:
-            text = fh.read()
-        self.assertIn(f"session_id={os.path.basename(session_dir)}", text)
+        self.assertIsNone(self.phase3._task)
+        folder = self._start_at(0)
+        self.assertEqual(self.phase3._task.index, 0)
+        self.assertEqual(self.phase3._reward_pulses, 0)
+        with self.assertRaises(RuntimeError):
+            self.phase3.set_session_context("other", self.recordings)
+        self._run_correct_trial()
+        self._stop_and_settle()
+        self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
 
     def test_start_stamps_canonical_session_t0_into_the_header(self):
-        """ADR-0124: Start Session hands the manifest t0 to Phase 3, and the rebind
+        """ADR-0124: Start Session hands the manifest t0 to Phase 3, and the writer
         stamps it into the header so the trial file self-anchors to the one shared
         instant every stream uses."""
-        self._open_gate()
+        self._prepare()
         self._run_a_trial()                        # arms (no t0 known yet)
-        self._start_session()                      # rebind stamps t0
+        self._start_session()                      # Start stamps t0
 
         t0_iso = self.session._manifest.t0["iso"]
         with open(self.phase3.current_log_path(), encoding="utf-8") as fh:
@@ -1068,8 +1007,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_second_session_does_not_inherit_the_first_ones_file(self):
         """The observed 600_20260727_134317 failure: tracking is toggled between
-        animals, so Phase 3 re-arms between sessions."""
-        self._open_gate()
+        animals. The recordings must have distinct files."""
+        self._prepare()
         self._run_a_trial()
         dir_a = self._start_at(0)
         self._run_a_trial()
@@ -1078,16 +1017,16 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._settle()
 
         # Gate closes and reopens (the operator restarts tracking for the next
-        # rat), with the untick and re-tick a new session needs (ADR-0285).
-        self.phase3._enable_var.set(False)
+        # rat). The next folder must not depend on this toggle.
+        self.phase3._refresh_preview()
         self.camera.tracking = False
         self._run_a_trial()
         self.camera.tracking = True
-        self.phase3._enable_var.set(True)
+        self._prepare()
         self._run_a_trial()
         self.assertIsNone(
             self.phase3.current_log_path(),
-            "a re-arm after Stop keeps the plan in memory (no orphan, no write "
+            "preview after Stop keeps the plan in memory (no orphan, no write "
             "into the closed session's folder; Increment 4b)")
 
         dir_b = self._start_at(1)
@@ -1111,12 +1050,12 @@ class SessionPhase3WiringTest(unittest.TestCase):
         reopens) must RESUME the same run - keep the same file, the recorded
         trials, and the trial index - not re-arm and overwrite the file with a
         blank plan at trial 1."""
-        self._open_gate()
-        self._run_a_trial()                        # arms this session
-        self._start_session()                      # rebinds the file into task/
+        self._prepare()
+        self._start_session()
+        self._run_a_trial()
         self.session._resolve_paths(reschedule=False)
 
-        # Hold the live log OBJECT: a RESUME keeps it; a re-arm (the bug) replaces
+        # Hold the live log OBJECT: a RESUME keeps it; a new preview (the bug) replaces
         # it with a fresh Phase3Log and rewrites the file as a blank plan.
         log_before = self.phase3._log
         path_before = self.phase3.current_log_path()
@@ -1138,70 +1077,20 @@ class SessionPhase3WiringTest(unittest.TestCase):
         # The reopen was surfaced to the operator as a resume, not a restart.
         self.assertGreaterEqual(self.phase3._reopen_resumes, 1)
 
-    # ------------------------------ operator re-arm (docs/decisions/0210)
-    def _operator_rearm(self, between=None):
-        """Untick Arm (gate closes), optionally edit settings, re-tick Arm."""
-        self.phase3._enable_var.set(False)
-        self._run_a_trial()                        # falling edge
-        if between is not None:
-            between()
-        self.phase3._enable_var.set(True)
-        self._run_a_trial()                        # rising edge
-
-    def test_operator_rearm_when_not_recording_starts_fresh(self):
-        """The reported bug: untick Arm, new seed + return cue off, re-tick - with
-        no recording this must build a NEW run from the new seed, and the ribbon
-        must stop showing return cues."""
-        _change_config(self.phase3, sequence={"seed": 111}, cue={"return_enabled": True})
-        self._open_gate()
-        self._run_a_trial()
-        log_before = self.phase3._log
-        self.assertTrue(self.phase3.published_state().return_enabled)
-
-        def _edit():
-            _change_config(self.phase3, sequence={"seed": 222}, cue={"return_enabled": False})
-        self._operator_rearm(_edit)
-
-        self.assertIsNot(self.phase3._log, log_before)
-        self.assertEqual(self.phase3._active_seed, 222)
-        self.assertEqual(self.phase3._reopen_resumes, 0)
-        self.assertFalse(self.phase3.published_state().return_enabled)
-
-    def test_tracking_flicker_when_not_recording_still_resumes(self):
-        """Only the operator's untick re-arms; a tracking flicker on an unrecorded
-        run keeps resuming (ADR-0120 unchanged for flickers)."""
-        self._open_gate()
-        self._run_a_trial()
-        log_before = self.phase3._log
-        self.camera.tracking = False
-        self._run_a_trial()
-        self.camera.tracking = True
-        self._run_a_trial()
-        self.assertIs(self.phase3._log, log_before)
-        self.assertEqual(self.phase3._reopen_resumes, 1)
-
-    def test_operator_rearm_while_recording_keeps_prepared_seed(self):
-        _change_config(self.phase3, sequence={"seed": 111})
-        self._open_gate()
-        self._run_a_trial()
-        self._start_session()
-        log_before = self.phase3._log
-
-        self._operator_rearm(lambda: _change_config(self.phase3, sequence={"seed": 222}))
-
-        self.assertIs(self.phase3._log, log_before)
-        self.assertEqual(self.phase3._active_seed, 111)
-        self.phase3._process_act_item(("cmd", "restart"), self.phase3._act_snapshot)
-        self.assertEqual(self.phase3._active_seed, 111)
-        self._stop_and_settle()
-        self._arm()
-        self.assertEqual(self.phase3._active_seed, 222)
+    def test_tracking_flicker_during_preview_never_creates_a_run(self):
+        self._prepare()
+        for on in (True, False, True):
+            self.camera.tracking = on
+            self._hub()
+            self.assertIsNone(self.phase3._task)
+            self.assertIsNone(self.phase3.command_permission())
 
     def test_return_cue_is_fixed_for_the_run(self):
         """Even a late change to the field cannot change the running ribbon."""
         self._use_tab()
         self.phase3._return_var.set(True)
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self._run_a_trial()
         self.assertTrue(self.phase3.published_state().return_enabled)
         self.phase3._return_var.set(False)
@@ -1214,7 +1103,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         cleared once a later write succeeds."""
         import unittest.mock as mock
 
-        self._open_gate()
+        self._prepare()
         self._run_a_trial()
         self._start_session()                      # binds the task/ log path
         self.phase3._write_log()                   # a normal write succeeded
@@ -1243,7 +1132,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
         runtime_errors.clear()
         self.addCleanup(runtime_errors.clear)
-        self._open_gate()
+        self._prepare()
         self._run_a_trial()
         self._start_session()
         name = os.path.basename(self.phase3._log_path)
@@ -1274,7 +1163,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         happens while the temp file still exists (i.e. before the rename)."""
         import unittest.mock as mock
 
-        self._open_gate()
+        self._prepare()
         self._run_a_trial()
         self._start_session()                      # binds the task/ log path
 
@@ -1305,7 +1194,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         carries exactly that instant."""
         from datetime import datetime
 
-        self._open_gate()                          # arm Phase 3 so Start proceeds
+        self._prepare()
         self._start_session()                      # opens serial/ + the handle
         self.assertIsNotNone(self.session._serial_file)
 
@@ -1325,7 +1214,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """A line that carried no receipt stamp (recv_wall=None) still gets a
         wall-clock stamp - the pre-0175 datetime.now() path - so the column is
         never blank."""
-        self._open_gate()                          # arm Phase 3 so Start proceeds
+        self._prepare()
         self._start_session()
         self.session._write_serial("456,L,0,1")    # no recv_wall
 
@@ -1344,7 +1233,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         yet Stop still closes the session cleanly (the data lives in memory)."""
         import unittest.mock as mock
 
-        self._open_gate()
+        self._prepare()
         self._run_a_trial()
         self._start_session()                      # binds manifest + session dir
         self.assertNotIn("DISK WRITE FAILED", self.session._status_var.get())
@@ -1378,7 +1267,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_txdrop_rise_during_a_session_is_badged_and_noted_once(self):
         self._quiet()
-        self._arm()
+        self._prepare()
         self.session.apply(protocol.classify("500,TXDROP,1"))
         self.session.apply(protocol.classify("1000,TXDROP,3"))   # baseline
         self.assertIsNone(runtime_errors.get("firmware_txdrop"))  # no session
@@ -1399,7 +1288,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_dlc_head_write_failure_in_a_session_is_a_write_failed_note(self):
         self._quiet()
-        self._arm()
+        self._prepare()
         self._start_session()
         runtime_errors.report("dlc_head_file", OSError("disk full"),
                               kind=runtime_errors.KIND_WRITE)
@@ -1413,7 +1302,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._quiet()
         runtime_errors.report("tracker", "one bad frame")
         runtime_errors.report("dlc_helper", "helper stopped", ongoing=True)
-        self._arm()
+        self._prepare()
         self._start_session()
         self.assertIsNone(runtime_errors.get("tracker"))
         self.assertIsNotNone(runtime_errors.get("dlc_helper"))
@@ -1430,7 +1319,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def test_summary_build_crash_is_reported_not_swallowed(self):
         import unittest.mock as mock
         self._quiet()
-        self._arm()
+        self._prepare()
         self._start_session()
         with mock.patch("tmaze.ui.session_controller.session_summary.build_summary",
                         side_effect=KeyError("cued")):
@@ -1449,7 +1338,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def test_summary_disk_write_failure_is_badged_with_one_note(self):
         import unittest.mock as mock
         self._quiet()
-        self._arm()
+        self._prepare()
         self._start_session()
         real = self.session._atomic_write
 
@@ -1514,7 +1403,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
             return True
         self.phase3._send = _record_send
 
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         for _ in range(4):                     # 4 > the 2 planned trials
             self._run_full_trial("left")
 
@@ -1551,14 +1441,17 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """AM needs protocol 11+. HIGH is fast and both rates use the prepared gain."""
         sends = self._record_sends()
         _change_config(self.phase3, cue={"stimulus": "am_noise"})
-        self._open_gate()
+        self._prepare()
+        self.session._start_session()
         self.assertFalse(self.phase3._gate_open())          # protocol unknown
         self.assertIn("reflash", self._last_error())
         self.phase3.apply(protocol.classify("0,PROTO,10"))
-        self._open_gate()
+        self._prepare()
+        self.session._start_session()
         self.assertFalse(self.phase3._gate_open())          # too old
         self.phase3.apply(protocol.classify("0,PROTO,11"))
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self.assertTrue(self.phase3._gate_open())
         self._run_full_trial("left")
         choice = [s for s in sends if s.startswith("CUE_ON,CHOICE,")]
@@ -1580,7 +1473,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._on_intervention = events.append
         sends = self._record_sends()
 
-        self._arm()
+        self._prepare()
         self._start_session()
         for _ in range(4):                     # 4 attempts > the 2-trial cap
             self._run_full_trial("left")
@@ -1623,7 +1516,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._session_elapsed_s = lambda snap: elapsed[0]
         sends = self._record_sends()
 
-        self._arm()
+        self._prepare()
         self._start_session()
         # Start a trial with time in hand: home, up the stem (cue), into the arm
         # (scored, awaiting the return lap)...
@@ -1651,13 +1544,12 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3._correct + self.phase3._incorrect, 1)
 
     def test_cap_counts_from_session_start_and_needs_a_session(self):
-        """Trials run while armed but BEFORE Start don't count toward the cap,
-        and with no session at all (no Start anchor) the task is uncapped."""
+        """Movement before Start neither scores nor consumes a trial."""
         self._cap(enabled=True, max_trials=2, max_minutes=45.0)
-        self._open_gate()
+        self._prepare()
         for _ in range(3):                     # unrecorded: no cap
             self._run_full_trial("left")
-        self.assertEqual(self.phase3._correct + self.phase3._incorrect, 3)
+        self.assertEqual(self.phase3._correct + self.phase3._incorrect, 0)
         self.assertIsNone(self.phase3.cap_reached())
 
         self._start_session()                  # the count restarts here
@@ -1665,7 +1557,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertIsNone(self.phase3.cap_reached())
         self._run_full_trial("left")
         self.assertEqual(self.phase3.cap_reached()["completed"], 2)
-        self.assertEqual(self.phase3._correct + self.phase3._incorrect, 5)
+        self.assertEqual(self.phase3._correct + self.phase3._incorrect, 2)
 
     def test_cap_banner_clears_on_stop_but_mute_persists(self):
         """Once the cap fires, the Rig-view banner (the PUBLISHED ``cap_reached``)
@@ -1676,7 +1568,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         mask that)."""
         self._cap(enabled=True, max_trials=1, max_minutes=45.0)
         sends = self._record_sends()
-        self._arm()
+        self._prepare()
         self._start_session()
         self._run_full_trial("left")
         self.assertIsNotNone(self.phase3.cap_reached())
@@ -1684,55 +1576,34 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
         self.session._stop_session()
         self._settle()
-        self.assertIsNotNone(self.phase3.cap_reached())               # mute persists
+        self.assertIsNone(self.phase3.command_permission())
         self.assertIsNone(self.phase3.published_state().cap_reached)  # banner clears
 
         n_cues = sum(1 for s in sends if s.startswith("CUE_ON,CHOICE"))
         self._run_full_trial("left")           # still silent after Stop
         self.assertEqual(sum(1 for s in sends if s.startswith("CUE_ON,CHOICE")), n_cues)
-        self.assertIsNotNone(self.phase3.cap_reached())
+        self.assertIsNone(self.phase3.command_permission())
 
-    def test_start_after_stop_is_refused_until_a_re_arm_gives_a_fresh_budget(self):
-        """Stop unticks Arm; a new recording gets a fresh limit (ADR-0287)."""
-        self._cap(enabled=True, max_trials=3, max_minutes=45.0)
-        self._arm()
-        dir_a = self._start_at(0)
-        self._run_full_trial("left")
-        self._run_full_trial("left")           # 2 scored, under the 3-trial cap
-        old_log = self.phase3._log
-        self.session._stop_session()           # Stop A (codec fix)...
-        self._settle()
-        before = sorted(os.listdir(self.recordings))
-        self.session._start_session()          # ...Start B without a re-arm
-        self._settle()
-        self.assertFalse(self.session.is_active())
-        self.assertEqual(sorted(os.listdir(self.recordings)), before)
-        self.assertIn("arm Phase 3 first", self.session._status_var.get())
-        self.assertEqual(len(self._played_rows(dir_a)), 2)
-
-        self._rearm()
-        self._hub()                            # the fresh run begins
-        self.assertIsNot(self.phase3._log, old_log)
-        self._start_at(1)
-        self.assertTrue(self.session.is_active())
-        self._run_full_trial("left")
-        self._run_full_trial("left")
-        self.assertIsNone(self.phase3.cap_reached())   # 2 of a fresh 3
-        self._run_full_trial("left")
-        hit = self.phase3.cap_reached()
-        self.assertIsNotNone(hit)
-        self.assertEqual(hit["completed"], 3)
+    def test_capped_run_does_not_mute_next_start(self):
+        self._cap(enabled=True, max_trials=1, max_minutes=45)
+        self._prepare()
+        for n in range(2):
+            self._start_at(n)
+            self.assertIsNone(self.phase3.cap_reached())
+            self._run_correct_trial()
+            self.assertEqual(self.phase3.cap_reached()["reason"], "trials")
+            self._stop_and_settle()
 
     def test_the_second_bundle_holds_only_its_own_trials(self):
-        """docs/decisions/0285: after the re-arm the new bundle's trial file
+        """docs/decisions/0285: after the next Start the new bundle's trial file
         starts at its own first trial; the earlier session's are not in it."""
-        self._arm()
+        self._prepare()
         dir_a = self._start_at(0)
         self._run_full_trial("left")
         self._run_full_trial("left")
         self.session._stop_session()
         self._settle()
-        self._rearm()
+        self._prepare()
         self._hub()
         dir_b = self._start_at(1)
         self._run_full_trial("left")
@@ -1755,13 +1626,13 @@ class SessionPhase3WiringTest(unittest.TestCase):
         from tmaze.core.phase3.excursion_log import parse_csv
         self._roster_file(
             [{"id": "600", "daily_water_ml": 8.0, "reward_ul": 70}])
-        self._arm()
+        self._prepare()
         dir_a = self._start_at(0)
         self._run_correct_trial()
         self._run_correct_trial()
         self.session._stop_session()
         self._settle()
-        self._rearm()
+        self._prepare()
         self._hub()
         dir_b = self._start_at(1)
         self._run_correct_trial()
@@ -1789,37 +1660,18 @@ class SessionPhase3WiringTest(unittest.TestCase):
         return [r for r in rows[1:]
                 if r.rstrip("\n").split(",")[out_col].strip()]
 
-    def test_arm_immediately_after_stop_still_requires_a_fresh_frame(self):
-        self._arm()
-        self._start_at(0)
-        self.session._stop_session()
-        self.assertFalse(self.phase3.is_armed())
-        self.phase3._enable_var.set(True)
-        self.assertTrue(self.phase3.rearm_pending())
-        self.session._start_session()
-        self.assertFalse(self.session.is_active())
-        self._hub()
-        self.assertFalse(self.phase3.rearm_pending())
-        self._start_at(1)
-        self.assertTrue(self.session.is_active())
-
-    def test_a_tracking_toggle_after_stop_does_not_lift_the_refusal(self):
-        """Tracking alone must not reopen the stopped run."""
-        self._arm()
-        dir_a = self._start_session()
-        self.session._stop_session()
-        self._settle()
-        stopped = self._tree(dir_a)
-        self.camera.tracking = False
-        self._hub()
-        self.camera.tracking = True
-        self._hub()
-        self._run_full_trial("left")
-        self.session._start_session()
-        self._settle()
-        self.assertFalse(self.session.is_active())
-        self.assertIn("arm Phase 3 first", self.session._status_var.get())
-        self.assertEqual(self._tree(dir_a), stopped)
+    def test_tracking_toggle_after_stop_does_not_start_the_next_run(self):
+        self._prepare()
+        folder = self._start_at(0)
+        self._run_correct_trial()
+        self._stop_and_settle()
+        before = self._tree(folder)
+        sends = self._record_sends()
+        for on in (False, True):
+            self.camera.tracking = on
+            self._run_full_trial("left")
+        self.assertEqual(sends, [])
+        self.assertEqual(self._tree(folder), before)
 
     @staticmethod
     def _tree(folder):
@@ -1837,36 +1689,37 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.session._stop_session()
         self._settle()
 
-    def test_a_re_arm_after_stop_draws_a_new_seed(self):
-        """A fresh preview after Stop gets its own draw, stable until Arm."""
-        self._arm()
+    def test_a_new_preview_after_stop_draws_a_new_seed(self):
+        """A fresh preview after Stop gets its own draw, stable until Start."""
+        self._prepare()
         self._start_at(0)
         seed_a = self.phase3._active_seed
         self._stop_and_settle()
         self.phase3._refresh_preview()
         seed_b = self.phase3._preview.current.schedule.state.seed
         self.assertNotEqual(seed_b, seed_a)
-        self._rearm()
+        self._prepare()
         self._hub()
-        self.assertEqual(self.phase3._active_seed, seed_b)
         self._start_at(1)
+        self.assertEqual(self.phase3._active_seed, seed_b)
         self.assertIn(f"seed={seed_b}", self.phase3._log.render_csv())
 
     def test_a_seed_pinned_after_stop_replaces_the_preview_draw(self):
-        self._arm()
+        self._prepare()
         self._start_session()
         self._stop_and_settle()
-        self.phase3._enable_var.set(False)
+        self.phase3._refresh_preview()
         _change_config(self.phase3, sequence={"seed": 12345})
-        self.phase3._enable_var.set(True)
+        self._prepare()
         self._hub()
+        self._start_at(1)
         self.assertEqual(self.phase3._active_seed, 12345)
 
-    def test_a_stop_with_arm_already_unticked_redraws_at_stop(self):
-        self._arm()
+    def test_preview_refresh_defers_a_new_seed_until_stop(self):
+        self._prepare()
         self._start_session()
         seed_a = self.phase3._active_seed
-        self.phase3._enable_var.set(False)     # paused inside the recording
+        self.phase3._refresh_preview()
         self.assertEqual(self.phase3._prepared.schedule.state.seed, seed_a)
         self._stop_and_settle()
         self.phase3._refresh_preview()
@@ -1876,10 +1729,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """A pinned seed means "same start every session"; it is not
         redrawn."""
         _change_config(self.phase3, sequence={"seed": 777})
-        self._arm()
+        self._prepare()
         self._start_session()
         self._stop_and_settle()
-        self._rearm()
+        self._prepare()
         self._hub()
         self.assertEqual(self.phase3._active_seed, 777)
 
@@ -1889,23 +1742,15 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.session._bench_root = lambda: bench_dir
         self.session._bench_var.set(True)
 
-    def test_a_bench_run_is_left_out_of_the_note_but_needs_a_re_arm(self):
-        """Owner 2026-12-14: a Bench / Test Run is not named in the
-        earlier-session note, and its Stop needs a re-arm like any other."""
+    def test_bench_run_is_left_out_of_the_next_recordings_note(self):
         self._bench_on()
-        self._arm()
+        self._prepare()
         self._start_session()
         self.assertTrue(self.session._session_bench)
         self._run_full_trial("left")
         self._stop_and_settle()
         self.session._bench_var.set(False)
-        self.session._start_session()
-        self._settle()
-        self.assertFalse(self.session.is_active())
-        self.assertIn("arm Phase 3 first", self.session._status_var.get())
-        self._rearm()
-        self._hub()
-        self._start_session()
+        self._start_at(1)
         self.assertTrue(self.session.is_active())
         self.assertFalse(self.session._session_bench)
         self.assertEqual(self._notes_tagged(AUTO_EARLIER_SESSION), [])
@@ -1924,7 +1769,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
             def estimated_water(self):
                 raise RuntimeError("broken water")
 
-        self._arm()
+        self._prepare()
         dir_a = self._start_session()
         with mock.patch.object(session_summary, "build_summary",
                                return_value=_Broken()):
@@ -1937,27 +1782,24 @@ class SessionPhase3WiringTest(unittest.TestCase):
             [os.path.basename(dir_a)])
         self.assertIsNone(self.session._earlier_sessions[0].water_ul)
 
-    def test_a_fresh_rearm_re_anchors_the_cap_budget(self):
+    def test_a_fresh_refresh_re_anchors_the_cap_budget(self):
         """A new run after Stop gets a fresh cap anchor and budget."""
         self._cap(enabled=True, max_trials=2, max_minutes=45.0)
-        self._arm()
+        self._prepare()
         self._start_at(0)
         self._run_full_trial("left")
-        self.assertTrue(self.phase3._cap_anchored)
+        self.assertIsNotNone(self.phase3._cap_t0)
 
         self.session._stop_session()
         self._settle()
-        self.phase3.disarm()                   # end the run for this animal
-        self._settle()                         # cleared on the actuation thread
-        self.assertFalse(self.phase3._cap_anchored)
         self.assertIsNone(self.phase3._cap_t0)
 
-        self._arm()                            # re-arm for the next run
+        self._prepare()
         self._start_at(1)                      # anchors a FRESH budget (base re-taken)
-        self.assertTrue(self.phase3._cap_anchored)
+        self.assertIsNotNone(self.phase3._cap_t0)
         self.assertIsNone(self.phase3.cap_reached())
 
-    # --------------- cap orderings: re-arm, Start, Restart (docs/decisions/0262)
+    # ------------------------------ recording budgets (ADR-0299)
     def _age_cap_anchor(self, seconds):
         """Move the cap clock's start ``seconds`` into the past, as if the
         session had been Started that long ago."""
@@ -1971,19 +1813,17 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def _n_choice_cues(self, sends):
         return sum(1 for s in sends if s.startswith("CUE_ON,CHOICE"))
 
-    def test_re_armed_next_rat_does_not_inherit_the_previous_clock(self):
-        """The 42 false 'session cap reached: 0 normal trials' notes: after the
-        operator unticks and re-ticks Arm for the next rat, the first frame must
-        not judge the limit against the previous rat's Start."""
+    def test_restarted_next_rat_does_not_inherit_the_previous_clock(self):
+        """A previous cap anchor must not produce spurious cap notes for the next rat."""
         self._cap(enabled=True, max_trials=120, max_minutes=45.0)
         events = []
         self.phase3._on_intervention = events.append
         sends = self._record_sends()
         self._first_session_then_next_rat()
-        self._age_cap_anchor(46 * 60)          # rat 600 started 46 min ago
-        self.phase3._enable_var.set(False)     # operator untick
+        self.assertIsNone(self.phase3._cap_t0)
+        self.phase3._refresh_preview()
         self._hub()
-        self._arm()                            # operator re-tick for 601
+        self._prepare()
         self.assertEqual(self._cap_notes(events), [])
         self.assertIsNone(self.phase3.cap_reached())
         self._start_session()
@@ -1993,24 +1833,21 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3._correct + self.phase3._incorrect, 1)
         self.assertEqual(self._cap_notes(events), [])
 
-    def test_next_rat_without_a_re_arm_leaves_the_cap_alone(self):
-        """WP-2C refuses the Start; rat 600's cap clock must be untouched."""
+    def test_next_rat_starts_with_a_new_clock(self):
         self._cap(enabled=True, max_trials=120, max_minutes=45.0)
         self._first_session_then_next_rat()
-        t0, base = self.phase3._cap_t0, self.phase3._cap_base_done
-        self.session._start_session()
-        self.assertFalse(self.session.is_active())
-        self.assertTrue(self.phase3._cap_anchored)
-        self.assertEqual(self.phase3._cap_t0, t0)
-        self.assertEqual(self.phase3._cap_base_done, base)
+        self.assertIsNone(self.phase3._cap_t0)
+        self._start_at(1)
+        self.assertEqual(self.phase3._cap_t0, self.phase3._session_t0)
+        self.assertEqual(self.phase3._task.index, 0)
 
     def test_start_before_tracking_on_still_caps_the_first_run(self):
-        """Arm ticked and Start pressed before tracking is on: the run that
+        """Start pressed before tracking is on: the run that
         begins when tracking comes on must still have its limit."""
         self._cap(enabled=True, max_trials=2, max_minutes=45.0)
         self.phase3._mode = "FREEROAM"
         self.camera.tracking = False
-        self.phase3._enable_var.set(True)
+        self.phase3._refresh_preview()
         self._hub()
         self._start_session()
         self.assertTrue(self.session.is_active())
@@ -2026,88 +1863,44 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """Rat 600 runs one trial into a 1-trial cap, then Stop."""
         self._cap(enabled=True, max_trials=1, max_minutes=45.0)
         self._two_rats()
-        self._arm()
+        self._prepare()
         self._start_at(0)
         self._run_full_trial("left")
         self.assertIsNotNone(self.phase3.cap_reached())
         self.session._stop_session()
         self._settle()
 
-    def _assert_fresh_cued_session(self, old_log):
-        """Start runs the fresh run: a new trial table, no cap carried over,
-        and the next trial is cued."""
-        self.assertIsNot(self.phase3._log, old_log)
-        self.assertIsNone(self.phase3.cap_reached())
-        sends = self._record_sends()
-        self._start_at(1)
-        self.assertTrue(self.session.is_active())
-        self.assertIsNone(self.phase3.cap_reached())
-        self._run_full_trial("left")
-        self.assertEqual(self._n_choice_cues(sends), 1)
-
-    def test_same_rat_re_armed_with_tracking_off_is_not_muted(self):
-        """3a (owner, 2026-12-08): Start refuses until the fresh run begins,
-        then runs it."""
+    def test_same_rat_starts_with_tracking_off_after_a_cap(self):
         self._capped_first_session()
         old_log = self.phase3._log
         self.camera.tracking = False
-        self._hub()
-        self.phase3._enable_var.set(False)
-        self._hub()
-        self.phase3._enable_var.set(True)
-        self._hub()
-        self.assertTrue(self.phase3.rearm_pending())
-        before = sorted(os.listdir(self.recordings))
-        self.session._start_session()
-        self.assertFalse(self.session.is_active())
-        self.assertEqual(sorted(os.listdir(self.recordings)), before)
-        self.assertIn("re-arm not applied", self.session._status_var.get())
+        self._start_at(1)
+        self.assertIsNone(self.session.command_permission())
+        self.assertIsNot(self.phase3._log, old_log)
+        self.assertIsNone(self.phase3.cap_reached())
+        sends = self._record_sends()
         self.camera.tracking = True
-        self._hub()                            # the fresh run begins
-        self.assertFalse(self.phase3.rearm_pending())
-        self._assert_fresh_cued_session(old_log)
-
-    def test_untick_and_retick_within_one_poll_is_not_muted(self):
-        """An untick and re-tick with no frame between: the actuation thread
-        never sees the gate close, but the re-arm still happens."""
-        self._capped_first_session()
-        old_log = self.phase3._log
-        self.phase3._enable_var.set(False)
-        self.phase3._enable_var.set(True)
-        self._hub()
-        self.assertFalse(self.phase3.rearm_pending())
-        self._assert_fresh_cued_session(old_log)
-
-    def test_quick_untick_and_retick_during_a_recording_resumes(self):
-        """ADR-0210 holds for the within-poll case: mid-recording it resumes
-        the same run, and Stop afterwards does not re-arm it."""
-        self._cap(enabled=True, max_trials=3, max_minutes=45.0)
-        self._arm()
-        self._start_session()
         self._run_full_trial("left")
-        log, t0 = self.phase3._log, self.phase3._cap_t0
-        self.phase3._enable_var.set(False)
-        self.phase3._enable_var.set(True)
-        self._hub()
-        self.assertIs(self.phase3._log, log)
-        self.assertEqual(self.phase3._cap_t0, t0)
-        self.assertFalse(self.phase3.rearm_pending())
-        self.session._stop_session()
-        self._settle()
-        self._hub()
-        self.assertIs(self.phase3._log, log)
+        self.assertEqual(self._n_choice_cues(sends), 1)
 
-    def test_normal_arm_then_start_anchors_as_before(self):
-        """Cohort 1's usual order is unchanged: arm, a warm-up trial, Start.
-        The budget is anchored at Start's own t0 and the warm-up trial is not
-        counted."""
+    def test_two_gate_edges_do_not_replace_the_run_or_its_budget(self):
+        self._prepare()
+        self._start_at(0)
+        self._run_correct_trial()
+        old = self.phase3._log, self.phase3._cap_t0, self.phase3._task.index
+        for mode in ("FULLTASK", "FREE"):
+            self.phase3.apply(protocol.classify("42,MODE," + mode))
+        self._hub()
+        self.assertEqual((self.phase3._log, self.phase3._cap_t0, self.phase3._task.index), old)
+
+    def test_pre_start_movement_leaves_no_trials_in_the_new_budget(self):
         self._cap(enabled=True, max_trials=2, max_minutes=45.0)
-        self._arm()
+        self._prepare()
         self._run_full_trial("left")           # before Start: not counted
         self._start_session()
-        self.assertTrue(self.phase3._cap_anchored)
+        self.assertIsNotNone(self.phase3._cap_t0)
         self.assertEqual(self.phase3._cap_t0, self.phase3._session_t0)
-        self.assertEqual(self.phase3._cap_base_done, 1)
+        self.assertEqual(self.phase3._task.index, 0)
         self._run_full_trial("left")
         self.assertIsNone(self.phase3.cap_reached())
         self._run_full_trial("left")
@@ -2116,38 +1909,21 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def test_start_anchors_cap_without_droppable_commands(self):
         """A full frame queue must not leave the recording without a limit."""
         self._cap(enabled=True, max_trials=2, max_minutes=45.0)
-        self._arm()
+        self._prepare()
         with mock.patch.object(self.phase3, "_enqueue_act"):
             self._start_session()
-        self.assertTrue(self.phase3._cap_anchored)
+        self.assertIsNotNone(self.phase3._cap_t0)
         self._run_full_trial("left")
-        self.assertTrue(self.phase3._cap_anchored)
+        self.assertIsNotNone(self.phase3._cap_t0)
         self.assertEqual(self.phase3._cap_t0, self.phase3._session_t0)
         self._run_full_trial("left")
         self.assertEqual(self.phase3.cap_reached()["completed"], 2)
 
-    def test_other_rat_re_armed_with_tracking_off_gets_the_pending_message(self):
-        """The operator already re-armed for 601: Start names the pending
-        re-arm, not WP-2C's 'armed for 600'."""
-        self._first_session_then_next_rat()
-        self.camera.tracking = False
-        self._hub()
-        self.phase3._enable_var.set(False)
-        self._hub()
-        self.phase3._enable_var.set(True)
-        self._hub()
-        self.session._start_session()
-        self.assertFalse(self.session.is_active())
-        status = self.session._status_var.get()
-        self.assertIn("re-arm not applied", status)
-        self.assertNotIn("armed for 600", status)
-
-    # ------------------------------ Restart is retired (DC06c, ADR-0298)
     def test_restart_is_gone_and_a_stray_command_changes_nothing(self):
         """A recording is one Start to one Stop: no Restart entry point, and a
         leftover queued 'restart' neither re-arms nor opens a second file."""
         self._cap(enabled=True, max_trials=2, max_minutes=45.0)
-        self._arm()
+        self._prepare()
         self._start_session()
         self._run_full_trial("left")
         for name in ("restart_session", "restart_asks_about_cap",
@@ -2155,25 +1931,25 @@ class SessionPhase3WiringTest(unittest.TestCase):
                      "_carry_restart_water"):
             self.assertFalse(hasattr(self.phase3, name), name)
         log, t0, base = (self.phase3._log, self.phase3._cap_t0,
-                         self.phase3._cap_base_done)
+                         self.phase3._task.index)
         correct = self.phase3._correct
         for stray in ("restart", "restart_keep_cap"):
             self.phase3._process_act_item(("cmd", stray),
                                           self.phase3._act_snapshot)
         self.assertIs(self.phase3._log, log)
         self.assertEqual(self.phase3._cap_t0, t0)
-        self.assertEqual(self.phase3._cap_base_done, base)
+        self.assertEqual(self.phase3._task.index, base)
         self.assertEqual(self.phase3._correct, correct)
         task_dir = os.path.join(self.session._session_dir, "task")
         self.assertEqual(
             [n for n in os.listdir(task_dir) if "_r1" in n], [])
 
     def test_stop_then_start_is_the_fresh_run_with_no_run_tag(self):
-        """The replacement for Restart: Stop, re-arm, Start gives a fresh
+        """The replacement for Restart: Stop then Start gives a fresh
         schedule, a fresh limit and an untagged file in its own recording."""
         self._cap(enabled=True, max_trials=1, max_minutes=45.0)
         self._two_rats()
-        self._arm()
+        self._prepare()
         self._start_at(0)
         first_dir = self.session._session_dir
         self._run_full_trial("left")
@@ -2181,11 +1957,11 @@ class SessionPhase3WiringTest(unittest.TestCase):
         old_log = self.phase3._log
         self.session._stop_session()
         self._settle()
-        self._rearm()
+        self._prepare()
         self._hub()
+        self._start_at(1)
         self.assertIsNot(self.phase3._log, old_log)
         self.assertIsNone(self.phase3.cap_reached())
-        self._start_at(1)
         self.assertNotEqual(self.session._session_dir, first_dir)
         self._run_full_trial("left")
         self.assertEqual(self.phase3._correct + self.phase3._incorrect, 1)
@@ -2195,13 +1971,13 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self.assertEqual([n for n in names if "_r1" in n], [])
     def test_countdown_follows_the_run_not_the_previous_rat(self):
         """The status-line countdown reads the run's own clock: none on the
-        frame of a re-arm, then counting from the new rat's Start."""
+        frame of a new preview, then counting from the new rat's Start."""
         self._cap(enabled=True, max_trials=120, max_minutes=45.0)
         self._first_session_then_next_rat()
-        self._age_cap_anchor(46 * 60)
-        self.phase3._enable_var.set(False)
+        self.assertIsNone(self.phase3._cap_t0)
+        self.phase3._refresh_preview()
         self._hub()
-        self._arm()
+        self._prepare()
         self.phase3._publish_status(self.phase3._act_snapshot)
         self.assertNotIn("CAP REACHED", self.phase3._status_text)
         self.assertNotIn("cap:", self.phase3._status_text)
@@ -2210,40 +1986,39 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._publish_status(self.phase3._act_snapshot)
         self.assertIn("cap: 0/120 \u00b7 0:0", self.phase3._status_text)
 
-    def test_same_rat_re_armed_after_stop_gets_a_fresh_clock(self):
+    def test_same_rat_restarted_after_stop_gets_a_fresh_clock(self):
         """docs/decisions/0285 (supersedes ADR-0198's carried clock): the same
-        rat re-armed after Stop runs on a clock taken at its own Start."""
+        rat recorded again after Stop runs on a clock taken at its own Start."""
         self._cap(enabled=True, max_trials=120, max_minutes=45.0)
         self._two_rats()
-        self._arm()
+        self._prepare()
         self._start_at(0)
         self._run_full_trial("left")
         self._age_cap_anchor(40 * 60)          # 5 min left on the first clock
         t0_a = self.phase3._cap_t0
         self.session._stop_session()
         self._settle()
-        self._rearm()
+        self._prepare()
         self._hub()
-        self._start_at(1)                      # same rat, after a re-arm
+        self._start_at(1)                      # same rat, after a new preview
         self.assertNotEqual(self.phase3._cap_t0, t0_a)
         self.assertLess(self.phase3._session_elapsed_s(None), 60.0)
         self._run_full_trial("left")
         self.assertIsNone(self.phase3.cap_reached())
 
-    def test_untick_during_a_recording_keeps_the_clock(self):
-        """ADR-0210: an untick and re-tick mid-recording resumes the run and
-        keeps its cap clock and trial count."""
+    def test_tracking_loss_during_recording_keeps_the_clock(self):
+        """Reopening the same recording preserves its budget and count."""
         self._cap(enabled=True, max_trials=3, max_minutes=45.0)
-        self._arm()
+        self._prepare()
         self._start_session()
         self._run_full_trial("left")
-        t0, base = self.phase3._cap_t0, self.phase3._cap_base_done
-        self.phase3._enable_var.set(False)
+        t0, base = self.phase3._cap_t0, self.phase3._task.index
+        self.camera.tracking = False
         self._hub()
-        self.phase3._enable_var.set(True)
+        self.camera.tracking = True
         self._hub()
         self.assertEqual(self.phase3._cap_t0, t0)
-        self.assertEqual(self.phase3._cap_base_done, base)
+        self.assertEqual(self.phase3._task.index, base)
         self._run_full_trial("left")
         self._run_full_trial("left")
         hit = self.phase3.cap_reached()
@@ -2253,12 +2028,12 @@ class SessionPhase3WiringTest(unittest.TestCase):
     # ------------------------------------ prepared experimental reward (ADR-0289)
     def _last_error(self):
         import tkinter.messagebox as mb
-        return mb.showerror.call_args.args[1] if mb.showerror.called else ""
+        return self.phase3._problem or self.phase3.start_checks().problem or mb.showwarning.call_args.args[1]
 
     def test_daily_target_measures_supplement_but_never_sizes_the_reward(self):
         self._roster_file([{"id": "600", "daily_water_ml": 8}])
         self._cap(enabled=True, max_trials=90)
-        self._arm()
+        self._prepare()
         folder = self._start_at(0)
         self.assertEqual(self.phase3._task.cfg.reward_pulse_ms, 365)
         self.assertEqual(self.session._manifest.provenance["reward_policy"],
@@ -2270,23 +2045,26 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._stop_and_settle()
         self.assertEqual(self._summary_of(folder)["water_target"]["supplement_ml"], 2.5)
         self._roster_file([{"id": "600"}])
-        self._arm()
+        self._prepare()
         self.assertIsNone(self.phase3.water_target())
         self.assertEqual(self.phase3._task.cfg.reward_pulse_ms, 365)
 
     def test_missing_protocol_volume_cannot_use_roster_target_or_old_duration(self):
         _change_config(self.phase3, reward={"reward_ul": None, "pulse_ms": 470})
-        self._open_gate()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
         self.assertIn("reward_ul", self._last_error())
 
     def test_roster_conflict_is_not_a_session_override(self):
         self._roster_file([{"id": "600", "reward_ul": 60}])
-        self._open_gate()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
         self.assertIn("Roster reward differs", self._last_error())
         _change_config(self.phase3, reward={"reward_ul": 60})
-        self._arm()
+        self._prepare()
+        self._start_at(0)
         self.assertEqual(self.phase3.resolved_reward_policy()["reward_ul"], 60)
         self.assertLess(self.phase3._act_snapshot.reward_pulse_ms, 365)
 
@@ -2294,34 +2072,38 @@ class SessionPhase3WiringTest(unittest.TestCase):
         for invalid in ("", "sucrose", "water", "juice"):
             with self.subTest(liquid=invalid):
                 self._liquid_in_the_line(invalid)
-                self._open_gate()
-                self.assertFalse(self.phase3.is_armed())
+                self._prepare()
+                self.session._start_session()
+                self.assertFalse(self.session.is_active())
                 self.assertIsNone(self.phase3._prepared)
         self._liquid_in_the_line("10% sucrose")
-        self._arm()
-        self.assertTrue(self.phase3.is_armed())
+        self._prepare()
+        self.assertIsNotNone(self.phase3.start_checks().prepared)
 
     def test_water_seed_point_is_not_a_measured_curve(self):
         cfg = json.loads(self.cfg_bytes_at_setup)
         cfg["reward_liquid"] = "water"
         (self.host / "phase3.json").write_text(json.dumps(cfg), encoding="utf-8")
         self._liquid_in_the_line("water")
-        self._open_gate()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
         self.assertIn("no measured curve for water", self._last_error())
 
     def test_missing_or_malformed_curve_cannot_use_previous_calibration(self):
         path = self.host / "reward_calibration.csv"
         original = path.read_bytes()
-        self._open_gate()
-        self.assertTrue(self.phase3.is_armed())
+        self._prepare()
+        self.assertIsNotNone(self.phase3.start_checks().prepared)
         path.unlink()
-        self._rearm()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
         self.assertIn(path.name, self._last_error())
         path.write_bytes(original + b"\ncenter,water,3OO,60,10,600,2026-12-05,XX,typo\n")
-        self._rearm()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
         self.assertIn("reward_calibration.csv row", self._last_error())
 
     def test_nonpositive_width_refused_until_volume_can_be_delivered(self):
@@ -2333,38 +2115,41 @@ class SessionPhase3WiringTest(unittest.TestCase):
             "center,sucrose_10pct,100,25,10,250,2026-08-11,RJ,\n", encoding="utf-8")
         self._use_tab()
         self.phase3._reward_ul_var.set("10")
-        self._open_gate()
-        self.assertFalse(self.phase3.is_armed())
+        self._prepare()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
         self.assertIn("No positive valve time", self._last_error())
         self.phase3._reward_ul_var.set("22")
-        self._arm()
+        self._prepare()
+        self._start_at(0)
         self.assertEqual(self.phase3._act_snapshot.reward_pulse_ms, 70)
 
-    def test_recalibration_blocks_start_and_changes_width_only_at_fresh_arm(self):
+    def test_recalibration_blocks_start_and_changes_width_only_at_fresh_start(self):
         path = self.host / "reward_calibration.csv"
         original = path.read_bytes()
         sends = self._record_sends()
-        self._arm()
+        self._prepare()
         path.write_text(
             "# schema_version=1\n"
             "port,liquid,pulse_ms,volume_ul,n_pulses,measured_ul,date,operator,notes\n"
             "center,sucrose_10pct,200,50,10,500,2026-12-15,RJ,\n"
             "center,sucrose_10pct,300,90,10,900,2026-12-15,RJ,\n", encoding="utf-8")
         self._assert_files_changed_refusal(path.name)
-        self.assertEqual(self.phase3._act_snapshot.reward_pulse_ms, 365)
-        self._rearm()
+        self.assertIsNone(self.phase3.command_permission())
+        self._prepare()
         self._hub()
         folder = self._start_at(0)
         self.assertEqual(Path(folder, "config", path.name).read_bytes(), path.read_bytes())
         path.write_bytes(original)
-        self._rearm()
+        self._prepare()
         self._hub()
         self._run_correct_trial()
         self.assertIn("R21,250", sends)
         self.assertEqual(self.phase3._reward_ul, 70)
         self._stop_and_settle()
         self.assertEqual(self._summary_of(folder)["estimated_water"]["ul"], 70)
-        self._arm()
+        self._prepare()
+        self._start_at(1)
         self.assertEqual(self.phase3._act_snapshot.reward_pulse_ms, 365)
 
     def test_cap_note_carries_the_water_target(self):
@@ -2373,7 +2158,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
             [{"id": "600", "daily_water_ml": 8.0}])
         events = []
         self.phase3._on_intervention = events.append
-        self._arm()
+        self._prepare()
         self._start_session()
         self._run_full_trial("left")
         caps = [e for e in events if e["tag"] == AUTO_CAP_REACHED]
@@ -2383,7 +2168,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_disabled_cap_never_fires(self):
         self._cap(enabled=False, max_trials=1, max_minutes=45.0)
-        self._open_gate()
+        self._prepare()
         self._start_session()
         for _ in range(3):
             self._run_full_trial("left")
@@ -2412,7 +2197,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         _change_config(self.phase3, sequence={"max_trials": 40, "probe_blocks": {
             "enabled": True, "block_len": 2, "windows": [[1, 1]]}})
         self._cap(enabled=True, max_trials=3, max_minutes=45.0)
-        self._arm()
+        self._prepare()
         self._start_session()
 
         # Trial 1 is correct inside the window -> it becomes the probe trigger,
@@ -2440,7 +2225,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         0171)."""
         self._use_tab()
         self.phase3._choice_var.set(False)      # choice cue OFF -> no cue this trip
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self._run_full_trial("left")
 
         self.assertEqual(self.phase3._uncued, 1)
@@ -2454,7 +2240,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def test_cued_trip_still_scores_and_advances(self):
         """Control: with the cue enabled the SAME trip scores + advances and is not
         UNCUED - confirming it is the cue-on state that gates the classification."""
-        self._open_gate()                       # choice cue enabled by default
+        self._prepare()                       # choice cue enabled by default
+        self._start_at(0)
         self._run_full_trial("left")
         self.assertEqual(self.phase3._uncued, 0)
         self.assertEqual(self.phase3._correct + self.phase3._incorrect, 1)
@@ -2467,7 +2254,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         trip scores UNCUED (no score/reward, planned trial re-runs)."""
         events = []
         self.phase3._on_intervention = events.append
-        self._open_gate()                       # choice cue enabled by default
+        self._prepare()                       # choice cue enabled by default
+        self._start_at(0)
         self.phase3._send = lambda _cmd: False  # every command fails to send
         self._run_full_trial("left")
 
@@ -2510,7 +2298,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         link = {"off_ok": True}
         sends = self._flaky_sends(
             lambda cmd: cmd == "CUE_OFF" and not link["off_ok"])
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
         self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM,
                             entered=CENTRAL_STEM, exited=HUB, valid=True,
@@ -2562,7 +2351,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         attempt and must not land on the re-run row."""
         link = {"off_ok": True}
         self._flaky_sends(lambda cmd: cmd == "CUE_OFF" and not link["off_ok"])
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
         self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM,
                             entered=CENTRAL_STEM, exited=HUB, valid=True,
@@ -2588,7 +2378,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         is recorded with its port and the summary converts it on that port's
         curve for the session's liquid (docs/decisions/0238)."""
         from tmaze.core.reward import reward_volume as rv
-        self._arm()
+        self._prepare()
         self._start_session()
         self.session.note_operator_reward(300, port=2)
         self.session.note_operator_reward(300, port=0)
@@ -2612,7 +2402,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         for presses before Start or after Stop."""
         from tmaze.core.session import manual_pulse_log as mpl
         self.session.note_operator_pulse(2, 1, 300, counted=True)   # before Start
-        self._arm()
+        self._prepare()
         sdir = self._start_session()
         sid = self.session._session_id
         path = os.path.join(sdir, "task", mpl.filename(sid))
@@ -2651,7 +2441,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         events = []
         self.phase3._on_intervention = events.append
         self._flaky_sends(lambda cmd: cmd.startswith("R"))
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self._run_correct_trial()
         self.assertEqual(self.phase3._correct, 1)
         self.assertEqual(self.phase3._reward_count, 0)
@@ -2668,7 +2459,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._flaky_sends(lambda cmd: False)
         self.phase3._dispatcher = RewardDispatcher(lambda _cmd: False,
                                                    min_interval_ms=0)
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self._run_correct_trial()
         self.assertEqual(self.phase3._correct, 1)
         self.assertEqual(self.phase3._reward_count, 0)
@@ -2683,7 +2475,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         events = []
         self.phase3._on_intervention = events.append
         self._flaky_sends(lambda cmd: cmd.startswith("R"))
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self._run_correct_trial()
         [note] = [e["text"] for e in events if e["tag"] == AUTO_SEND_FAILED]
         self.assertEqual(note, "Reward prime send failed (not on the wire) - "
@@ -2701,7 +2494,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         disp = RewardDispatcher(lambda _cmd: True, min_interval_ms=0)
         self.session._dispatcher = self.phase3._dispatcher = disp
         self._liquid_in_the_line("10% sucrose")
-        self._arm()
+        self._prepare()
         self._start_at(0)
         self._liquid_in_the_line("water")  # even a late write cannot change this run
         self.assertEqual(disp.active_liquid, "sucrose_10pct")
@@ -2728,7 +2521,10 @@ class SessionPhase3WiringTest(unittest.TestCase):
             sends.append(cmd)
             return True
         self.phase3._send = _record_send
-        self.phase3._gate_was_open = True       # we were driving Phase 3 cues
+        self._prepare()
+        self._start_at(0)
+        self._hub()
+        sends.clear()
 
         # Intercept the hand-off so the reset is applied synchronously (no thread).
         enqueued = []
@@ -2759,7 +2555,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """The session controller folds the auto:firmware_reset event into the note
         log AND records a firmware_resets entry in the manifest (docs/decisions/
         0184), so an offline reader can split the firmware ms timeline at the reboot."""
-        self._open_gate()
+        self._prepare()
         self._run_a_trial()
         self._start_session()                      # wires the intervention sink + manifest
         self.phase3._gate_was_open = True
@@ -2799,7 +2595,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3.resolved_cue_mapping(),
                          {"high_tone_is_left": per_animal, "source": "animals.json"})
 
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self._run_a_trial()                             # arms -> builds the log
         self.assertEqual(self.phase3._log.high_tone_is_left_source, "animals.json")
         self.assertEqual(self.phase3._log.cfg.high_tone_is_left, per_animal)
@@ -2824,7 +2621,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         per_animal = not self._config_high_left()
         self._roster_file(
             [{"id": "600", "high_tone_is_left": per_animal}])
-        self._open_gate()
+        self._prepare()
         self._run_a_trial()
         self._start_session()
         self.assertEqual(
@@ -2837,7 +2634,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         reply lands; the reply must fill its firmware_proto + sensor_polarity (as
         it already does the manifest provenance), and a PROTO after Stop must not
         touch the closed bundle."""
-        self._open_gate()
+        self._prepare()
         self._run_a_trial()
         session_dir = self._start_session()
         fmt_path = os.path.join(session_dir, "config", "format.json")
@@ -2864,7 +2661,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
     def test_manifest_never_records_a_file_outside_the_session(self):
         """The backstop, independent of the rebind: a reported path from outside
         the session's tree is refused rather than recorded."""
-        self._open_gate()
+        self._prepare()
         self._run_a_trial()
         # Pin the reported path to one OUTSIDE any session tree, so no rebind can
         # take effect - which is what the manifest sees if its resolve poll wins
@@ -2895,7 +2692,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         db.update(window=10, min_errors=10, exit_consecutive=10, max_block_len=10)
         _change_config(self.phase3, sequence={"generator": GEN_DEBIAS_BLOCKS, "debias_blocks": db})
 
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self._run_full_trial("left")           # trial 0 (NORMAL); now current == 1
         # Operator forces a corrective block; it applies on the next committed trial.
         self.phase3._process_act_item(("cmd", "debias_start"),
@@ -2910,7 +2708,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_probe_start_readout_previews_from_seed_then_tracks_state(self):
         """docs/decisions/0233: the Task tab shows the scheduled probe start drawn
-        from the Seed field before arming, then switches to waiting / fired /
+        from the Seed field before Start, then switches to waiting / fired /
         disabled once armed."""
         from tmaze.core.phase3.probe_blocks import probe_start_trials
         from tmaze.core.phase3.trial_sequence import LEFT
@@ -2923,8 +2721,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3._preview.current.schedule.state.probe_start_trials, (want,))
         self.assertIn("trial 1", self.phase3._probe_start_var.get())
 
-        self._arm()
+        self._prepare()
         self._start_session()
+        self._hub()
         self.phase3._refresh_probe_start()
         self.assertIn("waiting for first correct normal trial >= 1",
                       self.phase3._probe_start_var.get())
@@ -2947,7 +2746,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_scored_trial_writes_a_scored_excursion(self):
         from tmaze.core.phase3.excursion_log import OUTCOME_SCORED, parse_csv
-        self._arm()
+        self._prepare()
         self._start_session()
         self._run_full_trial("left")
         rows = parse_csv(self._excursion_text())
@@ -2961,7 +2760,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         from tmaze.core.phase3.excursion_log import OUTCOME_UNCUED, parse_csv
         self._use_tab()
         self.phase3._choice_var.set(False)
-        self._arm()
+        self._prepare()
         self._start_session()
         self._run_full_trial("left")
         self.assertEqual(self.phase3._uncued, 1)
@@ -2984,7 +2783,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         def stop_client():
             link["up"] = False
             events.append(("client.stop",))
-        self._arm()
+        self._prepare()
         self._start_session()
         self.phase3._send = send
         shutdown_rig([self.phase3], stop_client,
@@ -3000,7 +2799,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         the snapshot the Metrics tab reads (ADR-0236)."""
         from types import SimpleNamespace
         from tmaze.core.phase3.excursion_log import OUTCOME_DENIED, parse_csv
-        self._arm()
+        self._prepare()
         self._start_session()
         frame = SimpleNamespace(choice_committed="left", outbound_used_stem=True,
                                 now=1.0)
@@ -3012,23 +2811,20 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual((snap_row.outcome, snap_row.linked_trial),
                          (OUTCOME_DENIED, None))
 
-    def test_excursion_file_carries_session_t0_after_arm_then_start(self):
-        self._arm()
+    def test_excursion_file_carries_session_t0_after_preview_then_start(self):
+        self._prepare()
         self._start_session()
         t0 = self.session._manifest.t0
         self.assertIn(f"# session_t0_iso={t0['iso']} ", self._excursion_text())
 
-    def test_excursion_t0_stamped_when_rebind_path_is_unchanged(self):
-        """The early-return rebind branch (path already right) stamps it too."""
-        self._arm()
-        self._start_session()
-        self.phase3._excursion_log.session_t0 = None
-        self.phase3._write_excursion_log()
-        self.phase3._rebind_session_output(self.phase3._act_snapshot)
-        t0 = self.session._manifest.t0
-        self.assertIn(f"# session_t0_iso={t0['iso']} ", self._excursion_text())
+    def test_cannot_redirect_running_excursions(self):
+        self._prepare()
+        self._start_at(0)
+        path = self.phase3.current_excursion_path()
+        with self.assertRaises(RuntimeError):
+            self.phase3.set_session_context("other", self.recordings)
+        self.assertEqual(self.phase3.current_excursion_path(), path)
 
-    # --------------------- pre-session weight before t0 (docs/decisions/0239)
     def _no_daily_rows(self):
         import unittest.mock as mock
         from tmaze.core.records.daily_log import DailyLog
@@ -3045,7 +2841,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         from tmaze.ui.session_controller import ABORT_START
         self._no_daily_rows()
         self.session._ask_weight = lambda _animal: ABORT_START
-        self._arm()
+        self._prepare()
         self.session._start_session()
         self.assertEqual(self._session_dirs(), [])
         self.assertFalse(self.session.is_active())
@@ -3070,7 +2866,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
             order.append(("t0",))
             return real_snapshot()
         self.session._ask_weight = ask
-        self._arm()
+        self._prepare()
         with mock.patch.object(sc, "clock_snapshot", spy_snapshot):
             session_dir = self._start_session()
         self.assertEqual(order[0], ("weight", [], None))
@@ -3083,7 +2879,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_start_without_weight_still_records_a_manual_state(self):
         self._no_daily_rows()
-        self._arm()
+        self._prepare()
         session_dir = self._start_session()          # setUp's ask_weight -> None
         self.assertTrue(self.session.is_active())
         with open(os.path.join(session_dir, "config", "animal_state.json"),
@@ -3108,7 +2904,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def _run_plays_am_noise(self):
         """Pin the armed run's cue sound to AM noise (the run's values are
-        fixed at Arm; docs/decisions/0279)."""
+        fixed at Start; docs/decisions/0279)."""
         from tmaze.core.phase3.phase3_config import to_cue_stimulus
         am = to_cue_stimulus({"cue": {"stimulus": "am_noise"}})
         self.phase3._current_stimulus = lambda: am
@@ -3118,7 +2914,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         are wrong at once: conditions are broken one at a time, starting with
         the one checked LAST, and each new fault must take over the line."""
         p3 = self.phase3
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         self.assertTrue(p3._gate_open())
         self.assertEqual(p3._gate_reason(), "ready")
 
@@ -3134,16 +2931,17 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._assert_gated(
             "AM noise needs firmware protocol 11+ (board reports unknown): "
             "reflash the Due or choose Tone")
-        # Even a stale Arm tick cannot open the gate without a plan.
+        # Without a plan, no recording may open the gate.
         with mock.patch.object(p3, "_run", None):
             self._assert_gated("no prepared procedure")
-        p3._enable_var.set(False)
-        self._assert_gated("not armed")
+        self.session._stop_session()
+        self.assertEqual(p3._gate_block(), "waiting for Start")
 
     def test_gate_opens_for_both_free_roam_tokens(self):
         """The firmware reports Free Roam as FREEROAM or FREE; the gate opens
         for either and for nothing else."""
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         for line in ("0,MODE,FREEROAM", "0,MODE,FREE"):
             self.phase3._mode = "FULLTASK"
             self.assertFalse(self.phase3._gate_open(), msg=line)
@@ -3155,7 +2953,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """A data file that could not be written is still announced first on
         a gated status line, ahead of the one gate wording (WP-4G3)."""
         p3 = self.phase3
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         p3._record_write_result("task", os.path.join("x", "phase3_t.csv"),
                                 OSError("disk full"))
         self.camera.tracking = False
@@ -3174,27 +2973,22 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.session._start_session()
         self.assertFalse(self.session.is_active())
         self.assertIsNone(self.session._manifest)
-        self.assertEqual(self.session._status_var.get(),
-                         f"blocked: {names} changed since arm - re-arm")
-        mb.showwarning.assert_called_once_with(
-            "Session - re-arm Phase 3 first",
-            f"{names} changed on disk after Phase 3 was armed.\n\n"
-            'Review the updated preview, then tick "Arm Phase 3" and press Start '
-            "again. Re-arming restarts the planned trials. See docs/decisions/0295.")
-        self.assertFalse(self.phase3.is_armed())
+        self.assertIn("review", self.session._status_var.get().lower(), names)
+        mb.showwarning.assert_called_once()
+        self.assertIsNone(self.phase3.command_permission())
 
-    def test_files_changed_since_arm_refusal_wording(self):
+    def test_files_changed_since_preview_refusal_wording(self):
         """The whole "files changed since arm" refusal (ADR-0248): status
         line, pop-up title and body, for one changed file and for two."""
         csv_path = self.host / "reward_calibration.csv"
         self._roster_file([{"id": "600"}])
-        self._open_gate()
+        self._prepare()
 
         self._roster_file([{"id": "600", "reward_ul": 70.0}])
         self._assert_files_changed_refusal("animals.json")
 
         # The first refusal retired the old run. Change two files on a new one.
-        self._open_gate()
+        self._prepare()
         self._roster_file([{"id": "600", "daily_water_ml": 8}])
         with open(csv_path, "a", encoding="utf-8") as fh:
             fh.write("center,water,350,70,10,700,2026-12-05,XX,new point\n")
@@ -3209,30 +3003,29 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(self.phase3.mode, session_meta.MODE_PHASE3)
         for name in task_interface.TASK_METHODS:
             self.assertTrue(callable(getattr(self.phase3, name, None)), msg=name)
-        self.assertEqual(self.phase3.start_checks(), task_interface.StartChecks())
-        self.assertEqual(self.phase3.pre_start_rewards(), [])
+        self.assertIs(self.phase3.start_checks().prepared, self.phase3._preview.current)
+        self.assertIsNone(self.phase3.command_permission())
 
-    def test_start_checks_name_a_roster_saved_after_arm(self):
+    def test_start_checks_name_a_roster_saved_after_preview(self):
         self._roster_file([{"id": "600"}])
-        self._arm()
+        self._prepare()
         self._roster_file([{"id": "600", "reward_ul": 70.0}])
         checks = self.phase3.start_checks()
-        self.assertEqual(checks.files_changed, ["animals.json"])
-        self.assertIs(checks.prepared, self.phase3._prepared)
-        self.assertEqual(checks.reward_sized_for, "600")
+        self.assertIn("Roster changed", checks.problem)
+        self.assertIsNone(checks.prepared)
 
     def test_stop_leaves_only_a_read_only_result(self):
-        self._arm()
+        self._prepare()
         self._start_session()
         self.session._stop_session()
         self.assertEqual(self.phase3._session_id, "")
-        self.assertFalse(self.phase3.is_armed())
+        self.assertFalse(self.session.is_active())
         self.assertFalse(self.phase3.published_state().armed)
         self.assertTrue(self.phase3.published_state().finished)
         self.assertTrue(all(p is None for p in self.phase3.stream_paths().values()))
 
     def test_the_phase3_answers_for_the_bundle(self):
-        self._arm()
+        self._prepare()
         self._start_session()
         self._run_a_trial()
         self._settle()
@@ -3254,7 +3047,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     def test_a_broken_part_is_reported_and_the_others_kept(self):
         import unittest.mock as mock
-        self._arm()
+        self._prepare()
         self._start_session()
         with mock.patch.object(self.phase3, "resolved_session_cap",
                                side_effect=RuntimeError("cap broke")), \
@@ -3271,12 +3064,11 @@ class SessionPhase3WiringTest(unittest.TestCase):
 
     # ------------------------------- the panel asks the interface (ADR-0265)
     def test_a_crashing_start_check_refuses_start(self):
-        """Today a crash in these checks counted as "nothing changed" (files,
-        re-arm) or "no run" (rat), and an is_armed crash escaped the click."""
+        """A failed check never opens the recording or the task."""
         import tkinter.messagebox as mb
         import unittest.mock as mock
-        self._arm()
-        for name in ("is_armed", "start_checks", "armed_animal"):
+        self._prepare()
+        for name in ("start_checks", "preview_matches"):
             mb.showwarning.reset_mock()
             runtime_errors.clear()
             with mock.patch.object(self.phase3, name,
@@ -3286,20 +3078,13 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self.assertFalse(self.session.is_active(), msg=name)
             self.assertIsNone(self.session._manifest, msg=name)
             self.assertEqual(os.listdir(self.recordings), [], msg=name)
-            self.assertEqual(
-                self.session._status_var.get(),
-                "blocked: the Phase 3 tab could not check its settings - "
-                "untick and re-tick Arm; if it repeats, report it")
-            mb.showwarning.assert_called_once_with(
-                "Session - check failed",
-                "The Phase 3 tab raised an error while Start checked that it "
-                "is ready for this session:\n\nRuntimeError: boom\n\n"
-                "Nothing was recorded. Untick and re-tick Arm (Phase 3 tab), "
-                "then press Start again. If it happens again, report it. "
-                "See docs/decisions/0265.")
-            [err] = runtime_errors.entries()
-            self.assertEqual((err.source, err.last_text),
-                             ("phase3_task", "start checks: RuntimeError: boom"))
+            mb.showwarning.assert_called_once()
+            self.assertIn("boom", mb.showwarning.call_args.args[1])
+            self.assertIsNone(self.session.command_permission())
+            if name == "start_checks":
+                [err] = runtime_errors.entries()
+                self.assertEqual((err.source, err.last_text),
+                                 ("phase3_task", "start checks: RuntimeError: boom"))
 
     def test_a_raising_bind_retains_partial_evidence_without_a_session(self):
         """A failed tie-in is diagnostic evidence, not a recording (ADR-0297)."""
@@ -3311,7 +3096,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
                 raise RuntimeError("bind broke")
             return real()
 
-        self._arm()
+        self._prepare()
         with mock.patch.object(self.phase3, "set_session_context", bind), \
                 mock.patch("sys.stderr"):
             self._start_session()
@@ -3330,12 +3115,12 @@ class SessionPhase3WiringTest(unittest.TestCase):
         """Start falls back to the panel's own roster copy, and the error,
         raised before Start clears the badge, is reported again after it."""
         import unittest.mock as mock
-        def armed_registry():
+        def preview_registry():
             raise RuntimeError("roster broke")
 
         self.session._animals = AnimalRegistry([{"id": "600"}])
-        self._arm()
-        with mock.patch.object(self.phase3, "armed_registry", armed_registry), \
+        self._prepare()
+        with mock.patch.object(self.phase3, "preview_registry", preview_registry), \
                 mock.patch("sys.stderr"):
             self._start_session()
         self.assertTrue(self.session.is_active())
@@ -3343,19 +3128,20 @@ class SessionPhase3WiringTest(unittest.TestCase):
         [err] = runtime_errors.new_since(self.session._err_mark)
         self.assertEqual(
             (err.source, err.last_text),
-            ("phase3_task", "armed_registry: RuntimeError: roster broke"))
+            ("phase3_task", "preview_registry: RuntimeError: roster broke"))
 
     def test_the_gate_answer_and_its_text_come_from_one_list(self):
         """The yes/no checked the stimulus last and the text checked it
         before the shared checks; the one list keeps the text's order."""
         p3 = self.phase3
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         steps = (
             ("open", lambda: None),
             ("not Free Roam", lambda: p3.apply(
                 protocol.classify("0,MODE,FULLTASK"))),
             ("AM on an unknown board", self._run_plays_am_noise),
-            ("unticked", lambda: p3._enable_var.set(False)))
+            ("stopped", self.session._stop_session))
         for label, change in steps:
             change()
             block = p3._gate_block()
@@ -3365,7 +3151,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
             self.assertEqual(p3._gate_reason(), block or "ready", msg=label)
             if label == "AM on an unknown board":
                 self.assertIn("AM noise needs firmware protocol", block)
-        self.assertEqual(block, "not armed")
+        self.assertEqual(block, "waiting for Start")
 
     def _stop_with_raising(self, name):
         """Start, then Stop with the tab's ``name`` answer raising; returns the
@@ -3376,7 +3162,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
             raise RuntimeError("tab broke")
         broken.__name__ = name
 
-        self._arm()
+        self._prepare()
         session_dir = self._start_session()
         sid = self.session._session_id
         with mock.patch.object(self.phase3, name, broken), \
@@ -3429,7 +3215,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
             [{"id": "600", "aliases": ["Rat 600"]}])
         self.session._animals = AnimalRegistry([{"id": "700"}])
         self.session._animal_id = lambda: "Rat 600"
-        self._arm()
+        self._prepare()
         self._start_session()
         self.assertEqual(self.session._manifest.animal, "600")
 

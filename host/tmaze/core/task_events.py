@@ -29,7 +29,7 @@ the rules engine. It takes no locks.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from tmaze.core.maze_state import (
@@ -129,10 +129,16 @@ class TaskEvents:
     ``_outbound_broken`` route-honesty flag behind ``trial_trip``; docs/decisions/0169).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, recording: bool = False) -> None:
+        self._recording = recording
         self.reset()
 
-    def reset(self) -> None:
+    def reset(self, *, reopening: bool = False) -> None:
+        # The shared estimator runs across animals (ADR-0041). In a recording,
+        # its first edge can have started before this gate opened (ADR-0299).
+        self._seen_hub = not self._recording
+        self._waiting_for_position = self._recording
+        self._initial_stem = False
         self._prev_at_well = False
         self._last_loop_side: Optional[str] = None
         self._same_side_run = 0
@@ -150,7 +156,10 @@ class TaskEvents:
         # without a prior HUB tick. Mirrors the per-excursion latch ADR-0038 added
         # to the reward rule, hoisted here as the single source. ``_trip_id`` bumps
         # on each commit so consumers can tell excursions apart.
-        self._excursion_open = True
+        # Reopening does not itself start another excursion. A choice
+        # already consumed in this recording still needs a return to HUB.
+        if not reopening:
+            self._excursion_open = True
         self._trip_id = 0
         # "This trip set off up the stem" (docs/decisions/0067): armed on the
         # HUB->CENTRAL_STEM departure, cleared while the animal is at the HUB.
@@ -169,6 +178,20 @@ class TaskEvents:
         self._outbound_broken = False
 
     def update(self, s: RatState) -> TaskEventFrame:
+        if self._waiting_for_position and s.valid:
+            if not s.zone_observed:
+                # A held position is not a first sighting (ADR-0272, 0299).
+                s = replace(s, valid=False, entered=None, exited=None)
+            else:
+                self._waiting_for_position = False
+                s = replace(s, entered=s.zone, exited=None,
+                            loop_completed=False, loop_side=None)
+        had_hub = self._seen_hub
+        if s.valid and s.zone_observed:
+            if s.zone == HUB:
+                self._seen_hub = True
+            elif s.zone == CENTRAL_STEM:
+                self._initial_stem = True
         at_well = bool(s.valid and s.zone == HUB and s.substate == IN_WELL)
         well_arrived = at_well and not self._prev_at_well
 
@@ -190,7 +213,10 @@ class TaskEvents:
 
         # "This lap the outbound leg used the stem" == the stem was entered since
         # the animal last left the HUB (the canonical visited_since query).
-        outbound_used_stem = bool(s.valid and s.visited_since(CENTRAL_STEM, HUB))
+        # A choice-only shaping rule can start mid-maze. Classify its route
+        # using only positions actually seen here, never another animal's stem.
+        outbound_used_stem = bool(s.valid and (
+            s.visited_since(CENTRAL_STEM, HUB) if had_hub else self._initial_stem))
 
         # "This trip set off up the stem" (docs/decisions/0067). Cleared on HUB
         # PRESENCE rather than the HUB-entry edge, so a dropped edge cannot strand
@@ -199,7 +225,7 @@ class TaskEvents:
         # read off the estimator's entered/exited fields.
         if s.valid and s.zone == HUB:
             self._left_hub_via_stem = False
-        elif s.valid and s.entered == CENTRAL_STEM and s.exited == HUB:
+        elif had_hub and s.valid and s.entered == CENTRAL_STEM and s.exited == HUB:
             self._left_hub_via_stem = True
         # The single-tick rising edge of that level (the level only changes on
         # valid frames, so the edge is never fabricated during a dropout).
@@ -221,7 +247,7 @@ class TaskEvents:
 
         loop_closed: Optional[str] = None
         loop_clean = False
-        if s.valid and s.loop_completed and s.loop_side is not None:
+        if had_hub and s.valid and s.loop_completed and s.loop_side is not None:
             loop_closed = s.loop_side
             ret = _RETURN_OF_SIDE.get(s.loop_side)
             # Clean unidirectional lap: outbound via the stem AND returned via the

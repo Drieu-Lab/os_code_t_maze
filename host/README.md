@@ -83,14 +83,14 @@ and Tk. Each module's docstring has the details.
 | `config_problems.py` | The list of settings files that could not be read, shown in one warning at start-up (ADR-0243). |
 | `runtime_errors.py` | The register of background errors (tracker, actuation, camera, DeepLabCut, Phase 3 sends, `TXDROP`): rate-limited console line, red badge, session notes (ADR-0255). |
 | `serial_liveness.py` | Decides when a quiet serial port is probed or declared dead (ADR-0062). |
-| `maze_state.py` | Tracker position -> discrete maze zone, direction and loops (ADR-0025). |
-| `task_events.py` | Maze state -> task vocabulary (`well_arrived`, `choice_entered`, ...) (ADR-0026). |
-| `task_position.py` | Which point (body or DLC head) the task uses as the rat's position (ADR-0230). |
+| `maze_state.py` | Tracker position -> observed or held zone, direction and loops (ADR-0025, 0299). |
+| `task_events.py` | Maze state -> task events; recording consumers require their own hub observation for departures and loops (ADR-0026, 0299). |
+| `task_position.py` | Select body or DLC head and check the observation's original grab time against task opening (ADR-0230, 0299). |
 | `cue_gate.py` | When the vision-triggered cue turns on and off (ADR-0045). |
 | `task_gate.py` | The gate checks the Rules and Phase 3 tabs share (zone map, tracking, Free Roam) and the one `gated: <reason>` wording (ADR-0264). |
 | `cue_command.py`, `cue_calibration.py` | Which cue stimulus plays, its firmware command, and per-cue volume/frequency calibration. |
 | `rules_defaults.py` | One table of defaults per shaping rule type; fills a loaded `rules.json` to its complete form and refuses unknown keys (ADR-0282). |
-| `rules_engine.py` | Position-based reward rules for the shaping phases (ADR-0023, 0026). |
+| `rules_engine.py` | Position-based shaping rules and cancellation of unsent primes (ADR-0023, 0026, 0299). |
 | `rules_settings.py` | The shaping settings an armed Rules session ran with, each with its source (`rules.json`, `tab`, `animals.json`), as rows for `session_settings_used.json`, for "Settings from" Files or Tab (ADR-0280, ADR-0281). |
 | `rules_tab.py` | The Rules editor's boxes read as rules (for Save and a "Tab" arm, refusing a box the rig cannot use), what they show under Files (the rat's roster volume in the reward box), and which settings have a box (ADR-0281). |
 | `behavior_stats.py` | Live Phase 2a training readout. |
@@ -100,7 +100,7 @@ and Tk. Each module's docstring has the details.
 | `provenance.py`, `timeutil.py`, `recent_tally.py` | Session provenance (code, env, firmware), ISO time stamps, and rolling event counts. |
 | `derivatives.py` | Rules of the derived-data folder (ADR-0226). |
 | `dlc_best.py`, `dlc_frame_pick.py` | One rat's track from DeepLabCut candidates (ADR-0229), and which frames to label next (ADR-0231). |
-| `dlc_head.py`, `dlc_head_protocol.py` | DLC-Live head preview samples and the rig <-> helper messages (ADR-0224). |
+| `dlc_head.py`, `dlc_head_protocol.py` | DLC-Live head samples and rig/helper messages; the grab time stays on the host (ADR-0224, 0299). |
 | `head_filter.py`, `head_columns.py`, `head_eval.py` | Live head-point filtering, its sidecar columns, and scoring against labels (ADR-0219, 0220). |
 | `offline_track.py`, `offline_workbench.py`, `legacy_import.py` | Pure decisions behind offline re-tracking, the workbench, and legacy imports (ADR-0211, 0214, 0217). |
 
@@ -122,7 +122,7 @@ and Tk. Each module's docstring has the details.
 |--------|----------------|
 | `session_log.py` | The session manifest `session_<id>.json` (ADR-0048). |
 | `session_config.py`, `session_meta.py` | The per-session config snapshot and sticky metadata (ADR-0079; trainer / reward type remembered in `rig_prefs.json`, ADR-0243). |
-| `session_start.py` | What Session Start checks in each session mode (Phase 3 armed, or Free Roam for Rules Shaping), and the stage name of a Rules session (ADR-0245). |
+| `session_start.py` | Mode and Free Roam checks, review messages, earlier-session information and shaping stage (ADR-0245, 0299). |
 | `settings_used.py`, `settings_switch.py` | Settings record, historical Files / Tab conventions, Arm lifetime and Save change list (rules matched by `id`). |
 | `settings_evidence.py` | Checks which settings a recording can prove, including older Phase 3 copies, for Stop, the earlier-session note and the bundle checker (ADR-0288). |
 | `session_plan.py` | Prepares the plan for preview, execution and recording from the procedure, animal assignment, port contents, calibration and session differences; checks shared edits separately (ADR-0289, 0293–0294). |
@@ -150,10 +150,10 @@ and Tk. Each module's docstring has the details.
 | `core/reward/` | What it is for |
 |--------|----------------|
 | `reward_calibration.py`, `reward_volume.py` | Measured pulse -> volume curves per liquid (ADR-0091); `width_for_volume` is the one volume -> valve time step both task tabs arm with, and says whether the curve was measured (ADR-0264); `cannot_size_text` is the refusal both tabs show, and a curve with measured rows ignores its seed rows (ADR-0270). |
-| `reward_dispatcher.py`, `reward_dispenser.py` | The one seam that sends reward, and the well-reward rule (ADR-0068). |
+| `reward_dispatcher.py`, `reward_dispenser.py` | Shared reward sending and well visits; canceled primes cannot enable top-ups (ADR-0068, 0299). |
 | `first_reward.py` | A shaping profile's one-off first reward per recording (ADR-0272). |
 | `shaping_limit.py` | A shaping profile's session limit: read `session_limit`, count the rewards from Start, say when N rewards or M minutes are reached (ADR-0273). |
-| `arm_inputs.py` | What both task tabs read when Arm is ticked: when to read, the roster and calibration with their file stamps, and the one wording of the warnings (ADR-0264). |
+| `arm_inputs.py` | Historical Arm input and file-stamp helpers (ADR-0264); current tasks check the preview at Start. |
 
 | `core/sync/` | What it is for |
 |--------|----------------|
@@ -169,16 +169,16 @@ and Tk. Each module's docstring has the details.
 | `rig_logger.py` | Optional standalone full-stream backup log. |
 | `rig_process.py` | Quit rig: finds and closes what `start_rig.bat` opened (ADR-0016). |
 | `cpu_affinity.py` | Pins a rig process off the faulty CPU core at start-up (ADR-0240). |
-| `vision_actuator.py` | Shared actuation thread and Start/Stop handoff for both tasks (ADR-0043, 0287, 0297). |
-| `dlc_head_client.py` | The rig's side of the DLC-Live head preview (ADR-0224). |
+| `vision_actuator.py` | Shared worker, gate transitions and recording-only command permission (ADR-0043, 0287, 0297, 0299). |
+| `dlc_head_client.py` | Match DLC-Live answers to the frame and grab time of the submitted crop (ADR-0224, 0299). |
 | `derivatives_io.py` | Reads and writes the derived-data folder (ADR-0226). |
 
 ### `vision/` - OpenCV
 
 | Module | What it is for |
 |--------|----------------|
-| `tracker.py` | `RatTracker`, the markerless position tracker (ADR-0017). |
-| `track_worker.py`, `maze_pipeline.py` | Hands frames off the grab thread, and the shared maze-state pipeline. |
+| `tracker.py` | `RatTracker`, the markerless position tracker; starts a fresh motion estimate at the first eligible frame of each task opening (ADR-0017, 0299). |
+| `track_worker.py`, `maze_pipeline.py` | Hand off frames, share maze state and notify task gates of tracking or zone changes (ADR-0299). |
 | `calibration.py` | Lens-distortion correction (ADR-0015). |
 | `head_point.py`, `head_learned.py`, `head_live.py` | Head point from blob shape, the learned models, and running them live (ADR-0219). |
 | `led_detector.py`, `led_event_map.py` | Finding the board LEDs in a video, and each channel's LEDs from its events (ADR-0153, 0196). |
@@ -190,7 +190,7 @@ and Tk. Each module's docstring has the details.
 |--------|----------------|
 | `experiment_control.py` | The main rig GUI; its `TABS` list builds the tabs below. |
 | `rig_view.py`, `camera_view.py`, `behavior_view.py`, `trial_control_bar.py` | Rig view: maze illustration, Basler camera, behaviour readout, trial buttons. |
-| `session_controller.py`, `rig_note_dialog.py` | Session (confirm files and video before ACTIVE, unwind failed Starts, close the bundle; ADR-0297) and the Rig note... popup. |
+| `session_controller.py`, `rig_note_dialog.py` | Session owns task activation after confirming files and video, failed Start cleanup and bundle closure (ADR-0297, 0299); Rig note... popup. |
 | `tracker_view.py`, `maze_state_view.py`, `cue_calibration_view.py` | Setup sub-tabs. |
 | `task_view.py`, `rules_view.py`, `phase3_controller.py`, `trial_ribbon_view.py` | Task tab: the controller selector, the Rules and Phase 3 controllers, the trial ribbon. |
 | `session_preview_view.py` | Shared usual/proposed comparison, session edit actions, shaping setup guidance and cued schedule summary (ADR-0293–0294). |

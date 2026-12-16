@@ -354,6 +354,9 @@ class PrimeAndLickTopupRule:
                 actions.append(LogEvent("rearm", self.id, {}))
         return actions
 
+    def cancel_prime(self) -> None:
+        self._primed_this_visit = False
+
     # ------------------------------------------------------------- lick edge
     def on_lick(self, port: int, now: float) -> List:
         if not self._lick.matches(port):
@@ -514,6 +517,9 @@ class WellRewardWithExcursionRule:
         actions.extend(self._first.tick(frame.task, self.pulse_ms,
                                         earned_fired=earned))
         return actions
+
+    def cancel_prime(self) -> None:
+        self._dispenser.cancel_prime()
 
     def _tick_earned(self, frame: Frame) -> List:
         task = frame.task
@@ -843,6 +849,12 @@ class RulesEngine:
             if getattr(rule, "enabled", True):
                 out.extend(rule.on_lick(port, now))
         return out
+
+    def cancel_prime(self, rule_id: str) -> None:
+        """Withdraw just the top-up eligibility of the unsent prime (ADR-0299)."""
+        for rule in self.rules:
+            if rule.id == rule_id:
+                rule.cancel_prime()
 
     # --------------------------------------------------- first reward (0272)
     def has_first_reward(self) -> bool:

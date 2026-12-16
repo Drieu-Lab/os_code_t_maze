@@ -60,7 +60,7 @@ def tracked(state):
 def delayed_departure(task):
     """Suspend one tracking callback just before real queue admission (R2).
 
-    Stop and Arm run on the GUI thread while the tracking worker waits.
+    Stop and Start run on the GUI thread while the tracking worker waits.
     Only the timing is forced; all commands still use the real queue.
     """
     departure = tracked(RatState(zone=CENTRAL_STEM, direction=UP_STEM,
@@ -96,6 +96,66 @@ def send_frames(task, *frames):
     task._act_queue.put_nowait(done)
     if not done.wait(5):
         raise AssertionError("actuation worker stalled")
+
+
+def walk(task, *points, start_at=None):
+    """Keep both production estimators running across the handoff."""
+    from tests.test_well_reward import tr
+    for i, point in enumerate(points):
+        stamp = time.monotonic() if start_at is None else start_at + 0.1 * i
+        task._pipeline.on_track(tr(*point) if point else None, None, stamp)
+    send_frames(task)
+
+
+def tracking_switch(task):
+    """Use the checkbox and CameraView tracking logic, with no camera hardware."""
+    from tmaze.ui.camera_view import CameraView
+    from tmaze.ui.tracker_view import TrackerControlView
+    camera = CameraView.__new__(CameraView)
+    camera._pipeline = task._pipeline
+    camera._tracker = object()
+    camera._track_on = threading.Event()
+    camera._track_slot = mock.Mock()
+    camera._track_pub = mock.Mock()
+    task._camera.tracking_enabled = camera.tracking_enabled
+    tab = TrackerControlView.__new__(TrackerControlView)
+    tab._camera = camera
+    tab._enable_var = tk.BooleanVar(master=task.frame)
+
+    def toggle(on):
+        tab._enable_var.set(on)
+        tab._on_enable()
+
+    toggle(True)
+    return toggle
+
+
+@contextmanager
+def pending_send(case, task, frame):
+    """Let one real task request reach the socket lock before an operator action."""
+    client = RigClient(case.root)
+    client._sock = sock = mock.Mock()
+    waiting = threading.Event()
+    lock = threading.Lock()
+    lock.acquire()
+
+    def acquire(timeout):
+        waiting.set()
+        return lock.acquire(timeout=timeout)
+
+    client._sock_lock = mock.Mock(acquire=acquire, release=lock.release)
+
+    def send(cmd):
+        return send_task_command(client, {"session": case.session}, cmd)
+
+    with mock.patch.object(task, "_send", send), mock.patch.object(task._dispatcher, "_send", send):
+        task._on_fast_state(frame)
+        try:
+            case.assertTrue(waiting.wait(3))
+            yield sock
+        finally:
+            lock.release()
+            send_frames(task)
 
 
 def fail_video_at_rename(case):
@@ -198,6 +258,7 @@ class SessionDay(presets._Harness):
     _run_correct_trial = wiring.SessionPhase3WiringTest._run_correct_trial
     _played_rows = wiring.SessionPhase3WiringTest._played_rows
     _summary_of = wiring.SessionPhase3WiringTest._summary_of
+    _run_full_trial = wiring.SessionPhase3WiringTest._run_full_trial
     _hub = wiring.SessionPhase3WiringTest._hub
 
     def setUp(self):
@@ -267,8 +328,8 @@ class SessionDay(presets._Harness):
         self.assertEqual(preview.usual.procedure, "c2_noise")
         self.assertIs(p3.ribbon_state(), preview.schedule.state)
         self.assertEqual(preview.proposed.values()["edits"], {})
-        self._arm()
-        self.assertEqual(p3._prepared, preview)
+        self._prepare()
+        self.assertEqual(p3._preview.current, preview)
         folder = self._start_at(int(refresh_first))
         self.assertEqual(self.session._manifest.animal, "601")
         self._run_correct_trial()
@@ -310,7 +371,7 @@ class SessionDay(presets._Harness):
         p._procedure_var.set("c2_tone")
         self.assertEqual(p._preview.current.usual.selection.animal, "600")
         if after_stop:
-            self._arm()
+            self._prepare()
             self._start_at(0)
             self._stop()
             self.assertEqual(p._procedure_var.get(), "c2_tone")
@@ -324,10 +385,10 @@ class SessionDay(presets._Harness):
             p._refresh_preview()
             self.assertEqual(p._preview.current.usual.procedure, "c2_noise")
         self.commands.clear()
-        self._arm()
-        self.assertTrue(p.is_armed(), self._error_text())
+        self._prepare()
+        self.assertIsNotNone(p._preview.current, self._error_text())
         self.assertEqual(p._procedure_var.get(), "")
-        preview = p._prepared
+        preview = p._preview.current
         self.assertEqual(preview.usual.selection.animal, "601")
         self.assertEqual(preview.proposed.procedure, "c2_noise")
         self.assertEqual(p._current_session_cap().max_trials, 120)
@@ -382,7 +443,7 @@ class SessionDay(presets._Harness):
                 self.assertEqual(preview.proposed.procedure, "c2_noise")
                 self.assertEqual(preview.proposed.values()["edits"], {})
                 self.commands.clear()
-                self._arm()
+                self._prepare()
                 folder = self._start_at(second)
                 self.assertEqual(self.session._manifest.animal, owner)
                 self._run_correct_trial()
@@ -393,8 +454,8 @@ class SessionDay(presets._Harness):
     def test_bench_confirmation_changes_mapping_show_preview_before_retry(self):
         self._cohort()
         p = self.phase3
-        self._arm()
-        seed = p._prepared.schedule.state.seed
+        self._prepare()
+        seed = p._preview.current.schedule.state.seed
         # Bench is a sibling of the recording root. Keep both inside this test.
         self.session._recordings_root = os.path.join(self.recordings, "experiments")
         self.session._bench_var.set(True)
@@ -406,14 +467,13 @@ class SessionDay(presets._Harness):
         self.session._confirm = change_mapping
         self.session._start_session()
         self.assertFalse(self.session.is_active())
-        self.assertFalse(p.is_armed())
         self.assertFalse(list(Path(self.recordings).iterdir()))
         updated = p._preview.current
         self.assertFalse(updated.proposed.values()["config"]["sequence"]["high_tone_is_left"])
         self.assertEqual(updated.schedule.state.seed, seed)
         self.assertIs(p.ribbon_state(), updated.schedule.state)
         self.session._confirm = lambda *_: True
-        self._arm()
+        self._prepare()
         folder = self._start_at(0)
         self.assertFalse(self._used_nested(folder)["sequence"]["high_tone_is_left"])
         self.assertEqual(self._bundle_settings_used(folder)["initial_schedule"]["seed"], seed)
@@ -424,7 +484,7 @@ class SessionDay(presets._Harness):
         p._procedure_var.set("c2_noise")
         self._use_tab()
         p._reward_ul_var.set("50")
-        self._arm()
+        self._prepare()
         wiring.SessionPhase3WiringTest._no_daily_rows(self)
 
         def remove_animal(_):
@@ -434,7 +494,6 @@ class SessionDay(presets._Harness):
         self.session._ask_weight = remove_animal
         self.session._start_session()
         self.assertFalse(self.session.is_active())
-        self.assertFalse(p.is_armed())
         self.assertIsNone(p._preview.current)
         self.assertEqual(p._procedure_var.get(), "")
         self.assertFalse(list(Path(self.recordings).iterdir()))
@@ -445,7 +504,7 @@ class SessionDay(presets._Harness):
 
     def test_stale_weight_question_cannot_ask_to_skip_for_a_different_animal(self):
         self._cohort()
-        self._arm()
+        self._prepare()
         wiring.SessionPhase3WiringTest._no_daily_rows(self)
         self.session._ask_weight = None
         with mock.patch("tkinter.simpledialog.askfloat", side_effect=lambda *a, **kw: self._select("601")), \
@@ -459,9 +518,9 @@ class SessionDay(presets._Harness):
         self.assertEqual(self.phase3._preview.current.proposed.selection.animal, "601")
 
     def test_changed_no_preset_calibration_at_skip_confirmation_is_refused(self):
-        self._arm()
+        self._prepare()
         p = self.phase3
-        previous = p._prepared
+        previous = p._preview.current
         wiring.SessionPhase3WiringTest._no_daily_rows(self)
         self.session._ask_weight = None
         path = self.host / "reward_calibration.csv"
@@ -475,7 +534,6 @@ class SessionDay(presets._Harness):
             self.session._start_session()
         question.assert_called_once()
         self.assertFalse(self.session.is_active())
-        self.assertFalse(p.is_armed())
         self.assertFalse(list(Path(self.recordings).iterdir()))
         revised = p._preview.current
         self.assertNotEqual(revised.proposed.inputs, previous.proposed.inputs)
@@ -506,8 +564,8 @@ class SessionDay(presets._Harness):
 
         for attempt in (False, True):
             self.commands.clear()
-            self._arm()
-            self.assertEqual(p._prepared.schedule.state.probe_start_trials, (53,))
+            self._prepare()
+            self.assertEqual(p._preview.current.schedule.state.probe_start_trials, (53,))
             if attempt:
                 bar._refresh()
                 self.assertTrue(button.instate(["disabled"]))
@@ -555,7 +613,7 @@ class SessionDay(presets._Harness):
             preview = p._preview.current
             self.assertEqual(preview.usual.procedure, procedure)
             self.assertIs(p.ribbon_state(), preview.schedule.state)
-            self._arm()
+            self._prepare()
             folder = self._start_at(second)
             self._run_correct_trial()
             [cue] = [c for c in self.commands if c.startswith("CUE_ON,CHOICE,")]
@@ -591,8 +649,8 @@ class SessionDay(presets._Harness):
             self.assertEqual(preview.schedule.state.probe_enabled, bool(second))
             self.assertEqual(len(preview.schedule.state.probe_start_trials), second)
             self.assertIs(p.ribbon_state(), preview.schedule.state)
-            self._arm()
-            self.assertEqual(p._prepared, preview)
+            self._prepare()
+            self.assertIs(p._preview.current, preview)
             folder = self._start_at(second)
             self._run_correct_trial()
             [cue] = [c for c in self.commands if c.startswith("CUE_ON,CHOICE,")]
@@ -605,14 +663,14 @@ class SessionDay(presets._Harness):
 
     def test_note_for_next_animal_has_no_previous_trial_number(self):
         self._cohort()
-        self._arm()
+        self._prepare()
         first = self._start_at(0)
         self._run_correct_trial()
         self._stop()
         before = contents(first)
         self._select("601")
         self.session._add_note("next animal ready")
-        self._arm()
+        self._prepare()
         second = self._start_at(1)
         self._stop()
         self.assertEqual(contents(first), before)
@@ -622,7 +680,7 @@ class SessionDay(presets._Harness):
         self.assertIsNone(note["trial_index"])
 
     def test_replay_movement_after_stop(self):
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         self._stop()
         before = contents(folder)
@@ -636,14 +694,14 @@ class SessionDay(presets._Harness):
 
     def test_delayed_departure_cannot_start_next_animals_trial(self):
         self._cohort()
-        self._arm()
+        self._prepare()
         first = self._start_at(0)
         p3 = self.phase3
         with delayed_departure(p3) as old:
             self._stop()
             before = contents(first)
             self._select("601")
-            self._arm()
+            self._prepare()
             second = self._start_at(1)
             self.commands.clear()
 
@@ -652,7 +710,7 @@ class SessionDay(presets._Harness):
         zone = (LEFT_CHOICE, RIGHT_CHOICE)[p3._seq.correct_arm(p3._task.index)]
         choice = RatState(zone=zone, entered=zone, valid=True, confidence=1.0)
         send_frames(p3, old, tracked(choice))
-        self.assertEqual(self.commands, [])
+        self.assertFalse(any(c.startswith(("R", "CUE_ON")) for c in self.commands))
         self.assertEqual(p3._correct + p3._incorrect, 0)
 
         well = RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0)
@@ -664,9 +722,67 @@ class SessionDay(presets._Harness):
         self.assertEqual(self._summary_of(second)["estimated_water"]["pulses"], 1)
         self.assertEqual(contents(first), before)
 
-    def _start_sounding_cue(self, *, record=True):
-        self._arm()
-        folder = self._start_session() if record else None
+    def test_continuous_tracking_cannot_lend_the_previous_hub_to_a_new_rat(self):
+        from tests.test_well_reward import P_HUB, P_LCHOICE, P_RCHOICE, P_STEM
+        self._cohort()
+        self._prepare()
+        first = self._start_at(0)
+        p = self.phase3
+        walk(p, P_HUB)
+        self._stop()
+        before = contents(first)
+        walk(p, *([None] * 100))
+        self._select("601")
+        self._prepare()
+        second = self._start_at(1)
+        self.commands.clear()
+        choice = (P_LCHOICE, P_RCHOICE)[p._seq.correct_arm(0)]
+        # A point in a gap must not count as a fresh sighting of the held HUB.
+        walk(p, (300, 650), P_STEM, (500, 550), choice)
+        self.assertFalse(any(c.startswith(("R", "CUE_ON")) for c in self.commands))
+        self.assertEqual(p._correct + p._incorrect, 0)
+        walk(p, P_HUB, P_STEM, (500, 550), choice)
+        self.assertEqual(sum(c.startswith("CUE_ON,CHOICE") for c in self.commands), 1)
+        self.assertEqual(self.commands.count("R21,365"), 1)
+        self._stop()
+        self.assertEqual(session_registry.bundle_row(second)[0]["correct"], 1)
+        self.assertEqual(contents(first), before)
+
+    def test_tracking_checkbox_revokes_a_waiting_cue_between_polls(self):
+        p = self.phase3
+        self._prepare()
+        switch = tracking_switch(p)
+        switch(False)
+        self._start_at(0)
+
+        def status():
+            with mock.patch.object(p.frame, "after"):
+                p._schedule_poll()
+            return p._status_var.get()
+
+        self.assertIn("tracking is not running", status())
+        switch(True)
+        self.assertIn("waiting for tracking frame", status())
+        self._hub()
+        self.assertIn("ARMED", status())
+        stem = RatState(zone=CENTRAL_STEM, entered=CENTRAL_STEM, exited=HUB,
+                        direction=UP_STEM, valid=True, confidence=1.0)
+        with pending_send(self, p, tracked(stem)) as sock:
+            switch(False)
+            self.assertIsNone(self.session.command_permission())
+            switch(True)
+        sock.sendall.assert_not_called()
+        self.assertIn("waiting for tracking frame", status())
+        self._run_correct_trial()
+        self.assertEqual(self.commands.count("R21,365"), 1)
+        switch(False)
+        self.assertIn("tracking is not running", status())
+        self.assertFalse(p.published_state().armed)
+        self._stop()
+
+    def _start_sounding_cue(self):
+        self._prepare()
+        folder = self._start_session()
         self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
         self._feed(RatState(zone=CENTRAL_STEM, direction=UP_STEM,
                             entered=CENTRAL_STEM, exited=HUB, valid=True,
@@ -709,29 +825,23 @@ class SessionDay(presets._Harness):
     def test_window_close_waits_for_reconnection_to_silence_the_cue(self):
         self._failed_silence_at_close(quit_rig=False)
 
-    def test_quit_before_start_also_waits_for_silence(self):
-        self._failed_silence_at_close(quit_rig=True, record=False)
-
-    def test_quit_cancels_reward_waiting_for_socket_before_start(self):
-        self._close_queued_send(record=False, reward=True, quit_rig=True)
-
-    def test_window_cancels_cue_waiting_for_socket_before_start(self):
-        self._close_queued_send(record=False, reward=False, quit_rig=False)
-
-    def test_window_cancels_reward_without_session_panel(self):
-        self._close_queued_send(record=False, reward=True, quit_rig=False, panel=False)
+    def test_idle_quit_cannot_create_a_task_or_a_reward(self):
+        self._prepare()
+        self._run_full_trial("left")
+        self.assertTrue(self.session.stop_active_session())
+        self.assertTrue(self.phase3.prepare_shutdown())
+        self.assertEqual(self.commands, [])
 
     def test_window_cancels_reward_waiting_for_socket_during_recording(self):
-        self._close_queued_send(record=True, reward=True, quit_rig=False)
+        self._close_queued_send(reward=True, quit_rig=False)
 
     def test_quit_cancels_cue_waiting_for_socket_during_recording(self):
-        self._close_queued_send(record=True, reward=False, quit_rig=True)
+        self._close_queued_send(reward=False, quit_rig=True)
 
-    def _close_queued_send(self, *, record, reward, quit_rig, panel=True):
+    def _close_queued_send(self, *, reward, quit_rig):
         tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: self.phase3)
-        self._arm()
-        if record:
-            self._start_session()
+        self._prepare()
+        self._start_session()
         p3 = self.phase3
         self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
         stem = RatState(zone=CENTRAL_STEM, direction=UP_STEM, entered=CENTRAL_STEM,
@@ -753,9 +863,7 @@ class SessionDay(presets._Harness):
             return lock.acquire(timeout=timeout)
 
         client._sock_lock = mock.MagicMock(acquire=acquire, release=lock.release)
-        refs = {"task": tab}
-        if panel:
-            refs["session"] = self.session
+        refs = {"task": tab, "session": self.session}
 
         def send(cmd):
             if cmd.startswith(("R", "CUE_ON")):
@@ -768,7 +876,7 @@ class SessionDay(presets._Harness):
             p3._on_fast_state(wiring._Bundle(frame))
             self.assertTrue(waiting.wait(2))
             self.assertTrue(shutdown_rig(
-                [tab], client.stop, stop_active_session=self.session.stop_active_session if panel else None,
+                [tab], client.stop, stop_active_session=self.session.stop_active_session,
                 kill_others=mock.Mock() if quit_rig else None))
         sent = [call.args[0] for call in sock.sendall.call_args_list]
         self.assertIn(b"CUE_OFF\n", sent)
@@ -776,33 +884,12 @@ class SessionDay(presets._Harness):
         self.assertEqual(p3._reward_pulses, 0)
         sock.close.assert_called_once()
 
-    def test_stalled_pre_start_quit_retries_silence_without_frames(self):
-        self._start_sounding_cue(record=False)
-        p3 = self.phase3
-        with mock.patch.object(p3, "finish_pending", return_value=False), \
-                mock.patch.object(p3, "_send", return_value=False):
-            self.assertFalse(p3.prepare_shutdown())
-        self.assertFalse(p3.is_armed())
-        p3._schedule_poll()
-        self.assertEqual(self.commands, ["CUE_OFF"])
-        self.assertTrue(p3.prepare_shutdown())
-        self.assertIsNone(p3._active_cue)
-
-    def test_switch_away_silences_pre_start_phase3_and_allows_fresh_arm(self):
-        tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: self.phase3)
-        self._start_sounding_cue(record=False)
-        tab._selector_var.set("Free Recording")
-        tab._on_select()
-        self.assertEqual(tab.session_mode(), "free")
-        self.assertIsNone(self.phase3._active_cue)
-        self.assertIn("CUE_OFF", self.commands)
-        tab._selector_var.set("Phase 3 Cued")
-        tab._on_select()
-        self._arm()
-        folder = self._start_at(0)
-        self._run_correct_trial()
-        self._stop()
-        self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
+    def test_switch_out_of_preview_does_not_need_a_worker_frame(self):
+        self._prepare()
+        self._hub()
+        self.assertTrue(self.phase3.release_for_switch())
+        self.assertIsNone(self.phase3.command_permission())
+        self.assertEqual(self.commands, [])
 
     def test_reverse_switch_uses_new_animal_before_refresh(self):
         self._rapid_return_to_phase3(refresh=False)
@@ -814,14 +901,17 @@ class SessionDay(presets._Harness):
         self._cohort()
         p3 = self.phase3
         tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: p3)
-        self._start_sounding_cue(record=False)
+        self._prepare()
+        self._run_full_trial("left")
+        self.assertFalse(self.commands)
         for label in ("Free Recording", "Phase 3 Cued"):
             tab._selector_var.set(label)
             tab._on_select()
             self.assertEqual(tab._selector_var.get(), label)
         self._select("601")
         self.commands.clear()
-        self._open_gate()
+        self._prepare()
+        self._start_at(0)
         if refresh:
             p3._publish_snapshot()
         # Unlike _feed, the camera can deliver both frames before the Tk poll.
@@ -834,93 +924,19 @@ class SessionDay(presets._Harness):
         self.assertTrue(cue.endswith(",AM"), cue)
         self.assertEqual(p3.published_state().animal, "601")
 
-    def test_failed_switch_stays_on_old_tab_until_quit_reconnects(self):
+    def test_firmware_discovery_does_not_require_an_active_session(self):
+        self._prepare()
+        self._start_at(0)
+        self._stop()
+        self.commands.clear()
+        self.phase3._enqueue_act(("cmd", "version"))
+        self.phase3.skip_current_trial()
+        self._settle()
+        self.assertEqual(self.commands, ["VERSION"])
+
+    def _failed_silence_at_close(self, *, quit_rig):
         tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: self.phase3)
-        self._start_sounding_cue(record=False)
-        with mock.patch.object(self.phase3, "_send", return_value=False), \
-                mock.patch("tkinter.messagebox.showerror"), mock.patch("sys.stderr"):
-            tab._selector_var.set("Free Recording")
-            tab._on_select()
-        self.assertEqual(tab.session_mode(), "phase3")
-        self.assertEqual(tab._selector_var.get(), "Phase 3 Cued")
-        self.assertTrue(self.session.is_stopping())
-        self.phase3._schedule_poll()
-        self.assertEqual(self.commands, ["CUE_OFF"])
-        self.assertTrue(shutdown_rig([tab], lambda: None))
-
-    def test_timed_out_quit_refuses_every_mode_until_retry(self):
-        from tests.test_session_rules_wiring import _Child  # imports at_second here
-
-        p3 = self.phase3
-        tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: p3,
-                              rules_cls=_Child)
-        self._start_sounding_cue(record=False)
-        started, release = threading.Event(), threading.Event()
-        disconnect = mock.Mock()
-
-        def stall(*args):
-            started.set()
-            release.wait(12)
-
-        def close():
-            return shutdown_rig([tab], disconnect,
-                                stop_active_session=self.session.stop_active_session)
-
-        with mock.patch.object(p3, "_process_act_item", stall), \
-                mock.patch.object(p3, "_send", return_value=False):
-            p3._on_fast_state(wiring._Bundle(RatState(zone=HUB, valid=True)))
-            try:
-                self.assertTrue(started.wait(3))
-                self.assertFalse(close())  # real five-second timeout
-            finally:
-                release.set()
-        disconnect.assert_not_called()
-        p3._schedule_poll()
-        self.assertIn("CUE_OFF", self.commands)
-        with mock.patch("tkinter.messagebox.showinfo"):
-            p3._enable_var.set(True)
-            self.assertFalse(p3.is_armed())
-            for label in ("Rules Shaping", "Free Recording"):
-                tab._selector_var.set(label)
-                tab._on_select()
-                self.assertEqual(tab.session_mode(), "phase3")
-                self.assertEqual(tab._selector_var.get(), "Phase 3 Cued")
-        for mode in ("phase3", "rules", "free"):
-            with mock.patch.object(self.session, "_selected_mode", return_value=mode):
-                self.session._start_session()
-            self.assertFalse(self.session.is_active())
-            self.assertIn("Quit", self.session._status_var.get())
-        self.assertTrue(close())
-        disconnect.assert_called_once()
-        self.assertFalse(self.session.is_stopping())
-
-    def test_quit_before_start_silences_a_cue_send_already_in_progress(self):
-        self._arm()
-        self._feed(RatState(zone=HUB, substate=IN_WELL, valid=True, confidence=1.0))
-        started, release = threading.Event(), threading.Event()
-
-        def send(cmd):
-            if cmd.startswith("CUE_ON"):
-                started.set()
-                release.wait(3)
-            self.commands.append(cmd)
-            if cmd == "CUE_OFF":
-                release.set()
-            return True
-
-        with mock.patch.object(self.phase3, "_send", send):
-            self.phase3._on_fast_state(wiring._Bundle(RatState(
-                zone=CENTRAL_STEM, direction=UP_STEM, entered=CENTRAL_STEM,
-                exited=HUB, valid=True, confidence=1.0)))
-            self.assertTrue(started.wait(3))
-            self.assertTrue(shutdown_rig([self.phase3], lambda: self.commands.append("end")))
-        cues = [cmd for cmd in self.commands if cmd.startswith(("CUE_ON", "CUE_OFF"))]
-        self.assertTrue(any(cmd.startswith("CUE_ON") for cmd in cues))
-        self.assertEqual(cues[-1], "CUE_OFF")
-
-    def _failed_silence_at_close(self, *, quit_rig, record=True):
-        tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: self.phase3)
-        folder = self._start_sounding_cue(record=record)
+        folder = self._start_sounding_cue()
         client = RigClient(self.root)
         client.on_status(self.commands.append)
         self.addCleanup(client.stop)
@@ -939,12 +955,12 @@ class SessionDay(presets._Harness):
             failed.sendall.assert_called_once_with(b"CUE_OFF\n")
             self.assertIsNone(client._sock)
             self.assertFalse(self.session.is_active())
-            before = contents(folder) if record else None
+            before = contents(folder)
             self.assertFalse(close())  # still disconnected
             kill.assert_not_called()
             self.assertFalse(client._stop.is_set())
             self.assertFalse(self.phase3._closed)
-            self.assertFalse(self.phase3.is_armed())
+            self.assertFalse(self.session.is_active())
             self.assertIsNotNone(self.phase3._cue_off_pending)
             client._sock = recovered = mock.Mock()
             if quit_rig:
@@ -955,31 +971,30 @@ class SessionDay(presets._Harness):
         self.assertIsNone(self.phase3._active_cue)
         self.assertTrue(client._stop.is_set())
         self.assertEqual(kill.call_count, int(quit_rig))
-        if record:
-            self.assertIn("cued_task", self._summary_of(folder))
-            self.assertEqual(contents(folder), before)
+        self.assertIn("cued_task", self._summary_of(folder))
+        self.assertEqual(contents(folder), before)
 
-    def test_immediate_rearm_retries_silence_without_tracking(self):
+    def test_immediate_start_retries_silence_without_tracking(self):
         folder = self._start_sounding_cue()
         with mock.patch.object(self.phase3, "_send", return_value=False), \
                 mock.patch("sys.stderr"):
             self._stop()
         before = contents(folder)
         self.camera.tracking = False
-        self.phase3._enable_var.set(True)
+        self._start_at(17)
         self.assertEqual(self.commands, ["CUE_OFF"])
-        self.assertTrue(self.phase3.is_armed())
+        self.assertTrue(self.session.is_active())
         self.assertIsNone(self.phase3._cue_off_pending)
         self.assertEqual(contents(folder), before)
 
-    def test_persistent_silence_failure_refuses_arm_and_keeps_retrying(self):
+    def test_persistent_silence_failure_refuses_start_and_keeps_retrying(self):
         folder = self._start_sounding_cue()
         with mock.patch.object(self.phase3, "_send", return_value=False), \
                 mock.patch("sys.stderr"):
             self._stop()
             before = contents(folder)
-            self.phase3._enable_var.set(True)
-            self.assertFalse(self.phase3.is_armed())
+            self._start_session()
+            self.assertFalse(self.session.is_active())
         self.phase3._schedule_poll()
         self.assertEqual(self.commands, ["CUE_OFF"])
         self.assertIsNone(self.phase3._cue_off_pending)
@@ -991,13 +1006,13 @@ class SessionDay(presets._Harness):
         close = self.camera.stop_recording
 
         def slow_close():
-            observed.append((self.phase3.is_armed(), list(self.commands)))
+            observed.append((self.session.command_permission(), list(self.commands)))
             self._run_correct_trial()
             close()
 
         with mock.patch.object(self.camera, "stop_recording", slow_close):
             self.session._stop_session()
-        self.assertFalse(observed[0][0])
+        self.assertIsNone(observed[0][0])
         self.assertIn("CUE_OFF", observed[0][1])
         self.assertEqual(self.commands, observed[0][1])
         self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 0)
@@ -1039,7 +1054,7 @@ class SessionDay(presets._Harness):
         self.assertIn(stamp, trial_file.read_text(encoding="utf-8"))
 
     def test_delayed_lick_uses_same_receipt_time_in_serial_and_trial_files(self):
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         self._run_correct_trial()
         client = RigClient(mock.Mock())  # leave the Tk callback queued
@@ -1066,7 +1081,7 @@ class SessionDay(presets._Harness):
     def test_stop_keeps_already_received_echo_but_cancels_topup(self):
         self._use_tab()
         self.phase3._topups_var.set("1")
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         self._run_correct_trial()
         self.commands.clear()
@@ -1083,7 +1098,7 @@ class SessionDay(presets._Harness):
         self.assertEqual(self._summary_of(folder)["estimated_water"]["pulses"], 1)
 
     def test_stop_finishes_a_busy_worker_without_running_queued_edits(self):
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         self._run_correct_trial()
         p3 = self.phase3
@@ -1107,7 +1122,7 @@ class SessionDay(presets._Harness):
         self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
 
     def test_start_confirms_both_files_without_a_droppable_command(self):
-        self._arm()
+        self._prepare()
         with mock.patch.object(self.phase3, "_enqueue_act"):
             folder = self._start_session()
         self.assertTrue(self.session.is_active())
@@ -1118,7 +1133,7 @@ class SessionDay(presets._Harness):
         self.assertEqual(self._played_rows(folder), [])
 
     def test_quit_allows_retry_after_incomplete_stop(self):
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         disconnect = mock.Mock()
         with mock.patch.object(self.phase3, "finish_pending", return_value=False):
@@ -1148,7 +1163,7 @@ class SessionDay(presets._Harness):
 
     def _limit_at_stop(self, seconds):
         wiring.SessionPhase3WiringTest._cap(self, enabled=True, max_minutes=45)
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         p3 = self.phase3
         started, release = threading.Event(), threading.Event()
@@ -1172,7 +1187,7 @@ class SessionDay(presets._Harness):
         return self._summary_of(folder)["session_cap"]["reached"]
 
     def test_incomplete_stop_keeps_cutoff_and_does_not_publish(self):
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         with mock.patch.object(self.phase3, "finish_pending", return_value=False):
             self.session._stop_session()
@@ -1213,19 +1228,62 @@ class SessionDay(presets._Harness):
         self.assertIsNone(self.phase3._active_cue)
         self.assertTrue(self.session.is_stopping())
         self.assertIn("Stop incomplete", self.session._status_var.get())
-        self.phase3._enable_var.set(False)
-        self.phase3._enable_var.set(True)
-        self.assertFalse(self.phase3.is_armed())
+        self.assertIsNone(self.session.command_permission())
         self.session._start_session()
         self.assertEqual(self.session._session_dir, folder)
         self._stop()
         self.assertFalse(self.session.is_active())
-        self.session._start_session()
-        self.assertFalse(self.session.is_active())
-        self.assertIn("arm Phase 3 first", self.session._status_var.get())
+        self._start_at(18)
+        self.assertIsNotNone(self.session.command_permission())
 
-    def test_behavior_subscriber_finishes_old_trip_and_skips_gap_on_rapid_rearm(self):
+    def test_behavior_subscriber_finishes_old_trip_and_skips_gap_on_rapid_repeat(self):
         self._check_queued_trip()
+
+    def test_invalid_observations_break_distance_with_either_refresh_order(self):
+        from tests.test_well_reward import make_zone_map, tr
+        from tmaze.core.maze_state import ZoneMap
+        from tmaze.core.rules_engine import Scale
+        p = self.phase3
+        pipe = p._pipeline
+        view = BehaviorView(self.root, tracker=object(), camera=self.camera,
+                            pipeline=pipe, phase3_state=p.published_state)
+        self.addCleanup(view.close)
+        view._scale = Scale(cm_per_px=1)
+        self.session._finish_behavior = view.finish_phase3
+        self.session._behavior_summary = view.behavior_summary
+        self._prepare()
+        switch = tracking_switch(p)
+        results = []
+        for i, (zones, refresh) in enumerate(itertools.product((True, False), repeat=2)):
+            folder = self._start_at(i)
+
+            def observe(x):
+                state = RatState(zone=HUB, valid=x is not None, now=0.0)
+                view._sub._append(TrackBundle(tr(x, 900) if x else None, None,
+                                              time.monotonic(), time.time(), state))
+
+            observe(500)
+            observe(None)
+            observe(510)
+            if refresh:
+                view._poll()
+            if zones:
+                pipe.set_zone_map(ZoneMap())
+            else:
+                switch(False)
+            observe(550)
+            if refresh:
+                view._poll()
+            if zones:
+                pipe.set_zone_map(make_zone_map())
+            else:
+                switch(True)
+            observe(520)
+            observe(530)
+            self._stop()
+            results.append(self._summary_of(folder)["locomotion"])
+        self.assertEqual(results[0]["distance_cm"], 10.0)
+        self.assertEqual(results, [results[0]] * 4)
 
     def test_tracking_lost_before_stop_preserves_the_queued_choice(self):
         self._check_queued_trip(lose_tracking=True)
@@ -1236,14 +1294,17 @@ class SessionDay(presets._Harness):
     def test_tracking_gate_closes_before_first_behavior_poll(self):
         self._check_queued_trip(lose_tracking=True, gate_closed=True)
 
-    def test_untick_before_stop_keeps_only_the_trip_before_gate_closure(self):
-        self._check_queued_trip(gate_closed=True, close_by="untick")
+    def test_movement_across_mode_loss_without_refresh(self):
+        self._check_queued_trip(gate_closed=True, close_by="mode", reopen=True)
+
+    def test_movement_across_mode_loss_with_refresh(self):
+        self._check_queued_trip(gate_closed=True, close_by="mode", reopen=True, refresh=True)
 
     def test_mode_change_before_stop_keeps_only_the_trip_before_gate_closure(self):
         self._check_queued_trip(gate_closed=True, close_by="mode")
 
     def _check_queued_trip(self, *, lose_tracking=False, lose_zones=False,
-                           gate_closed=False, close_by=None):
+                           gate_closed=False, close_by=None, reopen=False, refresh=False):
         pipeline = MazeStatePipeline()
         pipeline.zones_valid = lambda: True
         view = BehaviorView(self.root, tracker=object(), camera=self.camera,
@@ -1261,45 +1322,50 @@ class SessionDay(presets._Harness):
                     track_result=None, block_id=None, mono_ts=time.monotonic(),
                     wall_ts=time.time(), state=replace(state, valid=True, confidence=1.0)))
 
-        self._arm()
+        self._prepare()
         first = self._start_at(0)
         if not gate_closed:
             view._poll()
         queue_trip()
         if lose_tracking:
             self.camera.tracking = False
-        if close_by == "untick":
-            self.phase3._enable_var.set(False)
         if close_by == "mode":
             self.phase3.apply(protocol.classify("42,MODE,FULLTASK"))
         if gate_closed:
             self._feed(RatState(zone=HUB, valid=False))
             self.assertFalse(self.phase3.published_state().armed)
         if close_by:
-            view._poll()
-            self.assertEqual(view.behavior_summary().total_choices, 1)
-            queue_trip()  # movement after closure is not a second choice
+            if not reopen or refresh:
+                view._poll()
+                self.assertEqual(view.behavior_summary().total_choices, 1)
+            queue_trip()
+            if refresh:
+                view._poll()
+            if reopen:
+                self.phase3.apply(protocol.classify("43,MODE,FREEROAM"))
+                self._hub()
+                queue_trip()
         if lose_zones:
             pipeline.zones_valid = lambda: False
             view._poll()
         self._stop()
-        self.assertEqual(self._summary_of(first)["locomotion"]["total_choices"], 1)
+        self.assertEqual(self._summary_of(first)["locomotion"]["total_choices"], 2 if reopen else 1)
         pipeline.zones_valid = lambda: True
         queue_trip()
-        self._arm()
+        self._prepare()
         second = self._start_at(1)
         view._poll()
         self._stop()
         self.assertEqual(self._summary_of(second)["locomotion"]["total_choices"], 0)
 
     def test_receipt_from_between_runs_cannot_stamp_next_prime(self):
-        self._arm()
+        self._prepare()
         first = self._start_at(0)
         self._stop()
         before = contents(first)
         old = replace(protocol.classify("10000,REWARD,2,MANUAL,365"),
                       recv_mono=time.monotonic())
-        self._arm()
+        self._prepare()
         second = self._start_at(1)
         self._run_correct_trial()
         self.phase3.apply(old)
@@ -1310,13 +1376,13 @@ class SessionDay(presets._Harness):
         self.assertEqual(contents(first), before)
         self.assertNotIn(b"10000,REWARD", next(Path(second, "serial").glob("*")).read_bytes())
 
-    def test_fresh_arm_can_check_firmware_but_cannot_edit_old_result(self):
-        self._arm()
+    def test_preview_can_check_firmware_but_cannot_edit_old_result(self):
+        self._prepare()
         folder = self._start_session()
         self._stop()
         before = contents(folder)
         self.commands.clear()
-        self.phase3._enable_var.set(True)
+        self._prepare()
         self.phase3._enqueue_act(("cmd", "version"))
         self.phase3.skip_current_trial()
         self._settle()
@@ -1325,7 +1391,7 @@ class SessionDay(presets._Harness):
         self.assertEqual(contents(folder), before)
 
     def test_late_version_cannot_rewrite_a_closed_manifest(self):
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         self._stop()
         before = contents(folder)
@@ -1335,7 +1401,7 @@ class SessionDay(presets._Harness):
     def test_late_lick_echo_and_edits_cannot_change_the_final_result(self):
         self._use_tab()
         self.phase3._topups_var.set("1")
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         self._run_correct_trial()
         self._stop()
@@ -1359,7 +1425,7 @@ class SessionDay(presets._Harness):
         self.assertEqual(self._summary_of(folder)["estimated_water"]["pulses"], 1)
 
     def test_subfolder_failure_leaves_no_writer_or_running_clock(self):
-        self._arm()
+        self._prepare()
         real_mkdir = os.mkdir
 
         def deny_config(path, *args, **kwargs):
@@ -1385,7 +1451,7 @@ class SessionDay(presets._Harness):
         self.assertIn("cannot create", s._status_var.get())
 
     def test_repeat_in_same_second_preserves_first_recording_then_retries(self):
-        self._arm()
+        self._prepare()
         with at_second("20261214_101500"):
             first = self._start_session()
             self._run_correct_trial()
@@ -1394,7 +1460,7 @@ class SessionDay(presets._Harness):
             before = contents(first)
             previous = self.session._last_summary
             timing = self.session.session_timing()
-            self._rearm()
+            self._prepare()
             self._hub()
             self._start_session()
             self.assertFalse(self.session.is_active())
@@ -1402,8 +1468,8 @@ class SessionDay(presets._Harness):
         self.assertEqual(contents(first), before)
         self.assertIs(self.session._last_summary, previous)
         self.assertEqual(self.session.session_timing(), timing)
-        self.assertFalse(self.phase3.is_armed())
-        self._arm()
+        self.assertFalse(self.session.is_active())
+        self._prepare()
         with at_second("20261214_101501"):
             second = self._start_session()
         self.assertTrue(self.session.is_active())
@@ -1413,27 +1479,27 @@ class SessionDay(presets._Harness):
         self.assertEqual(self._summary_of(second)["cued_task"]["correct"], 0)
 
     def test_liquid_changed_after_preparation(self):
-        self._arm()
-        self.assertEqual(self.phase3._act_snapshot.reward_pulse_ms, 365)
+        self._prepare()
+        self.assertEqual(self.phase3._preview.current.proposed.values()["config"]["reward"]["pulse_ms"], 365)
         self.session._reward_type_var.set("water")
         self.assertEqual(self.phase3._dispatcher.active_liquid, "water")
-        self.assertFalse(self.phase3.is_armed())
+        self.assertFalse(self.session.is_active())
         self.assertIsNone(self.phase3._preview.current)
         self.commands.clear()
         self._start_session()
         self.assertFalse(self.session.is_active())
         self.assertFalse(list(Path(self.recordings).iterdir()))
-        self._run_correct_trial()
+        self._run_full_trial("left")
         self.assertFalse(any(c.startswith(("R", "CUE_ON")) for c in self.commands))
         self.session._reward_type_var.set("10% sucrose")
-        self._arm()
+        self._prepare()
         folder = self._start_at(0)
         self._run_correct_trial()
         self._stop()
         self.assertEqual(self._summary_of(folder)["reward_liquid"], "sucrose_10pct")
 
     def test_conflicting_liquid_in_an_archive_is_not_published_as_fact(self):
-        self._arm()
+        self._prepare()
         folder = Path(self._start_at(0))
         self._run_correct_trial()
         self._echo("10000,REWARD,2,MANUAL,365")
@@ -1456,7 +1522,7 @@ class SessionDay(presets._Harness):
     def test_serial_and_trial_ids_keep_the_whole_canonical_animal_name(self):
         self._roster_file([{"id": "Rat 600", "aliases": ["cage7"], "high_tone_is_left": True}])
         self._select("cage7")
-        self._arm()
+        self._prepare()
         folder = Path(self._start_at(0))
         self._run_correct_trial()
         self._echo("10000,REWARD,2,MANUAL,365")
@@ -1480,7 +1546,7 @@ class SessionDay(presets._Harness):
     def _well_lick(self, *, paused):
         self._use_tab()
         self.phase3._topups_var.set("1")
-        self._arm()
+        self._prepare()
         self._start_session()
         self._run_correct_trial()
         self.assertEqual(self.phase3._reward_pulses, 1)
@@ -1497,11 +1563,11 @@ class SessionDay(presets._Harness):
         self.assertEqual(self._well_lick(paused=False), 2)
 
     def test_lick_during_pause(self):
-        self._well_lick(paused=True)
+        self.assertEqual(self._well_lick(paused=True), 1)
         self.assertTrue(self.phase3.is_paused())
 
     def test_stop_between_choice_and_return(self):
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         self._run_correct_trial(return_home=False)
         self._stop()
@@ -1513,10 +1579,10 @@ class SessionDay(presets._Harness):
         folders = []
         for n, pulse_ms in enumerate(("10000", "15000")):
             if n:
-                self._rearm()
+                self._prepare()
                 self._hub()
             else:
-                self._arm()
+                self._prepare()
             with at_second(f"20261214_1015{n:02d}"):
                 folder = self._start_session()
             self._run_correct_trial()
@@ -1535,7 +1601,7 @@ class SessionDay(presets._Harness):
         self._cohort()
         self._use_tab()
         self.phase3._cap_trials_var.set("93")
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         self._stop()
         limits = task_summary.task_params_from_bundle(folder)["session_cap"]
@@ -1581,7 +1647,7 @@ class SessionDay(presets._Harness):
         self.assertNotIn("cued_preset", b.manifest["provenance"])
 
     def _interrupted_copy(self):
-        self._arm()
+        self._prepare()
         folder = Path(self._start_at(0))
         # A current Start requires the plan. Damage only a copy taken before Stop.
         copy = Path(self.recordings, "archive", folder.name)
@@ -1614,14 +1680,14 @@ class SessionDay(presets._Harness):
                 return write(path, data)
 
             with self.subTest(missing=missing), at_second(f"20261215_1100{second:02}"):
-                self._arm()
-                self.assertTrue(self.phase3.is_armed())
+                self._prepare()
+                self.assertIsNotNone(self.phase3._preview.current)
                 with mock.patch.object(session_config, writer, fail), \
                         mock.patch.object(self.session, "_bind_task") as bind:
                     self.session._start_session()
                 bind.assert_not_called()
                 self.assertFalse(self.session.is_active())
-                self.assertFalse(self.phase3.is_armed())
+                self.assertIsNone(self.session.command_permission())
                 self.assertFalse(self.camera._recording)
                 self.assertIn("Start failed", self.session._status_var.get())
 
@@ -1633,7 +1699,7 @@ class SessionDay(presets._Harness):
             block["enabled"] = enabled
             del block["signal"]
             self._use_config(config)
-            self._arm()
+            self._prepare()
             folder = self._start_at(second)
             self._stop()
             summary = self._summary_of(folder)
@@ -1652,7 +1718,7 @@ class SessionDay(presets._Harness):
             first = folder
 
     def test_foreign_settings_do_not_supply_stop_params_or_next_probe_note(self):
-        self._arm()
+        self._prepare()
         folder = self._start_at(0)
         self._run_correct_trial()
         path = Path(folder, "config", "session_settings_used.json")
@@ -1664,7 +1730,7 @@ class SessionDay(presets._Harness):
         self.assertEqual(summary["task_params"], {})
         self.assertEqual(summary["cued_task"]["correct"], 1)
         self.assertEqual(summary["estimated_water"]["pulses"], 1)
-        self._arm()
+        self._prepare()
         second = self._start_at(1)
         self._stop()
         self.assertTrue(any("probe unknown" in n["text"]
@@ -1677,7 +1743,7 @@ class SessionDay(presets._Harness):
         self._settle()
 
     def test_manual_and_task_water_with_archive_copy(self):
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         self._run_correct_trial()
         self._echo("10000,REWARD,2,MANUAL,365")
@@ -1700,7 +1766,7 @@ class SessionDay(presets._Harness):
         self.assertEqual(self.phase3.water_target()["daily_water_ml"], 8)
         self._use_tab()
         self.phase3._cap_trials_var.set("93")
-        self._arm()
+        self._prepare()
         folder = self._start_session()
         self.assertEqual(self._used_nested(folder)["session_cap"]["max_trials"], 93)
         self.assertEqual(self.phase3._prepared.proposed.daily_water_ml, 8)
@@ -1709,7 +1775,7 @@ class SessionDay(presets._Harness):
     def _failed_start(self):
         s = self.session
         self.assertFalse(s.is_active(), s._status_var.get())
-        self.assertFalse(self.phase3.is_armed())
+        self.assertIsNone(self.session.command_permission())
         self.assertFalse(self.camera._recording)
         self.assertIsNone(s._serial_file)
         self.assertIsNone(s._notes_path)
@@ -1723,20 +1789,21 @@ class SessionDay(presets._Harness):
         self.assertFalse(list(folder.glob("summary/session_summary*")))
         before = contents(folder)
         sent = list(self.commands)
-        self._run_correct_trial()
+        self._run_full_trial("left")
+        self._run_full_trial("right")
         self.assertEqual(self.commands, sent)
         self.assertEqual(contents(folder), before)
         return folder
 
     def test_camera_refuses_video(self):
-        self._arm()
+        self._prepare()
         with mock.patch.object(self.camera, "start_recording", return_value=False) as start:
             self._start_session()
         start.assert_called_once()
         self._failed_start()
 
     def test_no_queued_trip_or_success_before_camera_confirmation(self):
-        self._arm()
+        self._prepare()
         original = self.camera.start_recording
         during = []
 
@@ -1759,13 +1826,13 @@ class SessionDay(presets._Harness):
         self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 1)
 
     def test_camera_path_without_outputs_is_not_confirmation(self):
-        self._arm()
+        self._prepare()
         self.camera.write_files = False
         self._start_session()
         self._failed_start()
 
     def test_video_fails_before_manifest_publication(self):
-        self._arm()
+        self._prepare()
         sync = os.fsync
         lost = []
 
@@ -1781,11 +1848,11 @@ class SessionDay(presets._Harness):
         self._failed_start()
 
     def test_cued_video_failure_during_manifest_rename(self):
-        self._arm()
+        self._prepare()
         fail_video_at_rename(self)
         partial = self._failed_start()
         before = contents(partial)
-        self._arm()
+        self._prepare()
         with at_second("20261215_141501"):
             folder = self._start_session()
         self._run_correct_trial()
@@ -1793,31 +1860,31 @@ class SessionDay(presets._Harness):
         self.assertEqual(session_registry.scan(self.recordings), [folder])
         self.assertEqual(contents(partial), before)
 
-    def test_failed_silence_after_video_refusal(self):
+    def test_no_activation_after_video_refusal(self):
         self._check_failed_start_silence(collision=False)
 
-    def test_failed_silence_after_collision(self):
+    def test_no_activation_after_collision(self):
         self._check_failed_start_silence(collision=True)
 
     def _check_failed_start_silence(self, *, collision):
-        self._start_sounding_cue(record=False)
+        self._prepare()
+        self._run_full_trial("left")
+        self.assertEqual(self.commands, [])
         if collision:
             Path(self.recordings, "600_20261215_141500").mkdir()
         with at_second("20261215_141500"), mock.patch.object(self.phase3, "_send", return_value=False), \
                 mock.patch.object(self.camera, "start_recording", return_value=False):
             self.session._start_session()
-            self.assertIsNotNone(self.phase3._cue_off_pending)
-            message = self.session._status_var.get()
-            self.assertIn("Quit", message)
-            self.assertIn("silence", message)
-            self.assertNotIn("Stop again", message)
-            self.assertNotIn("arm again", message)
+            self.assertFalse(self.session.is_active())
+            self.assertIsNone(self.phase3.command_permission())
+            self._run_full_trial("right")
+            self.assertFalse(any(c.startswith(("R", "CUE_ON")) for c in self.commands))
         self.assertTrue(self.session.stop_active_session())
         self.assertTrue(self.phase3.prepare_shutdown())
         self.assertIsNone(self.phase3._cue_off_pending)
 
     def test_failed_start_cleanup_can_finish_on_quit_without_a_summary(self):
-        self._arm()
+        self._prepare()
         with mock.patch.object(self.camera, "start_recording", return_value=False), \
                 mock.patch.object(self.phase3, "finish_pending", return_value=False):
             self._start_session()
@@ -1830,7 +1897,7 @@ class SessionDay(presets._Harness):
         self._failed_start()
 
     def test_serial_header_failure_closes_the_handle(self):
-        self._arm()
+        self._prepare()
         handle = mock.Mock()
         handle.flush.side_effect = OSError("header flush failed")
         real_open = open
@@ -1846,25 +1913,25 @@ class SessionDay(presets._Harness):
         self._failed_start()
 
     def test_serial_capture_unavailable(self):
-        self._arm()
+        self._prepare()
         with mock.patch.object(self.session, "_open_serial", return_value=False) as start:
             self._start_session()
         start.assert_called_once()
         self._failed_start()
 
     def test_independent_camera_file_is_not_adopted_or_stopped(self):
-        self._arm()
+        self._prepare()
         self.camera.start_recording("manual", out_dir=self.recordings)
         path = self.camera.current_recording_path()
         with mock.patch.object(self.camera, "start_recording", return_value=False):
             self._start_session()
         self.assertFalse(self.session.is_active())
         self.assertEqual(self.camera.current_recording_path(), path)
-        self.assertFalse(self.phase3.is_armed())
+        self.assertFalse(self.session.is_active())
         self.assertEqual(session_registry.scan(self.recordings), [])
 
     def _fail_creation(self, prefix):
-        self._arm()
+        self._prepare()
         replace_file = os.replace
         failed = []
 
@@ -1879,7 +1946,7 @@ class SessionDay(presets._Harness):
         self.assertTrue(failed, prefix)
         partial = self._failed_start()
         before = contents(partial)
-        self._arm()
+        self._prepare()
         with at_second("20261215_130001"):
             second = self._start_session()
         self.assertTrue(self.session.is_active(), self.session._status_var.get())
@@ -1894,7 +1961,7 @@ class SessionDay(presets._Harness):
         self._fail_creation("session_600_")
 
     def test_locked_marker_and_manifest_still_exclude_partial_start(self):
-        self._arm()
+        self._prepare()
         remove, rename = os.remove, os.replace
 
         def locked(path):

@@ -317,24 +317,22 @@ def mode_switch_allowed(session_active: Callable[[], bool]) -> bool:
 # module-level functions, outside main(), so a headless test can check them:
 # with either link missing, every session would be recorded as Phase 3.
 def send_task_command(client, session_ref: dict, cmd: str) -> bool:
-    """The socket may be busy when Stop overtakes a cue or reward (ADR-0287).
+    """Recheck the same positive permission under the socket lock (ADR-0299)."""
+    if cmd in ("CUE_OFF", "CUE,BEAM", "VERSION"):
+        return client.send(cmd)
+    owner = session_ref.get("session")
+    permission = getattr(owner, "command_permission", None)
+    permit = permission() if callable(permission) else None
 
-    The check runs under the socket lock: read only the stopping flag, no Tk.
-    Silence and restoring the normal cue source must still get through.
-    """
     def permitted():
-        # Both tasks still need the pre-Start shutdown check when the
-        # optional Session panel is unavailable.
-        owner = session_ref.get("session") or session_ref.get("task")
-        if owner is None or not owner.is_stopping():
+        if (permit is not None and owner is session_ref.get("session")
+                and owner.command_permission() is permit):
             return True
         if cmd.startswith("R"):
             # Distinguish cancellation here from a failed socket write.
             raise RewardCancelled()
         return False
 
-    if cmd in ("CUE_OFF", "CUE,BEAM"):
-        return client.send(cmd)
     return client.send(cmd, may_send=permitted)
 
 

@@ -263,26 +263,20 @@ TIPS: Dict[str, Entry] = {
                    "recording).",
 
     # ---- rules_view.py: Rules tab ----
-    "rules.enable": "Arm the position-based rules engine (OFF by default). It "
-                    "only actuates while the firmware is in Free Roam, the track "
-                    "is confident, and a scale calibration exists. Stopping a "
-                    "Rules Shaping session unticks it; reward given before "
-                    "Session Start is not counted in the session's water.",
     "rules.status": "Live rule state (armed/primed, fires) and why the engine is "
                     "or isn't gated to fire.",
     "rules.reload": "Reload rules.json from disk (pick up edits without "
                     "restarting the GUI). The editor refills with the file's "
-                    "values. Locked while armed or recording.",
+                    "values. Locked while recording.",
     "rules.reward": "The proposed volume and measured valve time for each enabled "
-                    "rule. Check the liquid and port before arming. Orange means "
+                    "rule. Check the liquid and port before Start. Orange means "
                     "the session is not ready.",
     "rules.profile": "Select a named procedure by key. Changing animal, controller "
                      "or procedure clears session edits, as does Stop. Locked "
-                     "while armed or recording.",
+                     "while recording.",
     "rules.log": "Rule events (prime/top-up/re-arm/suppressed) are written to a "
-                 "rule_events CSV: the session's task folder while a Rules "
-                 "Shaping session is recording, otherwise the recordings' "
-                 "track_logs folder. '!! DISK WRITE FAILED' in front means "
+                 "CSV in this recording's task folder only. "
+                 "'!! DISK WRITE FAILED' in front means "
                  "a file could not be written (the red badge has the error). "
                  "If the session's own file cannot open, Start fails.",
     "rules.fast_min_dwell": "Camera frames a zone must be held before the "
@@ -377,8 +371,8 @@ TIPS: Dict[str, Entry] = {
                    "(<animal>_<timestamp>) and the Phase 3 data file, and is "
                    "auto-filled from the firmware ANIMAL handshake if you leave it "
                    "blank; blank falls back to 'unknown'.",
-    "task.controller": "Which task controller is active. Only the selected one is "
-                       "shown and can actuate reward - switching disarms the others "
+    "task.controller": "Start session enables only the selected task after "
+                       "the recording is ready. Check the preview first "
                        "(Phase 3 Cued = the host-owned cued task; Rules Shaping = "
                        "the position-based reward-shaping engine; Free Recording = "
                        "no task, water by hand only). It is also the "
@@ -386,26 +380,20 @@ TIPS: Dict[str, Entry] = {
                        "session is recording.",
 
     # ---- phase3_controller.py: Phase 3 tab (host-owned cued task) ----
-    "phase3.arm": "Check This session before arming. In Free Roam the task can "
-                  "run before recording starts. Keep the rat off the maze until "
-                  "Start succeeds. Arm fixes the seed, settings, sound calibration "
-                  "and reward duration. Before Start, disarm to edit. During a "
-                  "recording, re-arming resumes the same run; Stop before changing "
-                  "settings (docs/decisions/0294).",
     "phase3.cue_stimulus": "What the choice and return cues sound like this "
                            "session: pure tones (HIGH / LOW frequency) or white "
                            "noise whose loudness swells FAST or SLOW (rates from "
                            "the Noise fast / slow boxes). FAST takes the HIGH "
                            "tone's side, and the data file still says HIGH / LOW. "
                            "AM noise needs firmware protocol 11 - Phase 3 won't "
-                           "arm on older firmware. Each auditory pilot requires "
+                           "start on older firmware. Each auditory pilot requires "
                            "its own sound type and a measured, nonzero volume.",
     "phase3.cued_preset": "Procedure selects a key, not a display label. Leave "
                           "blank to use the animal's cued preset, or phase3.json "
                           "if the roster is blank too. Named procedures need a "
                           "roster cue mapping. Only dummy 000 can choose a side "
-                          "here. Compare Usual with This session before Arm.",
-    "phase3.probe_tick": "Before Arm, change the probe for this run without "
+                          "here. Compare Usual with This session before Start.",
+    "phase3.probe_tick": "Before Start, change the probe for this run without "
                          "unlocking other settings. Untick for no probe. The "
                          "drawn start is the earliest eligible trial, not a "
                          "guaranteed trigger. Stop restores the procedure's "
@@ -430,7 +418,7 @@ TIPS: Dict[str, Entry] = {
                               "correct choice that triggers the probe.",
     "phase3.cap_enabled": "Stop cueing and rewarding after the trial or minute "
                           "limit, whichever comes first (docs/decisions/0190). "
-                          "Fixed at Arm.",
+                          "Fixed at Start.",
     "phase3.cap_max_trials": "The session limit in scored normal trials (at "
                              "most the schedule length).",
     "phase3.cap_max_minutes": "The session limit in minutes since Session "
@@ -459,9 +447,9 @@ TIPS: Dict[str, Entry] = {
     "phase3.max_topups": "How many extra reward pulses the rat can earn by licking "
                          "at the central well after the prime (0 = none). Uses the "
                          "same shared dispenser as the reward-shaping phases "
-                         "(ADR-0068); applied when you arm.",
-    "phase3.sequence_config": "A summary of what the run uses (or the next Arm "
-                              "would use), and why Arm would refuse it. The "
+                         "(ADR-0068); applied at Start.",
+    "phase3.sequence_config": "A summary of what the run uses (or the next Start "
+                              "would use), and why Start would refuse it. The "
                               "schedule length, block balancing and optional "
                               "pinned seed are edited in phase3.json only "
                               "(FW-0024/ADR-0070); use Reload after editing.",
@@ -471,23 +459,23 @@ TIPS: Dict[str, Entry] = {
     "phase3.seed": "This number and the schedule settings give the initial "
                    "trial order and probe draws. Refreshing or changing reward "
                    "keeps the seed.",
-    "phase3.new_seed": "Draw a new seed before Arm. Check the updated trial "
+    "phase3.new_seed": "Draw a new seed before Start. Check the updated trial "
                        "ribbons, Planned trials and any probe draw.",
     "phase3.ribbon": "The current trial flanked by the last few resolved trials "
                      "and the next few upcoming ones. Each cell shows the choice "
                      "cue and the arm it means (e.g. HIGH->L), the two planned "
                      "return-arm cues (ret L:_ R:_), and, once scored, the arm the "
-                     "rat chose with OK/X. Before Arm both ribbons preview the "
+                     "rat chose with OK/X. Before Start both ribbons preview the "
                      "same schedule as Planned trials.",
     "phase3.sequence": "Scroll through the planned cues and correct arms before "
-                       "Arm. Provisional means probes or corrections can change "
+                       "Start. Provisional means probes or corrections can change "
                        "later trials. During a run the list follows the current "
                        "trial and shows choices and scores.",
 
     # ---- trial_control_bar.py: Rig-view operator buttons (ADR-0058) ----
     "phase3.controls": "Operator controls for the live Phase 3 run - steer the "
                        "trial cursor without leaving the Rig view. Buttons enable "
-                       "only while a session is armed. See docs/decisions/0058.",
+                       "only during a session. See docs/decisions/0058.",
     "phase3.skip": "Abandon the current trial (marked SKIP in the data), cut the "
                    "cues, and advance to the next trial. The next choice cue only "
                    "sounds once the rat is back at the hub and heads up the stem.",
@@ -503,7 +491,7 @@ TIPS: Dict[str, Entry] = {
     "phase3.extend": "Append one more balanced block of trials to the plan, for "
                      "when the rat runs past the planned count. Append-only: the "
                      "trials already run are untouched (docs/decisions/0059).",
-    "phase3.pause": "Mute the cues and freeze trial progress WITHOUT disarming; "
+    "phase3.pause": "Mute the cues and freeze trial progress without stopping the recording; "
                     "press again (Resume) to continue. The next cue re-arms from a "
                     "fresh hub->stem run.",
 
@@ -515,7 +503,7 @@ TIPS: Dict[str, Entry] = {
                         "runs a corrective block that forces the non-preferred side "
                         "as correct until it complies, then reverts (closed-loop; "
                         "see the ADR). The knobs below apply only to 'debias_blocks' "
-                        "and take effect on the next arm.",
+                        "and take effect at the next Start.",
     "phase3.debias_window": "Sliding window (most-recent scored trials) the side "
                             "bias is measured over. Larger = smoother/slower to "
                             "react; smaller = twitchier.",
@@ -764,13 +752,12 @@ TIPS: Dict[str, Entry] = {
                          "scale) without the Rules-tab scale.",
 
     # ---- behavior_view.py: Phase 3 cued-task stats (shown while a Phase 3
-    #      session is armed; computed by phase3_stats over the published table) ----
+    #      session is active; computed by phase3_stats over the published table) ----
     "behavior.phase3.session": "Session clock: start time, stop time, and duration, "
                                "driven by the Session panel's Start/Stop button "
-                               "(docs/decisions/0060) - NOT the Phase 3 Arm "
-                               "checkbox. Duration is the wall-clock span from "
-                               "Start to Stop. Stop disarms Phase 3 and leaves "
-                               "the final results here, read-only (ADR-0287).",
+                               "(ADR-0299). Duration is the wall-clock span from "
+                               "Start to Stop. Stop leaves the final results "
+                               "here, read-only (ADR-0287).",
     "behavior.phase3.trials": "Session progress: trials the rat has completed "
                               "(a choice has been scored) out of the planned "
                               "total, and the correct / incorrect split. "

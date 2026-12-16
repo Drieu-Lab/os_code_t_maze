@@ -11,9 +11,9 @@ checks "does this tab have a method of that name?" before each call
 ``{}``, ``[]``). :class:`NoTask` answers for a tab that is not there
 (headless use, or a window built without the Task tab).
 
-Both tasks stop before the camera closes (ADR-0287). Rules is tied to the
-recording right after the session file is made and Phase 3 after the camera
-starts (the panel calls ``set_session_context`` at those two moments).
+Session installs the checked plan while the worker is idle, creates the
+required files and only then grants permission. Stop withdraws permission
+before closing any writer (ADRs 0287, 0297, 0299).
 
 Errors: an error raised inside a tab's answer at Start or Stop is caught by
 the panel, counted on the red error badge (``runtime_errors``) and noted on
@@ -26,7 +26,7 @@ Pure stdlib; headless tests: python -m unittest tests.test_task_interface
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Protocol, Tuple
 
 if TYPE_CHECKING:
@@ -58,15 +58,8 @@ def shutdown_pending(*tabs) -> bool:
 
 @dataclass(frozen=True)
 class StartChecks:
-    """What Start checks with the task before recording: the files read at
-    arm that changed on disk since (docs/decisions/0248, 0263), whether a
-    re-arm has not yet begun its fresh run (Phase 3 only, docs/decisions/0262),
-    the Animal ID box as it was when the reward was sized at the tick of
-    Arm (Phase 3 only, docs/decisions/0270; None when not armed).
-    """
-    files_changed: List[str] = field(default_factory=list)
-    rearm_pending: bool = False
-    reward_sized_for: Optional[str] = None
+    """The displayed plan, never an already running task."""
+    problem: str = ""
     prepared: Optional[Preview] = None  # frozen for recording, ADR-0293
 
 
@@ -89,17 +82,15 @@ class SessionTask(Protocol):
 
     mode: str
 
-    def is_armed(self) -> Optional[bool]:
-        """Whether the task's Arm box is ticked; None = no task to ask (Start
-        then neither refuses nor asks)."""
+    def preview_registry(self):
+        """The roster used for the current preview."""
 
-    def armed_animal(self) -> Optional[str]:
-        """The rat the task was armed for, or None when nothing was armed for
-        a rat (docs/decisions/0261, 0263)."""
+    def command_permission(self):
+        """Opaque permission for this open interval, or None (no Tk access)."""
 
-    def armed_registry(self):
-        """The roster copy the task read at its last arm, or None; Start
-        checks the typed id against it (docs/decisions/0265)."""
+    def install_plan(self, shown: Preview) -> None:
+        """Initialize a fresh, inactive run from the verified preview."""
+
 
     def start_checks(self) -> StartChecks:
         """See :class:`StartChecks`."""
@@ -125,10 +116,10 @@ class SessionTask(Protocol):
         """Seal task inputs and confirm all previously captured evidence is in."""
 
     def release_for_switch(self, *, review: bool = False) -> bool:
-        """Withdraw an unbound run. On review refresh the draft instead of resetting it."""
+        """Discard session edits when switching. On review refresh the draft instead of resetting it."""
 
     def on_stop(self) -> Optional[str]:
-        """Silence and disarm before camera close; retain final summary inputs."""
+        """Silence and stop before camera close; retain final summary inputs."""
 
     def silence_pending(self) -> bool:
         """Whether the task still needs to send a cue stop after disarming."""
@@ -169,10 +160,6 @@ class SessionTask(Protocol):
     def limit_reached(self) -> Optional[dict]:
         """The session limit that fired, or None (docs/decisions/0190)."""
 
-    def pre_start_rewards(self) -> list:
-        """``(port, pulse_ms)`` of reward the task gave between arming and
-        Start, which no session counts (docs/decisions/0245)."""
-
     def summary_inputs(self, ctx: SummaryContext) -> Dict[str, Any]:
         """The task's keyword arguments for ``session_summary.build_summary``."""
 
@@ -182,13 +169,14 @@ class SessionTask(Protocol):
 
 # Every name of the list, in its order (tests check both tabs answer each).
 TASK_METHODS = (
-    "is_armed", "armed_animal", "armed_registry", "start_checks", "preview_matches",
+    "preview_registry", "start_checks", "preview_matches", "install_plan",
+    "command_permission",
     "hold_for_start", "recording_ready", "set_session_context",
     "withdraw_permission", "finish_pending", "release_for_switch",
     "on_stop", "silence_pending", "after_stop", "stream_paths",
     "manifest_provenance", "config_copy", "config_files", "settings_used",
     "stage_label",
-    "current_trial_index", "limit_reached", "pre_start_rewards",
+    "current_trial_index", "limit_reached",
     "summary_inputs", "set_intervention_sink")
 
 
@@ -198,13 +186,13 @@ class NoTask:
     def __init__(self, mode: str):
         self.mode = mode
 
-    def is_armed(self) -> Optional[bool]:
+    def command_permission(self):
         return None
 
-    def armed_animal(self) -> Optional[str]:
-        return None
+    def install_plan(self, shown):
+        raise RuntimeError("No task installed")
 
-    def armed_registry(self):
+    def preview_registry(self):
         return None
 
     def start_checks(self) -> StartChecks:
@@ -268,9 +256,6 @@ class NoTask:
 
     def limit_reached(self) -> Optional[dict]:
         return None
-
-    def pre_start_rewards(self) -> list:
-        return []
 
     def summary_inputs(self, ctx: SummaryContext) -> Dict[str, Any]:
         if self.mode == MODE_FREE:

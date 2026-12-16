@@ -25,9 +25,10 @@ class _Harness(pw._Harness):
         return json.loads((self.host / name).read_bytes())
 
     def _refused(self, words):
-        self._arm()
-        self.assertFalse(self.p.is_armed())
-        self.assertIsNone(self.p.start_checks().prepared)
+        self._prepare()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIsNone(self.p._prepared)
         self.assertFalse(self.p._act_snapshot.gate_open)
         self.assertIn(words, self._error_text())
 
@@ -64,8 +65,9 @@ class PreviewTest(_Harness):
         self.assertFalse(p._probe_tick_box.instate(["disabled"]))
         p._edit_session()
         self.assertTrue(all(w.instate(["!disabled"]) for w in p._tab_widgets))
-        self._arm()
-        self.assertTrue(p.is_armed(), self._error_text())
+        self._prepare()
+        self._start_session()
+        self.assertTrue(self.session.is_active(), self._error_text())
         self._assert_locked()
 
     def _assert_locked(self):
@@ -79,15 +81,15 @@ class PreviewTest(_Harness):
         p = self.p
         p._edit_session()
         p._cap_trials_var.set("90")
-        self._arm()
+        self._prepare()
         self._start_at(0)
         run = p._run
         p._process_act_item(("cmd", "restart"), p._act_snapshot)
         self.assertIs(p._run, run)
-        self._untick()
+        self.phase3._refresh_preview()
         self._assert_locked()
         p._cap_trials_var.set("50")
-        p._enable_var.set(True)
+        self._prepare()
         self.assertIs(p._run, run)
         self.assertEqual(p._current_session_cap().max_trials, 90)
 
@@ -100,7 +102,8 @@ class PreviewTest(_Harness):
         shown = p._preview.current
         p._edit_session()
         self.assertEqual(float(p._reward_ul_var.get()), 67.123456)
-        self._arm()
+        self._prepare()
+        self._start_session()
         self.assertIs(p._prepared, shown)
         self.assertEqual(p._act_snapshot.seed, shown.schedule.state.seed)
         self.assertEqual(p._act_snapshot.reward_pulse_ms,
@@ -114,7 +117,8 @@ class PreviewTest(_Harness):
                          ("am_noise", "40", "right"))
         self.assertEqual(p._side_source_var.get(), "(from animals.json)")
         p._dummy_side_var.set("left")
-        self._arm()
+        self._prepare()
+        self._start_session()
         self.assertFalse(p._act_snapshot.trial_config.high_tone_is_left)
 
     def test_edit_undo_reset_and_new_sequence(self):
@@ -146,7 +150,8 @@ class PreviewTest(_Harness):
         p._cap_trials_var.set("90")
         self._select("601")
         self._select("600")
-        self._arm()
+        self._prepare()
+        self._start_session()
         self.assertEqual(p._prepared.proposed.values()["edits"], {})
         self.assertEqual(p._current_session_cap().max_trials, 100)
 
@@ -177,7 +182,7 @@ class PreviewTest(_Harness):
         p._am_fast_var.set("48")
         p._probe_windows_var.set("10-30, 50-70")
         p._cap_trials_var.set("90")
-        self._arm()
+        self._prepare()
         folder = self._start_at(0)
         used = self._used(folder)
         self.assertEqual(used["cue.am_fast_hz"], (48.0, "session"))
@@ -190,12 +195,12 @@ class PreviewTest(_Harness):
 
     def test_used_preset_still_guarded_after_a_session_edit(self):
         self._tick_probe(False)
-        self._arm()
+        self._prepare()
         self._presets({**pw.PRESETS, "extra": {}})
         self._assert_files_changed_refusal("phase3_presets.json")
 
     def test_untouched_preset_also_guarded(self):
-        self._arm()
+        self._prepare()
         self._presets({**pw.PRESETS, "extra": {}})
         self._assert_files_changed_refusal("phase3_presets.json")
 
@@ -235,10 +240,10 @@ class RefusalTest(_Harness):
                 with self.subTest(animal=animal, procedure=key):
                     path.write_bytes(original)
                     p._procedure_var.set(key)
-                    self._arm()
-                    self.assertTrue(p.is_armed(), self._error_text())
-                    self.assertEqual(p._act_snapshot.trial_config.high_tone_is_left, animal == "600")
-                    self._untick()
+                    self._prepare()
+                    self.assertFalse(p.start_checks().problem, self._error_text())
+                    self.assertEqual(p._current_trial_config().high_tone_is_left, animal == "600")
+                    self.phase3._refresh_preview()
                     p._edit_session()
                     p._high_hz_var.set("4000")
                     p._low_hz_var.set("8000")
@@ -247,9 +252,9 @@ class RefusalTest(_Harness):
                     path.write_text(json.dumps(reversed_cal))
                     self._refused("higher")
                     p._procedure_var.set("c2_noise")
-                    self._arm()  # tone calibration is inactive for AM
-                    self.assertTrue(p.is_armed(), self._error_text())
-                    self._untick()
+                    self._prepare()  # tone calibration is inactive for AM
+                    self.assertFalse(p.start_checks().problem, self._error_text())
+                    self.phase3._refresh_preview()
 
     def test_am_requires_supported_board(self):
         self._select("601")
@@ -277,7 +282,7 @@ class RefusalTest(_Harness):
             self._refused("is not a number")
             self.assertIsNone(self.p.ribbon_state())
         self.p._cap_minutes_var.set("35")
-        self._arm()
+        self._prepare()
         self.assertEqual(self.p._current_session_cap().max_minutes, 35)
 
     def test_no_real_side_cannot_be_filled_from_dummy(self):
@@ -300,9 +305,9 @@ class RefusalTest(_Harness):
         self.p._procedure_var.set("pilot_auditory_am")
         self._refused("cue side")
         self.p._dummy_side_var.set("right")
-        self._arm()
+        self._prepare()
         self.assertEqual(self.p.resolved_cue_mapping(), dict(high_tone_is_left=False, source="dry_run"))
-        self._untick()
+        self.phase3._refresh_preview()
         self._roster_file([{"id": "600", "aliases": ["000"]}])
         self._refused("conflicts")
 
@@ -398,7 +403,7 @@ class SharedTest(_Harness):
         p._procedure_var.set("")
         self.assertEqual(p._current_session_cap().max_minutes, 30)
         self._tick_probe(False)
-        self._arm()
+        self._prepare()
         folder = self._start_at(1)
         self.assertEqual(self._bundle_settings_used(folder)["procedure"], "short")
         self.session._stop_session()
@@ -426,9 +431,9 @@ class ConnectedPilotTest(_Harness):
             self.p._procedure_var.set(active)
             self._refused("muted")
             self.p._procedure_var.set(other)
-            self._arm()
-            self.assertTrue(self.p.is_armed(), self._error_text())
-            self._untick()
+            self._prepare()
+            self.assertFalse(self.p.start_checks().problem, self._error_text())
+            self.phase3._refresh_preview()
 
     def test_dummy_bench_record_preserves_explicit_mapping(self):
         self._select("000")
@@ -437,7 +442,7 @@ class ConnectedPilotTest(_Harness):
         # Bench writes beside the normal root. Keep both inside this test.
         self.session._recordings_root = str(Path(self.recordings) / "normal")
         self.session._bench_var.set(True)
-        self._arm()
+        self._prepare()
         folder = self._start_at(1)
         self.assertEqual(Path(folder).parent, Path(self.recordings) / "bench_tests")
         record = self._bundle_settings_used(folder)
@@ -454,7 +459,8 @@ class ConnectedPilotTest(_Harness):
         p._probe_windows_var.set("1-1")
         commands = []
         p._send = lambda cmd: commands.append(cmd) or True
-        self._arm()
+        self._prepare()
+        self._start_session()
         self._run_full_trial("right" if p._seq.correct_arm(0) == 0 else "left")
         self.assertEqual(p._incorrect, 1)
         for _ in range(11):
@@ -477,9 +483,9 @@ class ConnectedPilotTest(_Harness):
         values = preview.proposed.values()
         commands = []
         p._send = lambda cmd: commands.append(cmd) or True
-        self._arm()
-        self.assertIs(p._prepared, preview)
+        self._prepare()
         folder = self._start_at(2)
+        self.assertIs(p._prepared, preview)
         self._run_correct_trial(return_home=False)
         cue, = [c for c in commands if c.startswith("CUE_ON,CHOICE,")]
         high = p._seq.choice_cue(0) == "HIGH"

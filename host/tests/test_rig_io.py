@@ -56,6 +56,20 @@ class _RecordRoot:
 
 
 class TestStopAtSocket(unittest.TestCase):
+    def test_missing_session_or_replaced_permission_never_authorizes_a_write(self):
+        from tmaze.core.reward.reward_dispatcher import RewardCancelled
+        from tmaze.ui.experiment_control import send_task_command
+        client = RigClient(_SyncRoot())
+        client._sock = mock.Mock()
+        for refs in ({}, {"session": object()}, {"session": mock.Mock(command_permission=lambda: None)},
+                     {"session": mock.Mock(command_permission=object)}):
+            self.assertFalse(send_task_command(client, refs, "CUE_ON,CHOICE,6000"))
+            with self.assertRaises(RewardCancelled):
+                send_task_command(client, refs, "R21,300")
+        client._sock.sendall.assert_not_called()
+        for cmd in ("CUE_OFF", "CUE,BEAM", "VERSION"):
+            self.assertTrue(send_task_command(client, {}, cmd))
+
     def test_stop_overtakes_reward_and_cue_waiting_for_the_socket(self):
         from tmaze.core.reward.reward_dispatcher import RewardDispatcher
         from tmaze.ui.experiment_control import send_task_command
@@ -63,7 +77,8 @@ class TestStopAtSocket(unittest.TestCase):
         client = RigClient(_SyncRoot())
         client._sock = mock.Mock()
         stopping = threading.Event()
-        session = mock.Mock(is_stopping=stopping.is_set)
+        token = object()
+        session = mock.Mock(command_permission=lambda: None if stopping.is_set() else token)
         waiting = threading.Event()
         lock = threading.Lock()
 

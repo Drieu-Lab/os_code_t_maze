@@ -4,9 +4,8 @@ session_start.py - what Session Start needs in each session mode (pure core).
 The Session panel records two kinds of task session (docs/decisions/0245) and
 a recording with no task (docs/decisions/0284):
 
-- **Phase 3 Cued** (``session_mode="phase3"``): the cued task. Start is refused
-  until Phase 3 is armed, so a recording never starts without the task running
-  (docs/decisions/0060).
+- **Phase 3 Cued** (``session_mode="phase3"``): validate the preview at
+  Start. Free Roam, zones and tracking gate execution (ADR-0299).
 - **Rules Shaping** (``session_mode="rules"``): the Phase 1 / 2a / 2b reward
   rules. Phase 3 is not needed. The rules only give reward while the firmware
   is in Free Roam, so Start is refused in any other mode - and when the mode is
@@ -14,15 +13,6 @@ a recording with no task (docs/decisions/0284):
 - **Free Recording** (``session_mode="free"``): camera, serial and settings,
   no rules and no Phase 3; water only by hand. Also refused outside Free Roam:
   the firmware's own Full task would give reward no session file counts.
-
-A Phase 3 session is also refused when the Phase 3 run it would take over was
-armed for another rat than the one in the Animal ID box (docs/decisions/0261),
-or when the roster or the reward calibration changed since it was armed
-(docs/decisions/0248), or when an earlier session already recorded that run
-and Arm was not unticked and re-ticked since (docs/decisions/0285). A Rules session is refused when the rules were armed -
-and their reward sized - for another rat, or when the roster or the reward
-calibration changed since (docs/decisions/0263). Each of these pairs is one
-check with each tab's own wording (docs/decisions/0264).
 
 This module decides those questions - "may this session start?" and "what
 is a Rules session's stage called?" - with no Tk and no file access, so the
@@ -34,7 +24,7 @@ Pure stdlib; headless tests: python -m unittest tests.test_session_start
 
 from __future__ import annotations
 
-from typing import Callable, List, NamedTuple, Optional, Sequence
+from typing import Callable, NamedTuple, Optional, Sequence
 
 from tmaze.core.protocol import sanitize_animal_id
 from tmaze.core.reward import reward_volume
@@ -53,8 +43,6 @@ RULES_STAGE_FALLBACK = "rules"
 FREE_STAGE = "Free"
 # A profile label reads "<stage> - <what it does>"; the stage is the front part.
 _LABEL_SEPARATOR = " - "
-# The modes the Phase 3 checks leave alone; any other mode is checked as Phase 3.
-_NOT_PHASE3 = (MODE_RULES, MODE_FREE)
 
 
 class Refusal(NamedTuple):
@@ -67,12 +55,10 @@ class Refusal(NamedTuple):
 
 def storage_refusal(session_id: str, folder: str, error: OSError) -> Refusal:
     """Only a collision at the session itself can be retried by waiting a second."""
-    # Until Start alone activates training (DC06), a retry can carry in trials
-    # from the unrecorded interval. Never suggest a blind retry in that case.
     warning = (
         "Recording did not start. Leave the folder untouched.\n"
-        "An armed task can still run. Keep the rat off the maze until ACTIVE.\n\n"
-        "Rat already on the maze or possible task activity? Disarm the task, "
+        "Keep the rat off the maze until ACTIVE.\n\n"
+        "Rat already on the maze or possible task activity? "
         "remove the rat if present and do not retry yet. Note any possible "
         "trials or rewards and review them with the session lead before "
         "preparing a fresh run.\n\n")
@@ -82,13 +68,13 @@ def storage_refusal(session_id: str, folder: str, error: OSError) -> Refusal:
             "Session - recording already exists",
             f"This destination already exists:\n{folder}\n\n{warning}"
             "If no activity was possible, check the Animal ID, wait a second, "
-            "review the preview and arm the task again if applicable, then "
+            "review the preview, then "
             "press Start. If this repeats, check the computer clock.")
     return Refusal(
         f"Start refused: cannot create recording folders for {session_id}",
         "Session - cannot create recording folders",
         f"Could not prepare:\n{folder}\n{error}\n\n{warning}"
-        "Disarm any task. Check Storage, free space and write access "
+        "Check Storage, free space and write access "
         "before preparing a new session.")
 
 
@@ -98,29 +84,8 @@ def is_free_roam(firmware_mode: Optional[str]) -> bool:
     return str(firmware_mode or "").strip().upper() in FREEROAM_TOKENS
 
 
-def start_refusal(mode: str, *, phase3_armed: Optional[bool],
-                  firmware_mode: Optional[str],
-                  rules_armed: Optional[bool] = None) -> Optional[Refusal]:
-    """None when a session in ``mode`` may start, else the :class:`Refusal`.
-
-    ``phase3_armed`` is whether Phase 3 is armed, or None when there is no
-    Phase 3 controller to ask (headless / standalone use), which never
-    refuses. ``rules_armed`` is the same for the Rules tab: a Rules Shaping
-    session needs "Arm rules" ticked, as Phase 3 needs its Arm
-    (docs/decisions/0281; a recording without rules is a Free Recording).
-    ``firmware_mode`` is the last ``MODE`` token seen on the serial stream,
-    or None / blank when none was seen yet.
-
-    A Free Recording needs Free Roam too and nothing armed
-    (docs/decisions/0284). Any other mode is checked as a Phase 3 session."""
-    if mode == MODE_RULES and rules_armed is False:
-        return Refusal(
-            "blocked: arm the rules first (Rules tab)",
-            "Session - rules not armed",
-            'Tick "Arm rules" on the Rules tab first.\n\nThe session records '
-            "the shaping rules, so it won't start until they are armed. For "
-            "a recording without rules, pick Free Recording in the Task "
-            "tab. See docs/decisions/0281.")
+def start_refusal(mode: str, *, firmware_mode: Optional[str]) -> Optional[Refusal]:
+    """Keep the existing mode-specific Free Roam checks at Start."""
     if mode in (MODE_RULES, MODE_FREE):
         if is_free_roam(firmware_mode):
             return None
@@ -133,21 +98,12 @@ def start_refusal(mode: str, *, phase3_armed: Optional[bool],
                "mode the rig may run its own task and give reward that no "
                "session file counts.")
         adr = "0245" if mode == MODE_RULES else "0284"
-        check = ('check the preview and tick "Arm rules" if needed, '
-                 if mode == MODE_RULES else "")
         return Refusal(
             "blocked: switch the rig to Free Roam first (Rig view)",
             "Session - rig not in Free Roam",
             f"{why}\n\n"
             f"{state} Click Free Roam in the Training mode bar (Rig view), "
-            f"{check}then press Start again. See docs/decisions/{adr}.")
-    if phase3_armed is False:
-        return Refusal(
-            "blocked: arm Phase 3 first (Phase 3 tab)",
-            "Session - Phase 3 not armed",
-            'Arm Phase 3 first (the "Arm Phase 3" checkbox on the Phase 3 '
-            "tab).\n\nThe session records the Phase 3 task, so it won't start "
-            "until Phase 3 is armed. See docs/decisions/0060.")
+            f"then press Start again. See docs/decisions/{adr}.")
     return None
 
 
@@ -163,189 +119,6 @@ def _animal_key(raw: str, normalize: Optional[Callable[[str], Optional[str]]]
         except Exception:
             canonical = None
     return canonical or sanitize_animal_id(text)
-
-
-# The wording of the "armed for another rat" and "files changed since arm"
-# refusals, one per task tab. Each is a Refusal of templates: ``{armed}`` and
-# ``{start}`` are the two rats, ``{names}`` the changed files. The checks are
-# shared; each tab keeps its own words (docs/decisions/0264).
-PHASE3_ARMED_FOR_ANOTHER_RAT = Refusal(
-    "blocked: Phase 3 armed for {armed} - re-arm for {start}",
-    "Session - re-arm Phase 3 for this rat",
-    "Phase 3 was armed for {armed}; re-arm for {start}.\n\n"
-    "The running task's cue side, reward and trial file belong to the "
-    'rat it was armed for. Untick and re-tick "Arm Phase 3" (Phase 3 '
-    "tab), then press Start again.\n\n"
-    "The re-arm only takes effect while tracking is on and the rig is in "
-    "Free Roam: turn those on first if they are off. If you just "
-    "re-ticked it, wait a moment and press Start again. "
-    "See docs/decisions/0261.")
-RULES_ARMED_FOR_ANOTHER_RAT = Refusal(
-    "blocked: rules armed for {armed} - re-arm for {start}",
-    "Session - re-arm the rules for this rat",
-    "The rules were armed for {armed}; re-arm them for {start}.\n\n"
-    "The reward size was taken from the rat in the Animal ID box when "
-    '"Arm rules" was ticked. Untick and re-tick "Arm rules" (Rules tab), '
-    "then press Start again. See docs/decisions/0263.")
-PHASE3_REWARD_SIZED_FOR_ANOTHER_RAT = Refusal(
-    "blocked: Phase 3 reward sized for {armed} - re-arm for {start}",
-    "Session - re-arm Phase 3 for this rat",
-    "Phase 3's reward and daily water target were sized for {armed} when "
-    '"Arm Phase 3" was ticked, but the Animal ID box now says {start}.\n\n'
-    'Untick and re-tick "Arm Phase 3" (Phase 3 tab), then press Start '
-    "again. See docs/decisions/0270.")
-PHASE3_FILES_CHANGED = Refusal(
-    "blocked: {names} changed since arm - re-arm",
-    "Session - re-arm Phase 3 first",
-    "{names} changed on disk after Phase 3 was armed.\n\n"
-    'Review the updated preview, then tick "Arm Phase 3" and press Start '
-    "again. Re-arming restarts the planned trials. See docs/decisions/0295.")
-RULES_FILES_CHANGED = Refusal(
-    "blocked: {names} changed since the rules were armed - re-arm",
-    "Session - re-arm the rules first",
-    "{names} changed on disk after the rules were armed.\n\n"
-    'Reload if prompted. Review the updated preview, then tick "Arm rules" '
-    "and press Start again. See docs/decisions/0295.")
-
-
-def _filled(wording: Refusal, **values: str) -> Refusal:
-    """``wording`` with its placeholders filled in. Only the templates are
-    formatted, so a brace in an animal id or a file name is shown as typed."""
-    return Refusal(*(text.format(**values) for text in wording))
-
-
-def armed_for_another_rat_refusal(
-        start_animal: str, armed_animal: Optional[str], wording: Refusal,
-        normalize: Optional[Callable[[str], Optional[str]]] = None
-) -> Optional[Refusal]:
-    """None when the task armed for ``armed_animal`` may record
-    ``start_animal``, else ``wording`` filled with the two rats.
-
-    ``armed_animal`` None means nothing was armed for a rat, so there is
-    nothing to compare. Both ids are compared after ``normalize`` (the roster
-    lookup), so an alias matches its rat; an id the roster does not know, or a
-    lookup that fails, compares by the slug the trial file names it by."""
-    if armed_animal is None:
-        return None
-    armed_key = _animal_key(armed_animal, normalize)
-    start_key = _animal_key(start_animal, normalize)
-    if armed_key == start_key:
-        return None
-    return _filled(wording, armed=armed_key, start=start_key)
-
-
-def files_changed_refusal(changed: List[str],
-                          wording: Refusal) -> Optional[Refusal]:
-    """None when no file read at arm changed on disk since, else ``wording``
-    filled with the changed file names."""
-    if not changed:
-        return None
-    return _filled(wording, names=", ".join(changed))
-
-
-def animal_mismatch_refusal(
-        mode: str, *, start_animal: str, armed_animal: Optional[str],
-        normalize: Optional[Callable[[str], Optional[str]]] = None
-) -> Optional[Refusal]:
-    """None when a Phase 3 session for ``start_animal`` may start on the
-    running task, else the :class:`Refusal` (docs/decisions/0261).
-
-    ``armed_animal`` is the animal of the Phase 3 run Start would take over (its
-    trial file's ``animal=``), whether or not that run's gate is open now, or
-    None when no run exists yet - the first one then arms for the rat in the
-    box, so there is nothing to compare. ``start_animal`` is the Animal ID box,
-    the only source Phase 3 arms from.
-    Both ids are compared after ``normalize`` (the roster lookup), so an alias
-    matches its rat. A task armed with a blank box ("unknown") counts as a
-    different rat from any typed id: its cue side and reward were resolved
-    with no rat. Rules Shaping and a Free Recording never refuse here (they
-    do not use Phase 3); a Bench / Test Run is checked like any other
-    session."""
-    if mode in _NOT_PHASE3:
-        return None
-    return armed_for_another_rat_refusal(
-        start_animal, armed_animal, PHASE3_ARMED_FOR_ANOTHER_RAT, normalize)
-
-
-def phase3_reward_animal_refusal(
-        mode: str, *, start_animal: str, sized_for: Optional[str],
-        normalize: Optional[Callable[[str], Optional[str]]] = None
-) -> Optional[Refusal]:
-    """None when Phase 3's reward may be used for ``start_animal``, else the
-    :class:`Refusal` (docs/decisions/0270).
-
-    Phase 3 sizes the reward and keeps the daily water target of the rat in
-    the Animal ID box when Arm is ticked; ``sized_for`` is that box, or None
-    when not armed. The run itself takes its rat later, when it begins, so
-    :func:`animal_mismatch_refusal` alone misses a box changed in between.
-    Ids are compared as there; Rules Shaping and a Free Recording never
-    refuse here."""
-    if mode in _NOT_PHASE3:
-        return None
-    return armed_for_another_rat_refusal(
-        start_animal, sized_for, PHASE3_REWARD_SIZED_FOR_ANOTHER_RAT,
-        normalize)
-
-
-def rules_animal_mismatch_refusal(
-        mode: str, *, start_animal: str, armed_animal: Optional[str],
-        normalize: Optional[Callable[[str], Optional[str]]] = None
-) -> Optional[Refusal]:
-    """None when a Rules Shaping session for ``start_animal`` may start, else
-    the :class:`Refusal` (docs/decisions/0263).
-
-    The rules size their reward from the roster ``reward_ul`` of the rat in
-    the Animal ID box when "Arm rules" is ticked. ``armed_animal`` is that rat
-    (the box as it was at arm), or None when the rules are not armed - nothing
-    was sized, so there is nothing to compare. Ids are compared as in
-    :func:`animal_mismatch_refusal`; only Rules Shaping is checked here."""
-    if mode != MODE_RULES:
-        return None
-    return armed_for_another_rat_refusal(
-        start_animal, armed_animal, RULES_ARMED_FOR_ANOTHER_RAT, normalize)
-
-
-def phase3_files_changed_refusal(mode: str,
-                                 changed: List[str]) -> Optional[Refusal]:
-    """None unless a file Phase 3 read its cue side and reward from at arm
-    (animals.json, reward_calibration.csv) changed on disk since; then the
-    :class:`Refusal` (docs/decisions/0248). Rules Shaping and a Free
-    Recording never refuse here; any other mode is checked as a Phase 3
-    session."""
-    if mode in _NOT_PHASE3:
-        return None
-    return files_changed_refusal(changed, PHASE3_FILES_CHANGED)
-
-
-def rules_files_changed_refusal(mode: str,
-                                changed: List[str]) -> Optional[Refusal]:
-    """None unless a file the rules sized their reward from at arm
-    (animals.json, reward_calibration.csv) changed on disk since; then the
-    :class:`Refusal` (docs/decisions/0263, as ADR-0248 for Phase 3)."""
-    if mode != MODE_RULES:
-        return None
-    return files_changed_refusal(changed, RULES_FILES_CHANGED)
-
-
-def rearm_pending_refusal(mode: str, *, rearm_pending: bool) -> Optional[Refusal]:
-    """None unless the operator re-armed Phase 3 and the fresh run has not
-    begun yet, which needs Free Roam and tracking on (docs/decisions/0262).
-
-    Starting then would hand the recording the previous run - its trial order,
-    its trials and its session-limit state - instead of the fresh run the
-    operator asked for. Rules Shaping and a Free Recording never refuse
-    here."""
-    if mode in _NOT_PHASE3 or not rearm_pending:
-        return None
-    return Refusal(
-        "blocked: Phase 3 re-arm not applied yet - see the Phase 3 status line",
-        "Session - Phase 3 re-arm not applied yet",
-        'You re-ticked "Arm Phase 3", but the fresh run has not begun: it '
-        "begins once the Phase 3 task can run - usually that means tracking on "
-        "and the rig in Free Roam. The Phase 3 tab's status line says what is "
-        "missing.\n\n"
-        "Fix that, wait a moment, then press Start again. "
-        "See docs/decisions/0262.")
 
 
 class EarlierSession(NamedTuple):
@@ -399,21 +172,16 @@ def earlier_session_note(
             + "; ".join(_earlier_text(s) for s in same)
             + ". This session's limit starts fresh and its summary counts "
             "only its own water: shorten the limit by hand if wanted "
-            "(Settings from: Tab, before Arm) and add the earlier water when "
+            "(Edit this session, before Start) and add the earlier water when "
             "setting the supplement.")
 
 
-# When the task's own Start checks (whether it is armed, files changed since
-# arm, re-arm pending, which rat it was armed for) raise instead of answering:
-# Start refuses rather than read the error as "nothing to object to"
-# (docs/decisions/0265).
 CHECK_FAILED = Refusal(
-    "blocked: the {tab} tab could not check its settings - untick and "
-    "re-tick Arm; if it repeats, report it",
+    "blocked: the {tab} tab could not check its settings - review the preview",
     "Session - check failed",
     "The {tab} tab raised an error while Start checked that it is ready "
     "for this session:\n\n{error}\n\n"
-    "Nothing was recorded. Untick and re-tick Arm ({tab} tab), then press "
+    "Nothing was recorded. Check the preview ({tab} tab), then press "
     "Start again. If it happens again, report it. See docs/decisions/0265.")
 
 
@@ -432,7 +200,7 @@ def review_refusal(mode: str, *, released: bool, reason: str = "") -> Refusal:
                        "Keep the rat off the maze. Check cue silence and retry Quit.")
     detail = f"{reason}\n\n" if reason else ""
     action = ("Check Free Recording and the animal ID" if mode == MODE_FREE else
-              f"Review the {tab_name(mode)} preview, correct any errors and arm again")
+              f"Review the {tab_name(mode)} preview, correct any errors")
     return Refusal("blocked: review the updated selection before Start",
                    "Session - review changes",
                    f"{detail}Nothing was recorded. {action}, then press Start again.")

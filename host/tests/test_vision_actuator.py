@@ -27,7 +27,8 @@ class _Actuator(VisionActuator):
     def __init__(self):
         self._pipeline = None
         self._init_actuator(thread_name="test-actuation")
-        self._act_snapshot = object()
+        self._session_id = "test"
+        self._act_snapshot = SimpleNamespace(gate_open=True)
         self.done = []
         self.second = threading.Event()
 
@@ -47,23 +48,29 @@ class ActuationLoopTest(unittest.TestCase):
         act = _Actuator()
         with mock.patch("tmaze.io.vision_actuator.time") as clock:
             clock.monotonic.side_effect = [1.0, 3.0]
-            act._allow_new_run()
+            self.assertFalse(act._may_send())
+            act.recording_ready()
+            first = act.command_permission()
             old = SimpleNamespace(mono_ts=1.5)
             act._on_fast_state(old)
-            self.assertEqual(act._act_queue.get_nowait(), ("frame", old))
+            self.assertEqual(act._act_queue.get_nowait()[0], ("frame", old))
             act.withdraw_permission({"mono": 2.0})
             act._on_fast_state(old)
             self.assertTrue(act.finish_pending())
-            act._allow_new_run()
+            act._gate_times = ()  # hold_for_start clears the previous recording
+            act._closing = False
+            act.recording_ready()
+            self.assertIsNot(act.command_permission(), first)
             act._on_fast_state(old)
             fresh = SimpleNamespace(mono_ts=3.0)
             act._on_fast_state(fresh)
-            self.assertEqual(act._act_queue.get_nowait(), ("frame", fresh))
+            self.assertEqual(act._act_queue.get_nowait()[0], ("frame", fresh))
             self.assertTrue(act._act_queue.empty())
 
     def test_stop_keeps_receipts_in_order_even_with_a_full_frame_queue(self):
         act = _Actuator()
         act._act_queue = queue.Queue(maxsize=1)
+        act.recording_ready()
         act._enqueue_act(("cue_ack", 1))
         act.withdraw_permission({"mono": 1.0})
         act._enqueue_act(("frame", None))
@@ -81,6 +88,7 @@ class ActuationLoopTest(unittest.TestCase):
 
     def test_a_failing_item_is_counted_and_the_thread_keeps_going(self):
         act = _Actuator()
+        act.recording_ready()
         worker = threading.Thread(target=act._actuation_loop, daemon=True)
         with contextlib.redirect_stderr(io.StringIO()):
             worker.start()

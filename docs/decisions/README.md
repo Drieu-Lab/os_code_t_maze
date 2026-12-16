@@ -343,3 +343,4 @@ The chain of records is the audit trail.
 | [0296](0296-scope-context-by-risk.md) | Scope context by responsibility and review by risk; keep the design independent of local tooling | Accepted | 2026-12-15 |
 | [0297](0297-confirm-recording-at-start.md) | Confirm video and required files before ACTIVE; preserve failed attempts without registering a session | Accepted | 2026-12-15 |
 | [0298](0298-retire-restart.md) | Remove in-session Restart and its limit pop-up; Stop then Start is the only fresh run; historical Restart files stay readable | Accepted | 2026-12-15 |
+| [0299](0299-start-only-activation.md) | Only successful Session Start enables a task; exclude closed movement and recheck automatic commands at send | Accepted | 2026-12-15 |

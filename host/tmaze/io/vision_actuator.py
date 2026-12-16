@@ -41,6 +41,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
+from dataclasses import replace
 from typing import Optional
 
 from tmaze.core import runtime_errors
@@ -56,8 +57,8 @@ class VisionActuator:
     """Fast-view subscription + bounded queue + a dedicated actuation thread +
     an atomic Tk->thread snapshot hand-off (the ADR-0043 skeleton).
 
-    Mix into a Tk view. Subclasses build their own snapshot dataclass, assign it
-    to ``self._act_snapshot`` on the Tk poll, and implement ``_process_act_item``.
+    Subclasses publish an immutable snapshot with ``_set_snapshot`` on the
+    Tk thread and implement ``_process_act_item`` on the worker.
     """
 
     def _init_actuator(self, *, queue_max: int = ACT_QUEUE_MAX,
@@ -72,11 +73,15 @@ class VisionActuator:
         self._act_snapshot = None           # immutable Tk->thread hand-off (subclass)
         self._act_thread_name = thread_name
         self._stop_at = None
-        self._sealed = False
-        self._closing = False  # Tk: no fresh Arm until after_stop succeeds
+        self._sealed = True
+        self._closing = False
         self._admission = threading.Lock()
         self._closing_receipts = []
-        self._armed_at = None
+        self._started_at = None
+        self._permit = None
+        self._gate_times = ()  # alternating open/closed instants in this recording
+        self._worker = threading.local()
+        self._unwatch_gate = None
 
     @property
     def _withdrawn(self) -> bool:
@@ -85,41 +90,79 @@ class VisionActuator:
     def withdraw_permission(self, cutoff: dict) -> None:
         """Stop takes priority over old snapshots, even inside a frame (ADR-0287)."""
         with self._admission:
+            self._permit = None
             self._stop_at = cutoff
             self._closing = True
 
-    def _allow_new_run(self) -> None:
-        """Until DC06 a successful fresh Arm can start a new run."""
+    def _set_snapshot(self, snapshot) -> None:
+        """Record every gate change, even between frames or display polls (ADR-0299)."""
         with self._admission:
-            self._armed_at = time.monotonic()
-            self._sealed = False
-            self._stop_at = None
+            self._act_snapshot = snapshot
+            if not self._sealed and not self._withdrawn:
+                self._update_gate(time.monotonic())
+
+    def _update_gate(self, now):
+        opened = self._act_snapshot.gate_open
+        if opened != bool(len(self._gate_times) % 2):
+            if opened and self._pipeline is not None:
+                # Position history for automatic decisions begins at this
+                # same instant. No frame can enter until admission reopens.
+                now = self._pipeline.begin_actuation()
+            self._gate_times += (now,)
+        if not opened or getattr(self._act_snapshot, "paused", False):
+            self._permit = None
+        elif self._permit is None:
+            # A waiting sender must never borrow permission from a later opening.
+            self._permit = object()
+
+    def command_permission(self):
+        """Only the owner of the work in progress may spend this permission."""
+        current = self._permit
+        if current is None or getattr(self._worker, "permit", current) is not current:
+            return None
+        # The socket can become writable between a tracking/zone change and
+        # its notification. Check the live, thread-safe prerequisites too.
+        if self._pipeline is not None and self._shared_gate_block() is not None:
+            return None
+        return current if current is self._permit else None
+
+    def _refresh_gate(self) -> None:
+        """Tk change notification, including off/on between two display polls."""
+        if not self._sealed and not self._withdrawn:
+            self._set_snapshot(replace(self._act_snapshot, gate_open=self._gate_open()))
+
+    def _gate_opened_at(self):
+        """The opening belonging to the snapshot in use, even during a new transition."""
+        times = getattr(self._worker, "times", self._gate_times)
+        return times[-1] if len(times) % 2 else None
 
     def _old_receipt(self, info) -> bool:
-        """A line received before the new arm cannot belong to this run."""
+        """Ignore task inputs received during setup or in an earlier recording."""
         stamp = getattr(info, "recv_mono", None)
-        return self._armed_at is not None and stamp is not None and stamp < self._armed_at
+        return self._started_at is not None and stamp is not None and stamp < self._started_at
 
     def _may_send(self) -> bool:
-        return not self._withdrawn and not self._sealed
+        return self.command_permission() is not None
 
     def hold_for_start(self) -> bool:
-        """Hand the armed run to Session while it opens the files (ADR-0297).
-
-        Unlike Stop this does not end the run. Wait for an in-flight frame
-        before changing paths; no new frames can enter during a slow open.
-        """
+        """Only a closed, idle worker may prepare a new recording."""
         with self._admission:
-            if self._withdrawn or self._sealed:
+            if self._closing or not self._sealed:
                 return False
-            self._sealed = True
+            self._started_at = None
+            self._gate_times = ()
         return (self._act_thread is not None and self._act_thread.is_alive()
                 and self._wait_for_worker())
 
     def recording_ready(self) -> None:
-        """Release the held task only after Session has published its manifest."""
+        """Session calls this once, after confirmation of all writers (ADR-0299)."""
         with self._admission:
+            if self._closing or not self._sealed or not self._session_id:
+                raise RuntimeError("No new recording ready for activation")
+            self._started_at = time.monotonic()
+            self._stop_at = None
             self._sealed = False
+            self._update_gate(self._started_at)
 
     def finish_pending(self) -> bool:
         """After serial catch-up, hand the stopped task back to the UI thread.
@@ -158,6 +201,8 @@ class VisionActuator:
         No-op without a pipeline (the subclass degrades to its own fallback)."""
         if getattr(self, "_pipeline", None) is None:
             return
+        if hasattr(self._pipeline, "watch_gate"):
+            self._unwatch_gate = self._pipeline.watch_gate(self._refresh_gate)
         self._pipeline.subscribe_fast(self._on_fast_state)
         self._act_thread = threading.Thread(
             target=self._actuation_loop, name=self._act_thread_name, daemon=True)
@@ -173,20 +218,22 @@ class VisionActuator:
         """Put an item on the actuation queue, dropping (and counting) on overflow
         rather than blocking the caller (the tracking worker or the serial reader)."""
         with self._admission:
-            if self._sealed:
+            # Read-only firmware discovery must work before Start and after Stop.
+            query = item == ("cmd", "version")
+            if self._sealed and not query:
                 return
-            if self._withdrawn:
+            if self._withdrawn and not query:
                 if item[0] not in ("frame", "cmd"):
                     self._closing_receipts.append(item)
                 return
-            # Check under the same lock as Arm: a delayed callback can span
-            # Stop and the next animal's Arm before reaching here (ADR-0287).
-            if item[0] == "frame" and self._armed_at is not None:
+            # Compare under the same lock as activation, not before admission.
+            if item[0] == "frame" and self._started_at is not None:
                 stamp = getattr(item[1], "mono_ts", None)
-                if stamp is not None and stamp < self._armed_at:
+                since = self._gate_times[-1] if self._gate_times else self._started_at
+                if stamp is not None and stamp < since:
                     return
             try:
-                self._act_queue.put_nowait(item)
+                self._act_queue.put_nowait((item, self._permit))
             except queue.Full:
                 self._act_drops += 1
 
@@ -204,11 +251,24 @@ class VisionActuator:
             if isinstance(item, threading.Event):
                 item.set()
                 continue
-            self._process_safely(item)
+            item, permit = item
+            # Take the gate and its identity together. Never hold the admission
+            # lock across a task call, a disk write or a wait for the broker.
+            with self._admission:
+                if (item[0] in ("frame", "cmd") and item != ("cmd", "version")
+                        and permit is not self._permit and self._permit is not None):
+                    continue
+                snapshot = self._act_snapshot
+                self._worker.times = self._gate_times
+                self._worker.permit = permit
+            try:
+                self._process_safely(item, snapshot)
+            finally:
+                del self._worker.permit, self._worker.times
 
-    def _process_safely(self, item) -> None:
+    def _process_safely(self, item, snapshot=None) -> None:
         try:
-            self._process_act_item(item, self._act_snapshot)
+            self._process_act_item(item, self._act_snapshot if snapshot is None else snapshot)
         except Exception as exc:   # keep the thread alive, but say so (ADR-0255)
             runtime_errors.report("vision_actuation", exc,
                                   prefix=f"{self._act_thread_name}: ")
@@ -223,6 +283,9 @@ class VisionActuator:
         anything the thread writes to. Safe when the thread never started (no
         pipeline / unavailable tab)."""
         self._act_stop.set()
+        if self._unwatch_gate is not None:
+            self._unwatch_gate()
+            self._unwatch_gate = None
         if getattr(self, "_pipeline", None) is not None:
             try:
                 self._pipeline.unsubscribe_fast(self._on_fast_state)

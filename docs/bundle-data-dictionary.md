@@ -4,6 +4,13 @@ How to read a recorded session without the rig code: what each file in a
 [session bundle](glossary.md#session-bundle) holds, which clock its times are
 on, and the seven traps that give quietly wrong numbers if you miss them.
 
+From [ADR-0299](decisions/0299-start-only-activation.md), each task starts
+with its recording. The shaping manifest's `armed` flag means the plan was
+installed, not that a pulse fired. Older `auto:rules_pre_start` notes describe
+water outside the session. Do not add it to the session's task count.
+For cued movement totals, closed-gate observations are excluded even if
+the display did not refresh during the gap. No older bundles are rewritten.
+
 Two tested starting points do every step below and import nothing from the rig
 package (`tmaze`):
 

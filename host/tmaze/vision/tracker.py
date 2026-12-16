@@ -831,7 +831,8 @@ class RatTracker:
         # The camera's track worker runs it after process(); see docs/decisions/0230.
         self._task_position = TaskPositionSelector()
 
-        # Tracking state machine (touched only inside process()).
+        # Tracking state machine (tracking worker only).
+        self._motion_opening = None
         self._kalman = self._make_kalman()
         self._kalman_primed = False
         self._state = STATE_NO_REFERENCE
@@ -1218,6 +1219,22 @@ class RatTracker:
         return bool(self.get_landmarks())
 
     # --------------------------------------------------------------- process
+    def begin_motion_period(self, opening: float) -> None:
+        """Tracking worker only, just before processing the first eligible grab.
+
+        An earlier grab can finish after Start or reopening. Never seed the
+        new association, smoothing or confirmation with it (ADR-0299).
+        Keep the reference, trained model, ROI and displayed trail intact.
+        """
+        if opening != self._motion_opening:
+            self._kalman = self._make_kalman()
+            self._kalman_primed = False
+            self._state = STATE_ACQUIRING
+            self._frames_confirmed = 0
+            self._frames_since_seen = 0
+            self._confidence = 0.0
+            self._motion_opening = opening
+
     def process(self, frame_bgr) -> TrackResult:
         """Detect + track the rat in one BGR frame; return a TrackResult."""
         with self._lock:

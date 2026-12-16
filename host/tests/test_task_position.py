@@ -93,6 +93,19 @@ class TestSelector(unittest.TestCase):
         # The expired hold is dropped: a later gap does not revive it.
         self.assertEqual(sel.select(13, 1.21, None, None).source, TP.SRC_COM_FALLBACK)
 
+    def test_activation_uses_original_grab_even_across_wrap_and_hold(self):
+        for stamp, eligible in ((None, False), (0.99, False), (1.0, True), (2.0, False)):
+            with self.subTest(source=stamp):
+                sel = on()
+                answer = sample(65535)
+                answer.grab_mono = stamp
+                for block, now, latest in ((1, 1.04, answer), (2, 1.08, None)):
+                    point = sel.select(block, now, P_STEM, latest)
+                    result = tr(P_STEM, task_point=point)
+                    self.assertEqual(TP.observed_since(result, now, 1.0), eligible)
+        self.assertFalse(TP.observed_since(tr(P_STEM), 0.99, 1.0))
+        self.assertTrue(TP.observed_since(tr(P_STEM), 1.0, 1.0))
+
     def test_switching_off_drops_the_hold(self):
         sel = on()
         sel.select(10, 0.0, None, sample(10))

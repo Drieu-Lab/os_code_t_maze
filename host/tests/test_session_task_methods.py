@@ -35,7 +35,7 @@ class SessionTaskMethodsTest(unittest.TestCase):
             task_interface.SessionTask).items()
             if callable(value) and not name.startswith("_")}
         self.assertEqual(declared, set(task_interface.TASK_METHODS))
-        self.assertEqual(len(task_interface.TASK_METHODS), 25)   # + handoff and silence (0297)
+        self.assertEqual(len(task_interface.TASK_METHODS), 24)  # Start only (ADR-0299)
 
     def test_both_tabs_and_the_stand_in_answer_every_name(self):
         for task in (Phase3ControlView, RulesControlView,
@@ -58,8 +58,8 @@ class SessionTaskMethodsTest(unittest.TestCase):
             tree = ast.parse(fh.read())
         asked = {node.attr for node in ast.walk(tree)
                  if isinstance(node, ast.Attribute)
-                 and isinstance(node.value, ast.Name)
-                 and node.value.id in ("task", "tab")}
+                 and (isinstance(node.value, ast.Name) and node.value.id in ("task", "tab")
+                      or ast.unparse(node.value) == "self._session_task()")}
         allowed = set(task_interface.TASK_METHODS) | {"mode"}
         self.assertEqual(asked - allowed, set())
         self.assertEqual(asked, allowed)   # and every name is still used

@@ -49,6 +49,7 @@ from tmaze.core.phase3 import phase3_stats
 from tmaze.core.behavior_stats import BehaviorStats
 from tmaze.core.session.session_timer import SessionTimer
 from tmaze.core.task_events import TaskEvents
+from tmaze.core.task_position import observed_since
 from tmaze.paths import host_dir
 
 try:
@@ -106,11 +107,11 @@ class BehaviorView:
         self._stats = BehaviorStats()
         # A second accumulator for the SAME locomotor/compliance measures during a
         # Phase 3 session (docs/decisions/0071): driven automatically whenever a
-        # Phase 3 session is armed (not this panel's local Start button) and reset
+        # Phase 3 session is running (not this panel's local Start button) and reset
         # on each Phase 3 arm, so behavior_summary() reports the current session.
         # It is what the end-of-session summary reads for the "excursions" group.
         self._p3_stats = BehaviorStats()
-        self._p3_events = TaskEvents()
+        self._p3_events = TaskEvents(recording=True)
         self._p3_active = False
         self._p3_arm = None
         self._finished_through = None
@@ -121,7 +122,7 @@ class BehaviorView:
             "status", "session", "compliance", "lr", "nonstem", "run",
             "throughput", "distance")}
         # Phase 3 stat lines (filled from phase3_stats.compute while a Phase 3
-        # session is armed); the key doubles as the tooltip-key suffix. "session"
+        # session is running); the key doubles as the tooltip-key suffix. "session"
         # is the Session-button-driven clock line at the top (docs/decisions/0060).
         # The left column holds the cued-task lines; the right column shows the
         # live locomotor/compliance group from self._p3_stats (docs/decisions/0071).
@@ -208,7 +209,7 @@ class BehaviorView:
 
         # Two switched sub-panels share the strip (ADR-0052): the Phase 2a readout
         # (default, packed now) and a Phase 3 cued-task stats panel shown while a
-        # Phase 3 session is armed. _show_phase() packs one and forgets the other.
+        # Phase 3 session is running. _show_phase() packs one and forgets the other.
         self._p2a_box = ttk.Frame(self.frame)
         self._p2a_box.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self._p3_box = ttk.Frame(self.frame)
@@ -348,22 +349,35 @@ class BehaviorView:
         self._measure()
         self._refresh()
 
+    def _movement_interval(self, times, bundle):
+        """Odd numbers of transitions mean this frame was captured while open."""
+        from bisect import bisect_right
+        index = bisect_right(times, bundle.mono_ts)
+        if index % 2 == 0 or not observed_since(
+                bundle.track_result, bundle.mono_ts, times[index - 1]):
+            return False
+        if index != self._movement_index:
+            self._p3_stats.mark_gap()
+            self._p3_events.reset()
+            self._movement_index = index
+        return True
+
     def _measure(self, cutoff=None) -> None:
         # A Phase 3 session drives the second accumulator automatically (no local
-        # Start needed; docs/decisions/0071); detect its arm/disarm edges so the
+        # Start needed; docs/decisions/0071); detect its Start/Stop edges so the
         # accumulator stays scoped to the current session.
         measuring = self._tracking_running() and self._has_zones()
         # The gate can already have closed before our very first poll.
-        # The run's own arm time still identifies its queued observations.
+        # The run's own activation time still identifies its queued observations.
         snap = self._phase3_snapshot(keep_run=True)
         start = snap.arm_mono if snap is not None else None
-        closed = snap.gate_closed_mono if snap is not None else None
+        times = snap.gate_times if snap is not None else ()
         p3_active = snap is not None and (
             self._finished_through is None or
             (start is not None and start > self._finished_through))
         self._track_phase3_lifecycle(p3_active, start)
         # Drain while idle too. The timestamp check also covers an immediate
-        # re-arm with no poll between the animals.
+        # new Start with no poll between the animals.
         bundles = self._sub.drain() if self._sub is not None else []
         if (measuring and self._running) or p3_active:
             # Drain EVERY RatState the shared worker produced since last poll and
@@ -381,24 +395,23 @@ class BehaviorView:
                 if measuring and self._running:
                     te = self._events.update(b.state)
                     self._stats.update(te, pos_px=pos, scale=self._scale)
-                # Losing tracking or zones now doesn't invalidate observations
-                # already captured. Finish them before marking the gap.
-                if (p3_active and (measuring or b.state.valid)
+                # A captured invalid observation breaks distance continuity.
+                # Gate time, not the state at display refresh, decides admission.
+                if (p3_active
                         and (start is None or b.mono_ts >= start)
-                        and (closed is None or b.mono_ts <= closed)
-                        and (cutoff is None or b.mono_ts <= cutoff)):
+                        and (cutoff is None or b.mono_ts <= cutoff)
+                        and self._movement_interval(times, b)):
                     te = self._p3_events.update(b.state)
                     self._p3_stats.update(te, pos_px=pos, scale=self._scale)
         # Break continuity only after consuming observations through the gap.
         if not measuring and self._running:
             self._stats.mark_gap()
-        if p3_active and (not measuring or closed is not None):
-            self._p3_stats.mark_gap()
 
     def _track_phase3_lifecycle(self, active: bool, start=None) -> None:
-        """Reset for a fresh arm, not for a gate reopening in the same run."""
+        """Reset for a new recording, not for a gate reopening in the same run."""
         if active and (not self._p3_active or start != self._p3_arm):
             self._p3_arm = start
+            self._movement_index = 0
             self._p3_events.reset()
             self._p3_stats.reset()
         elif not active and self._p3_active:
@@ -470,7 +483,7 @@ class BehaviorView:
             "Phase 3 stopped - final results" if snap3.finished else
             f"Phase 3 session active - trial "
             f"{min(st.current_index + 1, st.total)}/{st.total}"
-            "   (stats since Phase 3 arm)")
+            "   (stats since Start)")
         self._p3_vars["session"].set(self._p3_session_text())
         self._p3_vars["trials"].set(
             f"Completed: {st.completed}/{st.total}   "

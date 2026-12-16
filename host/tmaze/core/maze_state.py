@@ -321,6 +321,7 @@ class RatState:
     now: float = 0.0
     history: Tuple[ZoneVisit, ...] = ()   # bounded recent visits (most recent last)
     off_track: bool = False               # valid point stuck in a polygon gap > off_track_after_s (docs/decisions/0170)
+    zone_observed: bool = True            # not just a held zone during a gap or debounce
 
     def visited_since(self, target_zone: str, since_zone: str) -> bool:
         """Was ``target_zone`` entered since the animal last LEFT ``since_zone``?
@@ -456,7 +457,7 @@ class MazeStateEstimator:
             direction=direction, stem_progress=stem_progress,
             loop_completed=loop_completed, loop_side=loop_side,
             confidence=confidence, valid=valid, now=now,
-            history=tuple(self._visits), off_track=off_track)
+            history=tuple(self._visits), off_track=off_track, zone_observed=raw == zone)
 
     # --------------------------------------------------------------- helpers
     @staticmethod

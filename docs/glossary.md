@@ -31,12 +31,11 @@ called FAST and the slower SLOW on screen, while the data still records them as
 HIGH and LOW (FAST takes the HIGH tone's side; ADR-0222).
 
 ### Arm (arming)
-Switching a task on so it is ready to act, without starting a recording. Ticking
-**Arm Phase 3** or **Arm rules** on the Task tab arms that task; arming Phase 3
-also re-reads the roster and the reward calibration, so the cue side and reward
-size are fixed at that moment. A session can only record a Phase 3 run once
-Phase 3 is armed. See ADR-0060 and ADR-0248, and
-[`operator-runbook.md`](operator-runbook.md).
+Historical step that enabled automatic training separately from recording.
+In dev only **Start session** activates a task, after confirming files and
+video. A preview cannot deliver a reward. The older `armed` field is kept
+for readers. See [ADR-0299](decisions/0299-start-only-activation.md) and
+the [operator runbook](operator-runbook.md).
 
 ### Bench / test run
 A session recorded only to test the rig (a dry run, a flash check, a demo,
@@ -289,11 +288,9 @@ once the sync fit is registered). See ADR-0048, ADR-0124, ADR-0153.
 ### File stamp
 A note of what a settings file looked like when a program read it: its
 last-changed time and a fingerprint of its contents (a short code that changes
-whenever the content does). Each task tab stamps `animals.json` and
-`reward_calibration.csv` when Arm is ticked; Session Start compares the stamps
-with the files and refuses if one changed since, so a session never runs on
-files nobody armed with. A file saved again with the same content does not count
-as changed. See ADR-0248, ADR-0263, ADR-0264.
+whenever the content does). Start checks that the inputs still match the
+preview, including `animals.json` and `reward_calibration.csv`. Re-saving
+identical bytes is not a change. See ADR-0295 and ADR-0299.
 
 ### Firmware
 The program running *on the microcontroller* (the Arduino/Due in the rig), as
@@ -322,7 +319,7 @@ does next.
 
 ### Gate
 A condition that must be true before something is allowed to happen. The
-"actuation gate" folds together several safety checks — armed, firmware in the
+"actuation gate" folds together several safety checks — recording active, firmware in the
 right mode, tracking running, calibration present — into one `gate_open`
 true/false. Nothing fires while the gate is closed. See ADR-0043.
 
@@ -531,7 +528,7 @@ sound pair, the probe window and length, and the session limit. A rat's
 sessions the preset's values replace the matching ones of `host/phase3.json`,
 which is itself never edited. A rat with a blank cell runs on `phase3.json`
 alone. Presets are named by the experimenter (often one per rat); two templates
-ship to copy from. Phase 3 applies the preset when it is armed and records it
+ship to copy from. Phase 3 applies the preset at Start and records it
 in the session's bundle. See [ADR-0274](decisions/0274-per-rat-cued-presets.md)
 and [ADR-0275](decisions/0275-cued-presets-applied-shown-and-recorded-at-arm.md).
 
@@ -749,7 +746,7 @@ then the CoM takes over. Every video frame records which source was used
 
 ### Task interface
 The one written list of questions the Session panel asks a task tab while it
-records a session: is it armed, for which rat, where its data file is, what
+records a session: which plan is ready, which run can act, where its file is, what
 settings ran, what goes into the summary. Every task tab (Phase 3 Cued, Rules
 Shaping) answers all of them, with an empty answer when it has nothing to say;
 a "no task" stand-in answers for a tab that is not there. In Python it is a
@@ -834,17 +831,9 @@ recordings root. It is the analysis entry point; see
 [docs/records-schema.md](records-schema.md) for the columns and ADR-0081.
 
 ### Settings from (Files / Tab)
-The two positions of a switch beside **Arm** on the Phase 3 tab and on the
-Rules tab that say where a session's settings come from, a clean either/or.
-**Files** (the default for every new rat): the settings files, and the tab's
-boxes only show those values, greyed. On the Phase 3 tab that is
-`host/phase3.json`, with the rat's [cued preset](#preset-cued) laid over it
-and the rat's reward and side from the roster (`animals.json`); on the Rules
-tab it is `host/rules.json` with the rat's roster reward. **Tab**: the boxes
-on the tab decide, starting from what Files showed; the preset and the
-roster's reward (and side) are not used. Either way every value is taken at
-Arm and kept for the whole recording, and the switch goes back to Files for
-each new rat and after Stop. The bundle's `config/session_settings_used.json`
+Older recordings show which of two sources supplied their settings:
+**Files** (saved values) or **Tab** (editor values). The bundle's
+`config/session_settings_used.json`
 records which position was used and, for each setting, where its value came
 from. See [ADR-0278](decisions/0278-settings-core-files-or-tab.md),
 [ADR-0279](decisions/0279-phase3-tab-settings-switch.md) (Phase 3) and

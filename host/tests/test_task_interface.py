@@ -51,10 +51,9 @@ class NoTaskTest(unittest.TestCase):
 
     def test_empty_answers(self):
         task = NoTask("phase3")
-        self.assertIsNone(task.is_armed())
-        self.assertIsNone(task.armed_animal())
-        self.assertIsNone(task.armed_registry())
-        self.assertEqual(task.start_checks(), StartChecks([], False))
+        self.assertIsNone(task.command_permission())
+        self.assertIsNone(task.preview_registry())
+        self.assertEqual(task.start_checks(), StartChecks())
         self.assertIsNone(task.set_session_context("s", out_dir="x"))
         self.assertIsNone(task.on_stop())
         self.assertIsNone(task.after_stop())
@@ -64,7 +63,6 @@ class NoTaskTest(unittest.TestCase):
         self.assertIsNone(task.settings_used())
         self.assertIsNone(task.current_trial_index())
         self.assertIsNone(task.limit_reached())
-        self.assertEqual(task.pre_start_rewards(), [])
         self.assertTrue(task_interface.is_no_task(task))
 
     def test_stage(self):
@@ -99,8 +97,8 @@ class FreeTaskTest(unittest.TestCase):
         for name in TASK_METHODS:
             self.assertTrue(callable(getattr(task, name, None)), msg=name)
         self.assertFalse(task_interface.is_no_task(task))
-        self.assertIsNone(task.is_armed())
-        self.assertEqual(task.start_checks(), StartChecks([], False))
+        self.assertIsNone(task.command_permission())
+        self.assertEqual(task.start_checks(), StartChecks())
         self.assertEqual(task.stream_paths(), {})
         self.assertEqual(task.manifest_provenance(), {})
         self.assertIsNone(task.config_copy())

@@ -126,9 +126,8 @@ class SessionBenchWiringTest(unittest.TestCase):
                 self.session._reward_type_var.set("10% sucrose")
                 rules.bind_liquid(self.session._reward_type_var)
             rules = self.session._rules
-            rules._enable_var.set(True)
-            rules._on_enable()
-            self.assertTrue(rules.is_armed(), rules._reward_var.get())
+            rules._form_changed()
+            self.assertIsNotNone(rules._shown, rules._reward_var.get())
         self.session._bench_var.set(bench)
         self.session._refresh_bench_banner()
         self.session._start_session()
