@@ -182,6 +182,11 @@ is the only way to activate a task in dev. There is no Arm step
      and your **Solenoid test** presses are not counted. The Guided and
      Independent benchmark (105 earned in 45 training minutes) is separate
      from both limits. It never moves the animal on automatically.
+   - **Pause / Resume** (the rig control bar's Pause button, which controls the Rules tab while it is recording) stops
+     rewards at once; unsent rewards and top-ups are dropped, not replayed.
+     Recording and tracking go on. Paused time does not count toward the
+     time limit; the countdown shows `· paused m:ss`. Resume never reopens a
+     limit that has already ended training (ADR-0301).
 
 ### 5. Session panel (Rig view, bottom right)
 

@@ -192,5 +192,53 @@ class TestPauseAndStop(unittest.TestCase):
         self.assertEqual(st.training_s, 10 * MIN)
 
 
+
+
+class TestRecord(unittest.TestCase):
+    """The saved block (docs/decisions/0301): pauses with causes, active vs
+    elapsed time, and the time observed after the limit."""
+
+    def test_pauses_keep_their_cause_and_offsets(self):
+        c = clock(None, 45.0)
+        c.pause(1000.0 + 10 * MIN, "operator")
+        c.resume(1000.0 + 15 * MIN)
+        c.pause(1000.0 + 20 * MIN, "camera")
+        c.stop(1000.0 + 30 * MIN, 0)          # Stop closes the open pause
+        rec = c.record(0)
+        self.assertEqual(rec["pauses"], [
+            {"begin_s": 600.0, "end_s": 900.0, "cause": "operator"},
+            {"begin_s": 1200.0, "end_s": 1800.0, "cause": "camera"}])
+        self.assertEqual((rec["elapsed_s"], rec["paused_s"], rec["training_s"]),
+                         (1800.0, 900.0, 900.0))
+        self.assertIsNone(rec["ended_by"])
+
+    def test_observed_after_the_limit(self):
+        c = clock(None, 45.0)
+        c.pause(1000.0 + 50 * MIN, "operator")      # after expiry: harmless
+        c.stop(1000.0 + 60 * MIN, 0)
+        rec = c.record(0)
+        self.assertEqual((rec["ended_by"], rec["limit_at_s"]), ("time", 2700.0))
+        self.assertEqual(rec["training_s"], 2700.0)
+        self.assertEqual(rec["observed_after_limit_s"], 900.0)
+        self.assertEqual(rec["counted"], 0)
+
+    def test_resume_cannot_reopen_an_expired_clock(self):
+        c = clock(150, None)
+        c.pause(1100.0)
+        c.check(1200.0, 150)
+        c.resume(1300.0)
+        self.assertTrue(c.check(1400.0, 100).expired)
+
+    def test_no_record_before_start(self):
+        self.assertIsNone(TrainingClock(5, 5).record(0, 1.0))
+
+    def test_open_pause_is_listed_while_running(self):
+        c = clock(None, 45.0)
+        c.pause(1100.0)
+        rec = c.record(0, 1200.0)
+        self.assertEqual(rec["pauses"], [{"begin_s": 100.0, "end_s": None,
+                                          "cause": "operator"}])
+        self.assertEqual(rec["training_s"], 100.0)
+
 if __name__ == "__main__":
     unittest.main()

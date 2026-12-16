@@ -245,6 +245,7 @@ class VisionActuator:
             try:
                 item = self._act_queue.get(timeout=0.2)
             except queue.Empty:
+                self._idle_safely()
                 continue
             if item is None:                 # stop() sentinel
                 continue
@@ -270,6 +271,18 @@ class VisionActuator:
         try:
             self._process_act_item(item, self._act_snapshot if snapshot is None else snapshot)
         except Exception as exc:   # keep the thread alive, but say so (ADR-0255)
+            runtime_errors.report("vision_actuation", exc,
+                                  prefix=f"{self._act_thread_name}: ")
+
+    def _on_idle(self, snapshot) -> None:
+        """No item arrived for a moment (actuation thread). A task whose
+        time limit must fire with no new frame overrides this; the default
+        does nothing (docs/decisions/0301)."""
+
+    def _idle_safely(self) -> None:
+        try:
+            self._on_idle(self._act_snapshot)
+        except Exception as exc:
             runtime_errors.report("vision_actuation", exc,
                                   prefix=f"{self._act_thread_name}: ")
 

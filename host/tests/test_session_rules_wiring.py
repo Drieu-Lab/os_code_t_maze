@@ -2034,10 +2034,13 @@ class SessionRulesWiringTest(unittest.TestCase):
         with open(self.rules_path, "rb") as fh:
             self.assertEqual((name, archived), ("rules.json", fh.read()))
         self.assertEqual(self.rules.stage_label(), "Phase 2a")
-        self.assertEqual(self.rules.summary_inputs(None), {
+        inputs = self.rules.summary_inputs(None)
+        clock = inputs.pop("training_clock")
+        self.assertEqual(inputs, {
             "reward_port": 2, "session_mode": session_meta.MODE_RULES,
             "rules_pulses": [(2, 300)], "rules_first_reward_pulses": 0,
             "session_limit": None})
+        self.assertEqual((clock["pauses"], clock["ended_by"]), ([], None))
         self.assertIsNone(self.rules.current_trial_index())
         self.assertIsNone(self.rules.limit_reached())
         self.session._stop_session()
@@ -3666,7 +3669,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.session._start_session()
         self.rules._poll()
         self.assertIsNone(self.rules.limit_reached())
-        self.rules._limit.t0_mono -= 45 * 60           # 45 minutes later
+        self.rules._limit.clock._start -= 45 * 60      # 45 minutes later
         self.rules._poll()
         hit = self.rules.limit_reached()
         self.assertEqual((hit["reason"], hit["rewards"]), ("time", 0))
@@ -3687,7 +3690,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         self._ready()
         self.session._start_session()
         self._rule_reward()
-        self.rules._limit.t0_mono -= minutes * 60
+        self.rules._limit.clock._start -= minutes * 60
         with mock.patch.object(self.rules, "finish_pending", return_value=False):
             self.session._stop_session()
         cutoff = self.session._stopping_at
@@ -3704,8 +3707,8 @@ class SessionRulesWiringTest(unittest.TestCase):
             self.assertEqual(rows, [])
         else:
             self.assertEqual(hit["iso"], cutoff["iso"])
-            self.assertEqual(hit["elapsed_s"],
-                             round(cutoff["mono"] - self.rules._limit.t0_mono, 1))
+            # Training ended at the limit's instant, not when it was noticed.
+            self.assertEqual(hit["elapsed_s"], 45 * 60.0)
             self.assertEqual(len(rows), 1)
             self.assertAlmostEqual(float(rows[0][1]), cutoff["wall"], places=5)
 
@@ -3717,6 +3720,59 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.rules._poll()
         self.assertIn("cap: 1/150 \u00b7 0:00/45:00",
                       self.rules._status_var.get())
+
+    def test_pause_stops_rewards_and_the_clock_until_resume(self):
+        """docs/decisions/0301: Pause refuses every send at once and the
+        paused time does not count toward the limit; Resume restores both."""
+        self._use_limit(max_rewards=150, max_minutes=45)
+        self._ready()
+        self.assertFalse(self.rules.pause_available())      # nothing recording
+        self.session._start_session()
+        self.assertTrue(self.rules.pause_available())
+        self.assertTrue(self._fire())
+        self.rules.set_paused(True)
+        self.assertTrue(self.rules.is_paused())
+        self.assertFalse(self._fire())
+        self.assertFalse(self._fire("topup"))
+        self.assertIn("paused", self.rules._gate_reason())
+        clock = self.rules._limit.clock                     # an hour passes
+        clock._start -= 3600
+        clock._pause_open -= 3600
+        self.rules._poll()
+        self.assertIsNone(self.rules.limit_reached())
+        self.assertIn("paused 60:", self.rules._status_var.get())
+        self.rules.set_paused(False)
+        self.assertFalse(self.rules.is_paused())
+        self.rules._poll()
+        self.assertTrue(self._fire())
+        self.assertIsNone(self.rules.limit_reached())
+        self.session._stop_session()
+        block = self._summary()["training_clock"]
+        self.assertEqual([p["cause"] for p in block["pauses"]], ["operator"])
+        self.assertGreaterEqual(block["paused_s"], 3600)
+        self.assertLess(block["training_s"], 60)
+        self.assertEqual(block["counted"], 2)
+        self.assertFalse(self.rules.pause_available())
+
+    def test_resume_cannot_reopen_a_limit_that_ended_training(self):
+        self._use_limit(max_rewards=1)
+        self._ready()
+        self.session._start_session()
+        self._rule_reward()
+        self.assertIsNotNone(self.rules.limit_reached())
+        self.rules.set_paused(True)
+        self.rules.set_paused(False)
+        self.assertFalse(self._fire())
+        self.assertIsNotNone(self.rules.limit_reached())
+
+    def test_stop_while_paused_closes_the_pause(self):
+        self._ready()
+        self.session._start_session()
+        self.rules.set_paused(True)
+        self.session._stop_session()
+        block = self._summary()["training_clock"]
+        self.assertIsNotNone(block["pauses"][0]["end_s"])
+        self.assertFalse(self.rules.is_paused())
 
     def test_a_profile_without_a_limit_is_unchanged(self):
         self._ready()

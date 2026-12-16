@@ -104,6 +104,10 @@ class FirstReward:
             self._reset()
         self.allowed = allowed
 
+    def interrupt(self) -> None:
+        """Pause: drop the open visit and its top-ups (docs/decisions/0301)."""
+        self._reset()
+
     def delivered(self, ok: bool) -> None:
         """The outcome of the first-reward pulse: ``ok`` False (blocked) makes
         it owed again from the next visit to the well."""

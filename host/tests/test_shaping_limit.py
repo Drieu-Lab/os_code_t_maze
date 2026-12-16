@@ -238,5 +238,49 @@ class TestWords(unittest.TestCase):
             "earned 2.80 mL - remove rat, Stop session")
 
 
+
+
+class TestShapingClock(unittest.TestCase):
+    """The limit's clock subtracts pauses only (docs/decisions/0301)."""
+
+    def limit(self, **cfg):
+        lim = sl.ShapingLimit()
+        lim.start(sl.ShapingLimitConfig(**cfg), 1000.0)
+        return lim
+
+    def test_a_pause_extends_the_time_limit(self):
+        lim = self.limit(max_minutes=45)
+        lim.pause(1000.0 + 600)
+        lim.resume(1000.0 + 900)                    # 5 minutes paused
+        self.assertIsNone(lim.check(1000.0 + 45 * 60 + 200))
+        hit = lim.check(1000.0 + 50 * 60, "iso")
+        self.assertEqual((hit["reason"], hit["elapsed_s"]), ("time", 2700.0))
+
+    def test_no_time_passes_while_paused(self):
+        lim = self.limit(max_minutes=45)
+        lim.pause(1000.0 + 600)
+        self.assertIsNone(lim.check(1000.0 + 9 * 3600))
+        self.assertTrue(lim.paused)
+        self.assertIn("paused", lim.countdown(1000.0 + 9 * 3600))
+        lim.resume(1000.0 + 9 * 3600)
+        self.assertFalse(lim.paused)
+
+    def test_resume_never_reopens_a_fired_limit(self):
+        lim = self.limit(max_rewards=2)
+        lim.note_reward("prime")
+        lim.note_reward("prime")
+        self.assertIsNotNone(lim.check(1010.0, "iso"))
+        lim.pause(1020.0)
+        lim.resume(1030.0)
+        self.assertTrue(lim.refuses("prime"))
+
+    def test_stop_closes_an_open_pause(self):
+        lim = self.limit(max_minutes=45)
+        lim.pause(1100.0)
+        lim.stop(1400.0)
+        rec = lim.clock_record(1400.0)
+        self.assertEqual(rec["pauses"][0]["end_s"], 400.0)
+        self.assertEqual(rec["training_s"], 100.0)
+
 if __name__ == "__main__":
     unittest.main()

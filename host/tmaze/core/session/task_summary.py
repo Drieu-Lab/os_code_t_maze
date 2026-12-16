@@ -113,7 +113,8 @@ def phase3_summary_kwargs(*, snapshot, t0_iso: Optional[str], locomotor,
                           params: dict, reward_port=CENTER_PORT,
                           session_cap: Optional[dict] = None,
                           water_target: Optional[dict] = None,
-                          restart_water: Optional[dict] = None
+                          restart_water: Optional[dict] = None,
+                          training_clock: Optional[dict] = None
                           ) -> Dict[str, Any]:
     """A Phase 3 Cued session's summary arguments. ``snapshot`` is the
     published Phase 3 table (None: no stats, seed or mapping); the rest are
@@ -124,18 +125,22 @@ def phase3_summary_kwargs(*, snapshot, t0_iso: Optional[str], locomotor,
         cued = phase3_stats.compute(snapshot)
         seed = snapshot.seed
         tones = tones_from_snapshot(snapshot)
-    return {
+    out = {
         "cued": cued, "locomotor": locomotor, "seed": seed, "tones": tones,
         "params": params, "reward_port": reward_port,
         "pre_start_trials": pre_start_trial_count(snapshot, t0_iso),
         "session_cap": session_cap, "water_target": water_target,
         "restart_water": restart_water,
     }
+    if training_clock is not None:
+        out["training_clock"] = training_clock
+    return out
 
 
 def rules_summary_kwargs(pulses: List[tuple],
                          first_reward_pulses: int = 0,
-                         session_limit: Optional[dict] = None) -> Dict[str, Any]:
+                         session_limit: Optional[dict] = None,
+                         training_clock: Optional[dict] = None) -> Dict[str, Any]:
     """A Rules Shaping session's summary arguments: the rule-fired pulses
     counted between Start and Stop, named on the port the rules fired on (the
     first pulse's; each pulse is still converted on its own port's curve), or
@@ -144,13 +149,16 @@ def rules_summary_kwargs(pulses: List[tuple],
     its top-ups (docs/decisions/0272); ``session_limit`` is the recording's
     shaping limit block, or None (docs/decisions/0273)."""
     pulses = list(pulses)
-    return {
+    out = {
         "reward_port": pulses[0][0] if pulses else CENTER_PORT,
         "session_mode": MODE_RULES,
         "rules_pulses": pulses,
         "rules_first_reward_pulses": int(first_reward_pulses),
         "session_limit": session_limit,
     }
+    if training_clock is not None:
+        out["training_clock"] = training_clock
+    return out
 
 
 def free_summary_kwargs() -> Dict[str, Any]:

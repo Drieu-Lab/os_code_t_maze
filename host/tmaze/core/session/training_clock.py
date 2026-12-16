@@ -58,7 +58,9 @@ class TrainingClock:
         self._max_minutes = max_minutes
         self._start: Optional[float] = None
         self._pauses: List[Tuple[float, float]] = []   # closed (begin, end)
+        self._causes: List[str] = []                   # one per closed pause
         self._pause_open: Optional[float] = None
+        self._open_cause: str = ""
         self._stop_ts: Optional[float] = None
         self._reason: Optional[str] = None
         self._expired_at: Optional[float] = None
@@ -69,18 +71,23 @@ class TrainingClock:
         if self._start is None:
             self._start = float(now)
 
-    def pause(self, now: float) -> None:
+    def pause(self, now: float, cause: str = "operator") -> None:
+        """Open a paused stretch; ``cause`` is saved with it (DC14 adds the
+        automatic causes). A repeat while paused keeps the first cause."""
         if (self._start is None or self._pause_open is not None
                 or self._stop_ts is not None):
             return
         self._pause_open = float(now)
+        self._open_cause = str(cause or "operator")
 
     def resume(self, now: float) -> None:
         """Close a pause. Never reopens expired training."""
         if self._pause_open is None:
             return
         self._pauses.append((self._pause_open, max(self._pause_open, float(now))))
+        self._causes.append(self._open_cause)
         self._pause_open = None
+        self._open_cause = ""
 
     def stop(self, now: float, count: int) -> None:
         """End the run: judge the limits one last time, then close any pause."""
@@ -91,6 +98,10 @@ class TrainingClock:
         self._stop_ts = float(now)
 
     # -- query ------------------------------------------------------------
+    @property
+    def is_paused(self) -> bool:
+        return self._pause_open is not None
+
     def check(self, now: float, count: int) -> ClockStatus:
         """Evaluate (and latch) the limits at ``now`` with ``count`` counted
         events. Safe to repeat, with or without new frames."""
@@ -127,6 +138,48 @@ class TrainingClock:
             count_left=0 if counted_out else self._count_left(count),
             seconds_left=self._seconds_left(training),
         )
+
+    def record(self, count: int, now: Optional[float] = None) -> Optional[dict]:
+        """The clock as a saved block (offsets in seconds from Start), or None
+        before Start. After Stop it ends at the Stop time; before, at ``now``.
+
+        ``elapsed_s`` is Start to Stop (pauses included); ``training_s`` is
+        the active training time up to the limit or Stop; ``paused_s`` is every
+        pause; ``observed_after_limit_s`` is how long the run was observed after
+        training ended. ``counted`` is the number that the count limit uses.
+        """
+        if self._start is None:
+            return None
+        end = self._stop_ts if self._stop_ts is not None else now
+        if end is None:
+            return None
+        st = self.check(end, count)
+        end = float(end)
+        if self._stop_ts is not None:
+            end = self._stop_ts
+        pauses = [{"begin_s": round(b - self._start, 1),
+                   "end_s": round(min(e, end) - self._start, 1),
+                   "cause": c}
+                  for (b, e), c in zip(self._pauses, self._causes)]
+        if self._pause_open is not None:
+            pauses.append({"begin_s": round(self._pause_open - self._start, 1),
+                           "end_s": None, "cause": self._open_cause})
+        paused_all = self._paused_at(end)
+        return {
+            "limit": {"max_count": self._max_count,
+                      "max_minutes": self._max_minutes},
+            "ended_by": st.expired_reason,
+            "limit_at_s": (None if st.expired_at is None
+                           else round(st.expired_at - self._start, 1)),
+            "counted": int(count),
+            "elapsed_s": round(max(0.0, end - self._start), 1),
+            "training_s": round(st.training_s, 1),
+            "paused_s": round(paused_all, 1),
+            "observed_after_limit_s": (
+                0.0 if st.expired_at is None
+                else round(max(0.0, end - st.expired_at), 1)),
+            "pauses": pauses,
+        }
 
     # -- internals --------------------------------------------------------
     def _intervals(self, now: float) -> List[Tuple[float, float]]:

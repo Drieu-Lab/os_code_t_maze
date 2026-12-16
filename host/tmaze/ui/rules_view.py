@@ -181,6 +181,9 @@ class _GateSnapshot:
     needs_task: bool = False
     scale: Optional[Scale] = None
     landmarks: tuple = field(default_factory=tuple)
+    # The operator's Pause (docs/decisions/0301): the shared actuator takes
+    # command permission away at once, and the thread drops unsent credits.
+    paused: bool = False
 
 
 @dataclass(frozen=True)
@@ -263,6 +266,11 @@ class RulesControlView(VisionActuator):
         # active profile's, fixed at bind, counted and checked under the same
         # lock. Kept after release so Stop's summary can read it.
         self._limit = shaping_limit.ShapingLimit()
+        # The operator's Pause of the recording (docs/decisions/0301). Written
+        # on the Tk thread; ``_interrupt_pending`` asks the actuation thread
+        # (the engine's only user) to drop unsent credits and top-ups.
+        self._paused = False
+        self._interrupt_pending = False
         # Reward commands that did not reach the wire, for the status line;
         # restarts with the count above at Session Start
         # (docs/decisions/0268). The Session panel's note sink receives an
@@ -413,6 +421,8 @@ class RulesControlView(VisionActuator):
                 self._session_first_pulses = 0
                 self._limit.start(limit_cfg, float(t0) if t0 is not None
                                   else time.monotonic())
+                self._paused = False
+                self._interrupt_pending = False
                 self._send_fails = 0
                 self._open_log(os.path.join(
                     out_dir, f"rules_{self._session_id}.csv"))
@@ -422,6 +432,41 @@ class RulesControlView(VisionActuator):
                 self._log_status_text = "log: off"
 
         self._publish_gate_snapshot()
+
+    # ----------------------------------------------- Pause / Resume (0301)
+    def pause_available(self) -> bool:
+        """Whether Pause/Resume can act now: a recording runs and its
+        permission is not withdrawn."""
+        return bool(self._recording() and not self._sealed and not self._withdrawn)
+
+    def is_paused(self) -> bool:
+        return self._paused
+
+    def set_paused(self, paused: bool) -> None:
+        """Pause or Resume the rules of the recording. Pause takes permission
+        away at once, cancels unsent rewards and top-ups (never replayed) and
+        stops the training clock; tracking, logging and video go on. Resume
+        closes the pause but never reopens an expired limit (the limit
+        state blocks the rules until Stop)."""
+        if not self.pause_available():
+            return
+        paused = bool(paused)
+        now = time.monotonic()
+        with self._log_lock:
+            if paused == self._paused:
+                return
+            self._paused = paused
+            if paused:
+                self._interrupt_pending = True
+                self._limit.pause(now, "operator")
+            else:
+                self._limit.resume(now)
+        self._set_snapshot(replace(self._act_snapshot, gate_open=self._gate_open(),
+                                   paused=paused))
+
+    def toggle_paused(self) -> bool:
+        self.set_paused(not self._paused)
+        return self._paused
 
     def current_log_path(self) -> Optional[str]:
         """The rule-event file being written right now, or None when none is
@@ -518,6 +563,12 @@ class RulesControlView(VisionActuator):
         # All sends are accounted for now. Use the original Stop, not the
         # time a stalled worker finished or the operator pressed Stop again.
         self._poll_limit(final=True)
+        with self._log_lock:
+            cutoff = self._stop_at
+            # Stop closes an open pause at the original Stop time.
+            self._limit.stop(cutoff["mono"] if cutoff else time.monotonic())
+            self._paused = False
+            self._interrupt_pending = False
         self._gate_was_open = False
         self.set_session_context()
         return "Rules stopped"
@@ -586,9 +637,12 @@ class RulesControlView(VisionActuator):
         with self._log_lock:
             first = self._session_first_pulses
             limit = self._limit.summary_block()
+            cutoff = self._stop_at
+            clock = self._limit.clock_record(
+                cutoff["mono"] if cutoff else time.monotonic())
         return task_summary.rules_summary_kwargs(
             self.session_reward_pulses(), first_reward_pulses=first,
-            session_limit=limit)
+            session_limit=limit, training_clock=clock)
 
     def set_intervention_sink(self, cb) -> None:
         """Attach (or clear) the Session panel's enqueue-only note sink; a
@@ -1504,6 +1558,8 @@ class RulesControlView(VisionActuator):
             return ""
         if self._limit_stopped():
             return "session cap reached - remove rat, Stop session"
+        if self._paused:
+            return "paused - press Resume"
         if self._engine is None or not self._engine.rules:
             return "no rules loaded"
         if not self._rewards_sized:
@@ -1725,6 +1781,16 @@ class RulesControlView(VisionActuator):
         engine = self._engine
         if engine is None or self._withdrawn or self._sealed:
             return
+        # Pause (docs/decisions/0301): drop every unsent credit and open
+        # visit before anything else, even if no later item arrives until
+        # Resume, so nothing earned before the Pause is paid after it.
+        if self._interrupt_pending or snap.paused:
+            self._interrupt_pending = False
+            engine.interrupt()
+            engine.enabled = False
+            self._gate_was_open = False
+            engine.set_first_reward_allowed(False)
+            return
         if snap.gate_open and not self._may_send():
             return
         # Mode loss can fall entirely between two frames. Do not let a
@@ -1776,7 +1842,8 @@ class RulesControlView(VisionActuator):
             gate_open=self._gate_open(),
             needs_task=self._needs_task(),
             scale=self._scale,
-            landmarks=tuple(landmarks or ())))
+            landmarks=tuple(landmarks or ()),
+            paused=self._paused))
 
     # ----------------------------------------------------- rule-event log
     def _open_log(self, path: str) -> None:

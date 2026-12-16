@@ -202,6 +202,44 @@ class TestLickTopups(unittest.TestCase):
         self.assertEqual(len(fires(r2)), 0)
 
 
+class TestPauseInterrupt(unittest.TestCase):
+    """Pause drops unsent credits and top-ups and never replays them
+    (docs/decisions/0301)."""
+
+    def test_topups_of_a_visit_do_not_follow_resume(self):
+        eng = make_engine(rule={"cooldown_ms": 0, "lick_debounce_ms": 0,
+                                "max_topups": 3},
+                          defaults={"global_min_interval_ms": 0})
+        eng.tick(tr(550, 500), CENTER_LANDMARKS, SCALE, 0.0)        # prime
+        self.assertEqual(len(fires(eng.event("1,L,2,1", 0.01))), 1)
+        eng.interrupt()
+        eng.tick(tr(550, 500), CENTER_LANDMARKS, SCALE, 5.0)        # Resume
+        self.assertEqual(fires(eng.event("2,L,2,1", 5.01)), [])
+
+    def test_moving_in_during_the_pause_earns_no_prime(self):
+        eng = make_engine(rule={"cooldown_ms": 0, "rearm_refractory_ms": 0},
+                          defaults={"global_min_interval_ms": 0})
+        eng.tick(tr(800, 500), CENTER_LANDMARKS, SCALE, 0.0)        # outside
+        eng.interrupt()
+        # The rat walked into the zone while paused; Resume finds it there.
+        self.assertEqual(fires(eng.tick(tr(550, 500), CENTER_LANDMARKS, SCALE, 9.0)), [])
+        # Leaving and entering again is a real new visit.
+        eng.tick(tr(800, 500), CENTER_LANDMARKS, SCALE, 9.1)
+        self.assertEqual(len(fires(eng.tick(tr(550, 500), CENTER_LANDMARKS, SCALE, 9.2))), 1)
+
+    def test_an_earned_credit_is_cancelled_by_pause(self):
+        eng = RulesEngine.from_config({
+            "version": 1, "enabled": True, "defaults": {},
+            "rules": [{"id": "w", "template": "well_reward_with_excursion",
+                       "credential": "clean_loop", "port": 2, "pulse_ms": 100}]})
+        rule = eng.rules[0]
+        rule.armed = True
+        rule._dispenser.topups = 2
+        eng.interrupt()
+        self.assertFalse(rule.armed)
+        self.assertEqual(rule._dispenser.topups, 0)
+
+
 class TestCooldownAndBackstop(unittest.TestCase):
     def test_per_rule_cooldown(self):
         eng = make_engine(rule={"cooldown_ms": 1000, "lick_debounce_ms": 0,

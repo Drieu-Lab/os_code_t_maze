@@ -36,6 +36,7 @@ from typing import Optional
 from tmaze.core.reward.first_reward import FIRST_REWARD_REASONS
 from tmaze.core.reward.reward_volume import format_volume
 from tmaze.core.session import session_limit
+from tmaze.core.session.training_clock import TrainingClock
 
 SESSION_LIMIT_KEY = "session_limit"
 LIMIT_FIELDS = ("max_rewards", "max_minutes")
@@ -165,24 +166,58 @@ class ShapingLimit:
         self.rewards = 0
         self.reached: Optional[dict] = None
         self.stopped = False
+        self.clock: Optional[TrainingClock] = None
 
     def start(self, cfg: Optional[ShapingLimitConfig], t0_mono: float) -> None:
         """A new recording: fix its limit (None = no limit) and start the
-        count and the clock at ``t0_mono`` (Session Start)."""
+        count and the training clock at ``t0_mono`` (Session Start). The
+        clock subtracts pauses only (docs/decisions/0301)."""
         self.cfg = cfg
         self.t0_mono = float(t0_mono)
         self.rewards = 0
         self.reached = None
         self.stopped = False
+        self.clock = TrainingClock(
+            None if cfg is None else cfg.max_rewards,
+            None if cfg is None else cfg.max_minutes)
+        self.clock.start(self.t0_mono)
 
     @property
     def active(self) -> bool:
         return self.cfg is not None and self.t0_mono is not None
 
     def elapsed_s(self, now_mono: float) -> float:
-        if self.t0_mono is None:
+        """Active training seconds (pauses excluded) as of ``now_mono``."""
+        if self.clock is None or self.t0_mono is None:
             return 0.0
-        return max(0.0, float(now_mono) - self.t0_mono)
+        return self.clock.check(now_mono, self.rewards).training_s
+
+    def pause(self, now_mono: float, cause: str = "operator") -> None:
+        if self.clock is not None:
+            self.clock.pause(now_mono, cause)
+
+    def resume(self, now_mono: float) -> None:
+        if self.clock is not None:
+            self.clock.resume(now_mono)
+
+    def paused_s(self, now_mono: float) -> float:
+        if self.clock is None or self.t0_mono is None:
+            return 0.0
+        return self.clock.check(now_mono, self.rewards).paused_s
+
+    @property
+    def paused(self) -> bool:
+        return self.clock is not None and self.clock.is_paused
+
+    def stop(self, now_mono: float) -> None:
+        """End the clock at Stop (closes any open pause)."""
+        if self.clock is not None:
+            self.clock.stop(now_mono, self.rewards)
+
+    def clock_record(self, now_mono: float) -> Optional[dict]:
+        """The saved ``training_clock`` block, or None before Start."""
+        return None if self.clock is None else self.clock.record(
+            self.rewards, now_mono)
 
     def refuses(self, reason: str) -> bool:
         """Whether a reward of ``reason`` may not be sent. Before the limit:
@@ -208,13 +243,12 @@ class ShapingLimit:
         reached (so the caller writes one note), else None."""
         if not self.active or self.reached is not None:
             return None
-        elapsed = self.elapsed_s(now_mono)
-        st = session_limit.evaluate(self.rewards, self.cfg.max_rewards,
-                                    elapsed, self.cfg.max_minutes)
-        if not st.reached:
+        st = self.clock.check(now_mono, self.rewards)
+        if not st.expired:
             return None
-        reason = (REASON_REWARDS if st.reason == session_limit.REASON_COUNT
-                  else st.reason)
+        reason = (REASON_REWARDS if st.expired_reason == session_limit.REASON_COUNT
+                  else st.expired_reason)
+        elapsed = st.training_s
         self.reached = {
             "reason": reason, "iso": iso, "rewards": int(self.rewards),
             "elapsed_s": round(elapsed, 1),
@@ -228,9 +262,13 @@ class ShapingLimit:
         limit."""
         if not self.active:
             return ""
-        return session_limit.format_countdown(
+        text = session_limit.format_countdown(
             COUNTDOWN_LABEL, self.rewards, self.cfg.max_rewards,
             self.elapsed_s(now_mono), self.cfg.max_minutes)
+        paused = self.paused_s(now_mono)
+        if paused > 0:
+            text += f" \u00b7 paused {session_limit.mmss(paused)}"
+        return text
 
     def summary_block(self) -> Optional[dict]:
         """The summary's ``session_limit`` block, or None with no limit."""

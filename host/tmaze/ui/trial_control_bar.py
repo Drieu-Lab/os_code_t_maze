@@ -71,12 +71,16 @@ class TrialControlBar:
                  callbacks: Dict[str, Callable[[], None]],
                  state_getter: Callable[[], Optional[Phase3StateSnapshot]],
                  paused_getter: Optional[Callable[[], bool]] = None,
+                 pause_available: Optional[Callable[[], bool]] = None,
                  probe_override_allowed: Optional[Callable[[], bool]] = None,
                  poll_ms: int = POLL_INTERVAL_MS,
                  text: str = "Trial controls"):
         self._callbacks = callbacks
         self._state_getter = state_getter
         self._paused_getter = paused_getter
+        # A Rules Shaping recording can be paused too (docs/decisions/0301);
+        # it has no Phase 3 state, so its own getter enables the button.
+        self._pause_available = pause_available
         self._probe_override_allowed = probe_override_allowed
         self._poll_ms = poll_ms
         self._closed = False
@@ -135,6 +139,14 @@ class TrialControlBar:
         except tk.TclError:
             self._job = None
 
+    def _rules_pausable(self) -> bool:
+        if self._pause_available is None:
+            return False
+        try:
+            return bool(self._pause_available())
+        except Exception:
+            return False
+
     def _refresh(self) -> None:
         """Enable/disable each button from the published snapshot and switch the
         Pause label. Skip/Repeat/Back/Extend/Pause need a live (armed) session;
@@ -179,7 +191,7 @@ class TrialControlBar:
             "repeat": armed and not editing_locked,
             "back": armed and current > 0 and not editing_locked,
             "extend": armed,
-            "pause": armed,
+            "pause": armed or self._rules_pausable(),
             "debias": armed and debias_on,
             "alt": armed and alt_on,
             "probe": (armed and probe_enabled and self._probe_override_allowed is not None

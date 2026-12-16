@@ -54,6 +54,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -92,6 +93,8 @@ from tmaze.core.phase3.excursion_log import (
     ExcursionLog, OUTCOME_SCORED, classify as classify_excursion)
 from tmaze.core.phase3.phase3_log import Phase3Log, Phase3StateSnapshot
 from tmaze.core.session import task_summary
+from tmaze.core.session import session_limit
+from tmaze.core.session.training_clock import TrainingClock
 from tmaze.core.session.session_meta import MODE_PHASE3
 from tmaze.core.session.task_interface import StartChecks, collect_parts
 from tmaze.core.session.session_notes import (
@@ -398,6 +401,13 @@ class Phase3ControlView(VisionActuator):
         # ``max_trials`` chances at reward (docs/decisions/0205).
         self._cap_scored = 0
         self._cap_t0: Optional[dict] = None
+        # The run's training clock (docs/decisions/0300, 0301): Start to Stop,
+        # pauses subtracted, one per recording. Tk (Pause, poll) and the
+        # actuation thread share it, so every use takes ``_clock_lock``.
+        self._clock: Optional[TrainingClock] = None
+        self._clock_lock = threading.Lock()
+        self._last_trip = False
+        self._interrupt_pending = False
         # How many times a mid-session gate REOPEN was resumed rather than treated
         # as a new recording (docs/decisions/0120). Surfaced in the status line so the
         # operator knows a tracking flicker did not restart / overwrite the run;
@@ -660,7 +670,20 @@ class Phase3ControlView(VisionActuator):
     def set_paused(self, paused: bool) -> None:
         """Mute/unmute the cues (freezes trial progress without disarming)."""
         if self._session_id and not self._sealed and not self._withdrawn:
-            self._paused = bool(paused)
+            paused = bool(paused)
+            if paused != self._paused:
+                # The clock stops counting at once; Resume closes the pause
+                # but never reopens a limit that already fired (ADR-0301).
+                with self._clock_lock:
+                    if self._clock is not None:
+                        now = time.monotonic()
+                        if paused:
+                            self._clock.pause(now, "operator")
+                        else:
+                            self._clock.resume(now)
+            if paused:
+                self._interrupt_pending = True
+            self._paused = paused
             self._publish_snapshot()
 
     def toggle_paused(self) -> bool:
@@ -763,6 +786,16 @@ class Phase3ControlView(VisionActuator):
         if not self._session_id or ((self._withdrawn or self._sealed)
                                     and item[0] in ("frame", "cmd")):
             return
+        if self._interrupt_pending:
+            # Pause (ADR-0301): the open well visit and any remaining top-ups
+            # are dropped before the next item, so Resume cannot pay them.
+            self._interrupt_pending = False
+            if self._well is not None:
+                self._well.reset()
+            self._reward_trial_index = None
+        if item[0] == "frame" and not snap.gate_open:
+            # A closed gate skips the frame path, but time still runs out.
+            self._on_idle(snap)
         if item[0] == "lick":
             self._process_lick(item[1], item[2], item[3])
         elif item[0] == "cmd":
@@ -1201,6 +1234,7 @@ class Phase3ControlView(VisionActuator):
         st = bundle.state
         # Fold task-semantic context first (so a choice/return this tick is seen).
         task_frame = self._task_events.update(st) if self._task_events else None
+        self._last_trip = bool(task_frame is not None and task_frame.trial_trip)
 
         # The trial in progress this tick (captured BEFORE task.update may advance
         # it), and one wall-clock stamp shared by every event logged this tick.
@@ -1408,8 +1442,16 @@ class Phase3ControlView(VisionActuator):
                 and not self._task.awaiting_return \
                 and not task_frame.trial_trip:
             completed = self._cap_scored
+            # The clock's latched decision is the one truth: re-judging its
+            # frozen training time against the limit can miss by a rounding
+            # error and never fire (DC07b review).
             elapsed_s = self._session_elapsed_s(snap)
-            status = session_cap.evaluate(completed, elapsed_s, snap.session_cap)
+            clock_st = self._clock_status()
+            if clock_st is not None and clock_st.expired:
+                status = self._cap_status(clock_st)
+            else:
+                status = session_cap.evaluate(completed, elapsed_s,
+                                              snap.session_cap)
             if status.reached:
                 self._on_cap_reached(status, completed, elapsed_s, idx, iso, snap)
                 changed = True
@@ -1460,30 +1502,86 @@ class Phase3ControlView(VisionActuator):
         self._cap_reached = None
         self._cap_scored = 0
         self._cap_t0 = None
+        with self._clock_lock:
+            self._clock = None
+        self._last_trip = False
+        self._interrupt_pending = False
 
     def _anchor_cap_for_new_run(self, snap: _Phase3Snapshot) -> None:
-        """Every fresh recording starts with the entire budget."""
+        """Every fresh recording starts with the entire budget and a new
+        training clock that starts at Start (ADR-0300)."""
         self._clear_cap_anchor()
         if not snap.session_id:
             return
         self._cap_t0 = snap.session_t0
+        mono = (snap.session_t0 or {}).get("mono")
+        if mono is None:
+            return
+        cap = snap.session_cap
+        clock = TrainingClock(cap.max_trials if cap.enabled else None,
+                              cap.max_minutes if cap.enabled else None)
+        clock.start(float(mono))
+        with self._clock_lock:
+            self._clock = clock
+
+    def _clock_now(self) -> float:
+        """Now, or Stop's moment: a frame already in progress may reach its
+        limit check while Stop waits for it, and that waiting time is not
+        training (ADR-0287)."""
+        now = time.monotonic()
+        cutoff = self._stop_at
+        return now if cutoff is None else min(now, cutoff["mono"])
+
+    def _clock_status(self):
+        """The training clock now (latches a fired limit; works with no new
+        frame), or None when no clock runs. Tests can substitute the time."""
+        with self._clock_lock:
+            if self._clock is None:
+                return None
+            return self._clock.check(self._clock_now(), self._cap_scored)
 
     def _session_elapsed_s(self, snap: _Phase3Snapshot) -> float:
-        """Monotonic seconds since Start. Tests can substitute a clock."""
-        t0 = self._cap_t0 or {}
-        mono = t0.get("mono")
-        if mono is None:
-            return 0.0
-        try:
-            # A frame already in progress may reach its limit check while
-            # Stop waits for it. Waiting time is not training (ADR-0287).
-            now = time.monotonic()
-            cutoff = self._stop_at
-            if cutoff is not None:
-                now = min(now, cutoff["mono"])
-            return max(0.0, now - float(mono))
-        except (TypeError, ValueError):
-            return 0.0
+        """Active training seconds since Start: pauses are subtracted."""
+        st = self._clock_status()
+        return 0.0 if st is None else st.training_s
+
+    def _session_paused_s(self) -> float:
+        st = self._clock_status()
+        return 0.0 if st is None else st.paused_s
+
+    def _on_idle(self, snap) -> None:
+        """No item arrived for a moment (actuation thread): a time limit
+        still fires with no new frame. It ends training at the next safe
+        point as the frame path does, judged on the last frame seen."""
+        if (self._cap_reached is not None or self._withdrawn or self._sealed
+                or self._paused or not self._session_id or self._task is None
+                or not snap.session_cap.enabled or self._active_cue is not None
+                or self._task.awaiting_return or self._last_trip):
+            return
+        st = self._clock_status()
+        if st is None or not st.expired:
+            return
+        iso = _now_iso()
+        idx = self._task.index
+        self._on_cap_reached(self._cap_status(st), self._cap_scored,
+                             st.training_s, idx, iso, snap)
+        self._write_log()
+        self._publish_state(armed=snap.gate_open)
+
+    @staticmethod
+    def _cap_status(st):
+        """The clock's expiry in the cap's own words (trials / time)."""
+        reason = (session_cap.REASON_TRIALS
+                  if st.expired_reason == session_limit.REASON_COUNT
+                  else st.expired_reason)
+        return session_cap.CapStatus(True, reason, 0, 0.0)
+
+    def clock_record(self) -> Optional[dict]:
+        """The saved ``training_clock`` block (ADR-0301); None with no clock."""
+        with self._clock_lock:
+            if self._clock is None:
+                return None
+            return self._clock.record(self._cap_scored, self._clock_now())
 
     def _on_cap_reached(self, status, completed: int, elapsed_s: float,
                         trial_index: int, iso: str, snap: _Phase3Snapshot) -> None:
@@ -1781,6 +1879,9 @@ class Phase3ControlView(VisionActuator):
             extra += "  " + session_cap.format_countdown(
                 snap.session_cap, self._cap_scored,
                 self._session_elapsed_s(snap))
+            paused_s = self._session_paused_s()
+            if paused_s > 0:
+                extra += f" \u00b7 paused {session_cap.mmss(paused_s)}"
         # UNCUED trips (a commit with no cue this trip; docs/decisions/0171) never
         # scored/rewarded - show the count when any occurred so the operator sees
         # the rig failing to cue the animal (the trial re-runs, not advances).
@@ -3173,7 +3274,14 @@ class Phase3ControlView(VisionActuator):
 
     def on_stop(self) -> Optional[str]:
         """Freeze the results after the worker hands back the run."""
+        with self._clock_lock:
+            if self._clock is not None:
+                cutoff = self._stop_at
+                # Stop closes an open pause at the original Stop time.
+                self._clock.stop(cutoff["mono"] if cutoff else time.monotonic(),
+                                 self._cap_scored)
         self._paused = False
+        self._interrupt_pending = False
         self._well = None
         self._pending_cue_ack_index = self._pending_return_cue_ack_index = None
         self._pending_reward_ack_index = None
@@ -3245,6 +3353,7 @@ class Phase3ControlView(VisionActuator):
             ("snapshot", self.published_state),
             ("session_cap", self._session_cap_block),
             ("water_target", self.water_target),
+            ("training_clock", self.clock_record),
             ("reward_port", self.reward_port)], keep_failed=True)
         port = parts["reward_port"]
         return task_summary.phase3_summary_kwargs(
@@ -3253,7 +3362,8 @@ class Phase3ControlView(VisionActuator):
             params=task_summary.task_params_from_bundle(ctx.session_dir, current=True),
             reward_port=task_summary.CENTER_PORT if port is None else port,
             session_cap=parts["session_cap"],
-            water_target=parts["water_target"])
+            water_target=parts["water_target"],
+            training_clock=parts.get("training_clock"))
 
     def _current_reward_min_interval_ms(self) -> int:
         return reward_min_interval_ms(self._effective_config())

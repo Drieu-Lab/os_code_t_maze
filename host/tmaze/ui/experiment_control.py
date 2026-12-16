@@ -1331,14 +1331,26 @@ def main() -> int:
                         return fn()
                 return call
 
+            def _pausable_task():
+                """The task a Pause acts on: a recording Rules Shaping tab,
+                else the Phase 3 tab (docs/decisions/0301)."""
+                rules = getattr(task_ref.get("task"), "rules", None)
+                if rules is not None and rules.pause_available():
+                    return rules
+                return phase3_ref.get("p3")
+
             def _toggle_pause():
-                p3 = phase3_ref.get("p3")
-                if p3 is not None:
-                    p3.toggle_paused()
+                task = _pausable_task()
+                if task is not None:
+                    task.toggle_paused()
 
             def _paused():
-                p3 = phase3_ref.get("p3")
-                return bool(p3.is_paused()) if p3 is not None else False
+                task = _pausable_task()
+                return bool(task.is_paused()) if task is not None else False
+
+            def _rules_pausable():
+                rules = getattr(task_ref.get("task"), "rules", None)
+                return bool(rules is not None and rules.pause_available())
 
             controls = {
                 "skip": _p3_call("skip_current_trial"),
@@ -1363,7 +1375,7 @@ def main() -> int:
             }
             ctrl_bar = TrialControlBar(
                 upper, callbacks=controls, state_getter=phase3_state,
-                paused_getter=_paused,
+                paused_getter=_paused, pause_available=_rules_pausable,
                 probe_override_allowed=_p3_call("probe_override_allowed"))
             ctrl_bar.widget().pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 4), pady=4)
             add_module(ctrl_bar)

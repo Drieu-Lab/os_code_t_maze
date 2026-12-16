@@ -297,6 +297,7 @@ class PrimeAndLickTopupRule:
         self._primed_this_visit = False
         self._last_inside = False
         self._last_conf_ok = False
+        self._hold_first_tick = False   # set by interrupt() (Pause)
         self._last_tick_now: Optional[float] = None
         self._last_fire_now: Optional[float] = None
         self._last_lick_now: Optional[float] = None
@@ -337,6 +338,7 @@ class PrimeAndLickTopupRule:
         self._last_tick_now = frame.now
 
         actions: List = []
+        held, self._hold_first_tick = self._hold_first_tick, False
         if inside and self.state == "OUTSIDE":
             # Entered the zone -> a new visit. Prime once, but only if the
             # between-visit refractory has elapsed (else this visit pays nothing:
@@ -344,7 +346,7 @@ class PrimeAndLickTopupRule:
             self.state = "PRIMED"
             self.topups = 0
             self._primed_this_visit = False
-            if self._prime_ok(frame.now):
+            if self._prime_ok(frame.now) and not held:
                 actions.append(self._fire(frame.now, "prime"))
                 self._primed_this_visit = True
         elif not inside and self.state == "PRIMED":
@@ -356,6 +358,18 @@ class PrimeAndLickTopupRule:
 
     def cancel_prime(self) -> None:
         self._primed_this_visit = False
+
+    def interrupt(self) -> None:
+        """Pause: forget the visit's prime and top-ups, so none can follow
+        Resume. The first frame after Resume only notes where the rat is, so
+        movement during the Pause cannot earn a prime (docs/decisions/0301)."""
+        self.topups = 0
+        self._primed_this_visit = False
+        self._last_inside = False
+        self._last_conf_ok = False
+        self._last_tick_now = None
+        self._last_lick_now = None
+        self._hold_first_tick = True
 
     # ------------------------------------------------------------- lick edge
     def on_lick(self, port: int, now: float) -> List:
@@ -520,6 +534,14 @@ class WellRewardWithExcursionRule:
 
     def cancel_prime(self) -> None:
         self._dispenser.cancel_prime()
+
+    def interrupt(self) -> None:
+        """Pause: cancel a credit not yet spent, the open visit and every
+        remaining top-up; keep fires and the other counters. Nothing is
+        replayed on Resume (docs/decisions/0301)."""
+        self._trigger.armed = False
+        self._dispenser.reset()
+        self._first.interrupt()
 
     def _tick_earned(self, frame: Frame) -> List:
         task = frame.task
@@ -855,6 +877,13 @@ class RulesEngine:
         for rule in self.rules:
             if rule.id == rule_id:
                 rule.cancel_prime()
+
+    def interrupt(self) -> None:
+        """Pause: every rule drops its unsent credit and open visit."""
+        for rule in self.rules:
+            fn = getattr(rule, "interrupt", None)
+            if fn is not None:
+                fn()
 
     # --------------------------------------------------- first reward (0272)
     def has_first_reward(self) -> bool:

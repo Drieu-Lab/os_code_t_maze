@@ -859,6 +859,12 @@ paused time. Placing the rat counts. Once a count or time limit fires it stays
 fired; Resume cannot reopen training. Not the firmware's *session clock*. See
 ADR-0300.
 
+### Pause (training Pause)
+Stops the task at once but not the recording: cues stop, scoring stops, unsent
+automatic rewards and top-ups are dropped (never replayed) and tracking, logging
+and video go on. Paused time is not training time. Works on both the cued task
+and Rules Shaping. See ADR-0301.
+
 ### Trial epoch (free / in-block / post-block)
 How the longitudinal analysis tags each trial by its relationship to an
 [intervention block](#intervention-tag): **free** = a normal, counterbalanced

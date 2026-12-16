@@ -1543,6 +1543,76 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertEqual(sum(1 for s in sends if s.startswith("CUE_ON,CHOICE")), n_cues)
         self.assertEqual(self.phase3._correct + self.phase3._incorrect, 1)
 
+    def test_paused_time_is_not_training_time(self):
+        """docs/decisions/0300/0301: Pause stops the training clock; Resume
+        restarts it and a long pause does not use up the 45 minutes."""
+        self._cap(enabled=True, max_trials=120, max_minutes=45.0)
+        self._prepare()
+        self._start_session()
+        p3 = self.phase3
+        p3.set_paused(True)
+        # Fifty minutes pass while paused (Start and Pause both move back).
+        p3._clock._start -= 3000.0
+        p3._clock._pause_open -= 3000.0
+        self.assertLess(p3._session_elapsed_s(None), 60.0)
+        self.assertGreaterEqual(p3._session_paused_s(), 3000.0)
+        p3.set_paused(False)
+        self.assertLess(p3._session_elapsed_s(None), 60.0)
+        self.assertIsNone(p3.cap_reached())
+        p3.set_paused(True)
+        p3.set_paused(False)
+        rec = p3.clock_record()
+        self.assertEqual([p["cause"] for p in rec["pauses"]], ["operator", "operator"])
+        self.assertGreaterEqual(rec["paused_s"], 3000.0)
+        self.assertLess(rec["training_s"], 60.0)
+        self.phase3._publish_status(p3._act_snapshot)
+        self.assertIn("paused 50:", p3._status_text)
+
+    def test_a_time_limit_fires_with_no_new_frame(self):
+        """ADR-0300: the check needs only the time, not a camera frame."""
+        self._cap(enabled=True, max_trials=120, max_minutes=45.0)
+        self._prepare()
+        self._start_session()
+        p3 = self.phase3
+        p3._on_idle(p3._act_snapshot)
+        self.assertIsNone(p3.cap_reached())
+        p3._clock._start -= 45 * 60 + 5
+        p3._on_idle(p3._act_snapshot)
+        hit = p3.cap_reached()
+        self.assertEqual((hit["reason"], hit["completed"]), ("time", 0))
+        self.assertEqual(hit["elapsed_s"], 2700.0)
+
+    def test_the_idle_check_waits_for_a_cue_and_a_pause(self):
+        self._cap(enabled=True, max_trials=120, max_minutes=45.0)
+        self._prepare()
+        self._start_session()
+        p3 = self.phase3
+        p3._clock._start -= 45 * 60 + 5
+        p3._last_trip = True                      # a trip is in flight
+        p3._on_idle(p3._act_snapshot)
+        self.assertIsNone(p3.cap_reached())
+        p3._last_trip = False
+        p3.set_paused(True)                       # paused: no new decision
+        p3._on_idle(p3._act_snapshot)
+        self.assertIsNone(p3.cap_reached())
+
+    def test_the_summary_saves_the_training_clock(self):
+        self._cap(enabled=True, max_trials=120, max_minutes=45.0)
+        self._prepare()
+        self._start_session()
+        self.phase3.set_paused(True)
+        self.phase3.set_paused(False)
+        self.session._write_session_summary()
+        path = os.path.join(self.session._session_dir, "summary",
+                            f"session_summary_{self.session._session_id}.json")
+        with open(path, encoding="utf-8") as fh:
+            clock = json.load(fh)["training_clock"]
+        self.assertEqual(clock["limit"], {"max_count": 120, "max_minutes": 45.0})
+        self.assertEqual(len(clock["pauses"]), 1)
+        self.assertEqual(clock["pauses"][0]["cause"], "operator")
+        self.assertIsNone(clock["ended_by"])
+        self.assertEqual(clock["counted"], 0)
+
     def test_cap_counts_from_session_start_and_needs_a_session(self):
         """Movement before Start neither scores nor consumes a trial."""
         self._cap(enabled=True, max_trials=2, max_minutes=45.0)

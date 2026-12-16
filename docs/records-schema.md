@@ -41,7 +41,7 @@ is a discrepancy. The in-memory preparation result is not a v2 record.
 Related per-bundle streams these join (not re-defined here): the session manifest
 `session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
 the behavioural summary `summary/session_summary_<id>.json`
-(ADR-0071/0073/0078; v14, ADR-0245/0262/0272/0273/0284), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
+(ADR-0071/0073/0078; v14, ADR-0245/0262/0272/0273/0284; v15, ADR-0301), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
 
 **Where the bundles are.** The folders scanned for bundles are the tracked
 `host/recordings_roots.json` (ADR-0156): `primary` (null = the rig's write folder)
@@ -416,6 +416,19 @@ schema 12; only its `schema_version` reads 13.
 Schema 14 adds the `free` mode (above; ADR-0284). Phase 3 and Rules Shaping
 summaries have the same contents as in schema 13; only their
 `schema_version` reads 14.
+
+### Summary schema 15: `training_clock` (ADR-0301)
+
+Optional block on a Rules Shaping or cued Phase 3 summary (absent on older
+bundles and on Free Recording). Offsets are seconds from Start.
+
+- `limit` - `max_count` / `max_minutes` (null = none); `ended_by` - the limit
+  that fired or null; `limit_at_s` - when it fired.
+- `counted` - non-probe scored trials (cued) or counted rewards (rules).
+- `elapsed_s`, `training_s` (elapsed minus pauses), `paused_s`,
+  `observed_after_limit_s` (recording continued after the limit).
+- `pauses` - list of `begin_s`, `end_s` (null if open), `cause`
+  (`operator` now).
 
 ## `session_settings_used.json` (v3 prepared training plans)
 

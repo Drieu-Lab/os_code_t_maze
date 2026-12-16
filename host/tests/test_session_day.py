@@ -1159,7 +1159,30 @@ class SessionDay(presets._Harness):
     def test_waiting_for_a_frame_preserves_a_real_time_limit_hit(self):
         hit = self._limit_at_stop(2701)
         self.assertEqual(hit["reason"], "time")
-        self.assertEqual(hit["elapsed_s"], 2701)
+        self.assertEqual(hit["elapsed_s"], 2700)   # the limit's instant, not 2701
+
+    def test_a_frame_cannot_miss_the_limit_by_rounding(self):
+        """DC07b review P0: Start + limit - Start can fall a hair short of
+        the limit; the frame path must follow the clock's latched expiry."""
+        for start in (521688.1918, 1048575.3, 262143.7):
+            with self.subTest(start=start):
+                self.tearDown()
+                self.setUp()
+                wiring.SessionPhase3WiringTest._cap(
+                    self, enabled=True, max_minutes=45)
+                self._prepare()
+                self._start_session()
+                p3 = self.phase3
+                p3._clock._start = start
+                with mock.patch.object(p3, "_clock_now",
+                                       return_value=start + 2705.0), \
+                        mock.patch.object(p3, "_on_idle"):   # frames only
+                    p3._on_fast_state(wiring._Bundle(
+                        RatState(zone=HUB, valid=True, confidence=1.0)))
+                    deadline = time.monotonic() + 3
+                    while p3.cap_reached() is None and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                self.assertEqual(p3.cap_reached()["reason"], "time")
 
     def _limit_at_stop(self, seconds):
         wiring.SessionPhase3WiringTest._cap(self, enabled=True, max_minutes=45)
@@ -1169,7 +1192,7 @@ class SessionDay(presets._Harness):
         started, release = threading.Event(), threading.Event()
         elapsed = p3._session_elapsed_s
         cutoff = session_controller.clock_snapshot()
-        p3._cap_t0 = dict(p3._cap_t0, mono=cutoff["mono"] - seconds)
+        p3._clock._start = cutoff["mono"] - seconds
 
         def held_check(snap):
             started.set()

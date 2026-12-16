@@ -493,7 +493,10 @@ TIPS: Dict[str, Entry] = {
                      "trials already run are untouched (docs/decisions/0059).",
     "phase3.pause": "Mute the cues and freeze trial progress without stopping the recording; "
                     "press again (Resume) to continue. The next cue re-arms from a "
-                    "fresh hub->stem run.",
+                    "fresh hub->stem run. In a Rules Shaping recording it stops the "
+                    "rewards and cancels unsent top-ups. The paused time does not "
+                    "count toward the session limit; Resume cannot reopen a limit "
+                    "that has already ended training.",
 
     # ---- phase3_controller.py: closed-loop debias generator + block knobs ----
     "phase3.generator": "Trial-sequence generator. 'balanced' is the default "

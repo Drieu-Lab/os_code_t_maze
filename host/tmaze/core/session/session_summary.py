@@ -130,7 +130,14 @@ if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
 # "Session Start to Stop", ``estimated_water`` None (no task reward), only the
 # hand-given ``manual_water`` (docs/decisions/0284). Phase 3 and Rules
 # summaries have the same contents as in v13 (only the version differs).
-SCHEMA_VERSION = 14
+# v15: a Phase 3 or Rules summary adds ``training_clock`` when the task kept
+# one (docs/decisions/0301): the limit, which side ended training and when,
+# the active training time against the whole elapsed time, every pause with
+# its cause, and the time observed after the limit. Offsets are seconds from
+# Start. Older summaries have no such key. The count limit uses the non-probe
+# scored trials (cued) or the counted rewards (rules); other scored choices
+# are in ``cued_task``.
+SCHEMA_VERSION = 15
 
 # Both inputs are measured from the Phase 3 arm edge, not Session Start (see the
 # module docstring + docs/future-work.md FW-0028); recorded so a reader knows what
@@ -210,6 +217,9 @@ class SessionSummary:
     # ``{max_rewards, max_minutes, rewards, reached}``; None when the profile
     # had none. Unused in a Phase 3 session.
     session_limit: Optional[Dict[str, Any]] = None
+    # The training clock's saved block (``TrainingClock.record``; ADR-0301);
+    # None when the task kept none.
+    training_clock: Optional[Dict[str, Any]] = None
     generated_iso: Optional[str] = None
     schema_version: int = SCHEMA_VERSION
     scope: str = SCOPE
@@ -420,6 +430,8 @@ class SessionSummary:
         }
         if self.session_mode == MODE_RULES:
             out["session_limit"] = self.session_limit
+        if self.training_clock is not None:
+            out["training_clock"] = self.training_clock
         return out
 
     def render_json(self) -> str:
@@ -448,6 +460,9 @@ class SessionSummary:
         cap_line = _cap_line(self.session_cap)
         if cap_line:
             lines.append(f"Cap:      {cap_line}")
+        clock_line = _clock_line(self.training_clock)
+        if clock_line:
+            lines.append(f"Training: {clock_line}")
         # Flag the arm-before-Start case explicitly (L7): these trials' start
         # stamps precede session_t0, which an offline reader diffing against t0
         # would otherwise see as impossible negative offsets.
@@ -526,6 +541,7 @@ def build_summary(*, session_id: str, animal: str,
                   rules_pulses: Optional[List[Tuple[Any, float]]] = None,
                   rules_first_reward_pulses: int = 0,
                   session_limit: Optional[Dict[str, Any]] = None,
+                  training_clock: Optional[Dict[str, Any]] = None,
                   generated_iso: Optional[str] = None) -> SessionSummary:
     """Build a :class:`SessionSummary` from the session metadata + the two frozen
     stat readouts, plus the folded task ``params``, the operator ``notes``
@@ -556,6 +572,7 @@ def build_summary(*, session_id: str, animal: str,
                       for p, ms in (rules_pulses or [])],
         rules_first_reward_pulses=int(rules_first_reward_pulses or 0),
         session_limit=dict(session_limit) if session_limit else None,
+        training_clock=dict(training_clock) if training_clock else None,
         session_id=session_id, animal=animal, t0=t0, t_end=t_end,
         reward_liquid=normalize_liquid(reward_liquid),
         reward_port=normalize_port(reward_port),
@@ -716,6 +733,23 @@ def _cap_line(cap: Optional[Dict[str, Any]]) -> str:
         return f"{limits}   not reached (operator stopped first)"
     return (f"{limits}   REACHED on {hit.get('reason', '?')}: "
             f"{hit.get('completed', '--')} trials in {_mmss(hit.get('elapsed_s'))}")
+
+
+def _clock_line(clock: Optional[Dict[str, Any]]) -> str:
+    """The training clock as one line (docs/decisions/0301): active training
+    time of the whole run, the pauses, and how it ended. "" with no block."""
+    if not clock:
+        return ""
+    text = (f"{_mmss(clock.get('training_s'))} active of "
+            f"{_mmss(clock.get('elapsed_s'))}")
+    pauses = clock.get("pauses") or []
+    if pauses:
+        text += f", {len(pauses)} pause(s) {_mmss(clock.get('paused_s'))}"
+    if clock.get("ended_by"):
+        text += (f"; ended by {clock['ended_by']} at "
+                 f"{_mmss(clock.get('limit_at_s'))}, observed "
+                 f"{_mmss(clock.get('observed_after_limit_s'))} more")
+    return text
 
 
 def _limit_line(limit: Optional[Dict[str, Any]]) -> str:
