@@ -4,7 +4,7 @@
 - **Date:** 2026-12-15
 - **Author / Agent:** Agent on behalf of Céline Drieu
 - **Affects:** WP-DC05c; shaping editor, task selection, Session Start, recording checks
-- **Supersedes / Superseded by:** Shaping controls and sizing in ADR-0263 and ADR-0281; preserves historical reads
+- **Supersedes / Superseded by:** Shaping controls and sizing in ADR-0263 and ADR-0281; preserves historical reads. The "Loaded liquid" boxes are superseded by ADR-0306 (per-valve grid on the Task tab).
 
 ## Context
 

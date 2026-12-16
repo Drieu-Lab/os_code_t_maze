@@ -127,8 +127,8 @@ class RewardDispatcher:
 
     def set_active_liquid(self, liquid: str) -> None:
         """Set the reward liquid currently in the line, so each fire is scored
-        against the matching calibration curve (ADR-0091). Driven by the Session
-        panel's "Reward" field; the value is normalized to a canonical token."""
+        against the matching calibration curve (ADR-0091). Driven by center
+        R2's declared liquid (ADR-0306); normalized to a canonical token."""
         with self._lock:
             self._active_liquid = normalize_liquid(liquid)
 

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from tests import test_phase3_presets_wiring as pw
 from tests.test_session_phase3_wiring import SessionPhase3WiringTest as _W
 from tmaze.core.session import bundle_audit, bundle_audit_inputs
+from tmaze.core.reward import valve_liquids
 from tmaze.paths import host_dir
 
 
@@ -272,7 +273,7 @@ class RefusalTest(_Harness):
         cfg = self._read()
         cfg["reward_liquid"] = "water"
         self._use_config(cfg)
-        self.session._reward_type_var.set("water")
+        self.session.reward_declaration().set(valve_liquids.default_grid("water"))
         self._refused("water")
 
     def test_non_numeric_minutes_do_not_run_previous_good_settings(self):

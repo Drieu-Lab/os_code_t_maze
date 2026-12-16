@@ -30,6 +30,7 @@ from tmaze.core.cue_command import STIMULI
 from tmaze.core.phase3 import excursion_log, phase3_log
 from tmaze.core.phase3.phase3_task import ABANDONED, CORRECT, INCORRECT, UNCUED
 from tmaze.core.phase3.trial_sequence import HIGH, LEFT, LOW, RIGHT
+from tmaze.core.reward import valve_liquids
 from tmaze.core.session import manual_pulse_log
 
 # Bump when the format.json layout / semantics change; a reader can check it to
@@ -67,7 +68,10 @@ from tmaze.core.session import manual_pulse_log
 # like ADR-0165/0166 it bumps the CSV ``proto`` and NOT this version: the readers
 # in the analysis repo refuse a newer format than they know, and a new trailing
 # column breaks none of them.
-FORMAT_VERSION = 9
+# v10 (ADR-0306): a new config/valve_liquids.json records the liquid declared in
+# every reward valve (R1-R3 of each port) and the task's reward valves
+# (``files.valve_liquids``). An older bundle's settings ``loaded`` map is R2.
+FORMAT_VERSION = 10
 
 # The firmware serial protocol version at/after which the body-beam (S) and lick
 # (L) state bit is CORRECTED (1 = broken/contact); below it the recorded meaning
@@ -346,6 +350,13 @@ def _files() -> Dict[str, Dict[str, Any]]:
         "session_meta": {
             "path": "config/session_meta.json",
             "what": "trainer, stage and reward settings for this session"},
+        valve_liquids.STREAM_KEY: {
+            "path": "config/" + valve_liquids.FILENAME,
+            "what": "the liquid declared in each reward valve at Start (valves.<port>."
+                    "R1-R3; null = empty) and task_valves, the port + valve the task "
+                    "rewards from (none in a Free Recording). Format 10+; before, "
+                    "only the settings' loaded map existed and it means R2 "
+                    "(docs/decisions/0306)"},
         "config_dir": {
             "path": "config/",
             "what": "copies of the settings that ran (zones, task and rules settings, "

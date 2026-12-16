@@ -5,8 +5,10 @@ Fires a sweep of reward pulse widths at one port through the running broker and,
 for each width, prompts you for the volume you aspirated from the well with a
 graduated syringe. It divides by the number of pulses to get microliters/pulse,
 averages that across a few replicate readings, and upserts the points into
-``host/reward_calibration.csv`` (keyed by port + liquid + pulse_ms), which the
-GUI's reward accounting then reads.
+``host/reward_calibration.csv`` (keyed by port + valve + liquid + pulse_ms),
+which the GUI's reward accounting then reads. The task rewards from valve R2;
+``--valve R1``/``R3`` measures another liquid valve of the same port
+(docs/decisions/0306).
 
 Two counts, don't confuse them:
 - ``--repeats`` = solenoid ACTIVATIONS fired per reading (a single ~60 uL pulse
@@ -25,6 +27,7 @@ default. Run from anywhere (paths resolve via tmaze.paths):
 
     python -m tmaze.tools.reward_calibrate                 # 10% sucrose, center
     python -m tmaze.tools.reward_calibrate --liquid water
+    python -m tmaze.tools.reward_calibrate --port left --valve R1 --liquid water
     python -m tmaze.tools.reward_calibrate --durations 100,200,300 --repeats 30
 
 This is a thin operator shell: the math, liquid names, and CSV IO live in the
@@ -43,11 +46,14 @@ from typing import List, Optional
 
 from tmaze.core.reward.reward_calibration import (
     KNOWN_LIQUIDS,
+    TASK_VALVE,
+    VALVES,
     CalibrationPoint,
     default_calibration_path,
     liquid_label,
     normalize_liquid,
     normalize_port,
+    normalize_valve,
     read_points,
     today_str,
     ul_per_pulse,
@@ -153,11 +159,20 @@ def run(args: argparse.Namespace) -> int:
         print(f"error: unknown port {args.port!r} (expected one of "
               f"{', '.join(SOLENOID_PORTS)})", file=sys.stderr)
         return 2
+    try:
+        valve = normalize_valve(args.valve)
+    except ValueError:
+        print(f"error: unknown valve {args.valve!r} (expected one of "
+              f"{', '.join(VALVES)})", file=sys.stderr)
+        return 2
 
-    cfg = load_rig_config()
-    sol_index = (cfg.reward_sol_index
-                 if cfg.ok and cfg.reward_sol_index is not None
-                 else DEFAULT_REWARD_SOL_INDEX)
+    if valve == TASK_VALVE:
+        cfg = load_rig_config()
+        sol_index = (cfg.reward_sol_index
+                     if cfg.ok and cfg.reward_sol_index is not None
+                     else DEFAULT_REWARD_SOL_INDEX)
+    else:
+        sol_index = VALVES.index(valve)
 
     durations = parse_durations(args.durations)
     out_path = args.out or default_calibration_path()
@@ -166,7 +181,7 @@ def run(args: argparse.Namespace) -> int:
     print("=" * 64)
     print("Reward volume calibration")
     print(f"  liquid   : {liquid_label(liquid)}  [{liquid}]")
-    print(f"  port     : {port}  (index {port_index}, reward sol {sol_index})")
+    print(f"  port     : {port}  (index {port_index}, valve {valve} = sol {sol_index})")
     print(f"  durations : {durations} ms")
     print(f"  pulses    : {args.repeats} activations per reading")
     print(f"  replicates: {args.replicates} reading(s) per duration (averaged)")
@@ -243,7 +258,7 @@ def run(args: argparse.Namespace) -> int:
                         f"per-pulse uL={[round(v, 2) for v in reps_pp]}{spread}")
             notes = f"{args.notes}; {rep_note}" if args.notes else rep_note
             collected.append(CalibrationPoint(
-                port=port, liquid=liquid, pulse_ms=ms, volume_ul=mean_pp,
+                port=port, valve=valve, liquid=liquid, pulse_ms=ms, volume_ul=mean_pp,
                 n_pulses=args.repeats, measured_ul=mean_meas,
                 date=today_str(), operator=args.operator, notes=notes))
     finally:
@@ -285,6 +300,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", default="center",
                    help="reward port: center/left/right or index 0/1/2 "
                         "(default %(default)s)")
+    p.add_argument("--valve", default=TASK_VALVE,
+                   help="liquid valve of that port: R1/R2/R3 (default %(default)s, "
+                        "the valve the task rewards from)")
     p.add_argument("--durations", default=DEFAULT_DURATIONS,
                    help="comma-separated pulse widths in ms (default %(default)s)")
     p.add_argument("--repeats", type=int, default=DEFAULT_REPEATS,

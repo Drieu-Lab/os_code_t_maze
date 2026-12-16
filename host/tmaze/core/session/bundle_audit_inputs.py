@@ -19,6 +19,7 @@ from typing import Any, List, Optional
 
 from tmaze.core.phase3.phase3_log_reader import _parse_header
 from tmaze.core.records import parse_commented_csv
+from tmaze.core.reward import valve_liquids
 from tmaze.core.session import manual_pulse_log, session_serial, settings_evidence
 from tmaze.core.session.bundle_audit import BundleInputs, StreamFile, rebase_stream
 from tmaze.core.session.session_config import sha256_file
@@ -133,6 +134,7 @@ def load_inputs(bundle: str) -> BundleInputs:
 
     b.summary = _json(os.path.join(bundle, "summary", f"session_summary_{sid}.json"))
     cfg = os.path.join(bundle, "config")
+    b.valve_liquids = _text(os.path.join(cfg, valve_liquids.FILENAME))
     b.animal_state = _json(os.path.join(cfg, "animal_state.json"))
     meta = _json(os.path.join(cfg, "session_meta.json"))
     b.session_meta = meta if isinstance(meta, dict) else None

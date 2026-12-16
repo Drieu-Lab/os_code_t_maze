@@ -118,8 +118,9 @@ from tmaze.core.records import note_tags
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
 from tmaze.core.reward import reward_volume
-from tmaze.core.reward.reward_calibration import KNOWN_LIQUIDS, declared_liquid, liquid_label
+from tmaze.core.reward import valve_liquids
 from tmaze.core.session import plan_record
+from tmaze.core.session import session_plan
 from tmaze.core.session import manual_pulse_log
 from tmaze.core.session import session_config
 from tmaze.core.session import session_meta
@@ -133,6 +134,7 @@ from tmaze.core.session import task_summary
 from tmaze.core import provenance
 from tmaze.core.timeutil import now_iso, receipt_iso
 from tmaze.ui.rig_note_dialog import open_rig_note_dialog
+from tmaze.ui.valve_liquids_view import LiquidDeclarations
 from tmaze.core.session.session_log import (SessionManifest, bundle_relative,
                                             clock_snapshot, path_within_session)
 from tmaze.core.session.session_serial import capture_filename
@@ -183,6 +185,8 @@ SESSION_META_STREAM_KEY = "session_meta"
 SESSION_META_FILENAME = "session_meta.json"
 # Every Solenoid-test press sent during the recording, in task/ (docs/decisions/0257).
 MANUAL_PULSES_STREAM_KEY = manual_pulse_log.STREAM_KEY
+# The liquid in each reward valve, locked at Start, in config/ (ADR-0306).
+VALVE_LIQUIDS_STREAM_KEY = valve_liquids.STREAM_KEY
 SESSION_META_DEFAULTS_PATH = os.path.join(str(host_dir()), "session_meta.json")
 # Sub-stage choices offered as the (optional) Stage override; blank keeps the
 # auto-derived phase. Free-text is still allowed via the combobox.
@@ -291,10 +295,10 @@ class SessionControlView:
         # a Rules Shaping session may only start in Free Roam.
         self._firmware_mode = ""
         self._send = send                 # callable(str) -> None (RigClient.send)
-        # Shared reward dispatcher (reward_dispatcher.RewardDispatcher). The panel's
-        # "Reward" field names the liquid in the line; we push it here as the active
-        # liquid so per-fire volume accounting picks the matching calibration curve
-        # (docs/decisions/0091). None -> the field stays a pure log label.
+        # Shared reward dispatcher (reward_dispatcher.RewardDispatcher). Center
+        # R2's declared liquid (ADR-0306) is pushed here as the active liquid so
+        # per-fire volume accounting picks the matching calibration curve
+        # (docs/decisions/0091). None -> the declaration is only recorded.
         self._dispatcher = dispatcher
         self._recordings_root = recordings_root or DEFAULT_RECORDINGS_ROOT
         # Whether the session being recorded is a bench run, fixed at Start.
@@ -438,7 +442,10 @@ class SessionControlView:
             paths.read_prefs(),
             session_meta.load_defaults(SESSION_META_DEFAULTS_PATH))
         self._trainer_var = tk.StringVar(value=meta_defaults.trainer)
-        self._reward_type_var = tk.StringVar(value=meta_defaults.reward_type)
+        # Which liquid is in each reward valve (ADR-0306). Center R2 starts
+        # from the remembered Reward choice until a grid has been saved.
+        self._liquids = LiquidDeclarations(valve_liquids.from_prefs(
+            paths.read_prefs(), meta_defaults.reward_type))
         self._prepared_liquid = None
         self._stage_var = tk.StringVar(value=self._derive_stage())
         self._stage_override_var = tk.StringVar(value="")
@@ -453,9 +460,9 @@ class SessionControlView:
         self._bench_var = tk.BooleanVar(value=False)
         self._bench_cb: Optional[tk.Checkbutton] = None
         self._bench_banner: Optional[tk.Label] = None
-        # Keep the dispatcher's active liquid in sync with the "Reward" field, live
-        # (on every edit) and from the restored sticky value (docs/decisions/0091).
-        self._reward_type_var.trace_add("write", self._apply_active_liquid)
+        # Keep the dispatcher's active liquid in sync with center R2, live
+        # and from the restored grid (docs/decisions/0091, 0306).
+        self._liquids.add_listener(self._apply_active_liquid)
         self._apply_active_liquid()
         if hasattr(self._phase3, "bind_liquid"):
             # An empty or ambiguous declaration must reach preparation as-is,
@@ -580,21 +587,24 @@ class SessionControlView:
         if self._active and info.sol is not None:
             self._pulse_echo(info)
 
-    def reward_declaration(self) -> tk.StringVar:
-        """Raw Session field shared with the preparation screen (ADR-0293)."""
-        return self._reward_type_var
+    def reward_declaration(self) -> LiquidDeclarations:
+        """The valve grid shared with the preparation screens (ADR-0293, 0306)."""
+        return self._liquids
+
+    def _center_liquid(self) -> str:
+        return self._liquids.get().center_label()
 
     def _apply_active_liquid(self, *_args) -> None:
-        """Push the "Reward" field's liquid to the shared dispatcher so per-fire
-        volume accounting uses the matching calibration curve (docs/decisions/0091).
+        """Push center R2's liquid to the shared dispatcher so per-fire volume
+        accounting uses the matching calibration curve (docs/decisions/0091).
 
-        Called on every field edit (via a trace) and on Start. The dispatcher
-        normalizes the free text; an unknown name falls back safely in
-        reward_volume. A no-op with no dispatcher wired (headless/standalone)."""
+        Called on every grid change and on Start. An empty valve falls back
+        safely in reward_volume. A no-op with no dispatcher wired
+        (headless/standalone)."""
         if self._dispatcher is None:
             return
         try:
-            self._dispatcher.set_active_liquid(self._prepared_liquid or self._reward_type_var.get())
+            self._dispatcher.set_active_liquid(self._prepared_liquid or self._center_liquid())
         except Exception:
             pass
 
@@ -633,7 +643,7 @@ class SessionControlView:
         if counted:
             try:
                 ul = reward_volume.reward_volume_ul(
-                    ms, port=port, liquid=self._prepared_liquid or self._reward_type_var.get())
+                    ms, port=port, liquid=self._prepared_liquid or self._center_liquid())
             except Exception:
                 ul = None
         trial = self._current_trial_index()
@@ -1113,25 +1123,18 @@ class SessionControlView:
                   wraplength=360, justify="left").grid(
             row=1, column=0, columnspan=3, sticky="w", padx=6, pady=(0, 4))
 
-        # Sticky metadata row (trainer / reward type + auto-derived stage with an
-        # optional sub-stage override), kept to a single grid row so the
-        # full-height Rig view gains minimal height (docs/decisions/0079). The
-        # small widgets pack inside a sub-frame; trainer + reward type persist
-        # across sessions, stage is re-derived each time.
+        # Sticky metadata row (trainer + auto-derived stage with an optional
+        # sub-stage override), kept to a single grid row so the full-height
+        # Rig view gains minimal height (docs/decisions/0079). The small
+        # widgets pack inside a sub-frame; the trainer persists across
+        # sessions, stage is re-derived each time.
         meta = ttk.Frame(root)
         meta.grid(row=2, column=0, columnspan=3, sticky="w", padx=6, pady=(0, 4))
         ttk.Label(meta, text="Trainer",
                   font=("TkDefaultFont", 8)).pack(side="left")
         ttk.Entry(meta, textvariable=self._trainer_var, width=8).pack(
             side="left", padx=(2, 8))
-        ttk.Label(meta, text="Reward",
-                  font=("TkDefaultFont", 8)).pack(side="left")
-        # Editable combobox pre-filled with the known reward liquids, but still
-        # free-typeable so any log label is allowed; the value also drives volume
-        # accounting via the dispatcher's active liquid (docs/decisions/0091).
-        self._reward_box = ttk.Combobox(meta, textvariable=self._reward_type_var,
-                                        values=[liquid_label(t) for t in KNOWN_LIQUIDS], width=12)
-        self._reward_box.pack(side="left", padx=(2, 8))
+        # The reward liquids are declared per valve on the Task tab (ADR-0306).
         ttk.Label(meta, text="Stage",
                   font=("TkDefaultFont", 8)).pack(side="left")
         ttk.Label(meta, textvariable=self._stage_var,
@@ -1844,7 +1847,7 @@ class SessionControlView:
     def _session_metadata(self, session_id, tags, liquid):
         return session_meta.build(
             session_id, trainer=self._trainer_var.get(),
-            reward_type=liquid or self._reward_type_var.get(),
+            reward_type=liquid or self._center_liquid(),
             auto_stage=self._derive_stage(tags.session_mode),
             stage_override=self._stage_override_var.get(), tags=tags)
 
@@ -1861,6 +1864,15 @@ class SessionControlView:
         path = os.path.join(config_dir, SESSION_META_FILENAME)
         self._atomic_write(path, meta.render())
         self._set_stream_path(SESSION_META_STREAM_KEY, path)
+
+    def _write_valve_liquids(self, config_dir: str, prepared) -> None:
+        """Freeze the locked valve grid and the task's reward valves into
+        config/valve_liquids.json, every session mode (ADR-0306)."""
+        ports = session_plan.reward_ports(prepared.proposed) if prepared else ()
+        path = os.path.join(config_dir, valve_liquids.FILENAME)
+        self._atomic_write(path, valve_liquids.render(
+            self._liquids.get(), session_id=self._session_id, task_valves=ports))
+        self._set_stream_path(VALVE_LIQUIDS_STREAM_KEY, path)
 
     def _review_start(self, task, refusal=None, reason="") -> bool:
         """Refresh the preview and require a new click; never accept a different plan."""
@@ -1902,7 +1914,7 @@ class SessionControlView:
             self._review_start(task, reason=checks.problem)
             return
 
-        raw_liquid = self._reward_type_var.get()
+        liquids = self._liquids.get()
         raw_animal = (self._animal_text() or self._learned_animal or "").strip()
         animal, id_warning = self._resolve_animal_id(raw_animal)
         # Bench / Test Run (docs/decisions/0254): fixed here until Stop. A
@@ -1918,7 +1930,7 @@ class SessionControlView:
             try:
                 if (self._selected_mode() != mode or self._display_bench() != bench
                         or (self._animal_text() or self._learned_animal or "").strip() != raw_animal
-                        or self._reward_type_var.get() != raw_liquid):
+                        or self._liquids.get() != liquids):
                     return self._review_start(task)
                 blocked = session_start.start_refusal(
                     mode, firmware_mode=self._firmware_mode)
@@ -1932,7 +1944,6 @@ class SessionControlView:
                         or prepared.proposed.selection.task != mode
                         or prepared.proposed.selection.animal != animal
                         or self._animal_text() != raw_animal
-                        or declared_liquid(raw_liquid) != prepared.proposed.values()["liquid"]
                         or not task.preview_matches(prepared)):
                     return self._review_start(task)
             except Exception as exc:
@@ -2009,8 +2020,7 @@ class SessionControlView:
         extra = f"  [{'; '.join(notes)}]" if notes else ""
         self._set_status(f"ACTIVE  {self._session_id}{extra}")
         # A failed attempt must not change tomorrow's defaults (ADR-0243).
-        paths.write_prefs(trainer=self._trainer_var.get().strip(),
-                          reward_type=self._reward_type_var.get().strip())
+        paths.write_prefs(trainer=self._trainer_var.get().strip())
 
     def _open_recording(self, task, prepared, session_id, folder, animal, session_date,
                         pre_state, bench, id_warning, task_errors_before):
@@ -2029,7 +2039,7 @@ class SessionControlView:
             missing = frozen.keys() - set(snapshot["present"])
             if missing:
                 raise OSError("Missing prepared evidence: " + ", ".join(sorted(missing)))
-            self._reward_box.configure(state="disabled")
+        self._liquids.lock(True)
         self._prepared_liquid = liquid
         self._apply_active_liquid()
         self._session_id = session_id
@@ -2123,6 +2133,7 @@ class SessionControlView:
         if state_note:
             notes.append(state_note)
         self._write_session_meta(config_dir)
+        self._write_valve_liquids(config_dir, prepared)
         # Open the per-session serial file: the COMPLETE verbatim stream received
         # between Start and Stop (docs/decisions/0178), so the bundle carries its
         # own full serial log rather than pointing at the separate rig_logger.py
@@ -2205,7 +2216,7 @@ class SessionControlView:
         self._session_dir = self._video_dir = self._session_tags = None
         self._session_id = ""
         self._prepared_liquid = None
-        self._reward_box.configure(state="normal")
+        self._liquids.lock(False)
         self._apply_active_liquid()
         self._notelog = pending_notes
         self._refresh_notes_button()
@@ -2304,9 +2315,9 @@ class SessionControlView:
 
         self._active = False
         self._stopping_at = None
+        self._liquids.lock(False)
         if self._prepared_liquid:
             self._prepared_liquid = None
-            self._reward_box.configure(state="normal")
             self._apply_active_liquid()
         try:
             self._start_btn.configure(text="Start session")
@@ -2650,7 +2661,7 @@ class SessionControlView:
             summary = session_summary.build_summary(
                 session_id=self._session_id, animal=self._manifest.animal,
                 t0=self._manifest.t0, t_end=self._manifest.t_end,
-                notes=notes, reward_liquid=self._prepared_liquid or self._reward_type_var.get(),
+                notes=notes, reward_liquid=self._prepared_liquid or self._center_liquid(),
                 manual_pulses=self._operator_pulses, **inputs)
             self._last_summary = summary
             summary_dir = os.path.join(self._session_dir, SUMMARY_SUBDIR)

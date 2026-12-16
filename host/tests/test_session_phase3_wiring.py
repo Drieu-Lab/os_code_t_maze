@@ -31,6 +31,7 @@ from unittest import mock
 from tmaze.paths import host_dir
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
+from tmaze.core.reward import valve_liquids
 from tmaze.core.session import (session_meta, session_start, task_interface,
                                 task_summary)
 from tmaze.core.session.session_notes import (
@@ -211,7 +212,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.addCleanup(self.root.destroy)
         self.addCleanup(self.session.close)
         self.addCleanup(self.phase3.close)
-        self.session._reward_type_var.set("10% sucrose")
+        self.session.reward_declaration().set(valve_liquids.default_grid("10% sucrose"))
         self.phase3._refresh_preview()
 
     # ------------------------------------------------------------- helpers
@@ -291,7 +292,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.phase3._edit_session()
 
     def _liquid_in_the_line(self, liquid):
-        self.session._reward_type_var.set(liquid)
+        self.session.reward_declaration().set(valve_liquids.default_grid(liquid))
 
     def test_roster_reloaded_at_preview_not_mid_recording(self):
         self._roster_file([{"id": "600", "daily_water_ml": 9, "high_tone_is_left": False}])
@@ -2140,6 +2141,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self.assertLess(self.phase3._act_snapshot.reward_pulse_ms, 365)
 
     def test_raw_declaration_must_match_even_if_dispatcher_has_a_default(self):
+        # An unclear remembered choice leaves center R2 empty (ADR-0306).
         for invalid in ("", "sucrose", "water", "juice"):
             with self.subTest(liquid=invalid):
                 self._liquid_in_the_line(invalid)
@@ -2150,6 +2152,61 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._liquid_in_the_line("10% sucrose")
         self._prepare()
         self.assertIsNotNone(self.phase3.start_checks().prepared)
+
+    def test_valve_grid_reaches_preview_bundle_and_readout(self):
+        """docs/decisions/0306: only center R2 feeds Phase 3; R1/R3 are
+        recorded but do not change the plan; the readout names the task valve."""
+        from tmaze.ui.valve_liquids_view import LiquidsReadout
+        liquids = self.session.reward_declaration()
+        grid = valve_liquids.default_grid("10% sucrose").with_cell("center", "R1", "water")
+        liquids.set(grid)
+        self._prepare()
+        shown = self.phase3._preview.current
+        self.assertEqual(shown.proposed.values()["loaded"], {"2": "10% sucrose"})
+        readout = LiquidsReadout(self.root, liquids, self.phase3.reward_valves,
+                                 measured=lambda: {("center", "R2", "sucrose_10pct")})
+        self.addCleanup(readout.close)
+        self.assertEqual(readout.text.get(), "Task reward: center R2 · 10% sucrose · "
+                                             "calibrated (+1 other loaded valve)")
+        liquids.set(grid.with_cell("center", "R2", None))
+        self.assertIn("not ready", readout.text.get())
+        self.assertIsNone(self.phase3._preview.current)
+        liquids.set(grid)
+        self._prepare()
+        folder = self._start_at(0)
+        with open(os.path.join(folder, "config", valve_liquids.FILENAME), encoding="utf-8") as fh:
+            self.assertEqual(valve_liquids.parse(fh.read()), (grid, ["center"]))
+        self.session._stop_session()
+        from tmaze.core.session import bundle_audit
+        from tmaze.core.session.bundle_audit_inputs import load_inputs
+        audit = bundle_audit.audit_bundle(load_inputs(folder))
+        self.assertEqual([i.key for i in audit.issues if i.check == "valves"], [])
+        self.assertNotIn("valves", audit.not_checked)
+
+    def test_liquids_dialog_saves_to_this_pc_and_refuses_while_recording(self):
+        from tmaze import paths
+        from tmaze.ui.valve_liquids_view import LiquidsDialog
+        liquids = self.session.reward_declaration()
+        dialog = LiquidsDialog(self.root, liquids, measured=lambda: set())
+        dialog.vars[("center", "R2")].set("water")
+        dialog.vars[("right", "R3")].set("10% sucrose")
+        self.assertTrue(dialog.save())
+        expected = valve_liquids.ValveLiquids({("center", "R2"): "water",
+                                               ("right", "R3"): "sucrose_10pct"})
+        self.assertEqual(liquids.get(), expected)
+        prefs = paths.read_prefs()
+        self.assertEqual(valve_liquids.from_prefs(prefs), expected)
+        self.assertEqual(prefs["reward_type"], "water")
+        self._liquid_in_the_line("10% sucrose")
+        self._prepare()
+        self._start_at(0)
+        dialog = LiquidsDialog(self.root, liquids, measured=lambda: set())
+        dialog.vars[("center", "R2")].set("water")
+        with mock.patch("tmaze.ui.valve_liquids_view.messagebox.showinfo") as info:
+            self.assertFalse(dialog.save())
+        info.assert_called_once()
+        self.assertEqual(liquids.get(), valve_liquids.default_grid("10% sucrose"))
+        dialog.win.destroy()
 
     def test_water_seed_point_is_not_a_measured_curve(self):
         cfg = json.loads(self.cfg_bytes_at_setup)
@@ -2444,7 +2501,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
                             f"session_summary_{self.session._session_id}.json")
         with open(path, encoding="utf-8") as fh:
             summary = json.load(fh)
-        liquid = self.session._reward_type_var.get()
+        liquid = self.session.reward_declaration().get().center_label()
         expected = (rv.reward_volume_ul(300, port=2, liquid=liquid)
                     + rv.reward_volume_ul(300, port=0, liquid=liquid))
         self.assertEqual(summary["manual_water"],
@@ -2552,7 +2609,9 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._liquid_in_the_line("10% sucrose")
         self._prepare()
         self._start_at(0)
-        self._liquid_in_the_line("water")  # even a late write cannot change this run
+        # The grid is locked from Start to Stop (ADR-0306).
+        with self.assertRaises(RuntimeError):
+            self._liquid_in_the_line("water")
         self.assertEqual(disp.active_liquid, "sucrose_10pct")
         self._run_correct_trial()
         self.assertEqual(self.phase3._reward_count, 1)

@@ -297,6 +297,14 @@ class TestMeasuredRowsOnly(_CalFile):
         self.assertFalse(rv.has_measured_curve(2, "water"))
         self.assertTrue(rv.has_measured_curve(2, "sucrose_10pct"))
 
+    def test_another_valve_does_not_measure_the_task_valve(self):
+        self.load([CalibrationPoint("center", "water", 300, 50.0),
+                   CalibrationPoint("center", "water", 300, 72.0,
+                                    n_pulses=10, valve="R1")])
+        self.assertFalse(rv.has_measured_curve(2, "water"))
+        self.assertAlmostEqual(
+            rv.reward_volume_ul(300, port=2, liquid="water"), 50.0)
+
     def test_real_file_unchanged(self):
         rv._CALIBRATION_PATH = None
         rv.reload_calibration()
@@ -320,8 +328,8 @@ class TestCannotSizeText(_CalFile):
                                 "reward for rat 600"),
             "reward_calibration.csv has no measured curve for water at the "
             "center port, so the 70 uL reward for rat 600 cannot be sized. "
-            "Check the Reward field (Session panel) names the liquid in the "
-            "line, or measure that liquid with reward_calibrate.")
+            "Check the port's R2 in Liquids... (Task tab) names the liquid in "
+            "the line, or measure that liquid with reward_calibrate.")
 
     def test_no_positive_width(self):
         self.assertEqual(

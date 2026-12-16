@@ -2559,10 +2559,20 @@ class Phase3ControlView(VisionActuator):
         else:
             config_problems.resolve(path.name)
 
-    def bind_liquid(self, variable):
-        self._liquid_var = variable
-        variable.trace_add("write", self._liquid_changed)
+    def bind_liquid(self, declarations):
+        """The Task tab's valve grid; the plan reads each port's R2 (ADR-0306)."""
+        self._liquid_var = declarations
+        declarations.add_listener(self._liquid_changed)
         self._refresh_preview()
+
+    def reward_valves(self):
+        """For the Task-tab readout: ``(ports, liquid)`` of the preview, or
+        the reason there is none (ADR-0306)."""
+        shown = self._preview.current
+        if shown is None:
+            return getattr(self, "_problem", "")
+        plan = shown.proposed
+        return session_plan.reward_ports(plan), plan.values()["liquid"]
 
     def _liquid_changed(self, *_):
         if self._session_id:
@@ -2696,8 +2706,8 @@ class Phase3ControlView(VisionActuator):
 
         try:
             if self._liquid_var is None:
-                raise ValueError("Declare the loaded liquid in Session")
-            shown = self._preview.refresh(loaded={2: self._liquid_var.get()},
+                raise ValueError("Declare the reward liquids (Task tab, Liquids...)")
+            shown = self._preview.refresh(loaded=self._liquid_var.get().loaded_ports(),
                                           read_edits=read_edits if preserve_text else None)
         except ValueError as exc:
             self._next = None
@@ -3483,7 +3493,8 @@ class Phase3ControlView(VisionActuator):
         return StartChecks(prepared=shown, problem=self._stimulus_block() or "")
 
     def preview_matches(self, shown) -> bool:
-        return self._preview.matches_start(shown, self._selection_now(), {2: self._liquid_var.get()})
+        return self._preview.matches_start(shown, self._selection_now(),
+                                           self._liquid_var.get().loaded_ports())
 
     def install_plan(self, shown):
         use_prepared_calibration(dict(shown.proposed.inputs)["reward_calibration.csv"])

@@ -27,6 +27,7 @@ from typing import Dict, Optional, Set, Tuple
 
 from tmaze.core.reward.reward_calibration import (
     DEFAULT_REWARD_LIQUID,
+    TASK_VALVE,
     default_calibration_path,
     liquid_label,
     measured_curves,
@@ -93,6 +94,7 @@ def reload_calibration(path=None) -> int:
     if path is not None:
         _CALIBRATION_PATH = path
     points, skipped = read_points_counted(calibration_path())
+    points = [pt for pt in points if pt.valve == TASK_VALVE]
     _MEASURED = {(pt.port, pt.liquid) for pt in points if pt.n_pulses > 0}
     _CALIBRATION = to_lookup(
         pt for pt in points
@@ -330,8 +332,8 @@ def cannot_size_text(width: VolumeWidth, target_ul: float, port: str | int,
     if not width.measured:
         return (f"{unmeasured_curve_text(port, liquid)}, so the "
                 f"{float(target_ul):g} uL {what} cannot be sized. Check the "
-                "Reward field (Session panel) names the liquid in the line, "
-                "or measure that liquid with reward_calibrate.")
+                "port's R2 in Liquids... (Task tab) names the liquid in the "
+                "line, or measure that liquid with reward_calibrate.")
     if width.pulse_ms is None:
         return (f"{no_positive_width_text(target_ul, port, liquid)}, so the "
                 f"{what} cannot be sized. Check that liquid's rows in "

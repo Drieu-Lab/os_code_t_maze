@@ -894,8 +894,8 @@ def main() -> int:
     task_ref = {}
     phase3_ref = {}
     # The shared reward dispatcher is captured (created inside make_task) so the
-    # Session panel can push the "Reward" field's liquid to it as the active liquid
-    # for per-fire volume accounting (ADR-0091).
+    # Session panel can push center R2's declared liquid to it as the active
+    # liquid for per-fire volume accounting (ADR-0091, ADR-0306).
     dispatcher_ref = {}
     # The Session panel is captured too, so the behavior panel can read its
     # Start/Stop session clock for the Phase 3 session line (ADR-0060).
@@ -1191,8 +1191,8 @@ def main() -> int:
 
     # Current training mode, reflected from the firmware's 0,MODE,<name> lines.
     mode_var = tk.StringVar(value="Mode: (unknown)")
-    # The tally scores each echoed pulse on the liquid the Session panel's
-    # "Reward" field pushed into the shared dispatcher (docs/decisions/0238).
+    # The tally scores each echoed pulse on the liquid the Session panel
+    # pushed into the shared dispatcher (docs/decisions/0238, 0306).
     def active_liquid():
         disp = dispatcher_ref.get("disp")
         return disp.active_liquid if disp is not None else None
@@ -1421,6 +1421,9 @@ def main() -> int:
         rules = getattr(task_ref.get("task"), "rules", None)
         if rules is not None:
             rules.bind_liquid(session.reward_declaration())
+        bind_liquids = getattr(task_ref.get("task"), "bind_liquids", None)
+        if bind_liquids is not None:
+            bind_liquids(session.reward_declaration())
         session.widget().pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
         add_module(session)
         # Expose the session clock to the behavior panel's Phase 3 line (ADR-0060).

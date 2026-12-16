@@ -1,5 +1,5 @@
 {
-  "format_version": 9,
+  "format_version": 10,
   "proto": 14,
   "firmware_proto": 8,
   "sensor_polarity": "corrected",
@@ -237,6 +237,10 @@
     "session_meta": {
       "path": "config/session_meta.json",
       "what": "trainer, stage and reward settings for this session"
+    },
+    "valve_liquids": {
+      "path": "config/valve_liquids.json",
+      "what": "the liquid declared in each reward valve at Start (valves.<port>.R1-R3; null = empty) and task_valves, the port + valve the task rewards from (none in a Free Recording). Format 10+; before, only the settings' loaded map existed and it means R2 (docs/decisions/0306)"
     },
     "config_dir": {
       "path": "config/",

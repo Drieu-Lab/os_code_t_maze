@@ -24,6 +24,7 @@ from pathlib import Path
 
 from tmaze.core import protocol
 from tmaze.core.reward import reward_volume
+from tmaze.core.reward import valve_liquids
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.session import bundle_audit, session_registry, session_summary
 from tmaze.core.session.bundle_audit_inputs import load_inputs
@@ -214,6 +215,44 @@ class SessionFreeWiringTest(unittest.TestCase):
         for key in ("rules", "cue_mapping", "session_cap", "reward_policy"):
             self.assertNotIn(key, provenance)
 
+    def test_valve_liquids_are_recorded_and_locked(self):
+        """docs/decisions/0306: a Free Recording records every valve's liquid
+        and no task valve; the grid cannot change from Start to Stop."""
+        grid = valve_liquids.default_grid("10% sucrose").with_cell("left", "R1", "water")
+        liquids = self.session.reward_declaration()
+        liquids.set(grid)
+        self._serial("0,MODE,FREEROAM")
+        self.session._start_session()
+        self.assertTrue(liquids.locked)
+        with self.assertRaises(RuntimeError):
+            liquids.set(valve_liquids.default_grid("water"))
+        path = os.path.join(self.session._session_dir, "config", valve_liquids.FILENAME)
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(valve_liquids.parse(fh.read()), (grid, []))
+        self.assertEqual(self._manifest()["streams"][valve_liquids.STREAM_KEY],
+                         f"config/{valve_liquids.FILENAME}")
+        self.session._stop_session()
+        self.assertFalse(liquids.locked)
+        audit = bundle_audit.audit_bundle(load_inputs(self.session._session_dir))
+        self.assertEqual([(i.key, i.text) for i in audit.issues], [])
+        self.assertNotIn("valves", audit.not_checked)
+
+    def test_task_tab_readout_follows_the_controller(self):
+        task = TaskControlView(self.root, phase3_cls=None, rules_cls=None)
+        self.addCleanup(task.close)
+        task.bind_liquids(self.session.reward_declaration())
+        self.session.reward_declaration().set(valve_liquids.default_grid("10% sucrose"))
+        self.assertEqual(task.session_mode(), "free")
+        self.assertEqual(task.liquids.text.get(),
+                         "Manual only · center R2 10% sucrose · calibrated")
+        self._serial("0,MODE,FREEROAM")
+        self.session._start_session()
+        task.liquids.refresh()
+        self.assertEqual(str(task.liquids.button["state"]), "disabled")
+        self.session._stop_session()
+        task.liquids.refresh()
+        self.assertEqual(str(task.liquids.button["state"]), "normal")
+
     def test_hand_given_water_summary_audit_and_registry(self):
         self._serial("0,MODE,FREEROAM")
         self.session._start_session()
@@ -247,7 +286,7 @@ class SessionFreeWiringTest(unittest.TestCase):
         self.assertEqual(row["session_mode"], "free")
         self.assertEqual(row["stage"], "Free")
         per_pulse = reward_volume.reward_volume_ul(
-            300, port="center", liquid=self.session._reward_type_var.get())
+            300, port="center", liquid=self.session.reward_declaration().get().center_label())
         self.assertEqual(row["manual_reward_ml"],
                          round(round(2 * per_pulse, 1) / 1000.0, 3))
 

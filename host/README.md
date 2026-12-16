@@ -150,6 +150,7 @@ and Tk. Each module's docstring has the details.
 | `core/reward/` | What it is for |
 |--------|----------------|
 | `reward_calibration.py`, `reward_volume.py` | Measured pulse -> volume curves per liquid (ADR-0091); `width_for_volume` is the one volume -> valve time step both task tabs arm with, and says whether the curve was measured (ADR-0264); `cannot_size_text` is the refusal both tabs show, and a curve with measured rows ignores its seed rows (ADR-0270). |
+| `valve_liquids.py` | The liquid declared in each port's R1–R3 valve: the grid, its `rig_prefs.json` entry and `config/valve_liquids.json` file, the R2 port → liquid map the plan reads, and the Task-tab readout text (ADR-0306). |
 | `reward_dispatcher.py`, `reward_dispenser.py` | Shared reward sending and well visits; canceled primes cannot enable top-ups (ADR-0068, 0299). |
 | `first_reward.py` | A shaping profile's one-off first reward per recording (ADR-0272). |
 | `training_clock.py` | The training clock: starts at Start, subtracts pauses only, latches the first count or time limit that fires and reports the reason and times; supplied times only (ADR-0300). |
@@ -194,6 +195,7 @@ and Tk. Each module's docstring has the details.
 | `session_controller.py`, `rig_note_dialog.py` | Session owns task activation after confirming files and video, failed Start cleanup and bundle closure (ADR-0297, 0299); Rig note... popup. |
 | `tracker_view.py`, `maze_state_view.py`, `cue_calibration_view.py` | Setup sub-tabs. |
 | `task_view.py`, `rules_view.py`, `phase3_controller.py`, `trial_ribbon_view.py` | Task tab: the controller selector, the Rules and Phase 3 controllers, the trial ribbon. |
+| `valve_liquids_view.py` | Task tab: the **Liquids...** dialog, the task-valve readout line and the grid shared by Session and both controllers, locked from Start to Stop (ADR-0306). |
 | `session_preview_view.py` | Shared usual/proposed comparison, session edit actions, shaping setup guidance and cued schedule summary (ADR-0293–0294). |
 | `phase3_traces_view.py`, `phase3_choice_raster_view.py`, `metrics_style.py` | Metrics tab. |
 | `records_manager.py`, `rig_log_tab.py` | Records Manager and its Rig log tab. |

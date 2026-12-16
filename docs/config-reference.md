@@ -38,8 +38,10 @@ same animal and procedure keeps the other edits.
 - The prepared plan keeps the roster side and target through edits. The
   target never sizes a reward. Resolve any different old roster volume
   or pulse-only procedure explicitly before use.
-- Raw port declarations must match the procedure and a measured curve.
-  Use the exact label or token (`10% sucrose` / `sucrose_10pct`, `water`).
+- The liquid in R2 of each rewarded port (Task tab, **Liquids...**,
+  [ADR-0306](decisions/0306-declare-the-liquid-in-each-reward-valve.md))
+  must match the procedure and a measured R2 curve. The grid holds the
+  exact label (`10% sucrose`, `water`) or empty.
   The supplied water row is not measured. Active cues need a measured
   gain of 1–100% for each selected tone or for AM noise, even without a
   preset. Zero mutes the sound and blocks preparation. Inactive sounds
@@ -101,10 +103,11 @@ set its cue mapping and save. Leave **Procedure** blank to follow the roster.
 1. **Reward:** the selected shaping rule or cued procedure supplies the
    usual `reward_ul`. An old roster volume must match that **usual** value,
    even if **Edit this session** changes today's volume. The measured
-   curve for the port and declared liquid supplies `pulse_ms` (70 µL gives
-   365 ms on the supplied center sucrose curve). Never use a typed width,
-   `daily_water_ml` or `water_at_chance_fraction` to size a prepared reward.
-   Check **Reward** and each used port against what is physically loaded.
+   curve for the port's R2 valve and its declared liquid supplies `pulse_ms`
+   (70 µL gives 365 ms on the supplied center sucrose curve). Never use a
+   typed width, `daily_water_ml` or `water_at_chance_fraction` to size a
+   prepared reward. Check the **Task reward** line and **Liquids...**
+   against what is physically loaded.
    Changing a field or calibration after Start cannot resize a running reward.
 2. **HIGH tone / FAST noise side:** `animals.json` `high_tone_is_left`
    wins. A named procedure requires that mapping. Only the base procedure
@@ -244,8 +247,11 @@ Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
 
 **`host/reward_calibration.csv`** (tracked; in the bundle from WP-3C4, beside
 the resolved pulse width and its source). Measured dispensed volume per
-pulse width, per port and liquid.
-- Edit: `python -m tmaze.tools.reward_calibrate` (never with a rat on the maze).
+pulse width, per port, valve and liquid. Schema 2 adds the `valve` column
+(`R1`/`R2`/`R3`; blank = `R2`, so older files read unchanged). Only R2 rows
+size task rewards; R1/R3 rows only mark those valves calibrated (ADR-0306).
+- Edit: `python -m tmaze.tools.reward_calibrate [--valve R1|R2|R3]` (never
+  with a rat on the maze).
 - Invalid calibration rows block preparation. Check the named row before Start.
 
 **`resources:records/animal/animals.json`** (records repo; not in the bundle;
@@ -319,8 +325,10 @@ in `host/machine_local.json` (below), not by editing these files.
 
 - **`host/rig_prefs.json`** (**git-ignored**, this PC only): where the rig
   writes (`recordings_base`), the low-disk warning (`low_disk_warn_gb`, 40 GB
-  default), and the remembered Trainer / Reward. Edit with **Storage...** on
-  the Session panel. Unreadable: defaults are used, it is listed at start-up,
+  default), the remembered Trainer, and `valve_liquids`, the Task tab's
+  per-valve liquid grid (ADR-0306; `reward_type` mirrors center R2 and seeds
+  it when the grid is absent). Edit the folder with **Storage...** on the
+  Session panel and the grid with **Liquids...** on the Task tab. Unreadable: defaults are used, it is listed at start-up,
   and the rig won't overwrite it.
 - **`host/recordings_roots.json`** (tracked): where the Records Manager and the
   offline tools look for sessions: `primary` (`null` = the rig's write folder)

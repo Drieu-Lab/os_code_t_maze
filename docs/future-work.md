@@ -150,7 +150,7 @@ criteria).
 | [FW-0101](#fw-0101-note-a-quick-untick-and-re-tick-of-arm-during-a-recording) | Note a quick untick + re-tick of Arm during a recording (resume note and "settings not applied" warning, as for a slow one) | `ui/phase3_controller.py` | Proposed |
 | [FW-0102](#fw-0102-summary-and-bundle-checker-for-a-recording-that-contains-a-restart) | Summary and bundle checker for a recording that contains a Restart (checker reads only the first trial file; the cued block covers the last run) | `core/session/session_summary.py`, `core/session/bundle_audit.py` | Proposed |
 | [FW-0103](#fw-0103-refuse-a-cued-reward-volume-without-a-measured-curve) | Refuse a cued reward volume (and flag the summary's water estimate) when the calibration has no measured curve for that port and liquid | `ui/phase3_controller.py`, `core/reward/reward_volume.py` | Done (ADR-0270; summary flag dropped) |
-| [FW-0104](#fw-0104-lock-the-reward-field-once-a-task-is-armed) | Lock the Session panel's Reward field (or refuse Start) once a task has sized its reward for a liquid | `ui/session_controller.py`, `ui/rules_view.py` | Proposed |
+| [FW-0104](#fw-0104-lock-the-reward-field-once-a-task-is-armed) | Lock the Session panel's Reward field (or refuse Start) once a task has sized its reward for a liquid | `ui/session_controller.py`, `ui/rules_view.py` | Done (ADR-0306; Animal ID note open) |
 | [FW-0105](#fw-0105-rename-free-roam-now-that-it-is-the-only-mode-in-use) | Rename "Free Roam" (screen words on the PC; serial-line words at a reflash, with FW-0068): the name no longer says what the mode is for | `ui/experiment_control.py`, `ui/rules_view.py`, `ui/phase3_controller.py`, `core/session/session_start.py`, firmware, docs | Proposed |
 | [FW-0106](#fw-0106-one-water-target-sentence-for-the-summary-and-the-cap-banner) | One water-target sentence for the session summary and the cap banner (the summary keeps its own copy of `format_water_target`'s words) | `core/session/session_summary.py`, `core/phase3/session_cap.py` | Proposed |
 | [FW-0107](#fw-0107-one-shared-roster-with-a-snapshot-per-task-tab) | One shared roster with a snapshot per task tab, instead of three copies of `animals.json` in the window | `core/reward/arm_inputs.py`, `ui/phase3_controller.py`, `ui/rules_view.py`, `ui/session_controller.py` | Proposed |
@@ -4571,7 +4571,11 @@ agreement and an ADR.
 
 ### FW-0104: Lock the Reward field once a task is armed
 
-- **Status:** Proposed
+- **Status:** Done for the Reward field by
+  [ADR-0306](decisions/0306-declare-the-liquid-in-each-reward-valve.md): the
+  field is replaced by the Task tab's valve grid, a change refreshes the
+  preview and the grid is locked from Start to Stop. The Animal ID box note
+  added 2026-12-10 below is still open.
 - **Date added:** 2026-12-09
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/ui/session_controller.py` (Reward field),

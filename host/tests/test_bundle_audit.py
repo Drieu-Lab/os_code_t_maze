@@ -10,6 +10,7 @@ import json
 import os
 import unittest
 
+from tmaze.core.reward import valve_liquids
 from tmaze.core.session import bundle_audit as ba
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 
@@ -90,6 +91,8 @@ def good_bundle(n_trials=3, manual=1) -> ba.BundleInputs:
                                    "incomplete": 0, "queue_drops": 0}}
     # The hand-given pulses plus one drain press, which is not counted.
     b.manual_pulse_rows = [{"counted": "1"} for _ in range(manual)] + [{"counted": "0"}]
+    b.valve_liquids = valve_liquids.render(valve_liquids.default_grid("10% sucrose"),
+                                           session_id=SID, task_valves=["center"])
     return b
 
 
@@ -510,7 +513,67 @@ def mode_bundle(mode: str, *, rule_pulses=0, manual=1, task_stream=None,
     b.summary = {"schema_version": 8, "manual_water": {"pulses": manual}}
     if pulses is not None:
         b.summary["estimated_water"] = {"pulses": pulses}
+    if mode in ("free", "passive"):
+        b.valve_liquids = valve_liquids.render(valve_liquids.default_grid("10% sucrose"),
+                                               session_id=SID, task_valves=[])
     return b
+
+
+def plan_with(loaded, liquid="sucrose_10pct"):
+    """The part of a verified plan record the valve check reads."""
+    return {"loaded": loaded,
+            "settings": [{"setting": "protocol.reward_liquid", "value": liquid}]}
+
+
+class TestValveLiquids(unittest.TestCase):
+    """docs/decisions/0306: the grid frozen at Start agrees with the plan."""
+
+    def setUp(self):
+        self.grid = valve_liquids.default_grid("10% sucrose")
+
+    def audit(self, *, grid=None, ports=("center",), plan=None, mode=None):
+        b = mode_bundle(mode, manual=0) if mode else good_bundle()
+        b.valve_liquids = valve_liquids.render(grid or self.grid, session_id=SID,
+                                               task_valves=list(ports))
+        b.plan = plan
+        return ba.check_valve_liquids(b, SID)
+
+    def test_older_bundle_is_not_checked(self):
+        b = good_bundle()
+        b.valve_liquids = None
+        a = ba.audit_bundle(b)
+        self.assertEqual(a.issues, [])
+        self.assertIn("format < 10", a.not_checked["valves"])
+
+    def test_matching_plan_is_ok(self):
+        # A record's port-only map (string keys after JSON) is R2.
+        self.assertEqual(self.audit(plan=plan_with({"2": "10% sucrose"})), ([], None))
+
+    def test_r2_differs_from_the_plan(self):
+        issues, _ = self.audit(plan=plan_with({"2": "10% sucrose", "0": "water"}))
+        self.assertEqual([i.key.rsplit(":", 1)[1] for i in issues], ["left"])
+
+    def test_task_valve_must_hold_the_procedure_liquid(self):
+        grid = self.grid.with_cell("left", "R2", "water")
+        issues, _ = self.audit(grid=grid, ports=("left",),
+                               plan=plan_with({"2": "10% sucrose", "0": "water"}))
+        self.assertEqual([i.key.split(":", 2)[2] for i in issues], ["task:left"])
+
+    def test_other_valves_do_not_change_the_plan(self):
+        grid = self.grid.with_cell("left", "R1", "water").with_cell("center", "R3", "water")
+        self.assertEqual(self.audit(grid=grid, plan=plan_with({"2": "10% sucrose"})),
+                         ([], None))
+
+    def test_free_recording_has_no_task_valve(self):
+        self.assertEqual(self.audit(mode="free", ports=()), ([], None))
+        issues, _ = self.audit(mode="free")
+        self.assertEqual([i.key.split(":", 2)[2] for i in issues], ["free_task_valve"])
+
+    def test_unreadable_file_is_an_error(self):
+        b = good_bundle()
+        b.valve_liquids = '{"schema_version": 1, "valves": {"center": {}}}'
+        issues, _ = ba.check_valve_liquids(b, SID)
+        self.assertEqual([i.key.split(":", 2)[2] for i in issues], ["unreadable"])
 
 
 class TestSessionModes(unittest.TestCase):

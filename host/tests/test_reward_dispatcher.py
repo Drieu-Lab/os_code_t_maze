@@ -220,7 +220,7 @@ class TestRulesAndPhase3Parity(unittest.TestCase):
 
 class TestActiveLiquid(unittest.TestCase):
     """ADR-0091: each fire is scored against the dispatcher's active liquid, so
-    switching liquids (from the Session panel) picks the matching curve."""
+    switching liquids (Task tab, Liquids...) picks the matching curve."""
 
     def test_default_active_liquid(self):
         disp = RewardDispatcher(lambda _cmd: None)

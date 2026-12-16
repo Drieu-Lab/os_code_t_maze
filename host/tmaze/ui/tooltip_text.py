@@ -378,6 +378,15 @@ TIPS: Dict[str, Entry] = {
                        "no task, water by hand only). It is also the "
                        "kind of session Start records, and is locked while a "
                        "session is recording.",
+    "task.liquids": "Which liquid is in each reward valve (R1-R3 of the left, "
+                    "right and center ports); empty means nothing loaded. The "
+                    "task always rewards from R2. Saved on this PC, recorded in "
+                    "every session and locked from Start to Stop. A change "
+                    "after the preview needs a new preview (docs/decisions/0306).",
+    "task.liquids_readout": "The selected task's reward valve, its declared "
+                            "liquid and whether that valve is calibrated for it. "
+                            "Red: Start is refused until the declaration matches "
+                            "the procedure and has a measured curve.",
 
     # ---- phase3_controller.py: Phase 3 tab (host-owned cued task) ----
     "phase3.cue_stimulus": "What the choice and return cues sound like this "

@@ -19,6 +19,8 @@ in the summary - so they can be reconciled (docs/decisions/0204):
                 pulses, and each rewarded trial has its pulse;
 - ``manual``    the manual-pulse file's counted presses == the summary's
                 hand-given pulses (format 9+, docs/decisions/0257);
+- ``valves``    the valve liquids frozen at Start agree with the prepared plan
+                (format 10+, docs/decisions/0306);
 - ``cues`` / ``licks``  each trial's firmware-clock stamps exist in the capture
                 (they are copied from those lines, so the match is exact);
 - ``serial``    no lines dropped by the firmware (``TXDROP``), no silences
@@ -51,7 +53,8 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 from tmaze.core.cue_command import format_rate
 from tmaze.core.phase3 import phase3_log as p3
 from tmaze.core.phase3.phase3_config import to_trial_config
-from tmaze.core.reward.reward_calibration import normalize_port
+from tmaze.core.reward import valve_liquids
+from tmaze.core.reward.reward_calibration import TASK_VALVE, normalize_port
 from tmaze.core.session.settings_used import rows_to_nested
 from tmaze.core.session.session_meta import (MODE_FREE, MODE_PASSIVE,
                                              MODE_PHASE3, MODE_RULES,
@@ -143,6 +146,7 @@ class BundleInputs:
     firmware_proto: Optional[int] = None
     session_meta: Optional[dict] = None
     manual_pulse_rows: Optional[List[dict]] = None   # None = no manual-pulse file
+    valve_liquids: Optional[str] = None  # config/valve_liquids.json text; None = no file
     settings_error: Optional[str] = None
     settings_unknown: bool = False  # no identifiable format (ADR-0288)
     plan: Optional[dict] = None  # verified prepared settings only (ADR-0292)
@@ -680,6 +684,45 @@ def check_manual_pulses(b: BundleInputs, sid: str) -> Tuple[List[Issue], Optiona
     return [], None
 
 
+def check_valve_liquids(b: BundleInputs, sid: str) -> Tuple[List[Issue], Optional[str]]:
+    """The valve grid frozen at Start agrees with the prepared plan: each
+    port's R2 is the plan's ``loaded`` liquid, every task valve holds the
+    procedure's liquid, and a Free Recording has no task valve
+    (docs/decisions/0306)."""
+    if b.valve_liquids is None:
+        return [], "no valve declarations (format < 10, ADR-0306)"
+    try:
+        grid, task_ports = valve_liquids.parse(b.valve_liquids)
+    except (ValueError, TypeError, AttributeError) as exc:
+        return [_issue("valves", ERROR, sid, "unreadable",
+                       f"config/valve_liquids.json is unreadable: {exc}")], None
+    out = []
+    if b.tags.session_mode == MODE_FREE and task_ports:
+        out.append(_issue("valves", ERROR, sid, "free_task_valve",
+                          "a Free Recording lists a task reward valve"))
+    plan = b.plan
+    if not plan:
+        return out, None
+    try:
+        planned = valve_liquids.ValveLiquids.from_loaded(plan.get("loaded") or {})
+    except (ValueError, TypeError, IndexError) as exc:
+        return out + [_issue("valves", ERROR, sid, "plan_loaded",
+                             f"the plan's loaded liquids are unreadable: {exc}")], None
+    for port in valve_liquids.PORTS:
+        if grid.get(port, TASK_VALVE) != planned.get(port, TASK_VALVE):
+            out.append(_issue("valves", ERROR, sid, f"loaded:{port}",
+                              f"{port} {TASK_VALVE} differs between valve_liquids.json "
+                              "and the prepared plan"))
+    vals = {row["setting"]: row["value"] for row in plan.get("settings") or ()}
+    liquid = vals.get("protocol.reward_liquid")
+    for port in task_ports:
+        if grid.get(port, TASK_VALVE) != liquid:
+            out.append(_issue("valves", ERROR, sid, f"task:{port}",
+                              f"the task rewards from {port} {TASK_VALVE}, which does not "
+                              f"hold the procedure's {liquid}"))
+    return out, None
+
+
 def check_session_mode(b: BundleInputs, sid: str) -> List[Issue]:
     """An unknown ``session_mode`` label is reported; the bundle is then checked
     like a Phase 3 session (docs/decisions/0244)."""
@@ -850,6 +893,10 @@ def audit_bundle(b: BundleInputs) -> BundleAudit:
     res.issues += issues
     if why:
         res.not_checked["manual"] = why
+    issues, why = check_valve_liquids(b, sid)
+    res.issues += issues
+    if why:
+        res.not_checked["valves"] = why
     if b.summary is not None and b.trial_rows:
         res.issues += check_summary(b, sid)
     else:

@@ -27,6 +27,7 @@ import unittest.mock as mock
 from pathlib import Path
 
 from tmaze.core import protocol
+from tmaze.core.reward import valve_liquids
 from tmaze.core.records import daily_log, records_audit
 from tmaze.core.records.animals import AnimalRegistry
 from tmaze.core.session import session_registry
@@ -123,8 +124,8 @@ class SessionBenchWiringTest(unittest.TestCase):
                     self.root, tracker=_FakeTracker(), pipeline=_FakePipeline(),
                     animal_id=lambda: self.animal, animals_path=roster, send=lambda _: True)
                 self.addCleanup(rules.close)
-                self.session._reward_type_var.set("10% sucrose")
-                rules.bind_liquid(self.session._reward_type_var)
+                self.session.reward_declaration().set(valve_liquids.default_grid("10% sucrose"))
+                rules.bind_liquid(self.session.reward_declaration())
             rules = self.session._rules
             rules._form_changed()
             self.assertIsNotNone(rules._shown, rules._reward_var.get())

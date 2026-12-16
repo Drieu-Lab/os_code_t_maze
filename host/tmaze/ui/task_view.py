@@ -23,6 +23,9 @@ Why this exists:
     changed while a session is recording, so a bundle is one kind of session
     from Start to Stop. A third entry, "Free Recording", is a recording with
     no task: both workers stay closed (docs/decisions/0284).
+  - Under the Animal ID, a one-line readout of the selected task's reward
+    valve and its declared liquid, with the "Liquids..." button for the
+    whole valve grid (docs/decisions/0306).
 
 This module holds no task logic; it composes the two child controllers (built
 by dependency injection - the class objects are passed in by experiment_control,
@@ -54,6 +57,7 @@ from tmaze.core import runtime_errors
 from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 from tmaze.core.session.session_start import session_mode_label
 from tmaze.core.session.task_interface import shutdown_pending
+from tmaze.ui.valve_liquids_view import LiquidsReadout
 
 try:
     from tmaze.ui.tooltips import tip
@@ -119,6 +123,10 @@ class TaskControlView:
         animal = ttk.Entry(header, width=12, textvariable=self._animal_var)
         animal.pack(side=tk.LEFT, padx=(4, 12))
         tip(animal, "task.animal")
+        # The reward-valve liquids row, filled by bind_liquids (ADR-0306).
+        self._liquids_row = ttk.Frame(self.frame)
+        self._liquids_row.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(0, 2))
+        self.liquids: Optional[LiquidsReadout] = None
 
         self._body = ttk.Frame(self.frame)
         # The selector is built after the children so it can list only the ones
@@ -210,8 +218,24 @@ class TaskControlView:
                 self._selector_var.set(label)
                 self._show(label, recovery=True)
 
+    def bind_liquids(self, declarations) -> None:
+        """Show the selected task's reward valve and the Liquids... button
+        (ADR-0306). The Session panel owns the declarations."""
+        if self.liquids is None:
+            self.liquids = LiquidsReadout(self._liquids_row, declarations, self.reward_valves)
+            self.liquids.frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+    def reward_valves(self):
+        """``None`` for a Free Recording, else the selected task's answer."""
+        module = dict(self._panels).get(self._current_label)
+        if module is None or self.session_mode() == MODE_FREE:
+            return None
+        return module.reward_valves()
+
     def close(self) -> None:
         self._closed = True
+        if self.liquids is not None:
+            self.liquids.close()
         for _, module in self._panels:
             closer = getattr(module, "close", None)
             if callable(closer):
@@ -300,3 +324,5 @@ class TaskControlView:
                             padx=2, pady=2)
             else:
                 widget.pack_forget()
+        if self.liquids is not None:
+            self.liquids.refresh()

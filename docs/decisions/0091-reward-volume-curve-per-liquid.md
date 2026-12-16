@@ -4,7 +4,7 @@
 - **Date:** 2026-08-11
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/core/reward/reward_calibration.py` (new), `host/tmaze/core/reward/reward_volume.py`, `host/tmaze/core/reward/reward_dispatcher.py`, `host/tmaze/tools/reward_calibrate.py` (new), `host/tmaze/ui/session_controller.py`, `host/tmaze/ui/experiment_control.py`, `host/reward_calibration.csv` (new data file), `host/tests/test_reward_calibration.py` + `test_reward_volume.py` (new), `host/tests/test_reward_dispatcher.py`
-- **Supersedes / Superseded by:** Supersedes the single-point, in-code-constant calibration decision of [ADR-0019](0019-reward-volume-and-pulse-duration-logging.md) (the rest of 0019 - logging pulse duration on the wire, host-side volume tracking - still stands)
+- **Supersedes / Superseded by:** Supersedes the single-point, in-code-constant calibration decision of [ADR-0019](0019-reward-volume-and-pulse-duration-logging.md) (the rest of 0019 - logging pulse duration on the wire, host-side volume tracking - still stands). The Session panel's Reward field as the liquid source is superseded by ADR-0306, which also keys curves by valve.
 
 ## Context
 

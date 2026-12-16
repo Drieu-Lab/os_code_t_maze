@@ -4,7 +4,9 @@
 - **Date:** 2026-08-06
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/session_meta.py` (new pure core), `host/test_session_meta.py`, `host/session_meta.json` (sticky-defaults seed), `host/session_controller.py` (Session-panel fields + `config/session_meta.json` write), `PROGRAMS.md`
-- **Supersedes / Superseded by:** —
+- **Supersedes / Superseded by:** the Session panel's Reward field is
+  superseded by ADR-0306 (per-valve liquids on the Task tab; `reward_type`
+  is now center R2's liquid); the rest of this ADR stands.
 
 ## Context
 

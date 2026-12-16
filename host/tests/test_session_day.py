@@ -28,6 +28,7 @@ from tmaze.core import protocol
 from tmaze.core.maze_state import (
     CENTRAL_STEM, HUB, IN_WELL, LEFT_CHOICE, RIGHT_CHOICE, UP_STEM, RatState)
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
+from tmaze.core.reward import valve_liquids
 from tmaze.core.session import bundle_audit, session_config, session_registry, task_summary
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.io.rig_io import RigClient
@@ -277,7 +278,7 @@ class SessionDay(presets._Harness):
         p3._send = send
         p3._dispatcher = self.session._dispatcher = RewardDispatcher(
             send, clock=itertools.count(1, 5).__next__)
-        self.session._reward_type_var.set("10% sucrose")
+        self.session.reward_declaration().set(valve_liquids.default_grid("10% sucrose"))
         self.camera.write_files = True
 
     def _stop(self):
@@ -2073,7 +2074,7 @@ class SessionDay(presets._Harness):
     def test_liquid_changed_after_preparation(self):
         self._prepare()
         self.assertEqual(self.phase3._preview.current.proposed.values()["config"]["reward"]["pulse_ms"], 365)
-        self.session._reward_type_var.set("water")
+        self.session.reward_declaration().set(valve_liquids.default_grid("water"))
         self.assertEqual(self.phase3._dispatcher.active_liquid, "water")
         self.assertFalse(self.session.is_active())
         self.assertIsNone(self.phase3._preview.current)
@@ -2083,7 +2084,7 @@ class SessionDay(presets._Harness):
         self.assertFalse(list(Path(self.recordings).iterdir()))
         self._run_full_trial("left")
         self.assertFalse(any(c.startswith(("R", "CUE_ON")) for c in self.commands))
-        self.session._reward_type_var.set("10% sucrose")
+        self.session.reward_declaration().set(valve_liquids.default_grid("10% sucrose"))
         self._prepare()
         folder = self._start_at(0)
         self._run_correct_trial()

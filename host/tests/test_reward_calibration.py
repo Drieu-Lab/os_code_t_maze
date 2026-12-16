@@ -22,9 +22,13 @@ from tmaze.core.reward.reward_calibration import (
     count_skipped_rows,
     liquid_label,
     load_calibration,
+    measured_curves,
+    measured_valves,
     ml_to_ul,
     normalize_liquid,
     normalize_port,
+    normalize_valve,
+    points_from_lines,
     read_points,
     read_points_counted,
     to_lookup,
@@ -197,6 +201,60 @@ class TestCsvRoundTrip(unittest.TestCase):
         finally:
             reward_volume._CALIBRATION_PATH = before
             reward_volume.reload_calibration()
+
+
+_V1_HEADER = "port,liquid,pulse_ms,volume_ul,n_pulses,measured_ul,date,operator,notes\n"
+_V2_HEADER = "port,valve,liquid,pulse_ms,volume_ul,n_pulses,measured_ul,date,operator,notes\n"
+
+
+class TestValveColumn(unittest.TestCase):
+    """docs/decisions/0306: rows name their valve; no valve means R2, and
+    another valve never sizes an R2 reward."""
+
+    def test_v1_file_without_a_valve_is_r2(self):
+        data = (_V1_HEADER + "center,sucrose_10pct,300,45,50,2250,,,\n").encode()
+        self.assertEqual(measured_curves(data), {("center", "sucrose_10pct"): {300: 45.0}})
+        self.assertEqual(measured_valves(data), {("center", "R2", "sucrose_10pct")})
+        pts, skipped = points_from_lines(data.decode().splitlines())
+        self.assertEqual((pts[0].valve, skipped), ("R2", 0))
+
+    def test_other_valves_are_kept_apart(self):
+        data = (_V2_HEADER + "center,R2,sucrose_10pct,300,45,50,2250,,,\n"
+                "center,R1,sucrose_10pct,300,70,50,3500,,,\n"
+                "left,,water,300,60,50,3000,,,\n").encode()
+        self.assertEqual(measured_curves(data), {("center", "sucrose_10pct"): {300: 45.0},
+                                                 ("left", "water"): {300: 60.0}})
+        self.assertEqual(measured_curves(data, "R1"), {("center", "sucrose_10pct"): {300: 70.0}})
+        self.assertEqual(measured_valves(data), {("center", "R2", "sucrose_10pct"),
+                                                 ("center", "R1", "sucrose_10pct"),
+                                                 ("left", "R2", "water")})
+        pts, _ = points_from_lines(data.decode().splitlines())
+        self.assertEqual(to_lookup(pts)[("center", "sucrose_10pct")], {300: 45.0})
+
+    def test_same_point_on_two_valves_is_not_a_duplicate(self):
+        data = (_V2_HEADER + "center,R2,water,300,60,50,3000,,,\n"
+                "center,R3,water,300,40,50,2000,,,\n").encode()
+        self.assertEqual(measured_curves(data, "R3"), {("center", "water"): {300: 40.0}})
+        with self.assertRaises(ValueError):
+            measured_curves(data + b"center,,water,300,61,50,3050,,,\n")
+
+    def test_unknown_valve_is_refused_or_skipped(self):
+        data = (_V2_HEADER + "center,R4,water,300,60,50,3000,,,\n").encode()
+        with self.assertRaises(ValueError):
+            measured_curves(data)
+        self.assertEqual(points_from_lines(data.decode().splitlines()), ([], 1))
+        self.assertEqual(normalize_valve(" r1 "), "R1")
+
+    def test_writer_records_the_valve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cal.csv")
+            points = [CalibrationPoint("center", "water", 300, 60.0),
+                      CalibrationPoint("center", "water", 300, 40.0, valve="R3")]
+            write_points(path, upsert_points([], points))
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual(fh.read().splitlines()[1], _V2_HEADER.strip())
+            self.assertEqual({p.key() for p in read_points(path)},
+                             {("center", "R2", "water", 300), ("center", "R3", "water", 300)})
 
 
 if __name__ == "__main__":

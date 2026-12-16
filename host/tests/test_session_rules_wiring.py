@@ -43,6 +43,7 @@ from tmaze.core import protocol
 from tmaze.core import rules_defaults, runtime_errors, task_gate
 from tmaze.core.records.animals import AnimalRegistry
 from tmaze.core.reward import reward_volume, shaping_limit
+from tmaze.core.reward import valve_liquids
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.rules_engine import FireReward, Scale
 from tmaze.core.session import (
@@ -337,7 +338,7 @@ class SessionRulesWiringTest(unittest.TestCase):
             session_mode=lambda: self.mode, confirm=confirm)
         self.addCleanup(self.session.close)
         self.rules.bind_liquid(self.session.reward_declaration())
-        self.session._reward_type_var.set("10% sucrose")
+        self.session.reward_declaration().set(valve_liquids.default_grid("10% sucrose"))
 
     # ------------------------------------------------------------- helpers
     def _serial(self, line):
@@ -520,7 +521,7 @@ class SessionRulesWiringTest(unittest.TestCase):
 
     def test_a_liquid_without_a_curve_cannot_start(self):
         self._set_profile_reward_ul(70.0)
-        self.session._reward_type_var.set("water")
+        self.session.reward_declaration().set(valve_liquids.default_grid("water"))
         self._ready()
         self.session._start_session()
         self.assertFalse(self.session.is_active())
@@ -613,15 +614,15 @@ class SessionRulesWiringTest(unittest.TestCase):
         self._edit()
         self._editor_vars()["reward_ul"].set("50")
         self._ready()
-        reward = self.session._reward_type_var
-        reward.set("10% sucrose")
+        liquids = self.session.reward_declaration()
+        liquids.set(valve_liquids.default_grid("10% sucrose"))
         self.assertFalse(self.session.is_active())
         self.assertTrue(self.rules._shown.proposed.values()["edits"])
         self._ready()
-        reward.set("water")
+        liquids.set(valve_liquids.default_grid("water"))
         self.assertFalse(self.session.is_active())
         self.assertIsNone(self.rules._shown)
-        reward.set("10% sucrose")
+        liquids.set(valve_liquids.default_grid("10% sucrose"))
         self._ready()
         self.session._start_session()
         self.assertTrue(self.session.is_active())
@@ -1040,7 +1041,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         water = self._summary()["estimated_water"]
         self.assertEqual(water["pulses"], 2)
         self.assertEqual(water["by_ms"], {"300": 2})
-        liquid = self.session._reward_type_var.get()
+        liquid = self.session.reward_declaration().get().center_label()
         self.assertAlmostEqual(water["ul"], round(2 * reward_volume.reward_volume_ul(
             300, port="center", liquid=liquid), 1))
         rows = self._rules_csv()
@@ -1282,7 +1283,7 @@ class SessionRulesWiringTest(unittest.TestCase):
 
         row, _tags = session_registry.bundle_row(self.session._session_dir)
         per_pulse = reward_volume.reward_volume_ul(
-            300, port="center", liquid=self.session._reward_type_var.get())
+            300, port="center", liquid=self.session.reward_declaration().get().center_label())
         self.assertEqual(row["session_mode"], "rules")
         self.assertEqual(row["stage"], "Phase 2a")
         self.assertEqual(row["task_reward_ml"],
@@ -2857,7 +2858,7 @@ class SessionRulesWiringTest(unittest.TestCase):
             rules_cls=lambda *args, **kw: RulesControlView(*args, animals_path=self.roster_path, **kw))
         self.addCleanup(task.close)
         view = task.rules
-        view.bind_liquid(self.session._reward_type_var)
+        view.bind_liquid(self.session.reward_declaration())
         task._animal_var.set("600")
         for change in ("601", "", "6", "free"):
             view._edit_session()
@@ -3025,7 +3026,7 @@ class SessionRulesWiringTest(unittest.TestCase):
                 calibration.write_text(rows + new, encoding="utf-8")
                 if not changed:
                     reward_volume.reload_calibration(self.cal_path)
-                self.rules._ports[0].set("10% sucrose")
+                self._declare_left_r2("sucrose_10pct")
                 self._edit()
                 self._editor_vars()["port"].set(str(port))
                 self._start_walk()
@@ -3087,28 +3088,48 @@ class SessionRulesWiringTest(unittest.TestCase):
             self.rules._save_rules()
             self.assertEqual(self.rules._profiles[key]["session_limit"]["max_rewards"], 125)
 
-    def test_raw_port_declaration_required_even_if_dispatcher_normalizes(self):
-        for liquid in ("", "sucrose", "water"):
-            self.session._reward_type_var.set(liquid)
+    def _declare_left_r2(self, liquid):
+        decl = self.session.reward_declaration()
+        decl.set(decl.get().with_cell("left", "R2", liquid))
+
+    def test_port_r2_declaration_required(self):
+        # Empty or the wrong liquid in the task valve refuses Start (ADR-0306).
+        for liquid in ("", "water"):
+            self.session.reward_declaration().set(valve_liquids.default_grid(liquid))
             self._ready()
             self.session._start_session()
             self.assertFalse(self.session.is_active())
-        self.session._reward_type_var.set("10% sucrose")
+        self.session.reward_declaration().set(valve_liquids.default_grid("10% sucrose"))
         with open(self.cal_path, "a", encoding="utf-8") as fh:
             fh.write("left,sucrose_10pct,300,55,10,550,2026-12-15,RJ,\n")
             fh.write("left,sucrose_10pct,400,75,10,750,2026-12-15,RJ,\n")
         self._edit()
         self._editor_vars()["port"].set("0")
-        for liquid in ("", "water", "sucrose"):
-            self.rules._ports[0].set(liquid)
+        for liquid in (None, "water"):
+            self._declare_left_r2(liquid)
             self._ready()
             self.session._start_session()
             self.assertFalse(self.session.is_active())
-        self.rules._ports[0].set("10% sucrose")
+        # Sucrose in another left valve is not the task valve.
+        self._declare_left_r2(None)
+        decl = self.session.reward_declaration()
+        decl.set(decl.get().with_cell("left", "R1", "sucrose_10pct"))
+        self._ready()
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self._declare_left_r2("sucrose_10pct")
         self._ready()
         self.session._start_session()
         self.assertTrue(self.session.is_active())
         self.assertEqual(self.rules._prepared_rewards[0].port, 0)
+        grid = self.session.reward_declaration().get()
+        self.session._stop_session()
+        path = os.path.join(self.session._session_dir, "config", valve_liquids.FILENAME)
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(valve_liquids.parse(fh.read()), (grid, ["left"]))
+        audit = self._audit()
+        self.assertEqual([i.key for i in audit.issues if i.check == "valves"], [])
+        self.assertNotIn("valves", audit.not_checked)
 
     def test_the_editor_shows_the_values_that_run(self):
         """No display guesses: a field the file leaves out shows its table
@@ -3378,7 +3399,7 @@ class SessionRulesWiringTest(unittest.TestCase):
         for label, liquid, ul, want in (
                 ("wrong liquid", "water", "50", "Expected sucrose_10pct"),
                 ("zero", "sucrose_10pct", "0", "reward_ul")):
-            self.session._reward_type_var.set(liquid)
+            self.session.reward_declaration().set(valve_liquids.default_grid(liquid))
             self._edit()
             self._editor_vars()["reward_ul"].set(ul)
             self.showerror.reset_mock()

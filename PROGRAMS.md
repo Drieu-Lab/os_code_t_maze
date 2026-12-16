@@ -50,7 +50,7 @@ does this for you. The click-by-click day is in
 
 | Program | Description | Command |
 |---------|-------------|---------|
-| `reward_calibrate` | Guided bench measurement of the reward pulse-width -> volume curve, per liquid; needs the broker running (ADR-0091). | `python -m tmaze.tools.reward_calibrate [--liquid sucrose_10pct\|water] [--port center] [--dry-run]` |
+| `reward_calibrate` | Guided bench measurement of the reward pulse-width -> volume curve, per liquid and valve (R2 = the task valve); needs the broker running (ADR-0091, ADR-0306). | `python -m tmaze.tools.reward_calibrate [--liquid sucrose_10pct\|water] [--port center] [--valve R1\|R2\|R3] [--dry-run]` |
 | `blob_tracker_prototype` | Standalone OpenCV window for tuning the rat tracker and registering a rat model (ADR-0017, 0020). | `python -m tmaze.tools.blob_tracker_prototype [--source basler\|<file>\|<webcam#>] [--background <png>]` |
 | `maze_state_validate` | Beam-vs-vision agreement and latency check for the maze-state estimator (ADR-0025, 0045). | `python -m tmaze.tools.maze_state_validate --selftest` |
 | `sync_fit --map` | Builds the board-LED map `host/led_map.json` from a mapping session (ADR-0153, 0196). | `python -m tmaze.tools.sync_fit <bundle_dir> --map [--serial <rig_logger csv>]` |

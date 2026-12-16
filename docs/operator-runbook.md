@@ -89,6 +89,12 @@ is the only way to activate a task in dev. There is no Arm step
 ### 4. Task setup (Task tab)
 
 1. **Animal ID:** type the rat's id (an alias such as "Rat 600" is accepted).
+   **Liquids...** beside it opens the 3 × 3 grid of ports (left, right,
+   center) by valves R1 to R3. Set each cell to the liquid you loaded, or
+   leave it empty, then **Save** (kept on this PC). The task always rewards
+   from R2. Each cell shows whether that valve has a measured curve. The
+   grid is locked from Start to Stop, and a change before Start redraws
+   the preview.
 2. **Controller:** pick the kind of session:
    - **Phase 3 Cued**: the cued left/right task.
    - **Rules Shaping**: the Phase 1 / 2a / 2b shaping rules.
@@ -112,8 +118,10 @@ is the only way to activate a task in dev. There is no Arm step
    procedure but drops session edits. Changing or clearing **Animal ID**
    clears the procedure selection and the dummy side. So does removing an
    alias from the roster or moving it to a different animal while it is selected.
-   - Check **Reward** in the Session panel against the actual center-port
-     liquid. Compare **Usual** with **This session**:
+   - Check the **Task reward** line under the Animal ID against the actual
+     liquid in that valve; click **Liquids...** to declare it
+     ([ADR-0306](decisions/0306-declare-the-liquid-in-each-reward-valve.md)).
+     Compare **Usual** with **This session**:
      sound pair, HIGH/FAST side, reward volume and calculated valve time,
      top-ups, trial and minute limits, probe window and drawn start.
      For tones, HIGH must exceed LOW both in the requested pitches and in
@@ -154,9 +162,9 @@ is the only way to activate a task in dev. There is no Arm step
      After Start or a gate reopening, the tracker must see the rat at
      the hub before a departure up the stem can start a trial.
 4. **Rules Shaping (dev, [ADR-0293](decisions/0293-shaping-preview.md)):**
-   choose the Animal ID and **Phase** by its key. Set **Reward** in the
-   Session panel to the exact loaded liquid (normally `10% sucrose`).
-   For a side port also declare its contents under **Loaded liquid**.
+   choose the Animal ID and **Phase** by its key. In **Liquids...** declare
+   the exact liquid in R2 of every port the phase rewards (normally
+   `10% sucrose` at center); the **Task reward** line names the valve.
    Verify the physical setup; the software cannot inspect it.
    - Compare **Usual** with **This session**. Check the volume, port and
      calculated duration, e.g. 70 µL = 365 ms on today's center curve.
@@ -200,9 +208,8 @@ is the only way to activate a task in dev. There is no Arm step
 
 ### 5. Session panel (Rig view, bottom right)
 
-1. **Trainer:** your initials. **Reward:** the liquid in the reservoir
-   (`10% sucrose` or `water`). It must match the prepared procedure.
-   Correct any mismatch and check the revised preview before Start.
+1. **Trainer:** your initials. The reward liquid is no longer set here: it
+   is declared per valve on the Task tab (**Liquids...**, step 4).
 2. Check the bold **Mode:** readout matches what you picked on the Task tab.
 3. Check **Disk: ... GB free** is not red.
 
@@ -329,7 +336,8 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Session - check failed** | Check the named task and preview. If the error repeats, stop and report the message. |
 | Session summary note: "the ... tab's task data could not be read" | The summary has no trials, task water or water target. Count the rewards by hand (the file in the session's `task` folder lists them) before setting the supplement, and report it. |
 | **Task preview**: "no measured curve" | Check the actual port and liquid against the declaration and procedure. If the measurement is missing, stop and ask for calibration. Do not choose a different liquid to get past the warning. |
-| **Reward** changed | Check the liquid in the line and the revised preview. Stop before changing the setup during a recording. |
+| **Task reward** line red | The task's valve (R2 of the named port) is empty, holds another liquid than the procedure, or has no measured curve. Fix the declaration in **Liquids...** to match what is physically loaded, or stop and ask for calibration. Do not declare a different liquid to get past it. |
+| **Stop the session before changing the liquids** | The grid is locked while recording. Stop first. |
 | **Pre-session weight** | Enter today's weight, or confirm starting without one. |
 | **Phase 3**: "phase3.json could not be used" | Check `host/phase3.json` for a typo or unknown key. Fix it, press **Reload**, check the preview and press Start again. |
 | **Phase 3**: unknown procedure or missing side | Verify **Procedure**, then the Roster's **cued preset** key and **cue mapping**. Check the named block in `host/phase3_presets.json`. Do not clear an assignment just to bypass a refusal. |

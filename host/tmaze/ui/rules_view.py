@@ -99,7 +99,7 @@ from tmaze.ui.session_preview_view import PreviewPanel, shaping_summary
 from tmaze.core.session.bundle_audit import RULES_TASK_STREAM
 from tmaze.core.session.session_meta import MODE_RULES
 from tmaze.core.session.task_interface import StartChecks
-from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID, declared_liquid
+from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID
 
 # Task-event layer (pure stdlib; safe to import). Zone / loop rule templates need
 # the task-event context it produces from the shared pipeline's RatState stream.
@@ -946,11 +946,19 @@ class RulesControlView(VisionActuator):
                                for k, v in row["debias"]["vars"].items()})
         return fields
 
-    def bind_liquid(self, variable):
-        """Use raw declarations; the dispatcher tolerates unknown spellings."""
-        self._liquid_var = variable
-        variable.trace_add("write", self._liquid_changed)
+    def bind_liquid(self, declarations):
+        """The Task tab's valve grid; the plan reads each port's R2 (ADR-0306)."""
+        self._liquid_var = declarations
+        declarations.add_listener(self._liquid_changed)
         self._reset_editor()
+
+    def reward_valves(self):
+        """For the Task-tab readout: ``(ports, liquid)`` of the preview, or
+        the reason there is none (ADR-0306)."""
+        if self._shown is None:
+            return self._load_error or getattr(self, "_prepare_problem", "")
+        plan = self._shown.proposed
+        return session_plan.reward_ports(plan), plan.values()["liquid"]
 
     def _liquid_changed(self, *_):
         if self._recording():
@@ -1009,6 +1017,7 @@ class RulesControlView(VisionActuator):
             self._panel.show(None, self._load_error)
             self._set_reward_line(*self._idle_reward_line())
             return
+        self._prepare_problem = ""
         try:
             self._prepare_form()
         except Exception as exc:
@@ -1016,6 +1025,7 @@ class RulesControlView(VisionActuator):
                 self._reset_editor()  # discard the text as well as its edit token
                 return
             self._shown = None
+            self._prepare_problem = str(exc)
             self._panel.show(None, f"Cannot prepare: {exc}")
             self._set_reward_line(f"Reward not sized: {exc}", False)
 
@@ -1023,13 +1033,13 @@ class RulesControlView(VisionActuator):
         return session_plan.Selection(self._current_animal(), MODE_RULES, self._active_profile)
 
     def _loaded_ports(self):
-        return {2: self._liquid_var.get(), **{p: v.get() for p, v in self._ports.items()}}
+        return self._liquid_var.get().loaded_ports()
 
     def _prepare_form(self):
         if not self._active_profile or self._load_error:
             raise ValueError(self._load_error or "Select a shaping procedure")
         if not self._liquid_var:
-            raise ValueError("Declare the loaded liquid in Session")
+            raise ValueError("Declare the reward liquids (Task tab, Liquids...)")
         if self._editing == "shared":
             self._panel.show(None, "Editing the shared procedure. Save or reset before Start.")
             self._set_reward_line("Shared edit — not a session", False)
@@ -1054,8 +1064,6 @@ class RulesControlView(VisionActuator):
         plan = shown.proposed
         if dict(plan.inputs)["rules.json"] != self._config_bytes:
             raise ValueError("rules.json changed; reload before Start")
-        if declared_liquid(loaded[2]) != plan.values()["liquid"]:
-            raise ValueError("Session Reward differs from the procedure")
         self._shown = self._editor_token = shown
         if previous is not shown:
             self._panel.show(shown, shaping_summary(plan))
@@ -1071,7 +1079,7 @@ class RulesControlView(VisionActuator):
         locked = self._locked()
         state = "disabled" if locked else "normal"
         self._panel.lock(locked)
-        for w in self._port_boxes + [self._shared_btn, self._reload_btn]:
+        for w in (self._shared_btn, self._reload_btn):
             _set_state(w, state)
         _set_state(self._save_rules_btn, state if self._editing == "shared" else "disabled")
         cmb = getattr(self, "_profile_cmb", None)
@@ -1327,17 +1335,6 @@ class RulesControlView(VisionActuator):
         self._profile_cmb.pack(side=tk.LEFT, padx=2)
         self._profile_cmb.bind("<<ComboboxSelected>>", self._on_profile_change)
         tip(self._profile_cmb, "rules.profile")
-        ports = ttk.LabelFrame(controls, text="Loaded liquid (center = Session Reward)")
-        ports.pack(fill="x")
-        self._ports = {}
-        self._port_boxes = []
-        for port, label in enumerate(("Left", "Right")):
-            ttk.Label(ports, text=label).pack(side="left")
-            var = self._ports[port] = tk.StringVar()
-            var.trace_add("write", self._liquid_changed)
-            entry = ttk.Entry(ports, textvariable=var, width=12)
-            entry.pack(side="left")
-            self._port_boxes.append(entry)
         self._panel = PreviewPanel(viewcol, edit=self._edit_session,
                                    undo=self._undo, reset=self._reset_editor)
         self._panel.pack(side="top", fill="x", before=self._preview)
@@ -1485,7 +1482,7 @@ class RulesControlView(VisionActuator):
 
     def _reward_liquid(self) -> str:
         """The liquid in the line: the shared dispatcher's active liquid,
-        pushed from the Session panel's "Reward" field (as Phase 3 reads it)."""
+        pushed from center R2's declaration (as Phase 3 reads it; ADR-0306)."""
         if self._dispatcher is not None:
             return self._dispatcher.active_liquid
         return DEFAULT_REWARD_LIQUID

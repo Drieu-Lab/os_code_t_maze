@@ -110,8 +110,9 @@ def _size(reward, original_ul, *, legacy_ul, liquid, loaded, curves):
     if type(port) is not int or not 0 <= port < len(SOLENOID_PORTS):
         raise ValueError(f"Unsupported reward port {port!r}")
     name = SOLENOID_PORTS[port]
+    # ``loaded`` is each port's R2 valve, the one the task fires (ADR-0306).
     if reward_calibration.declared_liquid(loaded.get(port)) != liquid:
-        raise ValueError(f"Expected {liquid} at the {name} port")
+        raise ValueError(f"Expected {liquid} in {name} R2 (Task tab, Liquids...)")
     curve = curves.get((name, liquid))
     if not curve:
         raise ValueError(reward_volume.unmeasured_curve_text(port, liquid))
@@ -227,6 +228,16 @@ def prepared_rewards(plan: SessionPlan):
         r["id"], r["port"], r["pulse_ms"], "reward_calibration.csv",
         r["reward_ul"], values["liquid"], plan.selection.animal)
         for r in profile["rules"] if r["enabled"])
+
+
+def reward_ports(plan: SessionPlan) -> tuple[str, ...]:
+    """The ports whose R2 valve the prepared task rewards from (ADR-0306)."""
+    values = plan.values()
+    if plan.selection.task == MODE_RULES:
+        ports = {r.port for r in prepared_rewards(plan)}
+    else:
+        ports = {values["config"]["reward"]["port"]}
+    return tuple(SOLENOID_PORTS[p] for p in sorted(ports))
 
 
 def check_shared_shaping(raw, phase, calibration):

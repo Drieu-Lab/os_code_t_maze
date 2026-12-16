@@ -919,6 +919,14 @@ untouched. The records tools upsert rather than overwrite so that a save from th
 Excel (and vice-versa) — the basis of the reversible CSV<->Excel design. The one
 thing an upsert can't carry across surfaces is a *deletion*. See ADR-0085.
 
+### Valve (R1–R3) / task valve
+Each reward port (left, right, center) has three liquid valves, named R1, R2
+and R3 (firmware solenoid indexes 0–2), so a port can hold up to three
+liquids. The **task valve** is the one a task rewards from: always R2 today.
+The operator declares what each valve holds on the Task tab's **Liquids...**
+grid; only the task valve's liquid sizes the reward, and every bundle records
+the grid in `config/valve_liquids.json`. See ADR-0306.
+
 ### Watchdog
 Code whose only job is to notice that something has stopped working and raise the
 alarm. The [broker](#broker)'s watchdog uses a

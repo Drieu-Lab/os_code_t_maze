@@ -9,7 +9,8 @@ rather than assumed. This pure core owns the *data* side of that calibration:
   shared by the measurement tool and the GUI so a free-typed name keys consistently;
 - the per-pulse volume math (:func:`ul_per_pulse`, :func:`ml_to_ul`);
 - a :class:`CalibrationPoint` row and read/write of the on-disk CSV table
-  (``host/reward_calibration.csv``), keyed by ``(port, liquid, pulse_ms)``.
+  (``host/reward_calibration.csv``), keyed by ``(port, valve, liquid,
+  pulse_ms)``. A row without a valve is the task valve R2 (ADR-0306).
 
 The lookup/interpolation that turns this table into a volume for an arbitrary
 pulse width lives next door in :mod:`reward_volume`; see docs/decisions/0091
@@ -34,7 +35,14 @@ from tmaze.core.rig_config import SOLENOID_PORTS
 
 # Bump when the reward_calibration.csv layout changes so an offline reader can
 # branch (mirrors the records CSVs' leading "# schema_version=N" convention).
-SCHEMA_VERSION = 1
+# v2 (ADR-0306): adds the ``valve`` column; a v1 row (no valve) is R2.
+SCHEMA_VERSION = 2
+
+# The three liquid valves of each port (SOLENOID_TABLE columns 0-2; drain and
+# rinse are columns 3-4). The task always rewards from R2
+# (REWARD_SOLENOID_INDEX in rig_config.h); only R2 curves size rewards.
+VALVES: Tuple[str, ...] = ("R1", "R2", "R3")
+TASK_VALVE = "R2"
 
 # The reward liquid assumed when a caller doesn't name one - the current reward
 # liquid on the rig (see docs/decisions/0091). Lives here (the low-level data
@@ -71,7 +79,7 @@ _LIQUID_ALIASES: Dict[str, str] = {
 
 # CSV column order (the header written after the schema-version comment line).
 FIELDNAMES: Tuple[str, ...] = (
-    "port", "liquid", "pulse_ms", "volume_ul",
+    "port", "valve", "liquid", "pulse_ms", "volume_ul",
     "n_pulses", "measured_ul", "date", "operator", "notes",
 )
 
@@ -117,30 +125,58 @@ def declared_liquid(name: str) -> str:
     raise ValueError(f"Declare the exact reward liquid, got {name!r}")
 
 
-def measured_curves(data: bytes) -> Dict[Tuple[str, str], Dict[int, float]]:
-    """Read the actual measurements for preparation, never cached or seed
-    values. Do not let the tolerant reader invent a port, liquid or point."""
+def normalize_valve(name: Optional[str]) -> str:
+    """``R1``/``R2``/``R3`` for a calibration row. A blank or absent valve is
+    R2, the only valve measured before the column existed (ADR-0306)."""
+    key = "" if name is None else str(name).strip().upper()
+    if not key:
+        return TASK_VALVE
+    if key not in VALVES:
+        raise ValueError(f"invalid valve {name!r}")
+    return key
+
+
+def _measured_rows(data: bytes):
+    """``(port, valve, liquid, ms, ul)`` per measured row, strictly checked.
+    Do not let the tolerant reader invent a port, valve, liquid or point."""
     rows = (line for line in data.decode("utf-8").splitlines()
             if not line.lstrip().startswith("#"))
     table = csv.DictReader(rows)
-    curves = {}
+    seen = set()
     for row in table:
         try:
             port = row["port"].strip().lower()
             if port not in SOLENOID_PORTS:
                 raise ValueError("invalid port")
+            valve = normalize_valve(row.get("valve"))
             liquid = declared_liquid(row["liquid"])
             count = int(row["n_pulses"])
             if count == 0:
                 continue
             ms, ul = int(row["pulse_ms"]), float(row["volume_ul"])
-            curve = curves.setdefault((port, liquid), {})
-            if count < 0 or ms <= 0 or not math.isfinite(ul) or ul <= 0 or ms in curve:
+            key = (port, valve, liquid, ms)
+            if count < 0 or ms <= 0 or not math.isfinite(ul) or ul <= 0 or key in seen:
                 raise ValueError("invalid or duplicate measurement")
-            curve[ms] = ul
+            seen.add(key)
         except (AttributeError, KeyError, ValueError, TypeError) as exc:
             raise ValueError(f"reward_calibration.csv row {table.line_num}: {exc}") from exc
+        yield port, valve, liquid, ms, ul
+
+
+def measured_curves(data: bytes, valve: str = TASK_VALVE
+                    ) -> Dict[Tuple[str, str], Dict[int, float]]:
+    """Read the actual measurements of one valve for preparation, never cached
+    or seed values. Every row is checked, whichever valve it names."""
+    curves: Dict[Tuple[str, str], Dict[int, float]] = {}
+    for port, row_valve, liquid, ms, ul in _measured_rows(data):
+        if row_valve == valve:
+            curves.setdefault((port, liquid), {})[ms] = ul
     return curves
+
+
+def measured_valves(data: bytes) -> set:
+    """``{(port, valve, liquid)}`` with at least one measured point."""
+    return {row[:3] for row in _measured_rows(data)}
 
 
 def liquid_label(token: str) -> str:
@@ -174,7 +210,7 @@ def today_str() -> str:
 
 @dataclass(frozen=True)
 class CalibrationPoint:
-    """One measured (port, liquid, pulse_ms) -> volume row, with provenance.
+    """One measured (port, valve, liquid, pulse_ms) -> volume row, with provenance.
 
     ``volume_ul`` is the per-pulse dispensed volume (what the lookup uses);
     ``n_pulses`` / ``measured_ul`` record how it was obtained so a reader can
@@ -190,10 +226,11 @@ class CalibrationPoint:
     date: str = ""
     operator: str = ""
     notes: str = ""
+    valve: str = TASK_VALVE
 
-    def key(self) -> Tuple[str, str, int]:
-        """Upsert key: one row per (port, liquid, pulse_ms)."""
-        return (self.port, self.liquid, self.pulse_ms)
+    def key(self) -> Tuple[str, str, str, int]:
+        """Upsert key: one row per (port, valve, liquid, pulse_ms)."""
+        return (self.port, self.valve, self.liquid, self.pulse_ms)
 
 
 def default_calibration_path() -> Path:
@@ -244,6 +281,7 @@ def points_from_lines(lines: Iterable[str]) -> Tuple[List[CalibrationPoint], int
     for row in reader:
         try:
             port = normalize_port(row.get("port", ""))
+            valve = normalize_valve(row.get("valve"))
             liquid = normalize_liquid(row.get("liquid", ""))
             pulse_ms = int(float(row["pulse_ms"]))
             volume_ul = float(row["volume_ul"])
@@ -251,7 +289,7 @@ def points_from_lines(lines: Iterable[str]) -> Tuple[List[CalibrationPoint], int
             skipped += 1
             continue
         points.append(CalibrationPoint(
-            port=port, liquid=liquid, pulse_ms=pulse_ms, volume_ul=volume_ul,
+            port=port, valve=valve, liquid=liquid, pulse_ms=pulse_ms, volume_ul=volume_ul,
             n_pulses=_int_or(row.get("n_pulses"), 0),
             measured_ul=_float_or(row.get("measured_ul"), 0.0),
             date=(row.get("date") or "").strip(),
@@ -263,9 +301,9 @@ def points_from_lines(lines: Iterable[str]) -> Tuple[List[CalibrationPoint], int
 
 def write_points(path, points: Iterable[CalibrationPoint]) -> None:
     """Write ``points`` to ``path`` as the schema-versioned CSV, sorted by
-    (port, liquid, pulse_ms) for a stable, diffable file."""
+    (port, valve, liquid, pulse_ms) for a stable, diffable file."""
     p = Path(path)
-    ordered = sorted(points, key=lambda pt: (pt.port, pt.liquid, pt.pulse_ms))
+    ordered = sorted(points, key=lambda pt: (pt.port, pt.valve, pt.liquid, pt.pulse_ms))
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("w", encoding="utf-8", newline="") as fh:
         fh.write(f"# schema_version={SCHEMA_VERSION}\n")
@@ -273,7 +311,8 @@ def write_points(path, points: Iterable[CalibrationPoint]) -> None:
         writer.writeheader()
         for pt in ordered:
             writer.writerow({
-                "port": pt.port, "liquid": pt.liquid, "pulse_ms": pt.pulse_ms,
+                "port": pt.port, "valve": pt.valve, "liquid": pt.liquid,
+                "pulse_ms": pt.pulse_ms,
                 "volume_ul": _trim(pt.volume_ul), "n_pulses": pt.n_pulses,
                 "measured_ul": _trim(pt.measured_ul), "date": pt.date,
                 "operator": pt.operator, "notes": pt.notes,
@@ -283,8 +322,8 @@ def write_points(path, points: Iterable[CalibrationPoint]) -> None:
 def upsert_points(points: Iterable[CalibrationPoint],
                   new: Iterable[CalibrationPoint]) -> List[CalibrationPoint]:
     """Merge ``new`` into ``points``, replacing any row with the same
-    (port, liquid, pulse_ms) key (last write wins) and appending the rest."""
-    by_key: Dict[Tuple[str, str, int], CalibrationPoint] = {
+    (port, valve, liquid, pulse_ms) key (last write wins) and appending the rest."""
+    by_key: Dict[Tuple[str, str, str, int], CalibrationPoint] = {
         pt.key(): pt for pt in points}
     for pt in new:
         by_key[pt.key()] = pt
@@ -294,9 +333,12 @@ def upsert_points(points: Iterable[CalibrationPoint],
 def to_lookup(
         points: Iterable[CalibrationPoint]
 ) -> Dict[Tuple[str, str], Dict[int, float]]:
-    """Group rows into ``{(port, liquid): {pulse_ms: volume_ul}}`` for the lookup."""
+    """Group R2 rows into ``{(port, liquid): {pulse_ms: volume_ul}}`` for the
+    lookup. Another valve's row never sizes an R2 reward (ADR-0306)."""
     out: Dict[Tuple[str, str], Dict[int, float]] = {}
     for pt in points:
+        if pt.valve != TASK_VALVE:
+            continue
         out.setdefault((pt.port, pt.liquid), {})[pt.pulse_ms] = pt.volume_ul
     return out
 
