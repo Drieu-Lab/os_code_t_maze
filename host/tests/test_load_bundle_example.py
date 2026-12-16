@@ -105,7 +105,7 @@ class TestCommentedCsv(unittest.TestCase):
     def test_trial_file_header_and_rows(self):
         header, rows = L.read_commented_csv(
             os.path.join(GOLDEN, "task", "phase3_600_20260101_120000.csv"))
-        self.assertEqual(header["proto"], "13")
+        self.assertEqual(header["proto"], "14")
         self.assertEqual(header["session_id"], "600_20260101_120000")
         self.assertEqual(header["high_tone_is_left"], "True")
         self.assertEqual([r["trial"] for r in rows], ["1", "2", "3", "4", "5", "6"])

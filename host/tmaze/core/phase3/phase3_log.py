@@ -55,6 +55,7 @@ rendered text), no locks. Headless tests: python -m unittest test_phase3_log.
 
 from __future__ import annotations
 
+import datetime as _dt
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -82,11 +83,36 @@ _ARM_LABEL = {LEFT: "LEFT", RIGHT: "RIGHT", "left": "LEFT", "right": "RIGHT"}
 # rates + noise level), and ``choice_cue_seed`` / ``return_cue_seed`` are appended
 # LAST (after the lifecycle columns, so every v12 column keeps its position):
 # the noise seed the firmware echoed for that cue, blank for a tone.
-PROTO_VERSION = 13
+# v14 (docs/decisions/0302): how an attempt ENDED is recorded apart from what the
+# animal did - ``ended_by`` / ``interrupt_iso`` / ``interrupt_stage`` /
+# ``interrupt_cause`` are appended after the seeds (blank until a writer sets them,
+# so every v13 column keeps its position and an older file reads unchanged).
+PROTO_VERSION = 14
+
+# How an attempt ended. Only "interrupted" is written by this core today (the
+# controllers fill it in from DC08b); "completed" is accepted by readers.
+ENDED_COMPLETED = "completed"
+ENDED_INTERRUPTED = "interrupted"
+# Where an interrupted attempt stopped: before a choice was scored, after a scored
+# choice but before the hub was reached, or after the return (the well visit).
+# Choice, return and collection are independent observations (design, "Interrupted
+# trial attempts"): the stage names where the attempt stopped, not which succeeded.
+STAGE_BEFORE_CHOICE = "before_choice"
+STAGE_RETURN = "return"
+STAGE_COLLECTION = "collection"
+INTERRUPT_STAGES = (STAGE_BEFORE_CHOICE, STAGE_RETURN, STAGE_COLLECTION)
+# Who ended it: the operator (Pause/Skip), a fault, or session termination (Stop).
+CAUSE_OPERATOR = "operator"
+CAUSE_FAULT = "fault"
+CAUSE_STOP = "stop"
+INTERRUPT_CAUSES = (CAUSE_OPERATOR, CAUSE_FAULT, CAUSE_STOP)
 
 # ``_Row`` fields written AFTER the attempt/superseded/edit lifecycle columns
-# (added in proto 13, appended so earlier column positions never move).
-_TRAILING_FIELDS = ("choice_cue_seed", "return_cue_seed")
+# (the seeds were added in proto 13, the interruption fields in proto 14; appended
+# so earlier column positions never move).
+_TRAILING_FIELDS = ("choice_cue_seed", "return_cue_seed",
+                    "ended_by", "interrupt_iso", "interrupt_stage",
+                    "interrupt_cause")
 
 # CSV column order. The planned block is the "Nx3 cue matrix" (choice + the two
 # return arms) plus the explicit correct_arm; the rest is filled live.
@@ -137,6 +163,16 @@ COLUMNS = (
     # Blank on a tone session. Rendered after the lifecycle columns.
     *_TRAILING_FIELDS,
 )
+
+
+def _instant(iso: Optional[str]) -> Optional[_dt.datetime]:
+    """An offset-aware ISO stamp as a datetime, else None (blank, unparsable or
+    naive: those cannot be ordered against an offset-aware stamp)."""
+    try:
+        t = _dt.datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return None
+    return t if t.tzinfo is not None else None
 
 
 @dataclass
@@ -199,6 +235,13 @@ class _Row:
     # None on a tone session or until the echo is seen.
     choice_cue_seed: Optional[str] = None
     return_cue_seed: Optional[str] = None
+    # How this attempt ENDED (proto 14, docs/decisions/0302), kept apart from the
+    # choice, return and collection observations above. ``ended_by`` is blank on a
+    # natural end; an interruption stamps its time, stage and cause together.
+    ended_by: Optional[str] = None
+    interrupt_iso: Optional[str] = None
+    interrupt_stage: Optional[str] = None
+    interrupt_cause: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -244,6 +287,10 @@ class Phase3RowView:
     return_cue_on_fw_ms: Optional[str]
     choice_cue_seed: Optional[str] = None
     return_cue_seed: Optional[str] = None
+    ended_by: Optional[str] = None
+    interrupt_iso: Optional[str] = None
+    interrupt_stage: Optional[str] = None
+    interrupt_cause: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -696,6 +743,31 @@ class Phase3Log:
         if r.outcome is None:
             r.outcome = ABANDONED
 
+    def attempt_interrupted(self, index: int, iso: str, stage: str,
+                            cause: str) -> bool:
+        """Record that trial ``index``'s CURRENT attempt was interrupted at ``iso``
+        (host decision time), at ``stage`` and by ``cause`` (docs/decisions/0302).
+
+        Only describes how the attempt ended: it never changes the choice, outcome,
+        return or collection cells, and an unscored attempt stays unscored (it is
+        not an incorrect choice). The first interruption of an attempt wins, so a
+        later Stop cannot overwrite an earlier Pause. Unknown stage/cause raise
+        ValueError (a wiring mistake, not data). Returns True iff recorded."""
+        if stage not in INTERRUPT_STAGES:
+            raise ValueError(f"unknown interrupt stage {stage!r}; known: "
+                             f"{list(INTERRUPT_STAGES)}")
+        if cause not in INTERRUPT_CAUSES:
+            raise ValueError(f"unknown interrupt cause {cause!r}; known: "
+                             f"{list(INTERRUPT_CAUSES)}")
+        r = self._row(index)
+        if r is None or r.ended_by is not None:
+            return False
+        r.ended_by = ENDED_INTERRUPTED
+        r.interrupt_iso = iso
+        r.interrupt_stage = stage
+        r.interrupt_cause = cause
+        return True
+
     def _clear_live(self, r: _Row) -> None:
         """Reset a row's live (filled) fields to unrecorded, keeping its planned
         cue columns, so it can be re-run cleanly."""
@@ -778,13 +850,34 @@ class Phase3Log:
             self._edit.append("")
         return len(self._rows) - start
 
+    def lick_precedes_reward(self, index: int, iso: str) -> bool:
+        """True iff a lick received at ``iso`` is EARLIER than trial ``index``'s
+        reward command (DC02-LICK-ORDER, docs/decisions/0302).
+
+        A lick the host received before it sent the reward cannot collect that
+        reward, even if the serial callback reached the task afterwards (Tk
+        delivers receipts late). Times that cannot be ordered (blank, unparsable
+        or mixed naive/offset) are NOT treated as earlier, so evidence is kept and
+        the audit can flag it. Equal times are not earlier."""
+        r = self._row(index)
+        if r is None or r.reward_cmd_iso is None:
+            return False
+        lick, reward = _instant(iso), _instant(r.reward_cmd_iso)
+        return lick is not None and reward is not None and lick < reward
+
     def lick(self, iso: str, fw_ms: Optional[int]) -> bool:
         """A center-well lick. Attributed to the trial awaiting its reward lick;
         ignored (no pending reward) otherwise, and only the first lick counts.
+        A lick received BEFORE that trial's reward command is not its collection
+        and is ignored too, leaving the trial waiting for a genuine later lick
+        (:meth:`lick_precedes_reward`). ``iso`` is the host RECEIPT time of the
+        lick line, not the time the task processed it.
         Returns True iff it was recorded (so the shell can skip a needless write)."""
         idx = self._pending_lick_index
         r = self._row(idx) if idx is not None else None
         if r is None or r.lick_time_iso is not None:
+            return False
+        if self.lick_precedes_reward(idx, iso):
             return False
         r.lick_time_iso = iso
         r.lick_fw_ms = "" if fw_ms is None else str(fw_ms)
@@ -970,8 +1063,10 @@ class Phase3Log:
             "# note: session_t0_* is the canonical session anchor (Start Session; "
             "host wall+mono+iso) shared by every stream; session_start_iso is the "
             "gate-arm time (may precede t0). see docs/decisions/0124",
-            "# note: *_iso are host actuation-decision times (serial latency ~ms); "
-            "lick_fw_ms is the firmware hardware clock. see docs/decisions/0047",
+            "# note: *_iso are host actuation-decision times (serial latency ~ms) "
+            "EXCEPT lick_time_iso, which is the host RECEIPT time of the lick line "
+            "(the same stamp as the serial capture); lick_fw_ms is the firmware "
+            "hardware clock. see docs/decisions/0047, 0302",
         ]
         return lines
 

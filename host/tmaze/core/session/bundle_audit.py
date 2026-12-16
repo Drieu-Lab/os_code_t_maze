@@ -49,6 +49,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from tmaze.core.cue_command import format_rate
+from tmaze.core.phase3 import phase3_log as p3
 from tmaze.core.phase3.phase3_config import to_trial_config
 from tmaze.core.reward.reward_calibration import normalize_port
 from tmaze.core.session.settings_used import rows_to_nested
@@ -442,6 +443,70 @@ def carried_over(rows: Sequence[dict], t0_s: Optional[float]) -> List[dict]:
             and (_iso_s(r.get("trial_start_iso")) or t0_s) < t0_s - PRE_START_SLACK_S]
 
 
+def _check_lick_order(rows: Sequence[dict], sid: str) -> List[Issue]:
+    """A collection lick cannot be received before the reward it collects
+    (DC02-LICK-ORDER, ADR-0302). Every attempt is checked: a lick stamped earlier
+    than its reward command is a wrong collection time, not a different choice."""
+    out: List[Issue] = []
+    for r in rows:
+        lick, reward = _iso_s(r.get("lick_time_iso")), _iso_s(r.get("reward_cmd_iso"))
+        if lick is not None and reward is not None and lick < reward - 0.001:
+            n, a = r.get("trial"), str(r.get("attempt", "")).strip() or "1"
+            out.append(_issue("trials", ERROR, sid, f"lick_order:{n}:{a}",
+                              f"trial {n} (attempt {a}): lick_time_iso is before "
+                              "reward_cmd_iso, so it cannot be the collection of that reward"))
+    return out
+
+
+_SCORED = ("CORRECT", "INCORRECT")
+
+
+def _check_interruptions(rows: Sequence[dict], sid: str) -> List[Issue]:
+    """The proto-14 attempt-ending columns agree with each other and with the
+    row's choice (ADR-0302). An older file has no such columns: nothing to check.
+    An interruption never implies a wrong choice, and Stop is never a return."""
+    out: List[Issue] = []
+    for r in rows:
+        ended = str(r.get("ended_by", "") or "").strip()
+        iso = str(r.get("interrupt_iso", "") or "").strip()
+        stage = str(r.get("interrupt_stage", "") or "").strip()
+        cause = str(r.get("interrupt_cause", "") or "").strip()
+        n, a = r.get("trial"), str(r.get("attempt", "")).strip() or "1"
+
+        def bad(detail, text):
+            out.append(_issue("trials", ERROR, sid, f"{detail}:{n}:{a}",
+                              f"trial {n} (attempt {a}): {text}"))
+
+        if ended not in ("", p3.ENDED_COMPLETED, p3.ENDED_INTERRUPTED):
+            bad("ended_by", f"unknown ended_by {ended!r}")
+            continue
+        if ended != p3.ENDED_INTERRUPTED:
+            if iso or stage or cause:
+                bad("interrupt_without_end",
+                    "interrupt_* cells are filled but ended_by is not 'interrupted'")
+            continue
+        if stage not in p3.INTERRUPT_STAGES:
+            bad("interrupt_stage", f"unknown interrupt_stage {stage!r}")
+        if cause not in p3.INTERRUPT_CAUSES:
+            bad("interrupt_cause", f"unknown interrupt_cause {cause!r}")
+        t_int = _iso_s(iso)
+        if t_int is None:
+            bad("interrupt_time", "interrupt_iso is missing or unreadable")
+        start = _iso_s(r.get("trial_start_iso"))
+        if t_int is not None and start is not None and t_int < start - 0.001:
+            bad("interrupt_before_start", "interrupt_iso is before trial_start_iso")
+        scored = str(r.get("outcome", "")).strip() in _SCORED
+        if stage == p3.STAGE_BEFORE_CHOICE and scored:
+            bad("stage_after_score", "interrupted before the choice, but a choice was scored")
+        if stage in (p3.STAGE_RETURN, p3.STAGE_COLLECTION) and not scored:
+            bad("stage_before_score", f"interrupted at {stage}, but no choice was scored")
+        if (stage in (p3.STAGE_BEFORE_CHOICE, p3.STAGE_RETURN) and iso
+                and str(r.get("trial_end_iso", "")).strip() == iso):
+            bad("stop_as_return", "the interruption time is used as the trial end, "
+                "i.e. as an observed return to the hub")
+    return out
+
+
 def check_trials(b: BundleInputs, sid: str, t_end_s: Optional[float],
                  carried: Sequence[dict] = ()) -> List[Issue]:
     out: List[Issue] = []
@@ -490,6 +555,8 @@ def check_trials(b: BundleInputs, sid: str, t_end_s: Optional[float],
             out.append(_issue("trials", WARNING, sid, f"after_stop:{n}",
                               f"trial {n} ends {end - t_end_s:.0f} s after the session stopped"))
         prev_end, prev_n = (end if end is not None else prev_end), n
+    out += _check_lick_order(b.trial_rows, sid)
+    out += _check_interruptions(b.trial_rows, sid)
     if carried:
         nums = sorted({_int(r.get("trial")) for r in carried} - {None})
         out.append(_issue("trials", WARNING, sid, "carried_over",

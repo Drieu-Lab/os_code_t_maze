@@ -103,6 +103,24 @@ the session ended) was not a choice: leave it out of accuracy. `ABANDONED` rows
 are not choices either. No Cohort 1 session has any of these rows, but Cohort 2
 sessions can.
 
+From trial-file `proto=14` ([ADR-0302](decisions/0302-lick-order-and-attempt-endings.md))
+four trailing columns say how an attempt *ended*: `ended_by` (`interrupted`,
+`completed` or blank), `interrupt_iso`, `interrupt_stage` (`before_choice`,
+`return` or `collection`) and `interrupt_cause` (`operator`, `fault` or `stop`).
+They are blank in older files and until a controller fills them, so blank means
+"not recorded", never "not interrupted". An interruption is independent of the
+choice: an unscored attempt is not an incorrect one and does not enter accuracy,
+a scored choice stays scored when the return was interrupted, and
+`interrupt_iso` is never a return or a collection time. A missing
+`lick_time_iso` does not prove the rat did not drink.
+
+`lick_time_iso` is the host **receipt** time of the lick line (the same stamp as
+the serial capture; every other `*_iso` is a host decision time). It is never
+earlier than `reward_cmd_iso`. Sessions recorded by earlier code could, when
+serial lines reached the task late, hold a lick that was received *before* the
+reward: the bundle check now flags those rows (`trials:lick_order`), and their
+collection time is wrong; the lick lines in the serial file are unaffected.
+
 The excursions file has its own version, `proto=` on its first line. In
 `proto=1` files (every Cohort 1 session, before ADR-0239) **every** stem trip is
 marked `scored`, so their `scored` count is too high. `proto=2` files mark

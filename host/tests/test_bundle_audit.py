@@ -180,6 +180,58 @@ class TestTrials(unittest.TestCase):
         b.trial_rows[1]["outcome"] = ""
         self.assertIn("trials:skipped", keys(ba.audit_bundle(b)))
 
+    def test_lick_before_its_reward_is_flagged_and_a_valid_order_is_not(self):
+        """DC02-LICK-ORDER (ADR-0302): the audit names an impossible collection."""
+        b = good_bundle()
+        for r in b.trial_rows:
+            s = (int(r["choice_cue_on_fw_ms"]) // 1000) - 1
+            r["reward_cmd_iso"], r["lick_time_iso"] = iso(s + 4), iso(s + 5)
+        self.assertEqual(set(), keys(ba.audit_bundle(b)))
+        b.trial_rows[1]["lick_time_iso"] = iso(int(b.trial_rows[1]["choice_cue_on_fw_ms"])
+                                              // 1000)          # received before the reward
+        self.assertEqual({"trials:lick_order:2:1"}, keys(ba.audit_bundle(b)))
+        b.trial_rows[1]["lick_time_iso"] = b.trial_rows[1]["reward_cmd_iso"]
+        self.assertEqual(set(), keys(ba.audit_bundle(b)))     # equal is allowed
+
+    def _interrupted(self, **cells):
+        b = good_bundle()
+        r = b.trial_rows[1]
+        r.update(ended_by="interrupted", interrupt_iso=iso(35), interrupt_stage="collection",
+                 interrupt_cause="stop")
+        r.update(cells)
+        return b
+
+    def test_interruption_columns_agree_with_the_choice(self):
+        # Interrupted collection after a scored, completed trial: fine.
+        self.assertEqual(set(), keys(ba.audit_bundle(self._interrupted())))
+        # An older file (no such columns) and a completed attempt: nothing to say.
+        self.assertEqual(set(), keys(ba.audit_bundle(self._interrupted(
+            ended_by="completed", interrupt_iso="", interrupt_stage="", interrupt_cause=""))))
+        cases = {
+            "trials:ended_by:2:1": dict(ended_by="paused"),
+            "trials:interrupt_stage:2:1": dict(interrupt_stage="nowhere"),
+            "trials:interrupt_cause:2:1": dict(interrupt_cause="gremlins"),
+            "trials:interrupt_time:2:1": dict(interrupt_iso="garbage"),
+            "trials:interrupt_before_start:2:1": dict(interrupt_iso=iso(20)),
+            "trials:interrupt_without_end:2:1": dict(ended_by=""),
+            "trials:stage_after_score:2:1": dict(interrupt_stage="before_choice",
+                                                 interrupt_iso=iso(35)),
+            "trials:stage_before_score:2:1": dict(interrupt_stage="return", outcome="",
+                                                  rewarded="0"),
+        }
+        for want, cells in cases.items():
+            with self.subTest(want):
+                got = keys(ba.audit_bundle(self._interrupted(**cells)))
+                self.assertIn(want, got)
+
+    def test_stop_time_is_never_an_observed_return(self):
+        b = self._interrupted(interrupt_stage="return", interrupt_iso=iso(36),
+                              trial_end_iso=iso(36))
+        self.assertIn("trials:stop_as_return:2:1", keys(ba.audit_bundle(b)))
+        # An interrupted COLLECTION keeps the completed return's own end time.
+        b = self._interrupted(interrupt_iso=iso(37))
+        self.assertEqual(set(), keys(ba.audit_bundle(b)))
+
     def test_trial_ending_after_stop_is_a_warning(self):
         b = good_bundle()
         b.trial_rows[-1]["trial_end_iso"] = iso(80 + ba.END_SLACK_S + 5)

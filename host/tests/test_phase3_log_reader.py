@@ -244,6 +244,21 @@ class TestCueStimulus(unittest.TestCase):
         self.assertEqual(cfg.stimulus, "tone")
 
 
+class TestAttemptEnding(unittest.TestCase):
+    """Proto-14 attempt-ending columns (docs/decisions/0302): an older file has
+    none and reads unchanged, with nothing back-filled."""
+
+    def test_proto13_file_without_the_columns_reads_blank(self):
+        old = ("# phase3_session animal=600 proto=13\n"
+               "trial,correct_arm,outcome,choice_cue_seed,return_cue_seed\n"
+               "1,LEFT,CORRECT,7,\n")
+        snap, _cfg = parse_csv_text(old)
+        row = snap.rows[0]
+        self.assertEqual((row.outcome, row.choice_cue_seed), ("CORRECT", "7"))
+        self.assertEqual((row.ended_by, row.interrupt_iso, row.interrupt_stage,
+                          row.interrupt_cause), (None, None, None, None))
+
+
 class TestDiscovery(unittest.TestCase):
     def _make_bundle(self, root, session_id):
         import os

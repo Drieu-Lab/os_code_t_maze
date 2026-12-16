@@ -1078,6 +1078,53 @@ class SessionDay(presets._Harness):
         self.assertEqual(self.phase3._log._rows[0].lick_time_iso, stamp)
         self.assertIn(stamp, self._played_rows(folder)[0])
 
+    def _lick_received_at(self, wall):
+        """Deliver a center-well lick line that REACHED the host at ``wall``."""
+        line = f"11000,L,{self.phase3._center_lick},1"
+        info = replace(protocol.classify(line), recv_wall=wall, recv_mono=wall)
+        self.phase3.apply(info)
+        self.session.apply(info)
+        self._settle()
+
+    def _reward_wall(self):
+        return datetime.fromisoformat(
+            self.phase3._log._rows[0].reward_cmd_iso).timestamp()
+
+    def test_lick_received_before_the_reward_is_not_its_collection(self):
+        """DC02-LICK-ORDER: a lick that reached the host BEFORE the reward command
+        but was handed to the task after it (delayed serial callbacks) is not the
+        collection lick, and pays no top-up. A genuine later lick still counts."""
+        self._use_tab()
+        self.phase3._topups_var.set("1")
+        self._prepare()
+        folder = self._start_session()
+        self._run_correct_trial()
+        self.commands.clear()
+        reward = self._reward_wall()
+        self._lick_received_at(reward - 2.5)          # the 500 ms lick, delivered late
+        row = self.phase3._log._rows[0]
+        self.assertIsNone(row.lick_time_iso)
+        self.assertFalse(any(c.startswith("R") for c in self.commands))
+        self._lick_received_at(reward + 2.0)          # the genuine 5000 ms lick
+        self.assertEqual(datetime.fromisoformat(row.lick_time_iso).timestamp(),
+                         reward + 2.0)
+        self._stop()
+        self.assertEqual(self.phase3._log._rows[0].lick_time_iso, row.lick_time_iso)
+        self.assertEqual(self._played_rows(folder)[0].count(row.lick_time_iso), 1)
+
+    def test_early_lick_without_a_later_one_leaves_collection_blank(self):
+        self._use_tab()
+        self.phase3._topups_var.set("1")
+        self._prepare()
+        folder = self._start_session()
+        self._run_correct_trial()
+        self.commands.clear()
+        self._lick_received_at(self._reward_wall() - 2.5)
+        self._stop()
+        self.assertIsNone(self.phase3._log._rows[0].lick_time_iso)
+        self.assertFalse(any(c.startswith("R") for c in self.commands))
+        self.assertEqual(self._summary_of(folder)["estimated_water"]["pulses"], 1)
+
     def test_stop_keeps_already_received_echo_but_cancels_topup(self):
         self._use_tab()
         self.phase3._topups_var.set("1")

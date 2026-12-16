@@ -1616,6 +1616,13 @@ class Phase3ControlView(VisionActuator):
         log (ADR-0047) AND feed the shared dispenser so a lick while camping at
         the well tops up the reward, up to max_topups (ADR-0068/0069)."""
         changed = False
+        rt = self._reward_trial_index
+        if (self._log is not None and rt is not None
+                and self._log.lick_precedes_reward(rt, iso)):
+            # Received before this trial's reward command but handed to the task
+            # after it (delayed callbacks): neither its collection nor a top-up
+            # (DC02-LICK-ORDER, ADR-0302). A later genuine lick still counts.
+            return
         if self._log is not None and self._log.lick(iso, fw_ms):
             changed = True
         if self._may_send() and self._well is not None and self._center_lick is not None:

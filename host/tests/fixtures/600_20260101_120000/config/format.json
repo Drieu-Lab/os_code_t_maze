@@ -1,6 +1,6 @@
 {
   "format_version": 9,
-  "proto": 13,
+  "proto": 14,
   "firmware_proto": 8,
   "sensor_polarity": "corrected",
   "zones_version": 1,
@@ -51,7 +51,7 @@
     "return_cue_on_iso": "host ISO time the return cue turned on",
     "return_cue_off_iso": "host ISO time the return cue turned off",
     "trial_end_iso": "host ISO time the trial ended",
-    "lick_time_iso": "host ISO time of the rewarded lick (blank if none)",
+    "lick_time_iso": "host RECEIPT ISO time of the lick that collected the reward - the same stamp as the serial capture, never earlier than reward_cmd_iso (blank if none; see docs/decisions/0302)",
     "lick_fw_ms": "firmware hardware-clock ms of the lick (see docs/decisions/0047)",
     "sched_state": "NORMAL or INTERVENTION (in a corrective/adversarial block)",
     "block_id": "1-based index within an intervention block (blank in NORMAL)",
@@ -70,7 +70,11 @@
     "superseded": "1 on a preserved attempt a later Repeat/Back replaced",
     "edit": "action that created a >1 attempt: operator repeat/back, or 'uncued' (auto: no cue that trip; see docs/decisions/0171)",
     "choice_cue_seed": "noise seed of the AM choice cue, from its CUE,ON echo (blank for a tone; see docs/decisions/0221, 0222)",
-    "return_cue_seed": "noise seed of the AM return cue, from its CUE,ON echo (blank for a tone or no return cue; see docs/decisions/0222)"
+    "return_cue_seed": "noise seed of the AM return cue, from its CUE,ON echo (blank for a tone or no return cue; see docs/decisions/0222)",
+    "ended_by": "how this attempt ended: 'interrupted' (see interrupt_*), 'completed', or blank for an older file or a natural end (see docs/decisions/0302)",
+    "interrupt_iso": "host ISO decision time the attempt was interrupted (blank unless ended_by is 'interrupted'); never a return or collection time",
+    "interrupt_stage": "where the attempt stopped: before_choice, return or collection",
+    "interrupt_cause": "who ended it: operator, fault or stop (session termination)"
   },
   "stream_notes": {
     "camera_video": "container timestamps are nominal-rate (pts += 1 at round(fps)); use the sidecar host_unix_s / cam_timestamp for time (see camera_stats fps_measured; docs/decisions/0181)",

@@ -62,6 +62,11 @@ from tmaze.core.session import manual_pulse_log
 # ``head_dir_deg`` and ``excursions`` (its proto and labels).
 # v9 (ADR-0257): a new task/manual_pulses_<id>.csv lists every Solenoid-test
 # press sent during the recording (``files.manual_pulses``).
+# ADR-0302 changes the trial CSV only (proto 14: trailing ``ended_by`` /
+# ``interrupt_*`` columns, ``lick_time_iso`` documented as a receipt time), so
+# like ADR-0165/0166 it bumps the CSV ``proto`` and NOT this version: the readers
+# in the analysis repo refuse a newer format than they know, and a new trailing
+# column breaks none of them.
 FORMAT_VERSION = 9
 
 # The firmware serial protocol version at/after which the body-beam (S) and lick
@@ -110,7 +115,9 @@ _COLUMN_DOC: Dict[str, str] = {
     "return_cue_on_iso": "host ISO time the return cue turned on",
     "return_cue_off_iso": "host ISO time the return cue turned off",
     "trial_end_iso": "host ISO time the trial ended",
-    "lick_time_iso": "host ISO time of the rewarded lick (blank if none)",
+    "lick_time_iso": "host RECEIPT ISO time of the lick that collected the reward - "
+                     "the same stamp as the serial capture, never earlier than "
+                     "reward_cmd_iso (blank if none; see docs/decisions/0302)",
     "lick_fw_ms": "firmware hardware-clock ms of the lick (see docs/decisions/0047)",
     "sched_state": "NORMAL or INTERVENTION (in a corrective/adversarial block)",
     "block_id": "1-based index within an intervention block (blank in NORMAL)",
@@ -137,6 +144,12 @@ _COLUMN_DOC: Dict[str, str] = {
                        "for a tone; see docs/decisions/0221, 0222)",
     "return_cue_seed": "noise seed of the AM return cue, from its CUE,ON echo (blank "
                        "for a tone or no return cue; see docs/decisions/0222)",
+    "ended_by": "how this attempt ended: 'interrupted' (see interrupt_*), 'completed', "
+                "or blank for an older file or a natural end (see docs/decisions/0302)",
+    "interrupt_iso": "host ISO decision time the attempt was interrupted (blank unless "
+                     "ended_by is 'interrupted'); never a return or collection time",
+    "interrupt_stage": "where the attempt stopped: before_choice, return or collection",
+    "interrupt_cause": "who ended it: operator, fault or stop (session termination)",
 }
 
 

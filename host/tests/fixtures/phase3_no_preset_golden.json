@@ -86,7 +86,7 @@
       8.0
     ],
     "header": [
-      "# phase3_session animal=600 session_id=<sid> seed=12345 proto=13",
+      "# phase3_session animal=600 session_id=<sid> seed=12345 proto=14",
       "# high_tone_is_left=True high_tone_is_left_source=animals.json high_tone_hz=8000 low_tone_hz=4000",
       "# cue_calibration high_cmd_hz=8000 high_gain_pct=33 low_cmd_hz=4000 low_gain_pct=10",
       "# cue_stimulus cue_stimulus=am_noise cue_am_fast_hz=32 cue_am_slow_hz=2 cue_am_gain_pct=46",
@@ -99,7 +99,7 @@
       "# session_t0_iso=<t> session_t0_wall=<t> session_t0_mono=<t>",
       "# session_start_iso=<t>",
       "# note: session_t0_* is the canonical session anchor (Start Session; host wall+mono+iso) shared by every stream; session_start_iso is the gate-arm time (may precede t0). see docs/decisions/0124",
-      "# note: *_iso are host actuation-decision times (serial latency ~ms); lick_fw_ms is the firmware hardware clock. see docs/decisions/0047"
+      "# note: *_iso are host actuation-decision times (serial latency ~ms) EXCEPT lick_time_iso, which is the host RECEIPT time of the lick line (the same stamp as the serial capture); lick_fw_ms is the firmware hardware clock. see docs/decisions/0047, 0302"
     ],
     "provenance": {
       "cue_mapping": {

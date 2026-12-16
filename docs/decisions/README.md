@@ -346,3 +346,4 @@ The chain of records is the audit trail.
 | [0299](0299-start-only-activation.md) | Only successful Session Start enables a task; exclude closed movement and recheck automatic commands at send | Accepted | 2026-12-15 |
 | [0300](0300-training-clock-starts-at-start.md) | Training time starts at Start and subtracts pauses only; limit expiry is latched; no detection-based clock start | Accepted | 2026-12-15 |
 | [0301](0301-pause-resume-and-limit-on-both-tasks.md) | Pause, Resume and the training limit work the same on both tasks; Pause drops unsent rewards, limit fires with no frame; summary v15 `training_clock` | Accepted | 2026-12-15 |
+| [0302](0302-lick-order-and-attempt-endings.md) | A lick received before its reward is neither its collection nor a top-up (DC02-LICK-ORDER); trial CSV proto 14 adds `ended_by` / `interrupt_*` columns and the audit checks them; `lick_time_iso` documented as a receipt time | Accepted | 2026-12-15 |

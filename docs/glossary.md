@@ -381,6 +381,14 @@ stops initiating trials. The live "Metrics" trace panel plots it with a
 configurable threshold line (default 45 s, matching the offline mode labeler).
 See ADR-0114 and [rolling window](#rolling-window-trace).
 
+### Interrupted attempt
+A trial attempt that stopped before it finished (Pause, Skip, a fault or Stop).
+The trial file's `ended_by`, `interrupt_iso`, `interrupt_stage` and
+`interrupt_cause` say when, where (before the choice, during the return, or
+during collection) and why. It describes how the attempt ended, not whether the
+choice was right: an unscored attempt is not an error, and the interruption time
+is never an observed return to the hub. See ADR-0302.
+
 ### Intervention tag
 A short, reusable label the operator applies to a [stamped note
 entry](#stamped-note-entry) to mark a recurring human action during a session —
@@ -595,6 +603,14 @@ same data at once and their steps interleave, leaving it half-updated and
 inconsistent ("torn"). It may work thousands of times and corrupt on the one bad
 interleaving, which makes it hard to reproduce. Avoided here by never letting two
 threads call the same core (see [lock](#lock), [thread](#thread)). See ADR-0043.
+
+### Receipt time
+When the PC *received* a serial line, taken by the reader thread before the
+screen code handles it. The trial file's `lick_time_iso` is a receipt time (the
+same stamp as the serial capture), unlike the other `*_iso` columns, which are
+the time the host *decided* something. A lick received before the reward command
+cannot be that reward's collection, however late the task handled it. See
+ADR-0302.
 
 ### Reconcile (bundle audit)
 Check that two records of the *same* events agree. One session writes each

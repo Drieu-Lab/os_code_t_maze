@@ -39,10 +39,11 @@ class TestColumns(unittest.TestCase):
     def test_columns_align_with_row_fields(self):
         # COLUMNS is "trial" + the _Row fields + the trial-edit lifecycle columns
         # (attempt/superseded/edit are row metadata, not _Row trial data;
-        # docs/decisions/0119), in order, then the proto-13 seed fields appended
-        # after them (docs/decisions/0222); guards drift between the header and
-        # the rendered cells.
-        trailing = ["choice_cue_seed", "return_cue_seed"]
+        # docs/decisions/0119), in order, then the proto-13 seed fields and the
+        # proto-14 attempt-ending fields appended after them (docs/decisions/
+        # 0222, 0302); guards drift between the header and the rendered cells.
+        trailing = ["choice_cue_seed", "return_cue_seed", "ended_by",
+                    "interrupt_iso", "interrupt_stage", "interrupt_cause"]
         self.assertEqual(
             list(COLUMNS),
             ["trial"] + [f.name for f in fields(_Row) if f.name not in trailing]
@@ -185,6 +186,131 @@ class TestLickAttribution(unittest.TestCase):
         log.reward_fired(0, "t")
         log.lick("t_lick", None)
         self.assertEqual(log._rows[0].lick_fw_ms, "")
+
+
+def _t(seconds):
+    """An offset-aware stamp ``seconds`` after 12:00:00 (UTC-5)."""
+    return (f"2026-12-15T12:{int(seconds // 60):02d}:{seconds % 60:06.3f}-05:00")
+
+
+class TestLickOrder(unittest.TestCase):
+    """DC02-LICK-ORDER (docs/decisions/0302): a lick received before the reward
+    command is not that reward's collection, however late the task saw it."""
+
+    def _rewarded(self):
+        log = _log()
+        log.reward_fired(0, _t(3.0))
+        return log
+
+    def test_normal_order_records_the_lick(self):
+        log = self._rewarded()
+        self.assertTrue(log.lick(_t(5.0), 5000))
+        self.assertEqual(log._rows[0].lick_time_iso, _t(5.0))
+
+    def test_earlier_lick_is_ignored_and_a_later_one_still_counts(self):
+        log = self._rewarded()
+        self.assertTrue(log.lick_precedes_reward(0, _t(0.5)))
+        self.assertFalse(log.lick(_t(0.5), 500))        # delayed receipt of the early lick
+        self.assertIsNone(log._rows[0].lick_time_iso)
+        self.assertIsNone(log._rows[0].lick_fw_ms)
+        self.assertTrue(log.lick(_t(5.0), 5000))
+        self.assertEqual((log._rows[0].lick_time_iso, log._rows[0].lick_fw_ms),
+                         (_t(5.0), "5000"))
+
+    def test_early_lick_alone_leaves_collection_blank(self):
+        log = self._rewarded()
+        log.lick(_t(0.5), 500)
+        self.assertIsNone(log._rows[0].lick_time_iso)
+        self.assertEqual(_csv_data_rows(log.render_csv())[0]["lick_time_iso"], "")
+
+    def test_equal_time_counts_and_unorderable_times_are_kept(self):
+        log = self._rewarded()
+        self.assertFalse(log.lick_precedes_reward(0, _t(3.0)))
+        for bad in ("", "t_lick", "2026-12-15T12:00:01.000"):    # blank, text, naive
+            self.assertFalse(log.lick_precedes_reward(0, bad))
+        self.assertFalse(log.lick_precedes_reward(0, None))
+        self.assertFalse(log.lick_precedes_reward(99, _t(0.5)))   # no such trial
+        self.assertFalse(log.lick_precedes_reward(1, _t(0.5)))    # no reward yet
+
+    def test_interrupted_attempt_without_later_lick_has_no_collection(self):
+        log = self._rewarded()
+        log.supersede_trial(0, "repeat")
+        self.assertFalse(log.lick(_t(5.0), 5000))
+        self.assertIsNone(log._rows[0].lick_time_iso)
+
+
+class TestAttemptInterruption(unittest.TestCase):
+    """The proto-14 attempt-ending columns (docs/decisions/0302)."""
+
+    def test_interruption_records_time_stage_and_cause_only(self):
+        log = _log()
+        log.trial_started(0, _t(1.0))
+        self.assertTrue(log.attempt_interrupted(0, _t(2.0), "before_choice", "operator"))
+        r = log._rows[0]
+        self.assertEqual((r.ended_by, r.interrupt_iso, r.interrupt_stage,
+                          r.interrupt_cause),
+                         ("interrupted", _t(2.0), "before_choice", "operator"))
+        # Unscored is not incorrect, and nothing else changed.
+        self.assertIsNone(r.outcome)
+        self.assertIsNone(r.chosen_arm)
+        self.assertIsNone(r.trial_end_iso)
+
+    def test_scored_choice_and_collection_survive_an_interrupted_return(self):
+        log = _log()
+        log.choice_scored(0, "left", "CORRECT", _t(2.0))
+        log.reward_fired(0, _t(2.1))
+        log.attempt_interrupted(0, _t(9.0), "return", "stop")
+        log.lick(_t(4.0), 4000)
+        r = log._rows[0]
+        self.assertEqual((r.outcome, r.rewarded, r.lick_time_iso),
+                         ("CORRECT", "1", _t(4.0)))
+        self.assertIsNone(r.trial_end_iso)      # Stop time is never a return
+
+    def test_first_interruption_wins(self):
+        log = _log()
+        log.attempt_interrupted(0, _t(2.0), "before_choice", "operator")
+        self.assertFalse(log.attempt_interrupted(0, _t(8.0), "before_choice", "stop"))
+        self.assertEqual(log._rows[0].interrupt_cause, "operator")
+        self.assertEqual(log._rows[0].interrupt_iso, _t(2.0))
+
+    def test_unknown_stage_cause_and_trial(self):
+        log = _log()
+        with self.assertRaises(ValueError):
+            log.attempt_interrupted(0, _t(1.0), "nowhere", "stop")
+        with self.assertRaises(ValueError):
+            log.attempt_interrupted(0, _t(1.0), "return", "gremlins")
+        self.assertFalse(log.attempt_interrupted(99, _t(1.0), "return", "stop"))
+        self.assertIsNone(log._rows[0].ended_by)
+
+    def test_repeat_preserves_the_interrupted_attempt_and_clears_the_live_row(self):
+        log = _log(n=3)
+        log.trial_started(0, _t(1.0))
+        log.attempt_interrupted(0, _t(2.0), "before_choice", "operator")
+        log.supersede_trial(0, "repeat")
+        self.assertIsNone(log._rows[0].ended_by)
+        rows = [r for r in _csv_data_rows(log.render_csv()) if r["trial"] == "1"]
+        self.assertEqual([(r["superseded"], r["ended_by"], r["interrupt_stage"],
+                           r["interrupt_cause"]) for r in rows],
+                         [("1", "interrupted", "before_choice", "operator"),
+                          ("", "", "", "")])
+
+    def test_rendered_cells_snapshot_and_reader_round_trip(self):
+        from tmaze.core.phase3 import phase3_log_reader as reader
+        log = _log()
+        log.attempt_interrupted(0, _t(2.0), "before_choice", "fault")
+        self.assertEqual(log.snapshot(0, armed=True).rows[0].interrupt_cause, "fault")
+        row = _csv_data_rows(log.render_csv())[0]
+        self.assertEqual((row["ended_by"], row["interrupt_iso"]),
+                         ("interrupted", _t(2.0)))
+        snap, _cfg = reader.parse_csv_text(log.render_csv())
+        self.assertEqual((snap.rows[0].ended_by, snap.rows[0].interrupt_stage),
+                         ("interrupted", "before_choice"))
+
+    def test_header_says_which_times_are_receipt_times(self):
+        note = " ".join(ln for ln in _log().render_csv().split("\n")
+                        if ln.startswith("# note: *_iso"))
+        self.assertIn("lick_time_iso", note)
+        self.assertIn("RECEIPT", note)
 
 
 class TestFirmwareClockAcks(unittest.TestCase):
@@ -489,19 +615,22 @@ class TestDebiasLogging(unittest.TestCase):
         # probe_trigger; docs/decisions/0115-probe, 0134), then the firmware-clock
         # cue/reward twins (docs/decisions/0165 choice+reward, 0166 return), then
         # the trial-edit lifecycle columns (docs/decisions/0119), then the AM
-        # noise seeds (docs/decisions/0222), in order.
-        self.assertEqual(COLUMNS[-18:],
+        # noise seeds (docs/decisions/0222), then how the attempt ended
+        # (docs/decisions/0302), in order.
+        self.assertEqual(COLUMNS[-22:],
                          ("sched_state", "block_id", "block_trigger", "bias",
                           "block_kind", "alt_rate", "prime_ms", "topup_ms_total",
                           "probe", "probe_trigger",
                           "choice_cue_on_fw_ms", "reward_cmd_fw_ms",
                           "return_cue_on_fw_ms",
                           "attempt", "superseded", "edit",
-                          "choice_cue_seed", "return_cue_seed"))
+                          "choice_cue_seed", "return_cue_seed",
+                          "ended_by", "interrupt_iso", "interrupt_stage",
+                          "interrupt_cause"))
 
-    def test_header_bumped_to_proto13_with_generator(self):
+    def test_header_bumped_to_proto14_with_generator(self):
         header = [ln for ln in _log().render_csv().split("\n") if ln.startswith("#")]
-        self.assertTrue(any("proto=13" in ln for ln in header))
+        self.assertTrue(any("proto=14" in ln for ln in header))
         self.assertTrue(any("generator=balanced" in ln for ln in header))
         # A balanced session records no closed-loop params.
         self.assertFalse(any("debias_blocks" in ln for ln in header))
