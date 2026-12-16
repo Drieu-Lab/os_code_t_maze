@@ -152,6 +152,7 @@ and Tk. Each module's docstring has the details.
 | `reward_calibration.py`, `reward_volume.py` | Measured pulse -> volume curves per liquid (ADR-0091); `width_for_volume` is the one volume -> valve time step both task tabs arm with, and says whether the curve was measured (ADR-0264); `cannot_size_text` is the refusal both tabs show, and a curve with measured rows ignores its seed rows (ADR-0270). |
 | `reward_dispatcher.py`, `reward_dispenser.py` | Shared reward sending and well visits; canceled primes cannot enable top-ups (ADR-0068, 0299). |
 | `first_reward.py` | A shaping profile's one-off first reward per recording (ADR-0272). |
+| `training_clock.py` | The training clock: starts at Start, subtracts pauses only, latches the first count or time limit that fires and reports the reason and times; supplied times only (ADR-0300). |
 | `shaping_limit.py` | A shaping profile's session limit: read `session_limit`, count the rewards from Start, say when N rewards or M minutes are reached (ADR-0273). |
 | `arm_inputs.py` | Historical Arm input and file-stamp helpers (ADR-0264); current tasks check the preview at Start. |
 

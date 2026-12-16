@@ -853,6 +853,12 @@ Python's built-in GUI toolkit, used for all the on-screen windows and tabs. "The
 Tk thread" is the thread that owns the GUI; GUI objects must only be touched from
 it, which is why cross-thread hand-offs use [snapshots](#snapshot).
 
+### Training clock
+The time a session's limit is judged against: minutes since **Start**, minus
+paused time. Placing the rat counts. Once a count or time limit fires it stays
+fired; Resume cannot reopen training. Not the firmware's *session clock*. See
+ADR-0300.
+
 ### Trial epoch (free / in-block / post-block)
 How the longitudinal analysis tags each trial by its relationship to an
 [intervention block](#intervention-tag): **free** = a normal, counterbalanced

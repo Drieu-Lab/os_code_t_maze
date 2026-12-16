@@ -62,20 +62,14 @@ start must not leave a task running or appear as a successful session.
 
 ### When the training clock starts
 
-**Elapsed time** always starts at Start. Both training tasks preview
-one setting, **Start training clock at**:
-
-- **First reliable animal detection (default):** show **Waiting for animal**
-  during placement. Start timing when the rat is detected in this session,
-  without waiting for it to initiate a trial.
-- **Session Start:** include placement time in the training limit.
-
-This changes timing only. A hand or prediction alone cannot count as a
-detection or trigger a cue, score or reward. **Training time measures
-opportunity, not engagement.** Once started, subtract only pauses. Keep
-checking the limit while the rat is idle, climbing or out of sight.
-With two minutes of placement and a later five-minute pause, a 45-minute
-limit falls 52 minutes after Start by default, or 50 if placement counts.
+**The training clock starts at Start** (owner, 2026-12-15, ADR-0300).
+Placement time counts toward the limit. There is no detection-based
+start and no setting to choose one. **Training time measures
+opportunity, not engagement.** Subtract only pauses. Keep checking the
+limit while the rat is idle, climbing or out of sight, even if no new
+camera frame arrives. With a five-minute pause, a 45-minute limit falls
+50 minutes after Start. A separate start at first reliable detection can
+be added later; it would need its own design change.
 
 ### Pause and Resume
 
@@ -289,8 +283,7 @@ without the rig PC, current settings, roster, registry or original software.
    rig setup, calibration, recording format, host and firmware versions.
    Even Free Recording saves `session_settings_used.json` with a header and
    an empty task settings list. Empty is different from missing.
-3. **History:** clock setting, first detection and training start if observed,
-   elapsed and training times, tracking, device events, attempts, cues,
+3. **History:** start, limit and end times, elapsed and training times, tracking, device events, attempts, cues,
    choices, rewards and individual deliveries. Preserve original timestamps
    so video segments can be aligned with events.
 4. **Interventions:** notes, trial edits, manual rewards and timed pauses
@@ -410,7 +403,7 @@ and rerun the whole workflow after each change.
    calibration after preview: require a new preview or block Start.
 2. **One run per session.** Test failed Start, Pause and Stop before and
    after choice, during reward and after the limit. Replay movement after
-   Stop: no commands or file changes. Check both clock starts with placement
+   Stop: no commands or file changes. Check the limit with placement
    footage, including hands, tracking gaps and confirmed tracker failure.
 3. **One history.** Compare scores, reward events, top-ups and volumes
    across logs, summary, checker and registry. Exercise failed sends,

@@ -344,3 +344,4 @@ The chain of records is the audit trail.
 | [0297](0297-confirm-recording-at-start.md) | Confirm video and required files before ACTIVE; preserve failed attempts without registering a session | Accepted | 2026-12-15 |
 | [0298](0298-retire-restart.md) | Remove in-session Restart and its limit pop-up; Stop then Start is the only fresh run; historical Restart files stay readable | Accepted | 2026-12-15 |
 | [0299](0299-start-only-activation.md) | Only successful Session Start enables a task; exclude closed movement and recheck automatic commands at send | Accepted | 2026-12-15 |
+| [0300](0300-training-clock-starts-at-start.md) | Training time starts at Start and subtracts pauses only; limit expiry is latched; no detection-based clock start | Accepted | 2026-12-15 |
