@@ -656,6 +656,13 @@ look it up by id. It is only left out of the daily checks (the Records Manager's
 "not logged today" alarms and Daily dropdowns), and Session Start warns if it is
 used. Untick "Active" on the Roster tab to retire a rat (ADR-0242).
 
+### Reward event
+One reward the task granted and sent: an earned reward or the shaping
+profile's free reward. Its lick top-ups belong to it and are not new events;
+manual presses are never events. A Rules Shaping limit counts events, not
+valve openings. A reward whose command failed or was uncertain is not an
+event. See [delivery ledger](#delivery-ledger), ADR-0308.
+
 ### Rig log
 The list of notes about the rig or lab environment rather than one session or one
 rat: bugs to fix, hardware problems, environment changes, procedure changes,

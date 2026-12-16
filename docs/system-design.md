@@ -206,7 +206,7 @@ or 60 training minutes.
   See [ADR-0190](decisions/0190-phase3-session-cap.md) and
   [ADR-0205](decisions/0205-cap-counts-normal-trials-only.md).
 - **Rules Shaping:** count one **reward event** for the initial free reward
-  and one for each earned reward. Neither top-ups nor manual rewards advance
+  and one for each earned reward whose command was sent. Neither top-ups nor manual rewards advance
   the limit. Allow eligible top-ups for the final event, but no new event.
   This changes how [ADR-0273](decisions/0273-shaping-session-limit.md)
   counts top-ups of the initial free reward.
@@ -218,7 +218,8 @@ or 60 training minutes.
 
 For Guided and Independent, compare **each session** against its own
 benchmark (initially at least 105 earned events in 45 training minutes).
-Count once per qualifying excursion, regardless of delivery or licking.
+Count once per qualifying excursion whose reward command was sent,
+regardless of echo or licking ([ADR-0308](decisions/0308-reward-events-and-volume-from-the-delivery-ledger.md)).
 Exclude free, top-up and manual deliveries. Report delivery problems
 separately; missing evidence is unknown. Do not pool repeats, count them
 as extra days, rescale the goal with the cap, stop at the goal or require
@@ -226,7 +227,8 @@ a streak. The operator decides whether to advance.
 
 ### What counts as a reward?
 
-- **Event:** one task-granted opportunity, including its lick-triggered top-ups.
+- **Event:** one task-granted opportunity whose command was sent, including
+  its lick-triggered top-ups. A failed or uncertain send is not an event.
 - **Delivery:** one valve activation. Link automatic deliveries to their event;
   record manual deliveries separately.
 - **Volume:** sum the estimated volumes of the deliveries, each once.
