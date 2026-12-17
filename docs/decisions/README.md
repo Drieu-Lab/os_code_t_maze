@@ -290,3 +290,4 @@ The chain of records is the audit trail.
 | [0242](0242-animals-json-v5-and-forward-compatible-writer.md) | animals.json v5 (cohort / active) and a roster writer that keeps fields it does not know | Accepted (part 2 pending WP-1D) | 2026-12-05 |
 | [0247](0247-firmware-line-truncation-and-flash-script.md) | Drop serial lines that don't fit instead of cutting off their newline, read one command per pass, and flash with a script that stamps the commit | Accepted | 2026-12-05 |
 | [0312](0312-dlc-spatial-frame-pick.md) | Pick frames to label by where in the maze the model misses the head (`dlc_pick_frames --strategy spatial`) | Accepted | 2026-12-17 |
+| [0313](0313-dlc-overlay-neck-head-line.md) | Draw the DLC overlay's head-direction line from the neck through the head centre | Accepted | 2026-12-17 |

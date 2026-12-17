@@ -78,6 +78,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field, fields, replace
 from typing import List, Optional, Tuple
 
+from tmaze.core.dlc_head import DEFAULT_PCUTOFF
 from tmaze.core.head_filter import HeadSample
 from tmaze.core.task_position import TaskPoint, TaskPositionSelector
 
@@ -330,11 +331,13 @@ def dlc_head_of(tracker):
 
 
 def draw_dlc_head(img_bgr, scale: float, sample) -> None:
-    """The DeepLabCut-Live head_center (dot) and a nose-to-neck line, in place.
+    """The DeepLabCut-Live head_center (dot) and a head-direction line, in place.
 
     Filled when the head point is trusted (likelihood >= pcutoff), hollow when
-    not. ``sample`` is a ``dlc_head.DlcHeadSample`` (full-frame px). See
-    docs/decisions/0224."""
+    not. The line runs from the neck through the head centre and on for
+    ``HEAD_ARROW_PX``, drawn only when the neck is trusted too: the nose is the
+    model's least reliable part. ``sample`` is a ``dlc_head.DlcHeadSample``
+    (full-frame px). See docs/decisions/0224, 0313."""
     def finite(pt):   # DLC reports NaN for a part it couldn't place
         return pt is not None and math.isfinite(pt[0]) and math.isfinite(pt[1])
 
@@ -345,10 +348,15 @@ def draw_dlc_head(img_bgr, scale: float, sample) -> None:
     if not sample.valid:
         cv2.circle(img_bgr, p, 5, DLC_HEAD_COLOR, 1, cv2.LINE_AA)
         return
-    nose, neck = sample.points.get("nose"), sample.points.get("neck")
-    if finite(nose) and finite(neck):
-        cv2.line(img_bgr, (int(neck[0] * scale), int(neck[1] * scale)),
-                 (int(nose[0] * scale), int(nose[1] * scale)), DLC_HEAD_COLOR, 1, cv2.LINE_AA)
+    neck = sample.points.get("neck")
+    if finite(neck) and neck[2] >= DEFAULT_PCUTOFF:
+        dx, dy = hx - neck[0], hy - neck[1]
+        d = math.hypot(dx, dy)
+        if d > 0:
+            n = max(8.0, HEAD_ARROW_PX * scale) / d
+            tip = (int(p[0] + dx * n), int(p[1] + dy * n))
+            cv2.line(img_bgr, (int(neck[0] * scale), int(neck[1] * scale)), tip,
+                     DLC_HEAD_COLOR, 1, cv2.LINE_AA)
     cv2.circle(img_bgr, p, 4, DLC_HEAD_COLOR, -1, cv2.LINE_AA)
 
 

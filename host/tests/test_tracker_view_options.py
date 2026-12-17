@@ -295,7 +295,7 @@ class TestDrawOverlayToggles(unittest.TestCase):
         on = np.zeros((100, 100, 3), np.uint8)
         draw_overlay(on, 1.0, tr, r)
         self.assertTrue(np.all(on[50, 50] == DLC_HEAD_COLOR))
-        b, g, r_ = on[50, 65]                                    # nose-to-neck line
+        b, g, r_ = on[50, 65]                                    # head-direction line
         self.assertTrue(b > 0 and r_ > 0 and g == 0)            # (anti-aliased magenta)
         tr.set_dlc_head_overlay(False)
         off = np.zeros((100, 100, 3), np.uint8)
@@ -311,6 +311,26 @@ class TestDrawOverlayToggles(unittest.TestCase):
         draw_dlc_head(img, 1.0, DlcHeadSample(1, "ok", points={
             "head_center": (50.0, 50.0, 0.9), "nose": (nan, nan, 0.0), "neck": (30.0, 50.0, 0.9)}))
         self.assertTrue(np.all(img[50, 50] == DLC_HEAD_COLOR))
+
+    def test_dlc_line_runs_neck_through_head_and_needs_a_trusted_neck(self):
+        from tmaze.core.dlc_head import DlcHeadSample
+        from tmaze.vision.tracker import HEAD_ARROW_PX, draw_dlc_head
+
+        def drawn(neck_lk, nose):
+            img = np.zeros((100, 140, 3), np.uint8)
+            draw_dlc_head(img, 1.0, DlcHeadSample(1, "ok", points={
+                "head_center": (50.0, 50.0, 0.9), "nose": nose, "neck": (40.0, 50.0, neck_lk)}))
+            return img
+
+        # The nose is ignored: the line goes on past the head, along neck -> head.
+        img = drawn(0.9, (50.0, 90.0, 0.95))
+        self.assertGreater(img[50, 50 + HEAD_ARROW_PX - 2].sum(), 0)
+        self.assertGreater(img[50, 42].sum(), 0)
+        self.assertEqual(img[80, 50].sum(), 0)
+        # An untrusted neck: the dot only.
+        img = drawn(0.3, (70.0, 50.0, 0.95))
+        self.assertEqual(img[50, 70].sum(), 0)
+        self.assertGreater(img[50, 50].sum(), 0)
 
 
 @unittest.skipUnless(_DEPS, "needs numpy, OpenCV, Pillow")
