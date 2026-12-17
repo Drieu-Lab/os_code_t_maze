@@ -34,9 +34,9 @@ is a discrepancy. The in-memory preparation result is not a v2 record.
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
 | `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 2 | 0079, 0244 |
 | `session_settings_used.json` | code · per-bundle `config/` (Phase 3, Rules Shaping, Free Recording) | `session_controller` at Start (`plan_record.py` for training, `settings_used.py` for Free) | 3 for training; 2 for Free; historical 1 and 2 readable | 0277, 0283, 0284, 0288, 0292, 0293, 0294 |
-| `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 7 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244, 0283 |
-| `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 7 (comment line; tracks the registry's number) | 0081, 0157 |
-| `session_registry_cue_sets.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 7 (comment line; tracks the registry's number) | 0283 |
+| `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 8 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244, 0283, 0311 |
+| `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 8 (comment line; tracks the registry's number) | 0081, 0157 |
+| `session_registry_cue_sets.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 8 (comment line; tracks the registry's number) | 0283 |
 
 Related per-bundle streams these join (not re-defined here): the session manifest
 `session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
@@ -682,12 +682,12 @@ ADR-0280 or started unarmed may have no record. The checker reports
 unidentifiable history as **not checked**, a missing required or invalid
 record as a **config error**. Free needs an explicit empty list.
 
-## `session_registry.csv` (v7)
+## `session_registry.csv` (v8)
 
 The cross-session index — one row per bundle, a full [idempotent
 rebuild](glossary.md#idempotent-rebuild) of everything under the recordings roots
 (ADR-0081, 0113). Bundles labelled `test` (ADR-0244) are left out, like the
-ignore list. The file opens with a `# schema_version=7` comment line followed
+ignore list. The file opens with a `# schema_version=8` comment line followed
 by the build's **provenance header** (ADR-0157) — `# built_at=<local ISO time>`,
 `# code_commit=<short sha, "+dirty" if uncommitted changes, or unknown>`,
 `# roots=<JSON list of the folders scanned, in scan order>`, and one
@@ -698,6 +698,9 @@ shared `read_commented_csv` does; `session_registry.registry_meta` parses them
 back). Then these columns:
 
 - **Identity / timing:** `session_id, animal, date, start_iso, duration_s`.
+  `animal` comes from what Start wrote: `animal_state.json`, then the
+  manifest, then the folder name; the summary only when none of these names
+  one, so a conflicting summary never relabels a session (v8; ADR-0311).
 - **Husbandry** (preferred from the bundle's `animal_state.json`, else a
   `(animal, date)` join against `daily_log.csv`): `husbandry_source`
   (`daily_table`/`start_dialog`/`manual`/`daily_table_join`/`none`), `weight_g`,
@@ -712,7 +715,7 @@ back). Then these columns:
   operator reward channels are disjoint, so `task_reward_ml + manual_reward_ml`
   is a correct reward total; the others are separate figures.
 - **Cued task** (verbatim from the summary's `cued_task`/`phase3_stats` block,
-  ADR-0052): `trials_total, completed, correct, incorrect, accuracy_cum,
+  ADR-0052, except for repeated rows; see the history flag below): `trials_total, completed, correct, incorrect, accuracy_cum,
   high_accuracy, low_accuracy, side_bias_left, side_bias_right, reward_rate,
   seed`.
 - **Cues played** (v7, replacing `high_tone_hz` / `low_tone_hz`; from the
@@ -747,6 +750,25 @@ back). Then these columns:
   `session_meta.json`): `session_mode`, `epoch`, `session_group` (blank for a
   bundle without one), `test` (always `False`, since test bundles are left
   out). A Cohort 1 row reads `phase3`, `task`, blank, `False`.
+- **History flag** (v8; ADR-0311): `history_flag`, blank when the row is the
+  summary as recorded. A recording continued mid-task (ADR-0198) repeats
+  trial rows of an earlier recording of the same animal and day; each row
+  (same trial number and start time) counts only in the earliest recording
+  whose summary counted it (scored by that recording's end, with its file
+  agreeing with the summary's completed trials and pulses). When an earlier
+  holder's counting can't be shown, the later row keeps the row and reads
+  `unverified:<earlier session_id>` with a blank `task_reward_ml`. Excursion
+  and compliance columns stay as recorded. A later row whose own file
+  disagrees with its summary also reads `unverified:<its own session_id>`
+  with a blank `task_reward_ml`. The later row reports, over the rows its
+  summary counted less those credited earlier, its own `completed`, `correct`,
+  `incorrect` and rates (recomputed with `phase3_stats` over its own rows;
+  `trials_total` stays the planned length) and its own `task_reward_ml` (the
+  summary's water times the share of its task pulses not repeated), and reads
+  `repeats:<earlier session_id>:<rows>` (`;`-joined if several), plus
+  `;water_unknown` with a blank `task_reward_ml` when pulses of several
+  widths or inconsistent counts make the share meaningless. A pre-Start row
+  found in no earlier recording stays counted. Summaries are never changed.
 - **Provenance:** `bundle` (the session folder **relative to its root** — for a
   bundle directly under a root, just the session id) and `root` (the absolute
   recordings root it was found under; with duplicates across roots, the
@@ -756,19 +778,19 @@ back). Then these columns:
   vocabulary (0 when the session has none) — a convenience projection of the tidy
   file below; the column set follows the vocabulary and so is not fixed.
 
-## `session_registry_tags.csv` (v7)
+## `session_registry_tags.csv` (v8)
 
 The [tidy](glossary.md#tidy-long-format), churn-proof form of the tag tallies —
-stable across vocabulary edits. Leading `# schema_version=7` comment line (the
+stable across vocabulary edits. Leading `# schema_version=8` comment line (the
 number tracks the registry's; the columns are unchanged since v1), then:
 
 `session_id, tag, count` — one row per `(session, tag)`, `count` summing that
 tag's presses in the session (a counter tag reads as its running total; ADR-0074).
 
-## `session_registry_cue_sets.csv` (v7)
+## `session_registry_cue_sets.csv` (v8)
 
 The lookup table for the registry's `cue_set` words (ADR-0283), written by the
-same build. Leading `# schema_version=7` comment line (tracks the registry's
+same build. Leading `# schema_version=8` comment line (tracks the registry's
 number), then:
 
 `cue_set, cue, stimulus, parameter, value` — one row per cue set, cue and

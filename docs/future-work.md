@@ -148,7 +148,7 @@ criteria).
 | [FW-0099](#fw-0099-collect-start-provenance-before-t0-or-off-the-tk-thread) | Collect Start provenance (two git calls, up to 20 s) before t0 or off the Tk thread | `ui/session_controller.py`, `core/provenance.py` | Proposed |
 | [FW-0100](#fw-0100-move-the-cameras-ip-mac-and-orientation-into-config) | Move the camera's IP, MAC and orientation from `camera_view.py` constants into a tracked config file | `ui/camera_view.py` | Proposed |
 | [FW-0101](#fw-0101-note-a-quick-untick-and-re-tick-of-arm-during-a-recording) | Note a quick untick + re-tick of Arm during a recording (resume note and "settings not applied" warning, as for a slow one) | `ui/phase3_controller.py` | Proposed |
-| [FW-0102](#fw-0102-summary-and-bundle-checker-for-a-recording-that-contains-a-restart) | Summary and bundle checker for a recording that contains a Restart (checker reads only the first trial file; the cued block covers the last run) | `core/session/session_summary.py`, `core/session/bundle_audit.py` | Proposed |
+| [FW-0102](#fw-0102-summary-and-bundle-checker-for-a-recording-that-contains-a-restart) | Summary and bundle checker for a recording that contains a Restart (checker reads only the first trial file; the cued block covers the last run) | `core/session/session_summary.py`, `core/session/bundle_audit.py` | Not needed ([ADR-0311](decisions/0311-count-repeated-trials-once-in-the-registry.md)) |
 | [FW-0103](#fw-0103-refuse-a-cued-reward-volume-without-a-measured-curve) | Refuse a cued reward volume (and flag the summary's water estimate) when the calibration has no measured curve for that port and liquid | `ui/phase3_controller.py`, `core/reward/reward_volume.py` | Done (ADR-0270; summary flag dropped) |
 | [FW-0104](#fw-0104-lock-the-reward-field-once-a-task-is-armed) | Lock the Session panel's Reward field (or refuse Start) once a task has sized its reward for a liquid | `ui/session_controller.py`, `ui/rules_view.py` | Done (ADR-0306; Animal ID note open) |
 | [FW-0105](#fw-0105-rename-free-roam-now-that-it-is-the-only-mode-in-use) | Rename "Free Roam" (screen words on the PC; serial-line words at a reflash, with FW-0068): the name no longer says what the mode is for | `ui/experiment_control.py`, `ui/rules_view.py`, `ui/phase3_controller.py`, `core/session/session_start.py`, firmware, docs | Proposed |
@@ -159,6 +159,7 @@ criteria).
 | [FW-0110](#fw-0110-a-settings-file-for-the-zone-trackers-tuning) | A settings file for the zone tracker's tuning (`MazeStateParams`: built-in, changed only by the Tracking tab, reset at each launch) | `core/maze_state.py`, `ui/experiment_control.py`, `ui/maze_state_view.py` | Proposed |
 | [FW-0111](#fw-0111-check-the-rosters-stamp-without-reading-the-whole-file-each-poll) | Check the roster's stamp without reading the whole `animals.json` at each Rules-tab poll | `ui/rules_view.py` (`_preview_registry`) | Proposed |
 | [FW-0112](#fw-0112-give-a-tab-arm-the-roster-volume-for-a-rule-type-with-no-editor-boxes) | Give a Tab arm the roster volume for a rule type with no editor boxes | `ui/rules_view.py`, `core/rules_tab.py` | Proposed |
+| [FW-0116](#fw-0116-flag-differing-copies-of-a-session-and-a-disputed-animal) | Flag differing copies of one session ID across recordings roots, and a bundle whose files disagree on the animal, and withhold their numbers from daily totals | `core/session/session_registry.py`, `core/session/bundle_audit.py` | Proposed |
 
 ## Entries
 
@@ -4501,7 +4502,11 @@ chat.
 
 ### FW-0102: Summary and bundle checker for a recording that contains a Restart
 
-- **Status:** Proposed
+- **Status:** Not needed (owner, 2026-12-17;
+  [ADR-0311](decisions/0311-count-repeated-trials-once-in-the-registry.md)):
+  Restart was removed (ADR-0298) and a read-only scan of the live recordings
+  and archive found it only in the two ignored test runs
+  (`000_20260727_132752`, `123_20260727_104048`). Kept so references resolve.
 - **Date added:** 2026-12-09
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/core/session/session_summary.py`,
@@ -4904,6 +4909,45 @@ profile that needs such a rule.
 
 **ADR needed?** Short, superseding ADR-0281's "the roster is not used under
 Tab" for that case.
+
+### FW-0116: Flag differing copies of a session and a disputed animal
+
+- **Status:** Proposed
+- **Date added:** 2026-12-17
+- **Author / Agent:** Agent (Cursor) on behalf of Celine
+- **Area / modules:** `host/tmaze/core/session/session_registry.py`
+  (`scan_roots_with_root`, `bundle_row`), `host/tmaze/core/session/bundle_audit.py`
+  (identity checks)
+- **Related ADRs:** [ADR-0286](decisions/0286-reserve-recording-folder.md),
+  [ADR-0311](decisions/0311-count-repeated-trials-once-in-the-registry.md),
+  [ADR-0113](decisions/0113-multi-location-recordings.md)
+
+**Motivation / context.** Deferred by the owner from WP-DC11a (2026-12-17).
+Discovery keeps the first root's copy of a session ID without comparing it
+with other copies, so an archive copy taken before a later change, a repaired
+copy or a damaged rig copy would be used silently (ADR-0286 found two
+different histories sharing an ID in review). Separately, a bundle whose
+summary, serial header or trial file names another animal is not flagged in
+the registry; since ADR-0311 it can no longer relabel the session. The
+2026-12-17 live scan found neither case in 289 bundles, so nothing is wrong
+today.
+
+**Sketch of approach.** Compare same-ID copies on the manifest, summary,
+trial, serial, ledger and pulse-log files (video by size). Identical: one row.
+Different or incomplete: one row, a `copies_differ` value in `history_flag`
+listing both paths, numbers withheld from daily totals. For identity, reuse
+the bundle audit's comparison with the roster's loose matching and add
+`animal_disputed`.
+
+**Evaluation / acceptance.** Synthetic identical and differing copies, a
+missing summary in one copy, a 601 summary in a 600 folder, a foreign serial
+ID, "Rat 600" against "600", and a missing source; no flag on today's live
+records.
+
+**Effort / risk.** Small to medium; offline code only. Settle before relying
+on archive copies that may have been repaired (FW-0092).
+
+**ADR needed?** Yes, extending ADR-0311's `history_flag` values.
 
 ## Completed
 

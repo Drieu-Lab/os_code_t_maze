@@ -85,7 +85,7 @@ import io
 import json
 import os
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from tmaze.core.cue_command import STIM_AM_NOISE, STIM_TONE
@@ -111,7 +111,10 @@ from tmaze.core.session import session_meta, session_notes, settings_evidence, s
 # v7 (docs/decisions/0283): `high_tone_hz` / `low_tone_hz` replaced by
 # `cue_set`, a word generated from the cues' values and described in the
 # companion lookup table session_registry_cue_sets.csv.
-SCHEMA_VERSION = 7
+# v8 (docs/decisions/0311): `history_flag` inserted after `test`. A recording
+# continued mid-task counts only the trials and task water it did not share
+# with an earlier recording of the same animal and day.
+SCHEMA_VERSION = 8
 
 # The fixed (non-tag) columns of session_registry.csv, in output order. The
 # per-tag wide columns (tag_<name>) are appended from the current vocabulary at
@@ -154,6 +157,11 @@ REGISTRY_COLUMNS: Tuple[str, ...] = (
     # reads phase3 / task / blank group. `test` is always False here - test
     # bundles are left out.
     "session_mode", "epoch", "session_group", "test",
+    # why this row differs from its own summary (v8; docs/decisions/0311):
+    # `repeats:<earlier id>:<n>` per earlier recording whose trials it repeated,
+    # `unverified:<earlier id>` when that recording's counting can't be shown,
+    # `;water_unknown` when the water is withheld. Blank = as recorded.
+    "history_flag",
     # provenance: the bundle folder RELATIVE to its recordings root (v2; was an
     # absolute path in v1) + the root it was found under
     "bundle", "root",
@@ -424,9 +432,12 @@ def bundle_row(bundle_dir: str, daily: Optional[Any] = None,
     meta = _read_json(os.path.join(bundle_dir, "config",
                                    "session_meta.json")) or {}
     notes_text = _read_text(_find_one(bundle_dir, "summary", "notes_*.jsonl"))
+    manifest = _read_json(os.path.join(bundle_dir, f"session_{session_id}.json")) or {}
 
     id_animal, id_date = _animal_date_from_id(session_id)
-    animal = (astate or {}).get("animal") or summary.get("animal") or id_animal or ""
+    # What Start wrote comes first; a summary never relabels a session (0311).
+    animal = ((astate or {}).get("animal") or manifest.get("animal") or id_animal
+              or summary.get("animal") or "")
     date = (astate or {}).get("date") or id_date or ""
 
     row_daily = None
@@ -700,7 +711,180 @@ def build(root: Union[str, Iterable[str]], daily: Optional[Any] = None,
         rows.append(row)
         for tag in sorted(counts):
             tag_rows.append((row["session_id"], tag, counts[tag]))
+    _count_repeats_once(rows)
     return rows, tag_rows
+
+
+# --------------------------------------------------------------- repeated trials
+def _trial_key(record: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """(trial number, start stamp) of a played row; None when either is blank."""
+    n = str(record.get("trial") or "").strip()
+    start = str(record.get("trial_start_iso") or "").strip()
+    if not n or not start or not str(record.get("outcome") or "").strip():
+        return None
+    return n, start
+
+
+def _trial_text(row: Dict[str, Any]) -> str:
+    sid = row["session_id"]
+    return _read_text(os.path.join(bundle_path(row), "task", f"phase3_{sid}.csv"))
+
+
+def _own_ul(water: Dict[str, Any], repeated_pulses: int) -> Optional[float]:
+    """The summary's task water less ``repeated_pulses``, as the kept share of
+    its pulses (the stored total is rounded, so subtracting a nominal per-pulse
+    volume can go below zero). None when pulses of several widths make the
+    share meaningless or the counts disagree."""
+    try:
+        ul = float(water["ul"])
+        if repeated_pulses == 0:
+            return ul
+        pulses = int(water["pulses"])
+    except (TypeError, ValueError, KeyError):
+        return None
+    if len(water.get("by_ms") or {}) > 1 or pulses <= 0 or repeated_pulses > pulses:
+        return None
+    return ul * (pulses - repeated_pulses) / pulses
+
+
+def _instant(iso: Any) -> Optional[_dt.datetime]:
+    """A stamp as local wall time; both naive and offset stamps are local."""
+    try:
+        return _dt.datetime.fromisoformat(str(iso).strip()).replace(tzinfo=None)
+    except (TypeError, ValueError):
+        return None
+
+
+def _pulses_of(records: Iterable[dict]) -> int:
+    return sum((1 if str(r.get("rewarded") or "").strip() == "1" else 0)
+               + (_int_cell(r.get("topups")) or 0) for r in records)
+
+
+def _summary_of(row: Dict[str, Any]) -> Dict[str, Any]:
+    return _read_json(_find_one(bundle_path(row), "summary",
+                                "session_summary_*.json")) or {}
+
+
+def _counted_by_summary(row: Dict[str, Any], records: List[dict],
+                        keys: List[Optional[Tuple[str, str]]]
+                        ) -> Optional[set]:
+    """Keys of the rows this recording's summary counted: those scored by its
+    end. Empty when it has no cued summary (it counted nothing). None when
+    that cannot be shown: no end time, or the rows scored by then disagree
+    with the summary's completed trials or task pulses. The old rig kept
+    writing the table into a stopped recording's file until the next Start,
+    so its file can hold rows its summary never saw."""
+    summary = _summary_of(row)
+    cued = summary.get("cued_task")
+    if not isinstance(cued, dict):
+        return set()
+    manifest = _read_json(os.path.join(bundle_path(row),
+                                       f"session_{row['session_id']}.json")) or {}
+    end = (_instant((manifest.get("t_end") or {}).get("iso"))
+           or _instant(_session_end_iso(row)))
+    if end is None:
+        return None
+    by_end = []
+    for r, k in zip(records, keys):
+        scored = _instant(r.get("choice_time_iso") or r.get("trial_end_iso"))
+        if k is not None and scored is not None and scored <= end:
+            by_end.append((r, k))
+    scored_live = sum(1 for r, _k in by_end
+                      if str(r.get("superseded") or "").strip() != "1"
+                      and str(r.get("outcome") or "").strip() in ("CORRECT", "INCORRECT"))
+    pulses = (summary.get("estimated_water") or {}).get("pulses")
+    if scored_live != _int_cell(cued.get("completed")) or (
+            pulses is not None and _pulses_of(r for r, _k in by_end) != _int_cell(pulses)):
+        return None
+    return {k for _r, k in by_end}
+
+
+def _count_repeats_once(rows: List[Dict[str, Any]]) -> None:
+    """A recording continued mid-task carries the earlier recording's trial
+    rows (ADR-0198) and its summary counts them again. Within one animal and
+    day, a trial row counts in the earliest recording whose summary provably
+    counted it; later rows report their own counts and water and say so in
+    ``history_flag``. A row held by an earlier recording whose counting can't
+    be shown stays counted and is flagged ``unverified``, its water withheld.
+    A pre-Start row found in no earlier recording stays counted: its water was
+    delivered (docs/decisions/0311)."""
+    days: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for row in rows:
+        if row.get("animal") and row.get("date"):
+            days.setdefault((str(row["animal"]), str(row["date"])), []).append(row)
+    for day in days.values():
+        credited: Dict[Tuple[str, str], str] = {}
+        doubtful_holder: Dict[Tuple[str, str], str] = {}
+        for row in sorted(day, key=lambda r: r["session_id"].rsplit("_", 2)[-2:]):
+            text = _trial_text(row)
+            if not text:
+                continue
+            try:
+                records = parse_commented_csv(text).rows
+            except ValueError:
+                continue
+            keys = [_trial_key(r) for r in records]
+            repeated = {k: credited[k] for k in keys if k in credited}
+            doubtful = sorted({doubtful_holder[k] for k in keys
+                               if k not in credited and k in doubtful_holder})
+            counted = _counted_by_summary(row, records, keys)
+            for k in keys:
+                if k is None or k in credited:
+                    continue
+                if counted is None:
+                    doubtful_holder.setdefault(k, row["session_id"])
+                elif k in counted:
+                    credited[k] = row["session_id"]
+            if repeated and counted is None:
+                doubtful.append(row["session_id"])
+            if repeated or doubtful:
+                _own_counts(row, text, [r for r, k in zip(records, keys)
+                                        if k in repeated], repeated, doubtful, counted)
+
+
+def _own_counts(row: Dict[str, Any], text: str, repeated_records: List[dict],
+                repeated: Dict[Tuple[str, str], str], doubtful: List[str],
+                counted: Optional[set]) -> None:
+    """Rewrite the row's cued and task-water cells to the rows it alone
+    counted: its summary's rows (when known) less those credited earlier."""
+    from tmaze.core.phase3 import phase3_log_reader, phase3_stats  # imports this module
+
+    summary = _summary_of(row)
+    by_source: Dict[str, int] = {}
+    for sid in repeated.values():
+        by_source[sid] = by_source.get(sid, 0) + 1
+    flags = [f"repeats:{sid}:{n}" for sid, n in sorted(by_source.items())]
+    flags += [f"unverified:{sid}" for sid in doubtful]
+
+    def own_row(r) -> bool:
+        key = (str(r.trial), str(r.trial_start_iso or ""))
+        if key in repeated:
+            return False
+        return counted is None or not r.outcome or key in counted
+
+    snapshot, _cfg = phase3_log_reader.parse_csv_text(text)
+    own = tuple(r for r in snapshot.rows if own_row(r))
+    stats = phase3_stats.compute(replace(snapshot, rows=own, current_index=len(own),
+                                         total=len(own)))
+    cued = {k: v for k, v in vars(stats).items() if k != "total"}
+    _fill_cued(row, {"cued_task": dict(cued, total=row.get("trials_total")),
+                     "seed": row.get("seed"), "tones": summary.get("tones") or {}})
+
+    ul = None if doubtful else _own_ul(summary.get("estimated_water") or {},
+                                       _pulses_of(repeated_records))
+    if ul is None:
+        row["task_reward_ml"] = None
+        flags.append("water_unknown")
+    else:
+        row["task_reward_ml"] = _ml_from_ul(ul)
+    row["history_flag"] = ";".join(flags)
+
+
+def _int_cell(v: Any) -> Optional[int]:
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
 
 
 # --------------------------------------------------------------- rendering

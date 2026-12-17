@@ -154,7 +154,7 @@ class TestJoinPrefersBundleState(unittest.TestCase):
             self.assertEqual(r["supp_water_ml"], "2.5")
             self.assertEqual(r["supp_access_min"], "2")
             self.assertIn("supp_water_ml", session_registry.REGISTRY_COLUMNS)
-            self.assertEqual(session_registry.SCHEMA_VERSION, 7)
+            self.assertEqual(session_registry.SCHEMA_VERSION, 8)
             self.assertEqual(r["water_on"], "5:30pm")
             self.assertEqual(r["water_off"], "6pm")
 
@@ -616,6 +616,267 @@ class TestSessionLabels(unittest.TestCase):
             self.assertEqual(rec["epoch"], "task")
             self.assertEqual(rec["session_group"], "")
             self.assertEqual(rec["test"], "False")
+
+
+def _write_trials(bundle: str, rows) -> None:
+    """The bundle's ``task/phase3_<id>.csv`` holding ``rows`` (dicts)."""
+    sid = os.path.basename(bundle)
+    os.makedirs(os.path.join(bundle, "task"), exist_ok=True)
+    with open(os.path.join(bundle, "task", f"phase3_{sid}.csv"), "w",
+              newline="", encoding="utf-8") as fh:
+        fh.write(f"# phase3_session animal=600 session_id={sid} seed=1\n")
+        writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+class TestRepeatedTrials(unittest.TestCase):
+    """A recording continued mid-task repeats the earlier recording's trials
+    (ADR-0198). Each trial and its water count once, in the bundle where it
+    first appears (docs/decisions/0311)."""
+
+    FIRST, SECOND = "600_20260901_120000", "600_20260901_120100"
+
+    def _day(self, root, *, second_water=None, first_animal="600",
+             first_id=None, first_summary=True, first_cued=None, after_stop=()):
+        """First recording 0-60 s: trials 1 (rewarded) and 2. Second 60-130 s
+        repeats them, then trials 3 (one top-up) and 4. ``after_stop`` rows
+        reach the first file after its Stop, as on the pre-DC06 rig."""
+        from tests.test_bundle_audit import iso, trial
+        first_id = first_id or self.FIRST
+        carried = [trial(1, 10), trial(2, 40, rewarded=False)]
+        own = [trial(3, 70, topups=1), trial(4, 100)]
+        b1 = _make_bundle(root, first_id, manifest={"t_end": {"iso": iso(60)}},
+                          summary=_summary(
+            animal=first_animal,
+            cued_task=first_cued or {"total": 200, "completed": 2, "correct": 1,
+                                     "incorrect": 1, "accuracy_cum": 0.5},
+            estimated_water={"ul": 70.0, "pulses": 1, "per_pulse_ul": 70.0})
+                          if first_summary else None)
+        _write_trials(b1, carried + list(after_stop))
+        b2 = _make_bundle(root, self.SECOND, manifest={"t_end": {"iso": iso(130)}},
+                          summary=_summary(
+            cued_task={"total": 200, "completed": 4, "correct": 3,
+                       "incorrect": 1, "accuracy_cum": 0.75},
+            estimated_water=second_water or {"ul": 280.0, "pulses": 4,
+                                             "per_pulse_ul": 70.0},
+            pre_start_trials=2))
+        _write_trials(b2, carried + own)
+
+    def test_row_written_to_the_first_file_after_its_stop_counts_later(self):
+        # Review P0: trial 3 reached the stopped first file; only the second
+        # summary counted it.
+        from tests.test_bundle_audit import trial
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root, after_stop=[trial(3, 70, topups=1)])
+            rows, _ = session_registry.build(root)
+            first = _row_by_id(rows, self.FIRST)
+            second = _row_by_id(rows, self.SECOND)
+            self.assertEqual(second["history_flag"], f"repeats:{self.FIRST}:2")
+            self.assertEqual((first["correct"], second["correct"]), (1, 2))
+            self.assertAlmostEqual(first["task_reward_ml"]
+                                   + second["task_reward_ml"], 0.28)
+
+    def test_chain_of_three_with_a_row_after_the_middle_stop(self):
+        # Correction review P1: trial 5 reached the middle file after its
+        # Stop; only the third summary counted it.
+        from tests.test_bundle_audit import iso, trial
+        third = "600_20260901_120300"
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root)
+            t5 = trial(5, 135)
+            mid = os.path.join(root, self.SECOND)
+            _write_trials(mid, [trial(1, 10), trial(2, 40, rewarded=False),
+                                trial(3, 70, topups=1), trial(4, 100), t5])
+            b3 = _make_bundle(root, third, manifest={"t_end": {"iso": iso(200)}},
+                              summary=_summary(
+                cued_task={"total": 200, "completed": 5, "correct": 4,
+                           "incorrect": 1},
+                estimated_water={"ul": 350.0, "pulses": 5, "per_pulse_ul": 70.0}))
+            _write_trials(b3, [trial(1, 10), trial(2, 40, rewarded=False),
+                               trial(3, 70, topups=1), trial(4, 100), t5])
+            rows, _ = session_registry.build(root)
+            got = [_row_by_id(rows, s) for s in (self.FIRST, self.SECOND, third)]
+            self.assertEqual([r["completed"] for r in got], [2, 2, 1])
+            self.assertEqual(sum(r["correct"] for r in got), 4)
+            self.assertAlmostEqual(sum(r["task_reward_ml"] for r in got), 0.35)
+            self.assertEqual(got[2]["history_flag"],
+                             f"repeats:{self.FIRST}:2;repeats:{self.SECOND}:2")
+
+    def test_later_summary_that_disagrees_with_its_own_file_withholds_the_water(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root, second_water={"ul": 350.0, "pulses": 5,
+                                          "per_pulse_ul": 70.0})
+            second = _row_by_id(session_registry.build(root)[0], self.SECOND)
+            self.assertEqual(second["history_flag"],
+                             f"repeats:{self.FIRST}:2;unverified:{self.SECOND};water_unknown")
+            self.assertIsNone(second["task_reward_ml"])
+
+    def test_earlier_recording_without_a_summary_is_not_a_source(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root, first_summary=False)
+            second = _row_by_id(session_registry.build(root)[0], self.SECOND)
+            self.assertIsNone(second["history_flag"])
+            self.assertEqual(second["correct"], 3)
+            self.assertEqual(second["task_reward_ml"], 0.28)
+
+    def test_earlier_summary_that_disagrees_with_its_file_withholds_the_water(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root, first_cued={"total": 200, "completed": 5,
+                                        "correct": 1, "incorrect": 4})
+            second = _row_by_id(session_registry.build(root)[0], self.SECOND)
+            self.assertEqual(second["history_flag"],
+                             f"unverified:{self.FIRST};water_unknown")
+            self.assertEqual(second["correct"], 3)
+            self.assertIsNone(second["task_reward_ml"])
+
+    def test_no_repeated_pulse_keeps_a_zero_total(self):
+        self.assertEqual(session_registry._own_ul({"ul": 0.0, "pulses": 0}, 0), 0.0)
+
+    def test_continued_recording_counts_each_trial_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root)
+            rows, _ = session_registry.build(root)
+            first = _row_by_id(rows, self.FIRST)
+            second = _row_by_id(rows, self.SECOND)
+            self.assertIsNone(first["history_flag"])
+            self.assertEqual((first["completed"], first["correct"]), (2, 1))
+            self.assertEqual(first["task_reward_ml"], 0.07)
+            self.assertEqual((second["completed"], second["correct"],
+                              second["incorrect"]), (2, 2, 0))
+            self.assertEqual(second["accuracy_cum"], 1.0)
+            self.assertEqual(second["trials_total"], 200)
+            self.assertEqual(second["task_reward_ml"], 0.21)
+            self.assertEqual(second["history_flag"], f"repeats:{self.FIRST}:2")
+            # Four pulses were delivered that day: 1 + 2 + 1.
+            self.assertAlmostEqual(first["task_reward_ml"]
+                                   + second["task_reward_ml"], 0.28)
+
+    def test_pre_start_trial_without_an_earlier_recording_stays_counted(self):
+        from tests.test_bundle_audit import trial
+        with tempfile.TemporaryDirectory() as root:
+            b = _make_bundle(root, self.SECOND, summary=_summary(
+                cued_task={"total": 200, "completed": 2, "correct": 2,
+                           "incorrect": 0},
+                estimated_water={"ul": 140.0, "pulses": 2,
+                                 "per_pulse_ul": 70.0},
+                pre_start_trials=1))
+            _write_trials(b, [trial(1, 10), trial(2, 70)])
+            r = session_registry.build(root)[0][0]
+            self.assertIsNone(r["history_flag"])
+            self.assertEqual((r["completed"], r["correct"]), (2, 2))
+            self.assertEqual(r["task_reward_ml"], 0.14)
+
+    def test_unknown_volume_per_pulse_withholds_the_water(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root, second_water={"ul": 280.0, "pulses": 4,
+                                          "by_ms": {"300": 2, "365": 2}})
+            second = _row_by_id(session_registry.build(root)[0], self.SECOND)
+            self.assertIsNone(second["task_reward_ml"])
+            self.assertEqual(second["history_flag"],
+                             f"repeats:{self.FIRST}:2;water_unknown")
+            self.assertEqual(second["correct"], 2)
+
+    def test_one_width_without_per_pulse_uses_the_mean(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root, second_water={"ul": 280.0, "pulses": 4,
+                                          "by_ms": {"365": 4}})
+            second = _row_by_id(session_registry.build(root)[0], self.SECOND)
+            self.assertEqual(second["task_reward_ml"], 0.21)
+
+    def test_rounded_total_with_every_pulse_repeated_is_zero(self):
+        # Live 602_20261119: 209.9 uL stored for three 70 uL pulses.
+        from tests.test_bundle_audit import iso, trial
+        with tempfile.TemporaryDirectory() as root:
+            rows = [trial(1, 10), trial(2, 40), trial(3, 70)]
+            water = {"ul": 209.9, "pulses": 3, "per_pulse_ul": 70.0}
+            cued = {"total": 200, "completed": 3, "correct": 3, "incorrect": 0}
+            for sid, end in ((self.FIRST, 80), (self.SECOND, 120)):
+                b = _make_bundle(root, sid, manifest={"t_end": {"iso": iso(end)}},
+                                 summary=_summary(estimated_water=water, cued_task=cued))
+                _write_trials(b, rows)
+            second = _row_by_id(session_registry.build(root)[0], self.SECOND)
+            self.assertEqual(second["task_reward_ml"], 0.0)
+            self.assertEqual(second["completed"], 0)
+            self.assertEqual(second["history_flag"], f"repeats:{self.FIRST}:3")
+
+    def test_more_repeated_pulses_than_recorded_withholds_the_water(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root, second_water={"ul": 0.0, "pulses": 0})
+            second = _row_by_id(session_registry.build(root)[0], self.SECOND)
+            self.assertIsNone(second["task_reward_ml"])
+            self.assertTrue(second["history_flag"].endswith(";water_unknown"))
+
+    def test_another_animals_recording_is_not_a_source(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root, first_animal="601",
+                      first_id="601_20260901_120000")
+            second = _row_by_id(session_registry.build(root)[0], self.SECOND)
+            self.assertIsNone(second["history_flag"])
+            self.assertEqual(second["correct"], 3)
+            self.assertEqual(second["task_reward_ml"], 0.28)
+
+    def test_ignored_earlier_recording_is_not_a_source(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root)
+            rows, _ = session_registry.build(root, ignore=[self.FIRST])
+            (second,) = rows
+            self.assertIsNone(second["history_flag"])
+            self.assertEqual(second["task_reward_ml"], 0.28)
+
+    def test_order_comes_from_the_id_not_the_summary(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root)
+            path = os.path.join(root, self.FIRST, "summary",
+                                f"session_summary_{self.FIRST}.json")
+            with open(path, encoding="utf-8") as fh:
+                s = json.load(fh)
+            del s["t0"]
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(s, fh)
+            rows, _ = session_registry.build(root)
+            self.assertIsNone(_row_by_id(rows, self.FIRST)["history_flag"])
+            self.assertEqual(_row_by_id(rows, self.SECOND)["history_flag"],
+                             f"repeats:{self.FIRST}:2")
+
+    def test_rendered_flag_and_blank(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._day(root)
+            text = session_registry.render_registry_csv(
+                session_registry.build(root)[0])
+            body = [ln for ln in text.splitlines() if not ln.startswith("#")]
+            recs = {r["session_id"]: r for r in csv.DictReader(io.StringIO("\n".join(body)))}
+            self.assertEqual(recs[self.FIRST]["history_flag"], "")
+            self.assertEqual(recs[self.SECOND]["history_flag"], f"repeats:{self.FIRST}:2")
+            self.assertEqual(recs[self.SECOND]["task_reward_ml"], "0.21")
+
+    def test_column_and_schema(self):
+        cols = list(session_registry.REGISTRY_COLUMNS)
+        self.assertEqual(cols[cols.index("test") + 1], "history_flag")
+        self.assertEqual(session_registry.SCHEMA_VERSION, 8)
+
+
+class TestAnimalSource(unittest.TestCase):
+    """DC05b-SERIAL-ID: a summary never relabels the session's animal."""
+
+    def test_conflicting_summary_does_not_relabel(self):
+        with tempfile.TemporaryDirectory() as root:
+            _make_bundle(root, "600_20260806_120000",
+                         summary=_summary(animal="601"),
+                         manifest={"animal": "600"})
+            self.assertEqual(session_registry.build(root)[0][0]["animal"], "600")
+
+    def test_manifest_before_folder_name(self):
+        with tempfile.TemporaryDirectory() as root:
+            _make_bundle(root, "Rat 600_20260806_120000",
+                         summary=_summary(animal="601"),
+                         manifest={"animal": "600"})
+            self.assertEqual(session_registry.build(root)[0][0]["animal"], "600")
+
+    def test_summary_only_when_nothing_else_names_the_animal(self):
+        with tempfile.TemporaryDirectory() as root:
+            _make_bundle(root, "oddname", summary=_summary(animal="601"))
+            self.assertEqual(session_registry.build(root)[0][0]["animal"], "601")
 
 
 if __name__ == "__main__":

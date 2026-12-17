@@ -138,6 +138,13 @@ persistent red/green [fiducial](#fiducial) LEDs, grown outward by a margin; the
 blinking channel LEDs are searched only inside it, so a hand or the rat moving
 elsewhere on the maze can't flood the detector. See ADR-0153.
 
+### Continued recording
+A historical recording started again while the cued task kept running (no
+longer possible since Start is the only activation). Its trial file repeats
+the earlier recording's trials, so the session registry counts each repeated
+trial and its water only in the earlier one and marks the later row in
+`history_flag`. See ADR-0198, ADR-0311.
+
 ### Convolutional neural network (CNN)
 A model that learns to read pictures. It slides many small learned filters (a few
 pixels wide) over the image, combines what they find into coarser and coarser
