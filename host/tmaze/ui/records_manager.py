@@ -73,7 +73,9 @@ from tmaze.core.records import (
     animals,
     dashboard,
     daily_log,
+    daily_water,
     file_mtime,
+    identity_corrections,
     operators,
     read_commented_csv,
     records_audit,
@@ -83,6 +85,7 @@ from tmaze.core.records import (
     records_git,
     session_annotations,
     session_ignore,
+    today_water,
 )
 from tmaze.core.phase3 import cued_presets
 from tmaze.core.session import session_detail, session_registry
@@ -91,6 +94,7 @@ from tmaze.paths import (
     host_dir,
     phase3_recordings_archives,
     phase3_recordings_root,
+    phase3_recordings_roots,
     read_recordings_roots_config,
     recordings_roots_config_path,
     scan_primary_root,
@@ -1336,9 +1340,14 @@ class RecordsManager:
         from that day's registry rows plus the row's own cells, through the same
         ``dashboard.collect_water`` the dashboard plots. Also filled on a
         missing-entry placeholder, so an unlogged session day still shows its
-        water. Blank when zero."""
+        water. Blank when zero. Identity corrections apply (ADR-0313); "?"
+        when they cannot be read, rather than the original animal's figure."""
+        corrections = self._corrections()
+        if corrections is None:
+            return "?"
         day_reg = dashboard.registry_rows_for(
-            self.registry_rows, row.get("animal_id", ""), row.get("date", ""))
+            self.registry_rows, row.get("animal_id", ""), row.get("date", ""),
+            corrections)
         by_source = dashboard.collect_water(
             None if row.get("_missing") else row, day_reg)
         source = _DAILY_WATER_COLUMNS[col_id]
@@ -1467,6 +1476,9 @@ class RecordsManager:
         ttk.Button(right, text="Save annotation",
                    command=self._save_annotation).pack(side="top", anchor="e",
                                                         pady=(6, 0))
+        ttk.Button(right, text="Animal identity correction...",
+                   command=self._identity_correction_dialog).pack(
+            side="top", anchor="e", pady=(6, 0))
         split.add(right, weight=2)
 
         self.a_hint = ttk.Label(
@@ -2424,6 +2436,7 @@ class RecordsManager:
             return
         start, end = window
         self._sync_dash_toggles()
+        self._day_rows_cache = {}
         for w in (*self.dash_strip.winfo_children(),
                   *self.dash_body.winfo_children()):
             w.destroy()
@@ -2488,16 +2501,155 @@ class RecordsManager:
             fg = "#9C0006" if status["below_threshold"] else "#1a7f37"
         ttk.Label(row, text=line, foreground=fg).pack(side="left")
 
-        # Water intake by source (totals only, no target flag).
-        drow = self.daily.for_date(aid, date)
-        day_reg = dashboard.registry_rows_for(self.registry_rows, aid, date)
-        wb = dashboard.water_breakdown(dashboard.collect_water(drow, day_reg))
+        # Known water by source and the estimated remaining supplement (or why
+        # there is none), from the same calculation as the Stop line
+        # (docs/decisions/0313).
+        result = self._day_water(aid, date)
+        wb = dashboard.water_breakdown(result.sources())
         if wb["sources"]:
             parts = " + ".join(f"{n} {ml:g}" for n, ml in wb["sources"])
-            water = f"   water: {parts} = {wb['total_ml']:g} mL"
+            water = f"   water: {parts} = {result.total_ml:g} mL"
         else:
             water = "   water: none recorded"
         ttk.Label(row, text=water, foreground="#555").pack(side="left")
+        if result.supplement_ml is not None:
+            text, fg = f" \u00b7 supplement still to give ~{result.supplement_ml:.2f} mL", "#1a7f37"
+        else:
+            text = " \u00b7 supplement not shown: " + "; ".join(result.reasons())
+            fg = "#9a6700"
+        ttk.Label(row, text=text, foreground=fg).pack(side="left")
+
+    def _identity_correction_dialog(self) -> None:
+        """Log a decision about whose session this is (docs/decisions/0313):
+        disputed (counts for neither animal and flags both), confirmed (counts
+        once for the corrected animal) or cleared (back to the recorded
+        animal). Append-only; the recording and its summary are never edited."""
+        row = self._session_row_by_item and next(
+            (r for r in self._session_row_by_item.values()
+             if r.get("session_id", "") == self.current_session_id), None)
+        if not self.current_session_id or not row:
+            messagebox.showinfo("Choose a session",
+                                "Select a session in the list first.")
+            return
+        operator = self._require_operator()
+        if operator is None:
+            return
+        recorded = str(row.get("animal", "")).strip()
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Animal identity correction")
+        dlg.transient(self.root)
+        dlg.grab_set()
+        v_status = tk.StringVar(value=identity_corrections.DISPUTED)
+        v_animal = tk.StringVar()
+        ttk.Label(dlg, text=f"Session {self.current_session_id} was recorded "
+                  f"for animal {recorded}.", wraplength=420).grid(
+            row=0, column=0, columnspan=2, padx=8, pady=(8, 4), sticky="w")
+        ttk.Label(dlg, text="Decision").grid(row=1, column=0, sticky="e", padx=6, pady=3)
+        ttk.Combobox(dlg, textvariable=v_status, state="readonly", width=14,
+                     values=list(identity_corrections.STATUSES)).grid(
+            row=1, column=1, sticky="w", padx=6)
+        ttk.Label(dlg, text="Other animal").grid(row=2, column=0, sticky="e", padx=6, pady=3)
+        ttk.Combobox(dlg, textvariable=v_animal, width=14,
+                     values=self.all_animal_ids).grid(row=2, column=1, sticky="w", padx=6)
+        ttk.Label(dlg, text="Evidence").grid(row=3, column=0, sticky="ne", padx=6, pady=3)
+        evidence = tk.Text(dlg, width=44, height=4, wrap="word")
+        evidence.grid(row=3, column=1, padx=6, pady=3)
+        ttk.Label(dlg, foreground="#555", wraplength=420, text=(
+            "disputed: the session counts for neither animal until resolved. "
+            "confirmed: it counts once, for the other animal. cleared: back to "
+            "the recorded animal. Nothing in the recording is edited."),
+        ).grid(row=4, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+
+        def _ok() -> None:
+            registry = animals.AnimalRegistry(self.saved_roster)
+            event = {"session_id": self.current_session_id,
+                     "status": v_status.get(),
+                     "original_animal": recorded,
+                     "corrected_animal": v_animal.get().strip(),
+                     "operator": operator,
+                     "evidence": evidence.get("1.0", "end").strip()}
+            try:
+                identity_corrections.append_event(event, registry=registry)
+            except (ValueError, RecordsFileError) as exc:
+                messagebox.showwarning("Not saved", str(exc), parent=dlg)
+                return
+            dlg.destroy()
+            self._refresh_daily_table()
+            self._refresh_dashboard()
+
+        btns = ttk.Frame(dlg)
+        btns.grid(row=5, column=0, columnspan=2, pady=(6, 8))
+        ttk.Button(btns, text="Save decision", command=_ok).pack(side="left")
+        ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(
+            side="left", padx=(6, 0))
+        dlg.wait_window()
+
+    def _roster_target(self, aid: str) -> Optional[float]:
+        """The animal's daily water target (mL) from the saved roster, or None."""
+        for rec in self.saved_roster:
+            if rec.get("id") == aid:
+                try:
+                    value = float(rec.get("daily_water_ml"))
+                except (TypeError, ValueError):
+                    return None
+                return value if value > 0 else None
+        return None
+
+    def _day_water(self, aid: str, date: str) -> daily_water.DayWater:
+        """One animal's day read from the recording folders, the daily table
+        file and the identity corrections - the same inputs and calculation
+        as the Stop line, so a registry CSV that is behind cannot show a
+        different figure. A folder, table or corrections file that cannot be
+        read withholds the estimate; the known amounts still show
+        (docs/decisions/0312, 0313). One folder scan per date per refresh."""
+        cache = self.__dict__.setdefault("_day_rows_cache", {})
+        if date not in cache:
+            try:
+                roots = [str(p) for p in phase3_recordings_roots()]
+            except Exception as exc:
+                cache[date] = ([], [f"recordings roots unknown ({exc})"])
+            else:
+                cache[date] = today_water.day_rows(date, roots, daily=self.daily)
+        normalizer = animals.AnimalRegistry(self.saved_roster).normalize \
+            if self.saved_roster else None
+        return today_water.today(
+            aid, date, roots=(), daily_path=self.daily_path,
+            target_ml=self._roster_target(aid), normalize=normalizer,
+            rows_and_problems=cache[date])
+
+    def _corrections_state(self) -> tuple:
+        """``(corrections, problem)`` in force, re-read when the file changes.
+        ``problem`` is "" when the log is absent or usable."""
+        path = identity_corrections.default_path()
+        try:
+            stamp = os.path.getmtime(path)
+        except OSError:
+            stamp = None
+        cached = self.__dict__.get("_corrections_cache")
+        if cached is None or cached[0] != stamp:
+            found, bad = identity_corrections.load_checked(path)
+            cached = (stamp, ({} if bad else found), bad)
+            self._corrections_cache = cached
+        return cached[1], cached[2]
+
+    def _corrections(self) -> Optional[Dict[str, Any]]:
+        """The identity corrections in force, or None when the log exists but
+        cannot be used: then no screen may fall back to the original animal
+        (docs/decisions/0313); the day figures say why via ``_day_water``."""
+        found, bad = self._corrections_state()
+        return None if bad else found
+
+    def _water_trend(self, aid: str, start: str, end: str
+                     ) -> Optional[List[Dict[str, Any]]]:
+        """The Dashboard's daily water bars, or None when the identity
+        corrections cannot be used (the bars would credit a moved session to
+        its original animal)."""
+        corrections = self._corrections()
+        if corrections is None:
+            return None
+        return dashboard.water_ml_trend(self.daily, self.registry_rows, aid,
+                                        end, start_date=start,
+                                        corrections=corrections)
 
     def _enabled_dash_rats(self) -> List[str]:
         return [aid for aid in self.animal_ids
@@ -2566,12 +2718,15 @@ class RecordsManager:
         # would be unreadable), so require an exact solo selection.
         if self.dash_show_water.get() and len(enabled) == 1:
             aid = enabled[0]
-            wt = dashboard.water_ml_trend(self.daily, self.registry_rows, aid,
-                                          end, start_date=start)
-            wmap = {r["date"]: r["total_ml"] for r in wt}
+            wt = self._water_trend(aid, start, end)
+            wmap = {r["date"]: r["total_ml"] for r in wt or ()}
             xs = [_num(dt.date.fromisoformat(d)) for d in all_dates]
             bars = [wmap.get(d, 0.0) for d in all_dates]
-            if any(bars):
+            if wt is None:
+                ax.text(0.01, 0.97, "water unavailable: identity corrections "
+                        "file cannot be read", transform=ax.transAxes,
+                        fontsize=7, color="#9C0006", va="top")
+            elif any(bars):
                 axw = ax.twinx()
                 axw.bar(xs, bars, color="#7fb3d5", alpha=0.30, width=0.6,
                         zorder=0)

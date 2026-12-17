@@ -2296,7 +2296,8 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._run_full_trial("left")
         caps = [e for e in events if e["tag"] == AUTO_CAP_REACHED]
         self.assertEqual(len(caps), 1)
-        self.assertIn("of 8.0 mL target, supplement", caps[0]["text"])
+        self.assertIn("of 8.0 mL target (this session only; shortfall",
+                      caps[0]["text"])
         self.assertEqual(caps[0]["water_target"]["daily_water_ml"], 8.0)
 
     def test_disabled_cap_never_fires(self):

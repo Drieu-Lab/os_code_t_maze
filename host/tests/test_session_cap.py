@@ -134,7 +134,8 @@ class TestWaterTarget(unittest.TestCase):
         self.assertEqual(s, {"daily_water_ml": 8.0, "earned_ml": 5.5,
                              "fraction": 0.688, "supplement_ml": 2.5})
         self.assertEqual(sc.format_water_target(s),
-                         "earned 5.50 mL = 69% of 8.0 mL target, supplement 2.50 mL")
+                         "earned 5.50 mL = 69% of 8.0 mL target "
+                         "(this session only; shortfall 2.50 mL)")
 
     def test_perfect_day_needs_no_supplement(self):
         s = sc.water_target_summary(8.0, 8000.0)

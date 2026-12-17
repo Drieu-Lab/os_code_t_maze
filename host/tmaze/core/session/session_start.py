@@ -172,8 +172,9 @@ def earlier_session_note(
             + "; ".join(_earlier_text(s) for s in same)
             + ". This session's limit starts fresh and its summary counts "
             "only its own water: shorten the limit by hand if wanted "
-            "(Edit this session, before Start) and add the earlier water when "
-            "setting the supplement.")
+            "(Edit this session, before Start). Today's water figure at Stop "
+            "and in the Records Manager already includes the earlier "
+            "sessions; set the supplement from it.")
 
 
 CHECK_FAILED = Refusal(

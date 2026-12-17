@@ -222,7 +222,7 @@ class SummaryTest(unittest.TestCase):
     def test_rules_summary_saves_the_block_and_one_line(self):
         summary = self.build(MODE_RULES, pg.saved_benchmark(GUIDED))
         data = summary.as_dict()
-        self.assertEqual(data["schema_version"], 17)
+        self.assertEqual(data["schema_version"], 18)
         self.assertEqual(data["progression"]["earned"], 7)
         self.assertIn("  Earned in window: 7 in 45:00 observed "
                       "(saved benchmark: \u2265105 in 45 min)", summary.render_text())

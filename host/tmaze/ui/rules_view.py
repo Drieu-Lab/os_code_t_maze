@@ -263,6 +263,9 @@ class RulesControlView(VisionActuator):
         # bind; same lock.
         self._session_rewarded = False
         self._session_first_pulses = 0
+        # A reward whose write failed part-way may have opened the valve: it
+        # uses up the first reward like a sent one (review C-06). Same lock.
+        self._session_reward_spent = False
         # The plan's benchmark saved at bind (docs/decisions/0310); same lock.
         self._session_benchmark = None
         # The bound recording's session limit (docs/decisions/0273): the
@@ -425,6 +428,7 @@ class RulesControlView(VisionActuator):
                     self._task_events.reset()  # sealed; new animal, new choice credit
                 self._session_pulses = []
                 self._session_rewarded = False
+                self._session_reward_spent = False
                 self._session_first_pulses = 0
                 self._session_benchmark = progression.saved_benchmark(
                     self._run.prepared.proposed.values().get("guidance"))
@@ -1748,9 +1752,11 @@ class RulesControlView(VisionActuator):
     def _first_reward_owed(self) -> bool:
         """The first reward of a profile that has one is owed while a session
         records and no reward has reached the wire in it yet (only rewards
-        sent after Start count; docs/decisions/0272)."""
+        sent after Start count; docs/decisions/0272). A write that failed
+        part-way counts as reaching it (review C-06)."""
         with self._log_lock:
-            return bool(self._session_id) and not self._session_rewarded
+            return (bool(self._session_id) and not self._session_rewarded
+                    and not self._session_reward_spent)
 
     def _after_reward(self, fire: FireReward, delivered: bool,
                       owed_before: bool, *, spent: bool = False) -> None:
@@ -1761,6 +1767,10 @@ class RulesControlView(VisionActuator):
         ``first_reward_skipped`` row. ``spent`` = the write failed part-way
         and the valve may have opened: never retried, and a prime gets no
         top-ups (docs/decisions/0307)."""
+        if spent:
+            with self._log_lock:
+                if self._session_id:
+                    self._session_reward_spent = True
         engine = self._engine
         if engine is None:
             return

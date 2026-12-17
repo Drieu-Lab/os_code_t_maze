@@ -53,7 +53,8 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 from tmaze.core.cue_command import format_rate
 from tmaze.core.phase3 import phase3_log as p3
 from tmaze.core.phase3.phase3_config import to_trial_config
-from tmaze.core.reward import reward_accounting, shaping_limit, valve_liquids
+from tmaze.core.reward import (
+    delivery_check, reward_accounting, shaping_limit, valve_liquids)
 from tmaze.core.reward.reward_calibration import TASK_VALVE, normalize_port
 from tmaze.core.session.settings_used import rows_to_nested
 from tmaze.core.session.session_meta import (MODE_FREE, MODE_PASSIVE,
@@ -147,6 +148,10 @@ class BundleInputs:
     session_meta: Optional[dict] = None
     manual_pulse_rows: Optional[List[dict]] = None   # None = no manual-pulse file
     delivery_rows: Optional[List[dict]] = None       # None = no deliveries file
+    # The ledger's own path when one exists, and why its strict read failed
+    # ("" when it did not; docs/decisions/0313).
+    delivery_path: Optional[str] = None
+    delivery_problem: str = ""
     valve_liquids: Optional[str] = None  # config/valve_liquids.json text; None = no file
     settings_error: Optional[str] = None
     settings_unknown: bool = False  # no identifiable format (ADR-0288)
@@ -712,10 +717,20 @@ def check_deliveries(b: BundleInputs, sid: str, idx, carried: Sequence[dict] = (
     ``manual_water``, every manual-pulse row is one of its manual rows, each
     echo it credited is in the serial capture, and each prime's
     ``reward_cmd_fw_ms`` is the echo it credited to a task command."""
+    out: List[Issue] = []
+    found = delivery_check.problems(
+        b.summary or {}, b.delivery_path,
+        None if b.delivery_problem else b.delivery_rows, b.delivery_problem)
+    if found:
+        out.append(_issue("deliveries", ERROR, sid, "delivery_record",
+                          "the deliveries file may be missing deliveries ("
+                          + ", ".join(found) + "); the day's supplement "
+                          "estimate is withheld (ADR-0313)"))
     rows = b.delivery_rows
     if rows is None:
+        if out:
+            return out, None
         return [], "no deliveries file (format < 11, ADR-0307)"
-    out: List[Issue] = []
 
     def cell(r, k):
         return str(r.get(k, "")).strip()

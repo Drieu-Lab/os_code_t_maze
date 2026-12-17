@@ -44,6 +44,8 @@ RECORDS_FILES: Tuple[str, ...] = (
     "records/animal/animals.json",
     "records/animal/records_changes.csv",
     "records/rig/rig_log.jsonl",
+    # The append-only animal-identity decisions (ADR-0312, ADR-0313).
+    "records/animal/identity_corrections.csv",
 )
 CHANGELOG_REL = "records/animal/records_changes.csv"
 
@@ -192,6 +194,11 @@ def records_status(run: GitRun, all_entries: Sequence[ChangeEntry]
 
 
 # ---------------------------------------------------------------- message
+# Records files that are their own append-only log with an operator on every
+# line, so they never have records_changes.csv entries (docs/decisions/0313).
+_SELF_LOGGED = frozenset({"identity_corrections.csv"})
+
+
 def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
@@ -228,8 +235,13 @@ def build_message(pending: Sequence[ChangeEntry],
         ts = sorted(e.ts for e in pending)
         lines.append(f"When: {ts[0]}" + (f" .. {ts[-1]}" if ts[-1] != ts[0]
                                           else ""))
+    self_logged = [f for f in files_short if f in _SELF_LOGGED]
+    if self_logged:
+        lines.append("Append-only logs (each line names its operator): "
+                     + ", ".join(self_logged))
     unlogged = [f for f in files_short
                 if f != os.path.basename(CHANGELOG_REL)
+                and f not in _SELF_LOGGED
                 and f not in {e.file for e in pending}]
     if unlogged:
         lines.append("Changed without change-log entries (edited outside the "

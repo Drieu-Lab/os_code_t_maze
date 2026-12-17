@@ -218,15 +218,20 @@ def phase3_recordings_archives() -> list[Path]:
 
 
 def phase3_recordings_roots() -> list[Path]:
-    """The full recordings search path: the scan primary first, then any archive
-    roots, order-preserving de-duplicated. This is the single source of truth for
-    *everywhere sessions may live* - shared by the registry builder, the Records
-    Manager, the past-session reader and the offline analysis reader so a history
-    split across drives is fully discovered and every tool scans the SAME set
-    (docs/decisions/0113, 0156; extends 0088)."""
+    """The full recordings search path: the scan primary first, then the folder
+    the rig writes to, then any archive roots, order-preserving de-duplicated.
+    This is the single source of truth for *everywhere sessions may live* -
+    shared by the registry builder, the Records Manager, the Stop line, the
+    past-session reader and the offline analysis reader so a history split
+    across drives is fully discovered and every tool scans the SAME set
+    (docs/decisions/0113, 0156, 0313; extends 0088). The write folder is always
+    in it, so pointing the scan elsewhere cannot hide the sessions the rig is
+    recording; it comes before the archives so a half-copied archive never
+    shadows the original."""
     seen: set[str] = set()
     out: list[Path] = []
-    for p in [scan_primary_root(), *phase3_recordings_archives()]:
+    for p in [scan_primary_root(), phase3_recordings_root(),
+              *phase3_recordings_archives()]:
         key = os.path.normcase(os.path.normpath(str(p)))
         if key not in seen:
             seen.add(key)

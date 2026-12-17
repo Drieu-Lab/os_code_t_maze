@@ -228,6 +228,9 @@ a streak. The rig reports the earned count in the benchmark window, the
 time observed and the saved benchmark, with no verdict; the operator makes
 the comparison and decides whether to advance
 ([ADR-0310](decisions/0310-earned-rewards-in-the-benchmark-window.md)).
+Reports list each session's result under its recorded phase. They never count
+"days in a phase": what counts as a training day is the operator's decision
+([ADR-0313](decisions/0313-daily-water-on-screen-and-per-session-results.md)).
 
 ### What counts as a reward?
 

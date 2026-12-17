@@ -150,9 +150,15 @@ class Delivery:
     on_ack: Optional[Callable[["Delivery"], None]] = None
     _ambiguous: bool = False
     _written: Optional[float] = None   # when the write returned
+    # When the command was registered, before it waited for the socket: an
+    # echo can only follow it. ``wall`` becomes the write's own start once
+    # known, which is what the benchmark window counts (review C-07).
+    _registered: Optional[float] = None
 
     def _window_start(self) -> Optional[float]:
-        return self._written if self._written is not None else self.wall
+        if self._written is not None:
+            return self._written
+        return self._registered if self._registered is not None else self.wall
 
     def cells(self) -> List[str]:
         return [str(self.delivery), self.source, self.reason, self.rule_id,
@@ -206,19 +212,22 @@ class DeliveryLedger:
         arrives before :meth:`close` still finds it."""
         with self._lock:
             row = self._new(source, reason, rule_id, ref, port, sol, ms, on_ack)
-            row.wall = self._clock()
+            row.wall = row._registered = self._clock()
             row.ack = PENDING
             self.version += 1
             return row
 
     def close(self, row: Delivery, outcome: str, wall: Optional[float] = None) -> None:
         """The write's result. A failed or stopped command opened no valve:
-        it is not owed an echo and starts no event."""
+        it is not owed an echo and starts no event. ``wall`` is when the
+        write itself started; the saved time is that, not the registration,
+        so a command that waited for the socket past a boundary is counted
+        after it (review C-07)."""
         with self._lock:
             row.outcome = outcome
             if outcome in (SENT, UNCERTAIN):
                 if wall is not None:
-                    row.wall = min(row.wall, wall) if row.wall else wall
+                    row.wall = wall
                 row._written = self._clock()
             else:
                 row.ack = ""
@@ -272,7 +281,7 @@ class DeliveryLedger:
             cands = [r for r in self._rows
                      if r.ack == PENDING and r.port == int(port) and r.sol == int(sol)
                      and (dur_ms is None or r.pulse_ms == int(dur_ms))
-                     and r.wall is not None and r.wall <= wall
+                     and r._registered is not None and r._registered <= wall
                      and wall - r._window_start() <= self._window
                      and r.outcome in (None, SENT, UNCERTAIN)]
             if len(cands) != 1:
@@ -310,7 +319,7 @@ class DeliveryLedger:
 
     def _expire_locked(self, now: float) -> None:
         for r in self._rows:
-            if r.ack == PENDING and r.wall is not None and r.outcome is not None \
+            if r.ack == PENDING and r._registered is not None and r.outcome is not None \
                     and now - r._window_start() > self._window:
                 r.ack = AMBIGUOUS if r._ambiguous else NO_ECHO
                 self.version += 1

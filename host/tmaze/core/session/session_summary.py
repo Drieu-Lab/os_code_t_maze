@@ -157,7 +157,12 @@ if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
 # of training time, the time observed and the saved benchmark, with no
 # verdict; None when the procedure has no benchmark. Phase 3 and Free
 # summaries have the same contents as in v16.
-SCHEMA_VERSION = 17
+# v18 adds ``delivery_record`` (docs/decisions/0313): the closed ledger's row
+# and uncertain counts, whether the file was saved after its last change,
+# and whether task water came from it. From v16 a reader treats a ledger
+# that disagrees with it, or a summary without it, as possibly missing
+# deliveries (v16-17 were written only on the dev branch).
+SCHEMA_VERSION = 18
 
 # Both inputs are measured from the Phase 3 arm edge, not Session Start (see the
 # module docstring + docs/future-work.md FW-0028); recorded so a reader knows what
@@ -250,6 +255,10 @@ class SessionSummary:
     # The benchmark the Rules plan saved at Start (``progression.saved_
     # benchmark``); None when the procedure has none (docs/decisions/0310).
     benchmark: Optional[Dict[str, Any]] = None
+    # What the delivery ledger held at Stop and whether that was saved
+    # (``delivery_record_block``; docs/decisions/0313). None when the
+    # recording had no ledger.
+    delivery_record: Optional[Dict[str, Any]] = None
     generated_iso: Optional[str] = None
     schema_version: int = SCHEMA_VERSION
     scope: str = SCOPE
@@ -495,6 +504,7 @@ class SessionSummary:
             "pre_start_trials": self.pre_start_trials,
             "locomotion": _stats_dict(self.locomotor),
             "notes": self.notes,
+            "delivery_record": self.delivery_record,
         }
         if self.session_mode == MODE_RULES:
             out["session_limit"] = self.session_limit
@@ -580,7 +590,8 @@ class SessionSummary:
             lines.append(f"  Water (man): {_manual_water_str(manual)}")
         lines.extend(_ledger_lines(self.reward_account, self.estimated_water, manual))
         if self.water_target:
-            lines.append(f"  Water target: {_water_target_str(self.water_target)}")
+            lines.append(f"  Water target (this session only): "
+                         f"{_water_target_str(self.water_target)}")
 
         if self.session_mode != MODE_FREE:
             lines.append("")
@@ -618,6 +629,7 @@ def build_summary(*, session_id: str, animal: str,
                   training_clock: Optional[Dict[str, Any]] = None,
                   reward_account: Optional["RewardAccount"] = None,
                   benchmark: Optional[Dict[str, Any]] = None,
+                  delivery_record: Optional[Dict[str, Any]] = None,
                   generated_iso: Optional[str] = None) -> SessionSummary:
     """Build a :class:`SessionSummary` from the session metadata + the two frozen
     stat readouts, plus the folded task ``params``, the operator ``notes``
@@ -669,7 +681,22 @@ def build_summary(*, session_id: str, animal: str,
         restart_water=dict(restart_water) if restart_water else None,
         reward_account=reward_account,
         benchmark=dict(benchmark) if benchmark else None,
+        delivery_record=dict(delivery_record) if delivery_record else None,
         generated_iso=generated_iso or now_iso(timespec="seconds"))
+
+
+def delivery_record_block(rows: List[Any], saved: bool,
+                          task_from_ledger: bool) -> Dict[str, Any]:
+    """The summary's ``delivery_record`` (v18; docs/decisions/0313): how many
+    rows the closed ledger held, how many sends were uncertain, whether the
+    file on disk was saved after the last change, and whether task water was
+    taken from it. A reader checks the file against this instead of inferring
+    completeness from notes, which may not have reached disk."""
+    from tmaze.core.reward import reward_accounting
+    account = reward_accounting.account(rows)
+    return {"ledger_saved": bool(saved), "rows": len(rows),
+            "uncertain": account.combined.uncertain if account else 0,
+            "task_from_ledger": bool(task_from_ledger)}
 
 
 def count_trials_started_before(start_isos, t0_iso: Optional[str]) -> int:
@@ -806,13 +833,16 @@ def _ledger_lines(account, est: Optional[Dict[str, Any]],
 
 
 def _water_target_str(target: Dict[str, Any]) -> str:
-    """``earned X mL = Y% of Z mL target, supplement W mL`` (docs/decisions/0191).
-    Formats the ``water_target`` dict (see ``session_cap.water_target_summary``)."""
+    """``earned X mL = Y% of Z mL target (this session only; shortfall W mL)``
+    (docs/decisions/0191). Formats the ``water_target`` dict (see
+    ``session_cap.water_target_summary``); the saved field keeps its name. The
+    day's supplement is the Stop line's, not this (docs/decisions/0313)."""
     try:
         return (f"earned {float(target['earned_ml']):.2f} mL = "
                 f"{100.0 * float(target['fraction']):.0f}% of "
-                f"{float(target['daily_water_ml']):.1f} mL target, "
-                f"supplement {float(target['supplement_ml']):.2f} mL")
+                f"{float(target['daily_water_ml']):.1f} mL target "
+                f"(this session only; shortfall "
+                f"{float(target['supplement_ml']):.2f} mL)")
     except (KeyError, TypeError, ValueError):
         return "--"
 

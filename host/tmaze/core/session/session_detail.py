@@ -100,6 +100,16 @@ def _g(row: Dict[str, Any], key: str) -> str:
     return _s(row, key) or "-"
 
 
+def _delivery_record_text(row: Dict[str, Any]) -> str:
+    """The registry's ``delivery_check`` in words, distinct from a count of
+    zero (docs/decisions/0313): flagged, no problem found, or not checked
+    (a registry built before the column existed)."""
+    if "delivery_check" not in row:
+        return "not checked"
+    check = _s(row, "delivery_check")
+    return f"INCOMPLETE ({check})" if check else "no problem found"
+
+
 def supp_text(row: Dict[str, Any]) -> str:
     """The supplemental-water cell for the Water line: the v4 numeric split
     (``<mL> mL`` / ``<min> min access``, ADR-0160) when present, else the legacy
@@ -160,6 +170,17 @@ _METRICS: List[Tuple[str, str, Any]] = [
     ("water", "Water (task / manual / supp)",
      lambda r: f"Water:    task {_g(r, 'task_reward_ml')} mL   "
                f"manual {_g(r, 'manual_reward_ml')} mL   supp {supp_text(r)}"),
+    ("procedure", "Procedure / session edits",
+     lambda r: f"Procedure: {_s(r, 'procedure') or 'not recorded'}   "
+               f"session edits: {_s(r, 'session_edits') or 'not recorded'}"),
+    ("progression", "Earned in benchmark window",
+     lambda r: f"Earned in window: {_g(r, 'earned_in_window')}"),
+    ("evidence", "Mode / history / delivery flags",
+     lambda r: f"Mode:     {_g(r, 'session_mode')}   history: "
+               f"{_g(r, 'history_flag')}   unknown-volume deliveries "
+               f"{_g(r, 'unknown_deliveries')}   uncertain "
+               f"{_g(r, 'uncertain_deliveries')}   delivery record: "
+               f"{_delivery_record_text(r)}"),
     ("trainer", "Trainer / reward",
      lambda r: f"Trainer:  {_g(r, 'trainer')}   Reward: {_g(r, 'reward_type')}"),
     ("tags", "Note tags (tally)",

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import csv
 import datetime as _dt
+import math
 import os
 from typing import Dict, List, Optional
 
@@ -415,7 +416,10 @@ def validate_entry(row: Dict[str, str]) -> List[str]:
         if not raw:
             continue
         try:
-            if float(raw) < 0:
+            if not math.isfinite(float(raw)):
+                errors.append(f"{labels[field]} must be a finite number, "
+                              f"not '{raw}'.")
+            elif float(raw) < 0:
                 errors.append(f"{labels[field]} can't be negative ({raw}).")
         except ValueError:
             errors.append(f"{labels[field]} must be a number, not '{raw}'.")

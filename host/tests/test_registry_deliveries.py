@@ -47,7 +47,7 @@ class TestDeliveryColumns(unittest.TestCase):
         self.assertEqual(cols[at + 1:at + 4], ["delivered_liquids",
                                                "unknown_deliveries",
                                                "uncertain_deliveries"])
-        self.assertEqual(session_registry.SCHEMA_VERSION, 9)
+        self.assertEqual(session_registry.SCHEMA_VERSION, 10)
 
     def test_a_ledger_gives_liquids_unknown_and_uncertain_counts(self):
         with tempfile.TemporaryDirectory() as root:

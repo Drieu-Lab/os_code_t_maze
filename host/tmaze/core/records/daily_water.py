@@ -37,6 +37,7 @@ Headless: python -m unittest tests.test_daily_water
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -97,18 +98,106 @@ class DayWater:
             return ""
         return "; ".join(g.text() for g in self.gaps) or "no estimate"
 
+    def reasons(self) -> List[str]:
+        """The gaps in plain words for an operator (one entry per gap; the
+        codes stay in :meth:`explain` for logs and tests). Water on/off clock
+        times are never mentioned or used: only a volume counts (DC11b-WATER-
+        TIMES, option B)."""
+        return [gap_words(g) for g in self.gaps]
+
+    def display_lines(self) -> List[str]:
+        """The two operator-facing lines every screen shows for this day: what
+        is known (each channel, the total against the target) and the
+        estimated remaining supplement, or why there is none."""
+        known = (f"task {self.task_ml:.2f} + manual {self.manual_ml:.2f} + "
+                 f"bottle {self.bottle_ml:.2f} + supplement given "
+                 f"{self.supplemental_ml:.2f}")
+        if self.uncredited_ml:
+            known += f" - not credited {self.uncredited_ml:.2f}"
+        goal = (f" of {self.target_ml:g} mL target"
+                if self.target_ml is not None else "")
+        lines = [f"Water today, {self.animal} {self.date}: {known} = "
+                 f"{self.total_ml:.2f} mL{goal} (known amounts only)"]
+        if self.supplement_ml is not None:
+            lines.append("Estimated remaining supplement: "
+                         f"{self.supplement_ml:.2f} mL")
+        else:
+            lines.append("Estimated remaining supplement: not shown - "
+                         + "; ".join(self.reasons()))
+        return lines
+
+    def short_text(self) -> str:
+        """One line for a status bar."""
+        if self.supplement_ml is not None:
+            return (f"today {self.total_ml:.2f} mL"
+                    + (f" of {self.target_ml:g}" if self.target_ml else "")
+                    + f", supplement still to give ~{self.supplement_ml:.2f} mL")
+        return (f"today {self.total_ml:.2f} mL known; supplement not shown "
+                f"({len(self.gaps)} gap{'s' if len(self.gaps) != 1 else ''}"
+                "; see the session notes / Records Manager)")
+
+
+_PLAIN = {
+    "task_water_unknown": "task water of session {d} is unknown",
+    "manual_water_unknown": "hand-given water of session {d} is unknown",
+    "unknown_volume_deliveries":
+        "{d} valve command(s) have no volume estimate (uncalibrated or "
+        "non-centre valve)",
+    "uncertain_deliveries":
+        "{d} delivery write(s) failed part-way, so the valve may have opened",
+    "liquid_unknown": "the liquid of session {d} is not stated",
+    "liquid_not_credited": "{d} is not water or 10% sucrose, so it is not "
+                           "credited",
+    "supplement_unsplit": "the daily row's supplement is old free text, not a "
+                          "volume",
+    "unreadable_cell": "daily-table cell {d} is not a readable number",
+    "access_volume_unknown":
+        "timed bottle access was recorded without a volume (minutes and "
+        "clock times are not millilitres)",
+    "water_times_only":
+        "water was recorded as on/off times without a volume, so its amount "
+        "is unknown",
+    "incomplete_delivery_record":
+        "the delivery record of session {d} may be missing deliveries",
+    "identity_disputed": "session {d} is disputed between animals",
+    "conflicting_copies": "two copies of session {d} disagree",
+    "no_target": "no daily water target is recorded for this animal",
+    "evidence_incomplete": "some records could not be read ({d})",
+}
+
+
+def gap_words(gap: Gap) -> str:
+    """One gap in plain language (the code is the fallback)."""
+    template = _PLAIN.get(gap.code)
+    if template is None:
+        return gap.text()
+    return template.format(d=gap.detail or "?")
+
 
 # ---------------------------------------------------------------- cells
 def _num(value: Any) -> Optional[float]:
+    """A finite number, else None: "nan" or "inf" is not a volume."""
     try:
         text = str(value).strip()
-        return float(text) if text else None
+        number = float(text) if text else None
     except (TypeError, ValueError):
         return None
+    return number if number is not None and math.isfinite(number) else None
 
 
 def _blank(value: Any) -> bool:
     return value is None or not str(value).strip()
+
+
+def _volume(value: Any) -> Tuple[Optional[float], bool]:
+    """``(mL, bad)``: a blank cell is ``(None, False)``; a filled one that is
+    not a finite, non-negative number is ``(None, True)``."""
+    if _blank(value):
+        return None, False
+    number = _num(value)
+    if number is None or number < 0:
+        return None, True
+    return number, False
 
 
 def _count(value: Any) -> int:
@@ -174,17 +263,22 @@ class _Day:
         mode = str(first.get("session_mode") or "").strip().lower()
         no_task = mode in _NO_TASK_MODES
         flag = str(first.get("history_flag") or "")
-        task = _num(first.get("task_reward_ml"))
-        manual = _num(first.get("manual_reward_ml"))
-        if "water_unknown" in flag or (task is None and not no_task):
+        task, bad_task = _volume(first.get("task_reward_ml"))
+        manual, bad_manual = _volume(first.get("manual_reward_ml"))
+        if "water_unknown" in flag or bad_task or (task is None and not no_task):
             self.gaps.append(Gap("task_water_unknown", label))
-        if manual is None and (no_task or task is None):
+        # A filled cell that is not a volume is a gap even beside good task
+        # water; a blank one is an older recording with no manual figure.
+        if bad_manual or (manual is None and (no_task or task is None)):
             self.gaps.append(Gap("manual_water_unknown", label))
         task_ml, manual_ml = task or 0.0, manual or 0.0
         self.task += task_ml
         self.manual += manual_ml
         self.unknown_deliveries += _count(first.get("unknown_deliveries"))
         self.uncertain_deliveries += _count(first.get("uncertain_deliveries"))
+        check = str(first.get("delivery_check") or "").strip()
+        if check:
+            self.gaps.append(Gap("incomplete_delivery_record", f"{label} ({check})"))
         self._credit(label, first, task_ml + manual_ml)
 
     def _credit(self, label: str, row: Mapping[str, Any], total: float) -> None:
@@ -253,6 +347,11 @@ def _daily_cells(daily_row: Optional[Mapping[str, Any]]) -> Tuple[float, float, 
             (timed and not values[0] and not values[1]):
         gaps.append(Gap("access_volume_unknown",
                         "timed bottle access recorded without a volume"))
+    # Water given at recorded clock times with no volume is water of unknown
+    # amount (DC11b-WATER-TIMES, option B): say so, never show or read the times.
+    elif any(not _blank(row.get(k)) for k in ("water_on", "water_off")) \
+            and not values[0] and not values[1]:
+        gaps.append(Gap("water_times_only"))
     return values[0], values[1], gaps
 
 

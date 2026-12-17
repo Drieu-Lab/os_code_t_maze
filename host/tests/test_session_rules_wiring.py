@@ -2667,6 +2667,87 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual((water["pulses"], water["first_reward_pulses"]),
                          (1, 1))
 
+    def test_an_uncertain_first_reward_is_spent_not_sent_again(self):
+        """Review C-06: the write failed part-way, so the valve may have
+        opened. After the link returns, later visits get no second free
+        reward; the next recording gets its own (docs/decisions/0272, 0307)."""
+        self._use_first_reward()
+        self._ready()
+        self.session._start_session()
+        self.dispatcher._send = lambda cmd: self.sent.append(cmd) or False
+        self.dispatcher._send_uncertain = lambda: True
+        self._visit()
+        self.assertEqual(len(self.sent), 1)
+        self.dispatcher._send = lambda cmd: self.sent.append(cmd) or True
+        self.dispatcher._send_uncertain = lambda: False
+        self._visit()
+        self._visit()
+        self.assertEqual(len(self.sent), 1)
+        self.session._stop_session()
+        self.assertEqual(self._events(), ["suppressed"])
+        with at_second("20261214_110001"):
+            self._ready()
+            self.session._start_session()
+        self._visit()
+        self.assertEqual(len(self.sent), 2)
+
+    def _uncertain_prime_while_the_ledger_cannot_be_saved(self, notes_first):
+        """Start, then every deliveries write fails; one prime's write fails
+        part-way; the two 500 ms polls run in the given order."""
+        self._use_first_reward()
+        self._ready()
+        self.session._start_session()
+        real = self.session._atomic_write
+        failing = {"on": True}
+
+        def write(path, text):
+            if failing["on"] and os.path.basename(path).startswith("deliveries_"):
+                raise PermissionError("file locked")
+            return real(path, text)
+        self.session._atomic_write = write
+        self.dispatcher._send = lambda cmd: self.sent.append(cmd) or False
+        self.dispatcher._send_uncertain = lambda: True
+        self.rules._dispatch_reward(FireReward(2, 300, "p1_well_choice", "prime"))
+        polls = [self.session._note_new_rig_errors,
+                 lambda: self.session._resolve_paths(reschedule=False)]
+        for poll in (polls if notes_first else polls[::-1]):
+            poll()
+        return failing
+
+    def _reopened(self):
+        """The closed recording read again from disk, as after a relaunch."""
+        row, _ = session_registry.bundle_row(self.session._session_dir)
+        return row
+
+    def _assert_incomplete_after_relaunch(self, notes_first):
+        self._uncertain_prime_while_the_ledger_cannot_be_saved(notes_first)
+        self.session._stop_session()
+        self.assertFalse(self._summary()["delivery_record"]["ledger_saved"])
+        self.assertIn("ledger_write_failed",
+                      self._reopened()["delivery_check"].split(";"))
+        issues = [i.key.rsplit(":", 1)[-1] for i in self._audit().issues]
+        self.assertIn("delivery_record", issues)
+
+    def test_a_ledger_never_saved_is_incomplete_after_relaunch_notes_first(self):
+        """Review C-01: the failure note never reaches disk (was ~8.00 mL)."""
+        self._assert_incomplete_after_relaunch(True)
+
+    def test_a_ledger_never_saved_is_incomplete_after_relaunch_write_first(self):
+        self._assert_incomplete_after_relaunch(False)
+
+    def test_a_ledger_saved_again_before_stop_is_complete(self):
+        """A write that recovers rewrites the whole file: complete, with the
+        uncertain send still counted as uncertain."""
+        failing = self._uncertain_prime_while_the_ledger_cannot_be_saved(True)
+        failing["on"] = False
+        self.session._stop_session()
+        record = self._summary()["delivery_record"]
+        self.assertTrue(record["ledger_saved"])
+        self.assertEqual((record["rows"], record["uncertain"]), (1, 1))
+        row = self._reopened()
+        self.assertIsNone(row["delivery_check"])
+        self.assertEqual(row["uncertain_deliveries"], 1)
+
     def test_a_rat_at_the_well_at_start_must_leave_and_come_back(self):
         from tests.test_well_reward import P_HUB
         self._use_first_reward()

@@ -158,6 +158,50 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(row.ack, dl.PENDING)
         self.assertIs(self.ledger.echo(2, 1, 300, 5000, self.clock.t + 0.1), row)
 
+    def test_the_saved_time_is_the_write_not_the_registration(self):
+        """Review C-07: a command registered before a boundary but written
+        after it (another writer held the socket) is saved at its write time;
+        an echo read before the write is closed still finds it."""
+        from tmaze.core.reward import reward_accounting
+        row = self.ledger.open(source="task", reason="prime", rule_id="r",
+                               port=2, sol=1, ms=300)
+        registered = self.clock.t
+        written = registered + 0.25
+        self.assertIs(self.ledger.echo(2, 1, 300, 5000, written + 0.01), row)
+        self.ledger.close(row, dl.SENT, written)
+        saved = dl.parse_csv(self.ledger.render())[0]
+        self.assertEqual(saved["host_iso"], dl.receipt_iso(written))
+        acc = reward_accounting.account([saved])
+        self.assertAlmostEqual(acc.earned_walls[0], written, places=2)
+
+    def test_a_reward_written_after_the_window_is_outside_it(self):
+        """2699.900 s registered, 2700.150 s written, 45 min benchmark: zero
+        earned in the window (was earned=1, complete=True)."""
+        from tmaze.core.reward import progression, reward_accounting
+        t0 = self.clock.t
+        self.clock.t = t0 + 2699.9
+        row = self.ledger.open(source="task", reason="prime", rule_id="r",
+                               port=2, sol=1, ms=300)
+        self.ledger.close(row, dl.SENT, t0 + 2700.15)
+        block = progression.earned_in_window(
+            {"earned": 105, "minutes": 45},
+            reward_accounting.account(dl.parse_csv(self.ledger.render())),
+            t0, {"training_s": 2800.0, "limit_at_s": None, "pauses": []})
+        self.assertEqual(block["earned"], 0)
+
+    def test_a_reward_written_inside_the_window_still_counts(self):
+        from tmaze.core.reward import progression, reward_accounting
+        t0 = self.clock.t
+        self.clock.t = t0 + 2699.5
+        row = self.ledger.open(source="task", reason="prime", rule_id="r",
+                               port=2, sol=1, ms=300)
+        self.ledger.close(row, dl.SENT, t0 + 2699.8)
+        block = progression.earned_in_window(
+            {"earned": 105, "minutes": 45},
+            reward_accounting.account(dl.parse_csv(self.ledger.render())),
+            t0, {"training_s": 2800.0, "limit_at_s": None, "pauses": []})
+        self.assertEqual(block["earned"], 1)
+
     def test_render_round_trip(self):
         self._sent()
         self.ledger.held(source="task", reason="prime", rule_id="r", port=2, sol=1,

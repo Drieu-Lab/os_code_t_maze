@@ -34,20 +34,22 @@ is a discrepancy. The in-memory preparation result is not a v2 record.
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
 | `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 2 | 0079, 0244 |
 | `session_settings_used.json` | code · per-bundle `config/` (Phase 3, Rules Shaping, Free Recording) | `session_controller` at Start (`plan_record.py` for training, `settings_used.py` for Free) | 3 for training; 2 for Free; historical 1 and 2 readable | 0277, 0283, 0284, 0288, 0292, 0293, 0294 |
-| `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 9 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244, 0283, 0311, 0312 |
-| `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 9 (comment line; tracks the registry's number) | 0081, 0157 |
-| `session_registry_cue_sets.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 9 (comment line; tracks the registry's number) | 0283 |
-| `identity_corrections.csv` | resources · `records/animal/` | hand-edited or `identity_corrections.append_event` (no screen yet; WP-DC11c) | 1 (comment line) | 0312 |
+| `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 10 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244, 0283, 0311, 0312, 0313 |
+| `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 10 (comment line; tracks the registry's number) | 0081, 0157 |
+| `session_registry_cue_sets.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 10 (comment line; tracks the registry's number) | 0283 |
+| `identity_corrections.csv` | resources · `records/animal/` | Records Manager's **Animal identity correction...** button (Sessions tab), or `identity_corrections.append_event`; listed by Commit records | 1 (comment line) | 0312 |
 
 Related per-bundle streams these join (not re-defined here): the session manifest
 `session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
 the behavioural summary `summary/session_summary_<id>.json`
-(ADR-0071/0073/0078; v14, ADR-0245/0262/0272/0273/0284; v15, ADR-0301; v16 `manual_water.unknown_pulses` + `other_valve_pulses`, ADR-0307; v17 Rules `progression`, ADR-0310), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
+(ADR-0071/0073/0078; v14, ADR-0245/0262/0272/0273/0284; v15, ADR-0301; v16 `manual_water.unknown_pulses` + `other_valve_pulses`, ADR-0307; v17 Rules `progression`, ADR-0310; v18 `delivery_record`, ADR-0313), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
 
 **Where the bundles are.** The folders scanned for bundles are the tracked
 `host/recordings_roots.json` (ADR-0156): `primary` (null = the rig's write folder)
 plus `archives`; `TMAZE_RECORDINGS_ARCHIVES` overrides the archive list per
-process. The registry tool refuses a rebuild that would drop sessions present in
+process. The rig's write folder is always in the list too, after `primary`
+and before the archives, without repeats (ADR-0313), so Stop, the Records
+Manager and the registry tool read the same folders. The registry tool refuses a rebuild that would drop sessions present in
 the current file unless `--allow-shrink` (ADR-0158). Note for the offline analysis
 repo (`drieu_lab_analysis`): it must not import `tmaze`, so it still resolves the
 roots from the environment variables only and does not yet read this JSON; on a
@@ -413,6 +415,16 @@ still count the task's sends. The bundle checker compares both `ul` figures
 and `session_limit.rewards` with the deliveries file. The text summary adds a
 `Water (all)` line (task + manual) and, when any send was uncertain, an
 `Uncertain` line; the JSON is unchanged.
+
+From schema 18 (ADR-0313), every summary records the deliveries file as it
+stood when it was closed at Stop: `delivery_record: {ledger_saved, rows,
+uncertain, task_from_ledger}`. `ledger_saved` is whether its last save
+succeeded, `rows` and `uncertain` its row count and uncertain deliveries, and
+`task_from_ledger` whether `estimated_water.ul` came from it. The registry,
+the daily water account and the bundle checker compare the file on disk with
+this record (`delivery_check`); a v16–17 summary without it counts as
+incomplete. In the deliveries file, `host_iso` is when the write to the board
+started (from ADR-0313; earlier it could be when the row was opened).
 
 ### A Free Recording bundle (`session_mode: "free"`; ADR-0284)
 
@@ -793,6 +805,29 @@ back). Then these columns:
   ledger leaves liquids and uncertain blank (not recorded, not zero) and takes
   `unknown_deliveries` from the summary's `unknown_pulses` + `other_valve_pulses`.
   The daily water calculation (`core/records/daily_water.py`) reads these.
+- **Progression evidence** (v10; ADR-0313): `earned_in_window`, the session's own
+  saved `progression` line (earned rewards in the benchmark window, time
+  observed, saved benchmark; "at least N" when incomplete). Blank when the
+  procedure has no benchmark or the recording predates it; never pooled across
+  sessions, never a verdict. There is no days-per-phase column: the operator
+  decides what counts as a training day.
+- **Delivery check** (v10; ADR-0313): `delivery_check`, why the delivery ledger
+  on disk may be missing deliveries, `;`-joined (`core/reward/delivery_check.py`,
+  shared with the bundle checker): `delivery_record_missing` (summary v16+
+  without `delivery_record`), `ledger_write_failed` (the record says the last
+  save failed; before v16, a failure note), `ledger_missing` (summary v16+ with
+  no ledger), `ledger_unreadable` (cannot be opened, or not a ledger header),
+  `ledger_unreadable_rows`, `ledger_unfinished` (rows still in progress),
+  `ledger_behind_summary` (the summary counts more hand presses than the
+  ledger holds), `ledger_disagrees_record` (row or uncertain count differs
+  from `delivery_record`) or `ledger_disagrees_summary` (the task volume
+  differs from the summary's, when the summary took it from the ledger).
+  Blank = nothing known to be missing; recordings before v16 are flagged only
+  for a failure note. Any value withholds that day's supplement estimate.
+- **Plan** (v10; ADR-0313): `procedure`, the prepared plan's frozen procedure
+  name, and `session_edits`, this session's own changes (`path=value` per
+  edited setting, `probe off`) or `none`. Blank when the recording has no
+  prepared plan (older recordings, Free).
 - **Provenance:** `bundle` (the session folder **relative to its root** — for a
   bundle directly under a root, just the session id) and `root` (the absolute
   recordings root it was found under; with duplicates across roots, the

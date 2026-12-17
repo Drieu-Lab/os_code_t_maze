@@ -115,6 +115,7 @@ from tmaze.core.records import animal_state
 from tmaze.core.records import animals
 from tmaze.core.records import daily_log
 from tmaze.core.records import note_tags
+from tmaze.core.records import today_water
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
 from tmaze.core.reward import deliveries
@@ -320,6 +321,7 @@ class SessionControlView:
         self._earlier_sessions: list = []
         self._session_date: Optional[str] = None
         self._last_summary = None
+        self._today_water_text = ""
         # Provider of the runtime bits the config snapshot can't read from a file:
         # ``{"files": {name: path}, "params": {...}}`` - extra files to copy (lens
         # calibration, active model) + live scalars (camera transform, tracker /
@@ -420,6 +422,7 @@ class SessionControlView:
         # The closed ledger, classified at Stop for the summary's water
         # (docs/decisions/0309); None when the recording had no ledger.
         self._closed_account: Optional[reward_accounting.RewardAccount] = None
+        self._closed_record: Optional[dict] = None
         self._local_valves = RewardDispatcher(None)
         # Whether the operator may press an uncalibrated reward valve during an
         # experimental recording; off at every Start and Stop (ADR-0307).
@@ -845,13 +848,20 @@ class SessionControlView:
         self._valves.set_ledger(self._ledger)
 
     def _close_deliveries(self) -> None:
-        """At Stop (or a failed Start): nothing more is owed an echo."""
+        """At Stop (or a failed Start): nothing more is owed an echo. Keeps
+        what the ledger held and whether that reached disk for the summary's
+        ``delivery_record`` (docs/decisions/0313)."""
         self._closed_account = None
+        self._closed_record = None
         if self._ledger is not None:
             self._valves.set_ledger(None)
             self._ledger.finish()
             self._write_deliveries(force=True)
-            self._closed_account = reward_accounting.account(self._ledger.rows())
+            rows = self._ledger.rows()
+            self._closed_account = reward_accounting.account(rows)
+            self._closed_record = session_summary.delivery_record_block(
+                rows, saved="deliveries" not in self._write_errors,
+                task_from_ledger=self._dispatcher is not None)
         self._ledger = None
         self._deliveries_path = None
 
@@ -2492,8 +2502,37 @@ class SessionControlView:
             self._note_new_rig_errors()
             self._write_manifest()
             self._remember_earlier_session()
+            self._today_water_text = self._work_out_today_water()
         self._notes_path = None
         self._release_stopped_task(task)
+
+    def _work_out_today_water(self) -> str:
+        """The day's water for this animal, one status-line sentence, read from
+        the recordings (including the session just closed) by the same
+        calculation the Records Manager shows (docs/decisions/0313). Never
+        raises: Stop must finish, and an unreadable input is reported as a gap,
+        not as zero. "" for a Bench / Test Run and when no animal or date is
+        known."""
+        try:
+            animal = (self._manifest.animal or "").strip()
+            if not animal or not self._session_date or self._session_bench:
+                return ""
+            roster = self._current_registry(self._mode)
+            canonical = roster.normalize(animal) or animal
+            # The same folders the Records Manager reads (docs/decisions/0313).
+            roots = [str(p) for p in paths.phase3_recordings_roots()]
+            unsaved = [f"{name} of this session was not saved"
+                       for slot, name in self._write_errors.items()
+                       if slot in ("deliveries", "summary", "manual_pulses")]
+            result = today_water.today(
+                canonical, self._session_date, roots=roots,
+                target_ml=roster.daily_water_ml(canonical),
+                include_dirs=[self._session_dir] if self._session_dir else (),
+                normalize=roster.normalize, extra_problems=unsaved)
+            return result.short_text()
+        except Exception:
+            return ("today's water could not be worked out - see the session "
+                    "summary and the Records Manager")
 
     def _release_stopped_task(self, task) -> None:
         """Keep final values through summary construction, then release them."""
@@ -2527,6 +2566,9 @@ class SessionControlView:
         # fault that struck during the run is not lost when the status changes; the
         # session still closes cleanly. _set_status prepends _write_warn().
         extra = f"  [{self._stop_note}]" if self._stop_note else ""
+        water = getattr(self, "_today_water_text", "")
+        self._today_water_text = ""
+        extra += f"  | {water}" if water else ""
         self._set_status(f"session ended: {self._session_id}{extra}")
 
     def _mark_session_start(self, _t0) -> None:
@@ -2869,6 +2911,7 @@ class SessionControlView:
                 # dispatcher; a local one holds the presses alone.
                 reward_account=(self._closed_account
                                 if self._dispatcher is not None else None),
+                delivery_record=self._closed_record,
                 **inputs)
             self._last_summary = summary
             summary_dir = os.path.join(self._session_dir, SUMMARY_SUBDIR)

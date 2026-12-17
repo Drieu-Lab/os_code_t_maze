@@ -297,7 +297,7 @@ class SessionFreeWiringTest(unittest.TestCase):
             sorted(os.listdir(os.path.join(self.session._session_dir, "task"))),
             [f"deliveries_{sid}.csv", f"manual_pulses_{sid}.csv"])
         summary = self._summary()
-        self.assertEqual(summary["schema_version"], 17)
+        self.assertEqual(summary["schema_version"], 18)
         self.assertEqual(summary["session_mode"], "free")
         self.assertEqual(summary["scope"], session_summary.SCOPE_RULES)
         self.assertIsNone(summary["estimated_water"])

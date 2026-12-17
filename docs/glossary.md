@@ -215,7 +215,8 @@ figure is missing, a delivery had no volume estimate or may or may not have
 happened, the liquid is not stated, a cell is not a volume, a session's animal
 is disputed, or there is no target). The known amounts are still shown, but the
 remaining supplement is withheld: a missing figure is never counted as zero.
-See ADR-0312 and `core/records/daily_water.py`.
+The Stop status line and the Records Manager show the reason in plain words
+(ADR-0313). See ADR-0312 and `core/records/daily_water.py`.
 
 ### Daemon thread
 A background [thread](#thread) that does not keep the program alive on its own —
@@ -234,6 +235,14 @@ with what happened to it (sent, refused, failed or
 [uncertain](#uncertain-write)) and the one board echo credited to it. An echo is
 credited only when a single command fits it; otherwise it is left unmatched
 rather than guessed. Written as `task/deliveries_<id>.csv`. See ADR-0307.
+
+### Delivery record
+What the session summary notes about the [delivery ledger](#delivery-ledger)
+when it is closed at Stop: whether its last save worked, how many rows and
+uncertain deliveries it held, and whether the summary's task water came from
+it. A later reader compares the file on disk with this record; any mismatch,
+or a missing or unreadable file, marks the session "may be missing
+deliveries" and withholds the day's supplement estimate. See ADR-0313.
 
 ### DeepLabCut / DeepLabCut-Live
 DeepLabCut (DLC) is a toolkit for training a network to find hand-labelled body

@@ -162,12 +162,14 @@ def water_target_summary(daily_water_ml: Optional[float], earned_ul: float) -> O
 
 
 def format_water_target(summary: Optional[dict]) -> str:
-    """One operator-facing line from :func:`water_target_summary` ("" if None)."""
+    """One operator-facing line from :func:`water_target_summary` ("" if None).
+    It covers this session only; the day's supplement is the Stop line's
+    (docs/decisions/0313), so this shortfall is not called a supplement."""
     if not summary:
         return ""
     return (f"earned {summary['earned_ml']:.2f} mL = "
             f"{100.0 * summary['fraction']:.0f}% of {summary['daily_water_ml']:.1f} mL "
-            f"target, supplement {summary['supplement_ml']:.2f} mL")
+            f"target (this session only; shortfall {summary['supplement_ml']:.2f} mL)")
 
 
 mmss = session_limit.mmss

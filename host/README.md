@@ -154,6 +154,7 @@ and Tk. Each module's docstring has the details.
 | `valve_liquids.py` | The liquid declared in each port's R1–R3 valve: the grid, its `rig_prefs.json` entry and `config/valve_liquids.json` file, the R2 port → liquid map the plan reads, and the Task-tab readout text (ADR-0306). |
 | `reward_dispatcher.py`, `reward_dispenser.py` | Shared reward sending (task and manual) and well visits; canceled primes cannot enable top-ups; an uncertain write is never retried (ADR-0068, 0299, 0307). |
 | `deliveries.py` | The delivery ledger: every task and manual valve command with its outcome and the one echo credited to it, the per-valve liquid/calibration book, and the bundle's `task/deliveries_<id>.csv` (ADR-0307). |
+| `delivery_check.py` | Whether a saved deliveries file can be trusted to hold every delivery: a strict read plus a comparison with the summary's `delivery_record`, shared by the registry, the daily water account and the bundle checker (ADR-0313). |
 | `reward_accounting.py` | Reward events (earned, free) and delivered volume (supported, unknown, uncertain, not delivered) per source from the delivery ledger rows, live or saved (ADR-0308). |
 | `progression.py` | Earned rewards within a shaping plan's saved benchmark window of training time, the time observed and the saved benchmark, with no verdict, for the Rules summary's `progression` block (ADR-0310). |
 | `first_reward.py` | A shaping profile's one-off first reward per recording (ADR-0272). |

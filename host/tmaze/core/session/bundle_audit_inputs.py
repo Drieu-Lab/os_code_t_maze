@@ -20,7 +20,7 @@ from typing import Any, List, Optional
 from tmaze.core.phase3.phase3_log_reader import _parse_header
 from tmaze.core.records import parse_commented_csv
 from tmaze.core.reward import valve_liquids
-from tmaze.core.reward import deliveries
+from tmaze.core.reward import deliveries, delivery_check
 from tmaze.core.session import manual_pulse_log, session_serial, settings_evidence
 from tmaze.core.session.bundle_audit import BundleInputs, StreamFile, rebase_stream
 from tmaze.core.session.session_config import sha256_file
@@ -119,7 +119,11 @@ def load_inputs(bundle: str) -> BundleInputs:
         except ValueError:
             b.manual_pulse_rows = []
 
-    ledger = _text(os.path.join(bundle, "task", deliveries.filename(sid)))
+    ledger_path = os.path.join(bundle, "task", deliveries.filename(sid))
+    if os.path.lexists(ledger_path):
+        b.delivery_path = ledger_path
+        _rows, b.delivery_problem = delivery_check.read_ledger(ledger_path)
+    ledger = _text(ledger_path)
     if ledger is not None:
         try:
             b.delivery_rows = deliveries.parse_csv(ledger)

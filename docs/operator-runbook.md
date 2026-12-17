@@ -275,11 +275,34 @@ is the only way to activate a task in dev. There is no Arm step
    broker connection. The rig retries even without tracking. **Start session**
    is refused while the command still cannot be sent. Confirm the tone has
    actually stopped before preparing another session or quitting.
-2. There is no summary pop-up. The water earned, the daily target and the
-   supplement owed are written to `summary/session_summary_<id>.txt` in the
-   session folder. They are also in the cap-reached note (for Rules Shaping,
-   the water earned only).
+2. There is no summary pop-up. The water earned in **this session only**, and
+   its shortfall against the daily target, are written to
+   `summary/session_summary_<id>.txt` in the session folder and the
+   cap-reached note (for Rules Shaping, the water earned only). That
+   shortfall ignores the rat's other sessions, bottle water and supplements,
+   so do not set the supplement from it.
+   The figure to act on is on the status line after **session ended**:
+   today's water for this rat, counting every session of the day once, bottle
+   water and supplements already entered, and the estimated supplement still
+   to give. If it says the supplement is **not shown**, something is missing
+   (a root that could not be read, a delivery file that was not saved or may
+   be missing deliveries, a delivery with no volume estimate, timed access or
+   water on/off times with no volume, a value that is not a number, no
+   target); the known amount is still shown. Clock times and minutes are
+   never turned into millilitres. A session's detail on the **Sessions** tab says
+   "delivery record: INCOMPLETE (...)" when its delivery file may be missing
+   deliveries.
 3. Give the home-cage supplement and enter it in the Records Manager (step 9).
+   The Dashboard shows the same estimate per rat. A **?** in the Daily
+   table's water cells, or "water unavailable" on the water trend, means the
+   identity corrections file cannot be read; report it. If a session was recorded
+   under the wrong rat, select it on the **Sessions** tab, pick your name in
+   Operator and use **Animal identity correction...**: *disputed* counts it for
+   neither rat until resolved, *confirmed* counts it once for the other rat,
+   *cleared* undoes the decision. The recording is never edited. Use **Commit
+   records** afterwards. The Sessions tab also lists each session's earned
+   count in its benchmark window; the rig does not count training days or
+   say when to advance a rat.
 
 ### 8. Next rat
 
@@ -294,9 +317,10 @@ is the only way to activate a task in dev. There is no Arm step
   To shorten only this run, click **Edit this session**, change the
   limit and check the preview. At Start a
   note on the timeline names the rat's earlier Phase 3 sessions today (since
-  Experiment Control was opened), with their trials, task water and probe;
-  each session's summary counts only its own water, so add the day's
-  summaries together when you set the supplement.
+  Experiment Control was opened), with their trials, task water and probe.
+  Each session's summary counts only its own water; set the supplement from
+  the status line after **session ended** or the Dashboard, which add up the
+  whole day (step 7).
 - There is no **Restart** button (ADR-0298). To begin again, even for the same
   rat, click **Stop**, review the preview and click **Start**: the new recording gets its
   own folder, a fresh trial order and a fresh session limit, so a rat can never

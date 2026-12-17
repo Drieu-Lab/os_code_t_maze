@@ -154,7 +154,7 @@ class TestJoinPrefersBundleState(unittest.TestCase):
             self.assertEqual(r["supp_water_ml"], "2.5")
             self.assertEqual(r["supp_access_min"], "2")
             self.assertIn("supp_water_ml", session_registry.REGISTRY_COLUMNS)
-            self.assertEqual(session_registry.SCHEMA_VERSION, 9)
+            self.assertEqual(session_registry.SCHEMA_VERSION, 10)
             self.assertEqual(r["water_on"], "5:30pm")
             self.assertEqual(r["water_off"], "6pm")
 
@@ -853,7 +853,7 @@ class TestRepeatedTrials(unittest.TestCase):
     def test_column_and_schema(self):
         cols = list(session_registry.REGISTRY_COLUMNS)
         self.assertEqual(cols[cols.index("test") + 1], "history_flag")
-        self.assertEqual(session_registry.SCHEMA_VERSION, 9)
+        self.assertEqual(session_registry.SCHEMA_VERSION, 10)
 
 
 class TestAnimalSource(unittest.TestCase):

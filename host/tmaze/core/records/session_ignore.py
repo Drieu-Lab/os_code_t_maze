@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Optional, Set
+from typing import Optional, Set, Tuple
 
 from tmaze.paths import host_dir
 
@@ -47,15 +47,24 @@ def load_ignored(path: Optional[str] = None) -> Set[str]:
     empty set so the pipeline excludes nothing rather than failing. Ids are
     whitespace-trimmed; blanks are dropped.
     """
+    return load_ignored_checked(path)[0]
+
+
+def load_ignored_checked(path: Optional[str] = None) -> Tuple[Set[str], str]:
+    """``(ids, problem)``: like :func:`load_ignored`, but a file that exists
+    and cannot be used says why instead of reading as "exclude nothing". An
+    absent file is ``(set(), "")``. The daily water account withholds its
+    estimate on a problem, since an excluded test session would otherwise be
+    credited to a rat (docs/decisions/0313)."""
     p = path or default_ignore_path()
+    if not os.path.exists(p):
+        return set(), ""
     try:
         with open(p, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
-    except (OSError, ValueError):
-        return set()
-    if not isinstance(raw, dict):
-        return set()
-    ids = raw.get("ignore")
+    except (OSError, ValueError) as exc:
+        return set(), f"{p} could not be read ({exc})"
+    ids = raw.get("ignore") if isinstance(raw, dict) else None
     if not isinstance(ids, list):
-        return set()
-    return {s.strip() for s in (str(i) for i in ids) if s.strip()}
+        return set(), f"{p} has no list of session ids under \"ignore\""
+    return {s.strip() for s in (str(i) for i in ids) if s.strip()}, ""

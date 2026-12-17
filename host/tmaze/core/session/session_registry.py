@@ -117,7 +117,11 @@ from tmaze.core.session import session_meta, session_notes, settings_evidence, s
 # v9 (docs/decisions/0312): `delivered_liquids`, `unknown_deliveries`,
 # `uncertain_deliveries` after `history_flag`, read from the recording's
 # delivery ledger, so the daily water calculation can say what it does not know.
-SCHEMA_VERSION = 9
+# v10 (docs/decisions/0313): `earned_in_window` after the delivery columns - the
+# summary's progression line (earned rewards in the saved benchmark window, the
+# time observed and the saved benchmark; no verdict, ADR-0310). Blank = the
+# procedure has no benchmark or the recording predates it.
+SCHEMA_VERSION = 10
 
 # The fixed (non-tag) columns of session_registry.csv, in output order. The
 # per-tag wide columns (tag_<name>) are appended from the current vocabulary at
@@ -173,6 +177,21 @@ REGISTRY_COLUMNS: Tuple[str, ...] = (
     # opened). Blank = the bundle has no ledger (older recording); the summary's
     # manual counts then fill `unknown_deliveries`.
     "delivered_liquids", "unknown_deliveries", "uncertain_deliveries",
+    # progression evidence (v10; docs/decisions/0313): what the session's own
+    # summary says about the earned rewards in its saved benchmark window, as
+    # one line. Never a verdict and never pooled across sessions.
+    "earned_in_window",
+    # why the delivery ledger on disk may be missing deliveries (v10;
+    # docs/decisions/0313): `ledger_missing` (a recording made with the ledger
+    # has none), `ledger_unreadable`, `ledger_unreadable_rows`,
+    # `ledger_unfinished`, `ledger_write_failed` (a write failed during the
+    # session), `ledger_behind_summary` (the summary counts more hand presses
+    # than the ledger holds). Blank = nothing known to be missing.
+    "delivery_check",
+    # the prepared plan's frozen procedure name and this session's own changes
+    # (edited settings; "probe off"), or "none" (v10; docs/decisions/0313).
+    # Blank = no prepared plan (older recordings, Free).
+    "procedure", "session_edits",
     # provenance: the bundle folder RELATIVE to its recordings root (v2; was an
     # absolute path in v1) + the root it was found under
     "bundle", "root",
@@ -354,9 +373,16 @@ def scan(root: str) -> List[str]:
     Best-effort: a missing/unreadable root yields []. Non-bundle entries (stray
     files, the registry CSVs themselves) are skipped by :func:`is_bundle`."""
     try:
-        entries = sorted(os.listdir(root))
+        return scan_checked(root)
     except OSError:
         return []
+
+
+def scan_checked(root: str) -> List[str]:
+    """:func:`scan` that raises ``OSError`` when ``root`` cannot be listed, for
+    a reader that must not take a failed listing for "no sessions" (the daily
+    water account; docs/decisions/0313). Lists the folder once."""
+    entries = sorted(os.listdir(root))
     return [os.path.join(root, e) for e in entries
             if is_bundle(os.path.join(root, e))]
 
@@ -509,25 +535,61 @@ def bundle_row(bundle_dir: str, daily: Optional[Any] = None,
     row["epoch"] = tags.epoch
     row["session_group"] = tags.session_group
     row["test"] = tags.test
-    _fill_deliveries(row, bundle_dir, summary)
+    _fill_deliveries(row, bundle_dir, summary, notes_text)
+    row["earned_in_window"] = _progression_line(summary)
+    row["procedure"], row["session_edits"] = _plan_lines(record)
 
     return row, _tally_tags(notes_text)
 
 
+def _plan_lines(record: Any) -> Tuple[Optional[str], Optional[str]]:
+    """``(procedure, session_edits)`` from a prepared plan record
+    (docs/decisions/0292, 0313): the frozen procedure name, and what the
+    operator changed for this session only - each edited setting, and the
+    probe switched off - or "none". Both None when the recording has no
+    prepared plan (older, or Free)."""
+    if not (isinstance(record, dict)
+            and record.get("schema_version") == settings_used.PLAN_VERSION):
+        return None, None
+    procedure = str(record.get("procedure") or "").strip() or None
+    edits = record.get("edits")
+    if not isinstance(edits, dict):
+        return procedure, "unreadable edits in the settings record"
+    parts = [f"{k}={v}" for k, v in sorted(edits.items())]
+    schedule = record.get("initial_schedule")
+    if isinstance(schedule, dict) and schedule.get("probe_enabled") is False:
+        parts.append("probe off")
+    return procedure, "; ".join(parts) or "none"
+
+
+def _progression_line(summary: Dict[str, Any]) -> Optional[str]:
+    """The summary's progression line (docs/decisions/0310), or None when the
+    summary has none or it cannot be read. Read from the saved block, never
+    recomputed from the ledger."""
+    from tmaze.core.reward import progression
+    block = summary.get("progression")
+    if not isinstance(block, dict):
+        return None
+    try:
+        return progression.text(block) or None
+    except (KeyError, TypeError, ValueError):
+        return "unreadable progression block"
+
+
 def _fill_deliveries(row: Dict[str, Any], bundle_dir: str,
-                     summary: Dict[str, Any]) -> None:
+                     summary: Dict[str, Any], notes_text: str = "") -> None:
     """The delivery-evidence columns (docs/decisions/0312). A bundle without a
     readable ledger leaves liquids/uncertain blank; its unknown count then
-    comes from the summary's manual presses with no volume (summary v16)."""
-    from tmaze.core.reward import deliveries, reward_accounting
+    comes from the summary's manual presses with no volume (summary v16).
+    ``delivery_check`` (docs/decisions/0313) says when the ledger on disk
+    cannot be trusted to hold every delivery; a ledger that exists but cannot
+    be read is flagged, never read as empty."""
+    from tmaze.core.reward import delivery_check, reward_accounting
     path = _find_one(bundle_dir, "task", "deliveries_*.csv")
-    account = None
-    if path:
-        try:
-            account = reward_accounting.account(
-                deliveries.parse_csv(_read_text(path)))
-        except (ValueError, OSError, KeyError, TypeError):
-            account = None
+    rows, problem = delivery_check.read_ledger(path)
+    account = reward_accounting.account(rows) if rows is not None else None
+    row["delivery_check"] = ";".join(delivery_check.problems(
+        summary, path, rows, problem, notes_text)) or None
     if account is not None:
         by_liquid: Dict[str, float] = {}
         for source in (account.task, account.manual):
