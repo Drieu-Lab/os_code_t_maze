@@ -30,7 +30,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Dict, List, Optional, Tuple
 
-from tmaze.core.records import daily_log
+from tmaze.core.records import daily_log, daily_water
 
 # The protocol's water-restriction floor: RA26A102 s.14d maintains rats at
 # 80-85% of free-water/feeding weight, so below 80% is a flag. A fraction, not a
@@ -191,13 +191,13 @@ def collect_water(daily_row: Optional[Dict[str, str]],
     holding it is a records error for the audit to flag
     (``records_audit.bottle_water_on_task_day``), not something to guess around
     here (docs/decisions/0208).
+
+    These are the KNOWN amounts. A blank or withheld figure is not zero, but
+    this table has no place to say so: :func:`daily_water.day_water` is the one
+    calculation, and carries the gaps and the remaining supplement
+    (docs/decisions/0312). Each session id is counted once.
     """
-    task = sum(_num(r.get("task_reward_ml")) or 0.0 for r in registry_rows)
-    manual = sum(_num(r.get("manual_reward_ml")) or 0.0 for r in registry_rows)
-    supp = daily_log.supp_water_ml(daily_row) or 0.0
-    bottle = _num((daily_row or {}).get("bottle_water_ml")) or 0.0
-    return {"task": task, "manual": manual, "supplemental": supp,
-            "bottle": bottle}
+    return daily_water.known_sources(daily_row, registry_rows)
 
 
 def water_breakdown(by_source: Dict[str, float]) -> Dict[str, Any]:

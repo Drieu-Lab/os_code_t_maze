@@ -34,9 +34,10 @@ is a discrepancy. The in-memory preparation result is not a v2 record.
 | `animal_state.json` | code · per-bundle `config/` | `session_controller` at Start (core `animal_state.py`) | 2 | 0077, 0101 |
 | `session_meta.json` | code · per-bundle `config/` | `session_controller` at Start (core `session_meta.py`) | 2 | 0079, 0244 |
 | `session_settings_used.json` | code · per-bundle `config/` (Phase 3, Rules Shaping, Free Recording) | `session_controller` at Start (`plan_record.py` for training, `settings_used.py` for Free) | 3 for training; 2 for Free; historical 1 and 2 readable | 0277, 0283, 0284, 0288, 0292, 0293, 0294 |
-| `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 8 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244, 0283, 0311 |
-| `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 8 (comment line; tracks the registry's number) | 0081, 0157 |
-| `session_registry_cue_sets.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 8 (comment line; tracks the registry's number) | 0283 |
+| `session_registry.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` (core `session_registry.py`) | 9 (comment line + provenance header) | 0081, 0157, 0160, 0188, 0235, 0244, 0283, 0311, 0312 |
+| `session_registry_tags.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 9 (comment line; tracks the registry's number) | 0081, 0157 |
+| `session_registry_cue_sets.csv` | code · `host/data/phase3_recordings/` (git-ignored) | `build_session_registry.py` | 9 (comment line; tracks the registry's number) | 0283 |
+| `identity_corrections.csv` | resources · `records/animal/` | hand-edited or `identity_corrections.append_event` (no screen yet; WP-DC11c) | 1 (comment line) | 0312 |
 
 Related per-bundle streams these join (not re-defined here): the session manifest
 `session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
@@ -177,6 +178,21 @@ line precedes the header. One row per `session_id`:
 Manager's Sessions tab. A save merges by `session_id`
 ([upsert](glossary.md#upsert-keyed-merge)) and, for a session not in the
 registry, preserves the row's existing `animal`/`date` rather than blanking them.
+
+## `identity_corrections.csv` (v1)
+
+The append-only log of decisions about whose session it is (ADR-0312; design
+§8). A leading `# schema_version=1` comment line, then one row per decision:
+
+`ts, session_id, status, original_animal, corrected_animal, operator, evidence`.
+
+`status` is `disputed` (two animals may own the session: it counts for
+neither and both animals' daily estimates are withheld), `confirmed` (it
+belongs to `corrected_animal`; reports count it there once) or `cleared` (the
+dispute is dropped; the recorded animal stands). The latest row for a
+`session_id` wins; earlier rows stay as history. `operator` and, except for
+`cleared`, `evidence` are required. The recording, its summary and the
+registry row are never edited. Core: `tmaze.core.records.identity_corrections`.
 
 ## `records_changes.csv` (v1)
 
@@ -769,6 +785,14 @@ back). Then these columns:
   `;water_unknown` with a blank `task_reward_ml` when pulses of several
   widths or inconsistent counts make the share meaningless. A pre-Start row
   found in no earlier recording stays counted. Summaries are never changed.
+- **Delivery evidence** (v9; ADR-0312), from `task/deliveries_<id>.csv`:
+  `delivered_liquids` (supported volume per liquid in mL,
+  `sucrose_10pct:0.140;water:0.060`), `unknown_deliveries` (sent valve commands
+  with no volume estimate: uncalibrated valve, R1/R3) and
+  `uncertain_deliveries` (writes that failed part-way). A bundle without a
+  ledger leaves liquids and uncertain blank (not recorded, not zero) and takes
+  `unknown_deliveries` from the summary's `unknown_pulses` + `other_valve_pulses`.
+  The daily water calculation (`core/records/daily_water.py`) reads these.
 - **Provenance:** `bundle` (the session folder **relative to its root** — for a
   bundle directly under a root, just the session id) and `root` (the absolute
   recordings root it was found under; with duplicates across roots, the

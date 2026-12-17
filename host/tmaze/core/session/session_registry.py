@@ -114,7 +114,10 @@ from tmaze.core.session import session_meta, session_notes, settings_evidence, s
 # v8 (docs/decisions/0311): `history_flag` inserted after `test`. A recording
 # continued mid-task counts only the trials and task water it did not share
 # with an earlier recording of the same animal and day.
-SCHEMA_VERSION = 8
+# v9 (docs/decisions/0312): `delivered_liquids`, `unknown_deliveries`,
+# `uncertain_deliveries` after `history_flag`, read from the recording's
+# delivery ledger, so the daily water calculation can say what it does not know.
+SCHEMA_VERSION = 9
 
 # The fixed (non-tag) columns of session_registry.csv, in output order. The
 # per-tag wide columns (tag_<name>) are appended from the current vocabulary at
@@ -162,6 +165,14 @@ REGISTRY_COLUMNS: Tuple[str, ...] = (
     # `unverified:<earlier id>` when that recording's counting can't be shown,
     # `;water_unknown` when the water is withheld. Blank = as recorded.
     "history_flag",
+    # delivery evidence (v9; docs/decisions/0312), from task/deliveries_<id>.csv:
+    # `delivered_liquids` = supported volume per liquid in mL
+    # (`sucrose_10pct:0.140;water:0.070`), `unknown_deliveries` = sent valve
+    # commands with no volume estimate (uncalibrated valve, R1/R3), and
+    # `uncertain_deliveries` = writes that failed part-way (valve may have
+    # opened). Blank = the bundle has no ledger (older recording); the summary's
+    # manual counts then fill `unknown_deliveries`.
+    "delivered_liquids", "unknown_deliveries", "uncertain_deliveries",
     # provenance: the bundle folder RELATIVE to its recordings root (v2; was an
     # absolute path in v1) + the root it was found under
     "bundle", "root",
@@ -498,8 +509,41 @@ def bundle_row(bundle_dir: str, daily: Optional[Any] = None,
     row["epoch"] = tags.epoch
     row["session_group"] = tags.session_group
     row["test"] = tags.test
+    _fill_deliveries(row, bundle_dir, summary)
 
     return row, _tally_tags(notes_text)
+
+
+def _fill_deliveries(row: Dict[str, Any], bundle_dir: str,
+                     summary: Dict[str, Any]) -> None:
+    """The delivery-evidence columns (docs/decisions/0312). A bundle without a
+    readable ledger leaves liquids/uncertain blank; its unknown count then
+    comes from the summary's manual presses with no volume (summary v16)."""
+    from tmaze.core.reward import deliveries, reward_accounting
+    path = _find_one(bundle_dir, "task", "deliveries_*.csv")
+    account = None
+    if path:
+        try:
+            account = reward_accounting.account(
+                deliveries.parse_csv(_read_text(path)))
+        except (ValueError, OSError, KeyError, TypeError):
+            account = None
+    if account is not None:
+        by_liquid: Dict[str, float] = {}
+        for source in (account.task, account.manual):
+            for (_port, liquid), ul in source.supported_ul_by_liquid.items():
+                by_liquid[liquid] = by_liquid.get(liquid, 0.0) + ul
+        row["delivered_liquids"] = ";".join(
+            f"{k}:{v / 1000.0:.3f}" for k, v in sorted(by_liquid.items())) or None
+        both = account.combined
+        row["unknown_deliveries"] = both.unknown_volume
+        row["uncertain_deliveries"] = both.uncertain
+        return
+    man = summary.get("manual_water") or {}
+    counts = [man.get(k) for k in ("unknown_pulses", "other_valve_pulses")]
+    counts = [n for n in counts if isinstance(n, int) and not isinstance(n, bool)]
+    if counts:
+        row["unknown_deliveries"] = sum(counts)
 
 
 def bundle_tags(bundle_dir: str,

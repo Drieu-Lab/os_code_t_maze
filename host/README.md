@@ -142,6 +142,7 @@ and Tk. Each module's docstring has the details.
 | `animals.py` | Animal identity (`animals.json`) and the resources-repo path resolver (ADR-0075). |
 | `daily_log.py`, `animal_state.py` | The daily husbandry table and the pre-session state frozen into each bundle (ADR-0076, 0077). |
 | `dashboard.py` | Welfare signals: % baseline, below-80% flag, water by source (ADR-0087, 0207). |
+| `daily_water.py`, `identity_corrections.py` | The one daily water calculation (each session once, unknown is never zero, remaining supplement) and the logged identity corrections it reads (ADR-0312). |
 | `session_annotations.py`, `note_tags.py`, `session_ignore.py` | Per-session notes, the intervention-tag list, and sessions excluded from the records. |
 | `operators.py`, `records_changelog.py`, `records_git.py`, `records_edits.py` | Who may edit, the per-field change log, Commit records, and the edit decisions (ADR-0155). |
 | `records_audit.py`, `records_audit_ack.py` | The records integrity checks and acknowledged findings (ADR-0097, 0105). |

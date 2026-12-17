@@ -40,7 +40,7 @@ import re
 from typing import (Any, Dict, Iterable, List, NamedTuple, Optional, Sequence,
                     Set, Tuple)
 
-from tmaze.core.records import daily_log
+from tmaze.core.records import daily_log, daily_water
 from tmaze.core.session.session_meta import MODE_PASSIVE
 
 # A session shorter than this (seconds) is almost certainly start/stop churn - a
@@ -177,11 +177,10 @@ def bottle_water_on_task_day(
                 == daily_log.METHOD_TASK_EARNED):
             out.append((aid, date, bottle, "method is task_earned"))
             continue
-        rig = sum((_num(r.get("task_reward_ml")) or 0.0)
-                  + (_num(r.get("manual_reward_ml")) or 0.0)
-                  for r in registry_rows or []
-                  if str(r.get("animal", "")).strip() == aid
-                  and str(r.get("date", "")).strip() == date)
+        rig = daily_water.rig_known_ml(
+            r for r in registry_rows or []
+            if str(r.get("animal", "")).strip() == aid
+            and str(r.get("date", "")).strip() == date)
         if rig > 0 and abs(bottle - rig) <= BOTTLE_MATCHES_RIG_ML:
             out.append((aid, date, bottle, f"equals the rig reward {rig:g} mL"))
     return out

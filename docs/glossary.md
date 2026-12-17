@@ -209,6 +209,14 @@ affinity* is the list of logical processors Windows may run it on, and every
 [thread](#thread) it starts inherits it. Rig programs set theirs to skip 10 and
 11, the faulty core (ADR-0240).
 
+### Daily water gap
+Something the day's water calculation could not establish (a session's water
+figure is missing, a delivery had no volume estimate or may or may not have
+happened, the liquid is not stated, a cell is not a volume, a session's animal
+is disputed, or there is no target). The known amounts are still shown, but the
+remaining supplement is withheld: a missing figure is never counted as zero.
+See ADR-0312 and `core/records/daily_water.py`.
+
 ### Daemon thread
 A background [thread](#thread) that does not keep the program alive on its own —
 when the main program exits, daemon threads are abandoned rather than blocking
