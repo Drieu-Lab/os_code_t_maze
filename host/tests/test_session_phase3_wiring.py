@@ -68,8 +68,36 @@ class _FakeCamera:
     def tracking_enabled(self):
         return self.tracking
 
+    def start_tracking_log(self, path, header):
+        if getattr(self, "tracking_path", None):
+            return False
+        # Like CameraView: says whether tracking was on, then one row per
+        # result (here one at Start and one at Stop while tracking is on).
+        self.tracking_path = path
+        self.tracking_header = dict(
+            header, tracking_on_at_start="yes" if self.tracking else "no")
+        if self.write_files:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "x", encoding="utf-8") as fh:
+                fh.writelines(f"# {k}: {v}\n" for k, v in self.tracking_header.items())
+                fh.write("host_unix_s\n")
+            self._tracking_row()
+        return True
+
+    def _tracking_row(self):
+        if self.tracking and self.write_files:
+            with open(self.tracking_path, "a", encoding="utf-8") as fh:
+                fh.write(f"{time.time():.6f}\n")
+
+    def stop_tracking_log(self):
+        if getattr(self, "tracking_path", None):
+            self._tracking_row()
+        self.tracking_path = None
+        return True
+
     def start_recording(self, session_id, out_dir=None, session_t0=None,
-                        animal=None):
+                        animal=None, segment=None):
+        self.segment = segment
         self._path = os.path.join(out_dir, f"{session_id}.mkv")
         self._recording = True
         self.animal = animal
@@ -799,7 +827,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
                 "ephys": None}
         for doc in (manifest, meta):
             self.assertEqual({k: doc[k] for k in want}, want)
-        self.assertEqual(manifest["schema_version"], 6)
+        self.assertEqual(manifest["schema_version"], 7)
         self.assertEqual(meta["schema_version"], 2)
 
     def test_bundle_carries_live_cue_generator_and_debias_values(self):

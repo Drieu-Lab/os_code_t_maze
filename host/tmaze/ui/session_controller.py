@@ -137,6 +137,7 @@ from tmaze.core.session import session_summary
 from tmaze.core.session import settings_used
 from tmaze.core.session import task_interface
 from tmaze.core.session import task_summary
+from tmaze.core.session import tracking_log
 from tmaze.core import provenance
 from tmaze.core.timeutil import now_iso, receipt_iso
 from tmaze.ui.rig_note_dialog import open_rig_note_dialog
@@ -191,6 +192,8 @@ SESSION_META_STREAM_KEY = "session_meta"
 SESSION_META_FILENAME = "session_meta.json"
 # Every Solenoid-test press sent during the recording, in task/ (docs/decisions/0257).
 MANUAL_PULSES_STREAM_KEY = manual_pulse_log.STREAM_KEY
+# Every tracker result of the session, video or not (docs/decisions/0314, 0315).
+TRACKING_STREAM_KEY = recording_layout.TRACKING_STREAM
 # Every valve command of the recording, task and manual, in task/ (ADR-0307).
 DELIVERIES_STREAM_KEY = deliveries.STREAM_KEY
 # The operator's reward-spout valve (SOLENOID_TABLE column of R2): its presses
@@ -236,6 +239,8 @@ _CAMERA_COMPANIONS = (
     ("dlc_head", "_dlc_head.csv"),
     ("camera_stats", "_camera_stats.json"),
 )
+# The companions a manifest video segment names (docs/decisions/0314).
+_SEGMENT_COMPANIONS = tuple(c for c in _CAMERA_COMPANIONS if c[0] in ("camera_stats", "dlc_head"))
 
 # Returned by the pre-session weight prompt (or an injected ``ask_weight``) when
 # the operator declines to start without a weight: Start stops before anything
@@ -365,6 +370,7 @@ class SessionControlView:
         self._session_dir: Optional[str] = None
         self._video_dir: Optional[str] = None
         self._manifest: Optional[SessionManifest] = None
+        self._tracking_on = False      # this session's tracking file is open
         self._manifest_path: Optional[str] = None
         self._session_tags: Optional[session_meta.SessionTags] = None
         self._resolve_after: Optional[str] = None
@@ -2367,6 +2373,9 @@ class SessionControlView:
             raise OSError(self._write_warn())
         if self._camera_path():
             raise OSError("Camera already recording independently; finish it first")
+        # Tracking starts before the video so video segment 1 counts frames
+        # from the same anchor (docs/decisions/0315).
+        self._start_tracking()
         if not self._camera_start(self._video_dir):
             raise OSError("Video or frame log not ready; check Camera and storage")
         video = self._owned_video()
@@ -2410,6 +2419,8 @@ class SessionControlView:
                 self._camera.stop_recording()
             except Exception as error:
                 runtime_errors.report("video_close", error)
+        if self._session_dir == folder:
+            self._stop_tracking()
         self._close_serial()
         self._close_deliveries()
         self._allow_uncalibrated = False
@@ -2474,11 +2485,15 @@ class SessionControlView:
             self._report_task_error(task, exc, "on_stop")
             self._stop_incomplete()
             return
-        if self._owned_video():
+        saving = bool(self._owned_video())
+        if saving:
             try:
                 self._camera.stop_recording()
             except Exception:
                 pass
+        # A segment no longer saving at Stop was lost before it (ADR-0314).
+        self._end_segment("stop" if saving else "lost")
+        self._stop_tracking()
         if self._resolve_after is not None:
             try:
                 self.frame.after_cancel(self._resolve_after)
@@ -2672,6 +2687,17 @@ class SessionControlView:
             for key, suffix in _CAMERA_COMPANIONS:
                 if os.path.exists(base + suffix):
                     changed |= self._set_stream_path(key, base + suffix)
+        for segment in self._video_segments():
+            base = os.path.splitext(recording_layout.resolve(
+                self._session_dir or "", segment["video"]))[0]
+            for key, suffix in _SEGMENT_COMPANIONS:
+                if segment.get(key) is None and os.path.exists(base + suffix):
+                    segment[key] = bundle_relative(base + suffix, self._session_dir or "")
+                    changed = True
+        # Video stopped while the session runs: a write failure or a lost
+        # camera, never the operator (no video toggle before DC13).
+        if reschedule and not self._owned_video():
+            changed |= self._end_segment("lost")
 
         # The recorded task's data files: Phase 3's trial file and excursion
         # log (ADR-0109), or the Rules tab's event log (ADR-0245). Restart
@@ -2716,12 +2742,59 @@ class SessionControlView:
         for key, suffix in _CAMERA_COMPANIONS:
             if os.path.exists(base + suffix):
                 self._set_stream_path(key, base + suffix)
+        # The format-12 segment history; the streams above stay for older
+        # readers (docs/decisions/0314, 0315).
+        folder = self._session_dir or ""
+        self._manifest.video = {"requested": True, "segments": [recording_layout.new_segment(
+            1, bundle_relative(video, folder), bundle_relative(base + ".csv", folder),
+            clock_snapshot(), "start")]}
+
+    def _video_segments(self) -> list:
+        block = self._manifest.video if self._manifest is not None else None
+        return block["segments"] if block else []
+
+    def _end_segment(self, ended_by: str) -> bool:
+        """Record why the saving video segment ended; True if one was open."""
+        segments = self._video_segments()
+        if not segments:
+            return False
+        return recording_layout.end_segment(segments[-1], clock_snapshot(), ended_by)
+
+    def _start_tracking(self) -> None:
+        """Open the session's tracking file (docs/decisions/0315); a file that
+        cannot be created fails Start like the video does (ADR-0297)."""
+        path = recording_layout.resolve(self._session_dir,
+                                        recording_layout.tracking_path(self._session_id))
+        header = {"session_id": self._session_id, "animal": self._manifest.animal,
+                  "t0_wall": self._manifest.t0.get("wall"),
+                  "t0_mono": self._manifest.t0.get("mono")}
+        if self._camera is None or not self._camera.start_tracking_log(path, header):
+            raise OSError("Tracking file not ready; check Camera and storage")
+        self._tracking_on = True
+        self._set_stream_path(TRACKING_STREAM_KEY, path)
+
+    def _stop_tracking(self) -> None:
+        """Write the rest of the tracking file and close it."""
+        if not self._tracking_on:
+            return
+        self._tracking_on = False
+        try:
+            finished = self._camera.stop_tracking_log()
+        except Exception as exc:
+            runtime_errors.report(tracking_log.ERROR_SOURCE, exc, kind=runtime_errors.KIND_WRITE)
+            return
+        if not finished:
+            # The writer's own failure is already reported; this covers a timeout.
+            if runtime_errors.get(tracking_log.ERROR_SOURCE) is None:
+                runtime_errors.report(tracking_log.ERROR_SOURCE,
+                                      "the tracking file did not finish closing",
+                                      kind=runtime_errors.KIND_WRITE)
 
     def _camera_start(self, out_dir: str) -> bool:
         # Never retry a TypeError as an unanchored manual request (ADR-0297).
         return self._camera is not None and self._camera.start_recording(
             self._session_id, out_dir=out_dir, session_t0=self._manifest.t0,
-            animal=self._manifest.animal)
+            animal=self._manifest.animal, segment=1)
 
     def _set_stream_path(self, name: str, path: str) -> bool:
         """Record one stream file in the manifest, relative to the bundle folder

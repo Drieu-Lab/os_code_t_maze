@@ -144,6 +144,22 @@ class TestFormatV8Contract(unittest.TestCase):
         self.assertEqual(list(self.man["sidecar_columns"]), list(CV.sidecar_header()))
         self.assertEqual(list(self.man["sidecar_columns"])[-1], "cam_block_id_unwrapped")
 
+    def test_tracking_columns_match_the_tracking_writer(self):
+        """format 12: the tracking file's column row (docs/decisions/0315)."""
+        from tmaze.ui import camera_view as CV
+        cols = list(self.man["tracking_columns"])
+        self.assertEqual(cols, list(CV.tracking_header()))
+        self.assertNotIn("track_src_block_id", cols)
+        self.assertEqual(self.man["files"]["tracking"]["path"], "tracking/<id>_tracking.csv")
+
+    def test_video_segments_reasons_match_the_layout_reader(self):
+        from tmaze.core.session import recording_layout
+        seg = self.man["video_segments"]
+        self.assertEqual(seg["manifest_key"], "video")
+        self.assertEqual(seg["started_by"], list(recording_layout.STARTED_BY))
+        self.assertEqual(seg["ended_by"], list(recording_layout.ENDED_BY))
+        self.assertEqual(self.man["format_version"], 12)
+
     def test_rules_columns_match_the_rules_writer(self):
         from tmaze.ui import rules_view
         self.assertEqual(self.man["files"]["rules_task"]["columns"],

@@ -163,7 +163,8 @@ class TestSessionLabels(unittest.TestCase):
         m = SessionManifest(session_id="600_20261210_120000", animal="600",
                             t0=clock_snapshot(), **tags.as_dict())
         obj = json.loads(m.render())
-        self.assertEqual(SCHEMA_VERSION, 6)
+        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertNotIn("video", obj)    # only a session that saved video has one
         self.assertEqual(obj["session_mode"], "phase3")
         self.assertEqual(obj["epoch"], "task")
         self.assertEqual(obj["session_group"], "600_20261210")
@@ -189,8 +190,20 @@ class TestSessionLabels(unittest.TestCase):
                           "sync_channel": 1, "probe_type": "A4x32"})
         self.assertEqual(json.loads(SessionManifest.from_dict(obj).render()), obj)
 
+    def test_v7_video_block_round_trips_as_written(self):
+        """The format-12 segment history (docs/decisions/0314, 0315)."""
+        video = {"requested": True, "segments": [
+            {"n": 1, "video": "video/x.mp4", "sidecar": "video/x.csv",
+             "camera_stats": None, "dlc_head": None,
+             "start": {"wall": 1.0, "mono": 2.0, "iso": "x"}, "end": None,
+             "started_by": "start", "ended_by": None}]}
+        obj = dict(self.V4, schema_version=7, video=video, session_mode="phase3",
+                   epoch="task", session_group=None, test=False, ephys=None)
+        obj["streams"] = dict(obj["streams"], tracking="tracking/x_tracking.csv")
+        self.assertEqual(json.loads(SessionManifest.from_dict(obj).render()), obj)
+
     def test_unknown_keys_survive_a_resave(self):
-        obj = dict(self.V4, schema_version=7, future_block={"a": 1},
+        obj = dict(self.V4, schema_version=8, future_block={"a": 1},
                    another="x", session_mode="phase3", epoch="task",
                    session_group=None, test=False, ephys=None)
         back = SessionManifest.from_dict(obj)
@@ -198,7 +211,7 @@ class TestSessionLabels(unittest.TestCase):
         out = json.loads(back.render())
         self.assertEqual(out["future_block"], {"a": 1})
         self.assertEqual(out["another"], "x")
-        self.assertEqual(out["schema_version"], 7)
+        self.assertEqual(out["schema_version"], 8)
         self.assertEqual(out["streams"]["sync_clock_fit"], "sync/clock_fit_x.json")
 
 

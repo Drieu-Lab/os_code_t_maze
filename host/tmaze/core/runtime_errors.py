@@ -62,6 +62,8 @@ SOURCE_HELP: Dict[str, str] = {
     "camera_open": "the camera is not open / not grabbing",
     "video_sidecar": "saving the video's per-frame CSV to disk",
     "video_file": "finishing the video file (its last frames may be missing)",
+    "tracking_file": "saving the session's tracking file to disk (tracking "
+                     "after the error is missing from the bundle)",
     "phase3_trial_file": "saving the Phase 3 trial file to disk",
     "phase3_excursion_file": "saving the Phase 3 excursion file to disk",
     "rules_log_file": "saving the Rules tab's rule-event file to disk",

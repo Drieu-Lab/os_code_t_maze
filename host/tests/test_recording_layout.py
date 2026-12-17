@@ -94,6 +94,17 @@ class TestLayout(unittest.TestCase):
             self.assertTrue(lay.problem, m)
             self.assertIn("unreadable video layout", RL.single_video_problem(lay))
 
+    def test_written_segment_reads_back_and_ends_once(self):
+        s = RL.new_segment(1, f"video/{SID}.mp4", f"video/{SID}.csv", {"wall": T0_S}, "start")
+        self.assertTrue(RL.end_segment(s, {"wall": END_S}, "lost"))
+        self.assertFalse(RL.end_segment(s, {"wall": END_S + 1}, "stop"))
+        (got,) = RL.from_manifest({"video": {"requested": True, "segments": [s]}}).segments
+        self.assertEqual((got.start_s, got.end_s, got.ended_by), (T0_S, END_S, "lost"))
+        with self.assertRaises(ValueError):
+            RL.new_segment(2, "v.mp4", None, {}, "crash")
+        with self.assertRaises(ValueError):
+            RL.end_segment(RL.new_segment(1, "v.mp4", None, {}, "start"), None, "crash")
+
     def test_segment_names(self):
         self.assertEqual(RL.segment_stem(SID, 1), SID)
         self.assertEqual(RL.segment_stem(SID, 12), f"{SID}_v12")
@@ -185,6 +196,20 @@ class TestAuditDeclared(unittest.TestCase):
         (issue,) = [i for i in a.issues if i.check == "tracking"]
         self.assertEqual(issue.severity, ba.WARNING)
         self.assertIn("19 s to 40 s", issue.text)
+
+    def test_tracking_off_at_start(self):
+        """The operator's tracking switch explains an empty file or a late
+        first row (docs/decisions/0315); a file that never says so does not."""
+        b = declared([seg(1, T0_S, END_S)], times=[])
+        self.assertEqual(issues_of(ba.audit_bundle(b), "tracking"), {"empty": ba.ERROR})
+        b.tracking_header = {"tracking_on_at_start": "no"}
+        self.assertEqual(issues_of(ba.audit_bundle(b), "tracking"), {"off": ba.NOTE})
+        late = [T0_S + 30 + k for k in range(51)]
+        b = declared([seg(1, T0_S, END_S)], times=late)
+        b.tracking_header = {"tracking_on_at_start": "no"}
+        self.assertEqual(issues_of(ba.audit_bundle(b), "tracking"), {"gap:0": ba.NOTE})
+        b.tracking_header = {"tracking_on_at_start": "yes"}
+        self.assertEqual(issues_of(ba.audit_bundle(b), "tracking"), {"gap:0": ba.WARNING})
 
     def test_tracking_continues_while_video_is_off(self):
         b = declared([seg(1, T0_S, T0_S + 20, ended_by="operator"),
@@ -285,7 +310,8 @@ class TestLoaderSegments(_Folder):
                      % (T0_S + 40, END_S))
         os.makedirs(os.path.join(folder, "tracking"))
         with open(os.path.join(folder, *RL.tracking_path(sid).split("/")), "w") as fh:
-            fh.write(",".join(RL.TRACKING_COLUMNS) + "\n%f,1,1,,1,0\n%f,2,2,,,\n" % (T0_S, END_S))
+            fh.write("# tracking_on_at_start: yes\n" + ",".join(RL.TRACKING_COLUMNS)
+                     + "\n%f,1,1,,1,0\n%f,2,2,,,\n" % (T0_S, END_S))
         os.remove(os.path.join(folder, "video", sid + ".mp4"))
         b = load_inputs(folder)
         self.assertEqual([s.n for s in b.segments], [1, 2])
@@ -294,11 +320,13 @@ class TestLoaderSegments(_Folder):
         self.assertEqual(b.segments[1].sidecar_rows, 2)
         self.assertEqual(b.segments[1].sidecar_span_s, (T0_S + 40, END_S))
         self.assertEqual(b.tracking_times, [T0_S, END_S])
+        self.assertEqual(b.tracking_header, {"tracking_on_at_start": "yes"})
 
     def test_older_bundle_loads_no_segment_list(self):
         b = load_inputs(FIXTURE)
         self.assertEqual(b.segments, [])
         self.assertIsNone(b.tracking_times)
+        self.assertEqual(b.tracking_header, {})
 
 
 class TestOneVideoTools(_Folder):

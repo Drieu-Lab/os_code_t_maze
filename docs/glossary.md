@@ -917,6 +917,14 @@ Python's built-in GUI toolkit, used for all the on-screen windows and tabs. "The
 Tk thread" is the thread that owns the GUI; GUI objects must only be touched from
 it, which is why cross-thread hand-offs use [snapshots](#snapshot).
 
+### Tracking file
+`tracking/<id>_tracking.csv` in a recording folder (format 12 on): one row for
+every position the tracker computed between Start and Stop, whether or not
+video was being saved. A row names the video segment and frame it appears in
+only when the video confirmed saving that exact frame; otherwise those two
+cells are blank. With tracking switched off the file has only its header. See
+ADR-0315.
+
 ### Training clock
 The time a session's limit is judged against: minutes since **Start**, minus
 paused time. Placing the rat counts. Once a count or time limit fires it stays
@@ -987,7 +995,8 @@ ones `video/<id>_v02.mp4` and so on. **Coverage** is which parts of the
 session have video. Turning video off on purpose is a coverage choice and the
 session continues; losing video the operator asked for is a fault, and the
 manifest records which it was (`started_by` / `ended_by`). Positions for the
-whole session live in the tracking file, not in a video. See ADR-0314.
+whole session live in the [tracking file](#tracking-file), not in a video.
+See ADR-0314.
 
 ### Watchdog
 Code whose only job is to notice that something has stopped working and raise the

@@ -411,6 +411,7 @@ happens during a session, the session's notes already record it. What to do:
 | `dlc_helper`, `dlc_head_file`, `dlc_submit` | Head tracking stopped; the task falls back to the body centre. Check the Tracking tab; restart DLC between sessions. |
 | `camera_open`, `camera_grab` | Check the camera cable and the camera status line; a camera that won't open needs Experiment Control restarted (between sessions). |
 | `video_sidecar`, `video_file`, `session_summary` | A file did not fully reach the disk (the end of the video, its per-frame CSV, or the summary). Check free disk space and note it with **Rig note...**. |
+| `tracking_file` | The session's tracking file (every position, with or without video) stopped saving; positions after the error are missing from the bundle. Check free disk space, finish the session and note it with **Rig note...**. If it happens at Start, Start fails like a video that will not open. |
 | `tracker`, `task_position`, `vision_actuation`, `track_subscriber`, `fast_view_subscriber` | A software fault. Finish the session, note it with **Rig note...**, and send the console window's `[rig error]` lines to whoever maintains the rig. |
 
 **Clear** in the details window and Session Start both empty the badge, except

@@ -213,5 +213,6 @@ def _load_layout(b: BundleInputs, bundle: str) -> None:
         expected, inside = rebase_stream(layout.tracking, bundle, b.folder_id)
         if inside and os.path.isfile(expected):
             text = _text(expected)
-            b.tracking_times = recording_layout.tracking_times(text.splitlines())[1] \
-                if text is not None else []
+            b.tracking_header, b.tracking_times = (
+                recording_layout.tracking_times(text.splitlines())
+                if text is not None else ({}, []))

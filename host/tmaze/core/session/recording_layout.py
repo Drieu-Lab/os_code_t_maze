@@ -72,6 +72,30 @@ def tracking_path(session_id: str) -> str:
     return f"{TRACKING_SUBDIR}/{session_id}_tracking.csv"
 
 
+def new_segment(n: int, video: str, sidecar: str, start: Dict[str, Any],
+                started_by: str) -> Dict[str, Any]:
+    """A manifest ``video.segments`` entry for a segment just confirmed saving
+    (the writer's side of :func:`from_manifest`). Paths are bundle-relative;
+    ``start`` is a clock snapshot. Companion files are filled in once written."""
+    if started_by not in STARTED_BY:
+        raise ValueError(f"started_by {started_by!r}")
+    return {"n": n, "video": video, "sidecar": sidecar, "camera_stats": None,
+            "dlc_head": None, "start": start, "end": None,
+            "started_by": started_by, "ended_by": None}
+
+
+def end_segment(segment: Dict[str, Any], end: Optional[Dict[str, Any]],
+                ended_by: str) -> bool:
+    """Record why (and, when known, when) a segment ended. Only the first
+    end counts; False if it had already ended."""
+    if ended_by not in ENDED_BY:
+        raise ValueError(f"ended_by {ended_by!r}")
+    if segment.get("ended_by"):
+        return False
+    segment["end"], segment["ended_by"] = end, ended_by
+    return True
+
+
 @dataclass(frozen=True)
 class Segment:
     """One stretch of saved video. Paths are relative to the bundle folder."""

@@ -33,6 +33,7 @@ the rig camera's known IP, so it always grabs the right interface.
 from __future__ import annotations
 
 import csv
+import itertools
 import json
 import os
 import queue
@@ -58,6 +59,7 @@ from tmaze.core.task_position import com_of  # noqa: E402
 from tmaze.core.camera_health import BlockIdUnwrapper, account_block_gap, fps_measured, recording_deltas  # noqa: E402  (pure BlockID-gap accounting + per-recording deltas + measured fps; ADR-0147)
 from tmaze.core.records.animals import resources_root  # noqa: E402  (sibling resources-repo resolver)
 from tmaze.core.session.bundle_audit import SIDECAR_ANIMAL_PLACEHOLDER  # noqa: E402
+from tmaze.core.session import recording_layout, tracking_log  # noqa: E402  (segments + tracking file; ADR-0314, 0315)
 from tmaze.paths import camera_output_dir  # noqa: E402  (single source for the recordings root; ADR-0088)
 from tmaze.core.maze_state import IN_WELL as _IN_WELL  # noqa: E402  (HUB well substate label)
 from tmaze.ui.preview import render_bgr_to_label, safe_after  # noqa: E402
@@ -219,6 +221,21 @@ def sidecar_header() -> tuple:
             + SIDECAR_UNWRAPPED_COLUMN)
 
 
+def tracking_header() -> tuple:
+    """The tracking file's column row (format 12, docs/decisions/0315): the
+    frame's timing and video link, then the sidecar's tracker, head and task
+    columns. ``bundle_format``'s ``tracking_columns`` is kept equal by a test."""
+    return (recording_layout.TRACKING_COLUMNS + TRACK_COLUMNS
+            + head_columns.HEAD_COLUMNS + task_position.TASK_COLUMNS)
+
+
+def _tracking_values(result) -> tuple:
+    """One tracker result in tracking_header()'s tracker/head/task columns."""
+    return (tuple(track_row(result))
+            + tuple(head_columns.head_row(result.head))
+            + tuple(task_position.task_row(getattr(result, "task_point", None))))
+
+
 def sidecar_animal(explicit: Optional[str], learned: Optional[str]) -> str:
     """The animal id for the sidecar header and a manual recording's file name.
 
@@ -281,6 +298,13 @@ class _RecParams:
     open_done: threading.Event = field(default_factory=threading.Event, compare=False)
     handoff: threading.Lock = field(default_factory=threading.Lock, compare=False)
     accepted: bool = True  # manual recording; coordinated requests start unconfirmed
+    # The session's video segment number; None for a manual recording, whose
+    # frames are never linked in the tracking file (docs/decisions/0315).
+    segment: Optional[int] = None
+    token: int = field(default_factory=lambda: next(_REC_TOKENS), compare=False)
+
+
+_REC_TOKENS = itertools.count(1)
 
 
 class _VideoWriter:
@@ -366,6 +390,15 @@ class CameraView:
     (optionally) close().
     """
 
+    # The session's tracking file while a session records (docs/decisions/0315),
+    # the grab thread's never-restarting frame count and its newest value.
+    # Class defaults so a view built without __init__ (tests) has none.
+    _tracking_log: Optional[tracking_log.TrackingFile] = None
+    _tracking_anchor: Optional[int] = None
+    _grab_counter: Optional[BlockIdUnwrapper] = None
+    _latest_block_count: Optional[int] = None
+    _writing_params: "Optional[_RecParams]" = None   # encode thread: files open for these
+
     def __init__(self, parent: tk.Misc, tracker=None, pipeline=None):
         self._parent = parent
         self.frame = ttk.Frame(parent)
@@ -395,6 +428,7 @@ class CameraView:
         self._latest_frame = None              # most recent BGR numpy frame (preview)
         self._latest_block_id: Optional[int] = None  # its BlockID (the recording anchor)
         self._rec_unwrapper = BlockIdUnwrapper()     # encode thread only; reset per recording
+        self._grab_counter = BlockIdUnwrapper()      # grab thread only; every grabbed frame
 
         # Optional markerless tracker (shared RatTracker injected by
         # experiment_control.py). Tracking is OFF by default - flipped on from the
@@ -571,6 +605,7 @@ class CameraView:
             if t is not None and t.is_alive():
                 t.join(timeout=(WRITER_CLOSE_TIMEOUT_S if t is self._encode_thread
                                 else 3.0))
+        self.stop_tracking_log()
         dlc = dlc_head_of(self._tracker)
         if dlc is not None:   # stop the helper process with the app
             self._tracker.set_dlc_head(None)
@@ -631,6 +666,55 @@ class CameraView:
 
     def tracking_enabled(self) -> bool:
         return self._tracker is not None and self._track_on.is_set()
+
+    def start_tracking_log(self, path: str, header: dict) -> bool:
+        """Start the session's tracking file at ``path`` (docs/decisions/0315):
+        one row per tracker result from now until stop_tracking_log, whether
+        or not video is saving. Counts ``cam_block_id_unwrapped`` from the
+        newest frame, which video segment 1 then shares as its anchor. False
+        (and nothing started) if a log is already open or the file cannot be
+        created."""
+        if self._tracking_log is not None:
+            return False
+        with self._latest_lock:
+            anchor, anchor_count = self._latest_block_id, self._latest_block_count
+        fields = dict(header)
+        fields["block_id_anchor"] = "" if anchor is None else anchor
+        fields["tracking_on_at_start"] = "yes" if self.tracking_enabled() else "no"
+        try:
+            log = tracking_log.TrackingFile(
+                path, fields, tracking_header(),
+                tracking_log.TrackingTimeline(anchor, anchor_count))
+        except OSError as exc:
+            runtime_errors.report(tracking_log.ERROR_SOURCE, exc,
+                                  kind=runtime_errors.KIND_WRITE)
+            return False
+        self._tracking_anchor = anchor
+        self._tracking_log = log
+        return True
+
+    def stop_tracking_log(self) -> bool:
+        """Write the remaining rows and close the tracking file. Call after
+        stop_recording so the last saved frames are linked. False if the
+        writer did not finish in time or a write failed."""
+        log, self._tracking_log = self._tracking_log, None
+        self._tracking_anchor = None
+        if log is None:
+            return True
+        return log.close(WRITER_CLOSE_TIMEOUT_S) and not log.failed
+
+    def _link_saved(self, host_unix_s: float, block_id, frame_idx: int) -> None:
+        """Encoder: tell the tracking file this frame is in a session segment."""
+        log, params = self._tracking_log, self._writing_params
+        if log is not None and params is not None and params.segment is not None:
+            log.timeline.saved(host_unix_s, block_id, params.token, params.segment,
+                               frame_idx)
+
+    def _link_closed(self, params: "Optional[_RecParams]") -> None:
+        """Encoder: no more frames of this recording will be written."""
+        log = self._tracking_log
+        if log is not None and params is not None:
+            log.timeline.closed(params.token)
 
     def get_output_dir(self) -> str:
         """The currently-configured recordings folder (UI field, or the default).
@@ -1158,8 +1242,13 @@ class CameraView:
     def start_recording(self, session_id: Optional[str] = None,
                         out_dir: Optional[str] = None,
                         session_t0: Optional[dict] = None,
-                        animal: Optional[str] = None) -> bool:
+                        animal: Optional[str] = None,
+                        segment: Optional[int] = None) -> bool:
         """Begin recording; coordinated Start waits for both outputs (ADR-0297).
+
+        ``segment`` (Session only) is the session's video segment number: it
+        names the files (``recording_layout.segment_stem``) and lets the
+        tracking file link this recording's frames (docs/decisions/0315).
 
         The standalone Record button still posts an asynchronous request.
 
@@ -1198,6 +1287,10 @@ class CameraView:
         with self._latest_lock:
             frame = self._latest_frame
             anchor = self._latest_block_id
+        if segment == 1 and self._tracking_log is not None:
+            # Segment 1's sidecar and DLC file count from the tracking file's
+            # anchor, so the same frame has the same unwrapped id in all three.
+            anchor = self._tracking_anchor
         if frame is None:
             self._show_warning("No frames yet - cannot start recording.")
             return False
@@ -1222,7 +1315,9 @@ class CameraView:
         # A session_id (from the Session controller) names the file so the video,
         # its sidecar, and the Phase 3 file share the session stamp; otherwise
         # fall back to <animal>_<stamp> (docs/decisions/0048).
-        base = os.path.join(out_dir, session_id if session_id else f"{animal}_{stamp}")
+        stem = (recording_layout.segment_stem(session_id, segment) if session_id and segment
+                else session_id or f"{animal}_{stamp}")
+        base = os.path.join(out_dir, stem)
         # Record whether the saved frames are lens-corrected, so downstream
         # analysis knows the video is already undistorted (ADR-0015).
         calib = self._undistorter.calibration
@@ -1307,7 +1402,7 @@ class CameraView:
             video_path=base + ext, csv_path=base + ".csv",
             fps=self._cam_fps, size=(w, h), header=header, codec=codec, crf=crf,
             stats_path=base + "_camera_stats.json", block_id_anchor=anchor,
-            accepted=session_t0 is None)
+            accepted=session_t0 is None, segment=segment)
         # DeepLabCut-Live head points go to their own file, joined to the
         # sidecar by cam_block_id (docs/decisions/0224).
         if dlc is not None:
@@ -1452,31 +1547,24 @@ class CameraView:
                     # (S4; docs/decisions/0124).
                     grab_wall = time.time()
                     cam_ts = self._safe_timestamp(grab)
+                    # Counted on every grabbed frame, so the tracking file's
+                    # unwrapped id survives long stretches without tracking.
+                    count = (self._grab_counter.feed(block_id)
+                             if self._grab_counter is not None else None)
                     arr = converter.Convert(grab).GetArray()  # HxWx3 BGR uint8
                     arr = self._maybe_undistort(arr)          # lens correction (ADR-0015)
                     frame = self._orient(arr)
 
-                    # Markerless tracking (optional, default off) runs on a SEPARATE
-                    # worker (ADR-0040): hand it the NEWEST frame + alignment metadata
-                    # and move on. If the worker is behind, this overwrites the pending
-                    # frame (a counted track-skip) so a slow process() degrades tracking
-                    # RATE, not capture - it can never stall the next RetrieveResult or
-                    # drop source frames (the root cause in #260720). frame is a fresh
-                    # array each iteration and process() never mutates it in place, so
-                    # sharing the reference across threads read-only is safe.
-                    if self._tracker is not None and self._track_on.is_set():
-                        skipped = self._track_slot.put(
-                            frame, block_id, cam_ts, grab_mono)
-                        if skipped:
-                            with self._counters_lock:
-                                self._counters.track_skips += 1
-
                     with self._latest_lock:
                         self._latest_frame = frame
                         self._latest_block_id = block_id
+                        self._latest_block_count = count
                     with self._counters_lock:
                         self._counters.grabbed += 1
 
+                    # Queue for the video first, so the tracking file knows
+                    # which session segment this frame may land in (ADR-0315).
+                    token = None
                     if self._recording.is_set():
                         # The frame-aligned track result was computed on the worker;
                         # attach the LATEST-available one plus the BlockID it came from
@@ -1494,7 +1582,28 @@ class CameraView:
                                 "" if block_id is None else block_id,
                                 "" if cam_ts is None else cam_ts,
                                 track, track_src, head, task)
-                        self._enqueue(frame, meta)
+                        params = self._rec_params
+                        if (self._enqueue(frame, meta) and params is not None
+                                and params.segment is not None):
+                            token = params.token
+                    log = self._tracking_log
+                    if log is not None:
+                        log.timeline.note_grab(grab_mono, grab_wall, count, token)
+
+                    # Markerless tracking (optional, default off) runs on a SEPARATE
+                    # worker (ADR-0040): hand it the NEWEST frame + alignment metadata
+                    # and move on. If the worker is behind, this overwrites the pending
+                    # frame (a counted track-skip) so a slow process() degrades tracking
+                    # RATE, not capture - it can never stall the next RetrieveResult or
+                    # drop source frames (the root cause in #260720). frame is a fresh
+                    # array each iteration and process() never mutates it in place, so
+                    # sharing the reference across threads read-only is safe.
+                    if self._tracker is not None and self._track_on.is_set():
+                        skipped = self._track_slot.put(
+                            frame, block_id, cam_ts, grab_mono)
+                        if skipped:
+                            with self._counters_lock:
+                                self._counters.track_skips += 1
                 finally:
                     grab.Release()
         except Exception as exc:
@@ -1521,7 +1630,7 @@ class CameraView:
             item = self._track_slot.take(timeout=0.2)
             if item is None:
                 continue
-            frame, block_id, _cam_ts, mono_ts = item
+            frame, block_id, cam_ts, mono_ts = item
             tracker = self._tracker
             if tracker is None:
                 continue
@@ -1553,6 +1662,15 @@ class CameraView:
                 except Exception as exc:
                     runtime_errors.report("task_position", exc)
             self._track_pub.publish(result, block_id, mono_ts)
+            # The session's tracking file gets every result, video or not
+            # (docs/decisions/0315). A failed process() writes no row, so a
+            # broken tracker shows as a gap rather than as blank positions.
+            log = self._tracking_log
+            if log is not None and result is not None:
+                try:
+                    log.timeline.add(mono_ts, block_id, cam_ts, _tracking_values(result))
+                except Exception as exc:
+                    runtime_errors.report(tracking_log.ERROR_SOURCE, exc)
             # DeepLabCut-Live head preview: hand the helper a crop around the
             # rat, or the ROI box when the tracker has lost it; returns at once
             # (docs/decisions/0224, 0225).
@@ -1565,12 +1683,15 @@ class CameraView:
                 except Exception as exc:
                     runtime_errors.report("dlc_submit", exc)
 
-    def _enqueue(self, frame, meta) -> None:
+    def _enqueue(self, frame, meta) -> bool:
+        """Queue one frame for the encoder; False when the queue was full."""
         try:
             self._queue.put_nowait((frame, meta))
+            return True
         except queue.Full:
             with self._counters_lock:
                 self._counters.queue_drops += 1  # controlled, counted drop
+            return False
 
     def _encode_loop(self) -> None:
         """Drain the queue to FFV1 + sidecar CSV while recording."""
@@ -1594,6 +1715,7 @@ class CameraView:
                         self._encode_error_posted = False
                         writer, csv_file, csv_writer = self._open_outputs(params)
                         active_params = params
+                        self._writing_params = params
                         saved_idx = 0
                         # Reset the grab-time span so fps_measured covers only this
                         # recording (S5).
@@ -1617,6 +1739,8 @@ class CameraView:
                                 self._recording.clear()
                             self._stop_dlc_head_file()
                             self._post(self._reset_failed_recording, params)
+                            self._link_closed(params)
+                            self._writing_params = None
                             self._writer_closed.set()
                         elif self._recording.is_set():
                             self._post(self._set_conn_status,
@@ -1634,12 +1758,15 @@ class CameraView:
                     else:
                         self._post(self._set_conn_status, "Recording incomplete: "
                                    + os.path.basename(active_params.video_path))
+                    self._link_closed(active_params)
                     writer = csv_file = csv_writer = active_params = None
+                    self._writing_params = None
                     self._writer_closed.set()
                 elif not recording and not self._writer_closed.is_set():
                     # Started and stopped before a file was opened.
                     with self._rec_state_lock:
                         if not self._recording.is_set():
+                            self._link_closed(self._rec_params)
                             self._writer_closed.set()
 
                 try:
@@ -1682,6 +1809,8 @@ class CameraView:
                 self._flush_remaining(writer, csv_writer, saved_idx)
                 self._close_outputs(writer, csv_file)
                 self._write_camera_stats(active_params)
+            self._link_closed(active_params or self._rec_params)
+            self._writing_params = None
             self._writer_closed.set()
 
     @contextmanager
@@ -1739,6 +1868,7 @@ class CameraView:
             self._rec_last_hu = host_unix_s
             with self._counters_lock:
                 self._counters.saved = idx + 1
+            self._link_saved(host_unix_s, block_id, idx)
             return True
         except Exception as e:
             if not self._encode_error_posted:

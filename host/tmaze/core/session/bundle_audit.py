@@ -182,6 +182,7 @@ class BundleInputs:
     # the tracking file's row times (None = no tracking file was read).
     segments: List[SegmentData] = field(default_factory=list)
     tracking_times: Optional[List[float]] = None
+    tracking_header: Dict[str, str] = field(default_factory=dict)
 
     @property
     def tags(self) -> SessionTags:
@@ -1058,12 +1059,21 @@ def check_tracking(b: BundleInputs, sid: str, layout, t0_s, t_end_s) -> List[Iss
                        "the manifest lists no tracking file")]
     if b.tracking_times is None:
         return []          # listed but not found: check_files reports it
+    # Tracking is the operator's switch; off at Start explains the stretch
+    # before it was turned on (docs/decisions/0315).
+    off_at_start = b.tracking_header.get("tracking_on_at_start") == "no"
     if not b.tracking_times:
+        if off_at_start:
+            return [_issue("tracking", NOTE, sid, "off",
+                           "tracking was off at Start and never ran")]
         return [_issue("tracking", ERROR, sid, "empty", "the tracking file has no readable rows")]
-    return [_issue("tracking", WARNING, sid, f"gap:{a - t0_s:.0f}" if t0_s is not None else "gap",
-                   f"no tracking from {a - t0_s:.0f} s to {z - t0_s:.0f} s after Start")
-            for a, z in recording_layout.gaps(b.tracking_times, t0_s, t_end_s, TRACKING_GAP_S)
-            if t0_s is not None]
+    if t0_s is None:
+        return []
+    return [_issue("tracking", NOTE if off_at_start and a == t0_s else WARNING, sid,
+                   f"gap:{a - t0_s:.0f}",
+                   f"no tracking from {a - t0_s:.0f} s to {z - t0_s:.0f} s after Start"
+                   + (" (tracking was off at Start)" if off_at_start and a == t0_s else ""))
+            for a, z in recording_layout.gaps(b.tracking_times, t0_s, t_end_s, TRACKING_GAP_S)]
 
 
 def check_video(b: BundleInputs, sid: str, t0_s, t_end_s) -> Tuple[List[Issue], Optional[str]]:

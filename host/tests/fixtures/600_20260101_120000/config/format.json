@@ -1,5 +1,5 @@
 {
-  "format_version": 11,
+  "format_version": 12,
   "proto": 14,
   "firmware_proto": 8,
   "sensor_polarity": "corrected",
@@ -245,6 +245,11 @@
       "path": "video/<id>_background.png",
       "what": "empty-rig reference image the tracker used"
     },
+    "tracking": {
+      "path": "tracking/<id>_tracking.csv",
+      "what": "one row per tracker result from Start to Stop, with or without video; '# key: value' header lines (block_id_anchor, tracking_on_at_start); header and column row only when tracking never ran (format 12+, docs/decisions/0315)",
+      "columns": "tracking_columns"
+    },
     "summary_json": {
       "path": "summary/session_summary_<id>.json",
       "what": "behaviour and water summary written at Stop"
@@ -328,6 +333,72 @@
     "task_x": "x of the point the task used (full-frame px); blank = none",
     "task_y": "y of the point the task used (full-frame px); blank = none",
     "cam_block_id_unwrapped": "cam_block_id with the restarts taken out, counted from the header's block_id_anchor like the DLC head file's column: join the two on it (format 8+, docs/decisions/0252)"
+  },
+  "tracking_columns": {
+    "host_unix_s": "host wall-clock epoch seconds when the tracked frame was grabbed",
+    "cam_block_id": "camera frame counter of the tracked frame (see cam_block_id)",
+    "cam_block_id_unwrapped": "cam_block_id with the restarts taken out, counted from the header's block_id_anchor; video segment 1's sidecar and DLC head file count from the same anchor",
+    "cam_timestamp": "camera hardware-clock tick at exposure (ns)",
+    "video_segment": "the video segment (manifest video.segments[].n) that saved this frame; blank when no saved video has it (video off, a dropped frame, or not confirmed within 2 s)",
+    "video_frame_idx": "the frame's frame_idx in that segment's sidecar = its frame number in the video; blank with video_segment",
+    "track_state": "tracker state (TRACKING / ACQUIRING / LOST ...)",
+    "track_detected": "1 when the tracker found the rat this result",
+    "track_cx": "rat centre-of-mass x (full-frame px)",
+    "track_cy": "rat centre-of-mass y (full-frame px)",
+    "track_smooth_cx": "smoothed centre-of-mass x (full-frame px)",
+    "track_smooth_cy": "smoothed centre-of-mass y (full-frame px)",
+    "track_area": "rat blob area (px^2)",
+    "track_elongation": "rat blob elongation",
+    "track_solidity": "rat blob solidity",
+    "track_confidence": "tracker confidence 0..1",
+    "blocker_detected": "1 when the blocker was found",
+    "blocker_cx": "blocker centre x (full-frame px)",
+    "blocker_cy": "blocker centre y (full-frame px)",
+    "head_status": "ok / leap (jump not yet confirmed; points held) / none (no tracked blob); blank = head tracking off",
+    "head_valid": "1 when the head points can be trusted (status ok), else 0",
+    "head_x": "head centre x (full-frame px, learned head network)",
+    "head_y": "head centre y (full-frame px, learned head network)",
+    "neck_x": "neck x (full-frame px, learned head network)",
+    "neck_y": "neck y (full-frame px, learned head network)",
+    "tail_base_x": "tail base x (full-frame px, learned head network)",
+    "tail_base_y": "tail base y (full-frame px, learned head network)",
+    "nose_x": "nose x (full-frame px, learned head network)",
+    "nose_y": "nose y (full-frame px, learned head network)",
+    "right_ear_x": "rat's right ear x (full-frame px, learned head network)",
+    "right_ear_y": "rat's right ear y (full-frame px, learned head network)",
+    "left_ear_x": "rat's left ear x (full-frame px, learned head network)",
+    "left_ear_y": "rat's left ear y (full-frame px, learned head network)",
+    "head_dir_deg": "head direction neck -> head centre, degrees, image axes (0 = right, 90 = down)",
+    "task_src": "which point the task used: com (switch off) / dlc (DLC-Live head_center) / dlc_hold (last head_center, <= hold_s old) / com_fallback (switch on, no trusted head); blank = no track result",
+    "task_x": "x of the point the task used (full-frame px); blank = none",
+    "task_y": "y of the point the task used (full-frame px); blank = none"
+  },
+  "video_segments": {
+    "manifest_key": "video",
+    "requested": "true when the session asked for video at Start",
+    "segment_keys": [
+      "n",
+      "video",
+      "sidecar",
+      "camera_stats",
+      "dlc_head",
+      "start",
+      "end",
+      "started_by",
+      "ended_by"
+    ],
+    "started_by": [
+      "start",
+      "operator",
+      "recovery"
+    ],
+    "ended_by": [
+      "stop",
+      "operator",
+      "lost"
+    ],
+    "naming": "segment 1 keeps video/<id>.*; segment N > 1 is video/<id>_vNN.*",
+    "note": "ended_by null = nothing recorded why the segment ended (a crash); a bundle without this block has at most one video, in streams; read both with tmaze.core.session.recording_layout"
   },
   "cam_block_id": {
     "first": 1,

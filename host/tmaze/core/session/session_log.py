@@ -53,7 +53,10 @@ from typing import Any, Dict, Optional
 # ``test`` / ``ephys`` (session_meta.SessionTags; docs/decisions/0244).
 # v6 stores stream paths relative to the bundle folder (``task/x.csv``) and lists
 # the camera stats / DLC head / background files (docs/decisions/0249).
-SCHEMA_VERSION = 6
+# v7 adds the ``video`` block (the session's video segments) and the
+# ``tracking`` stream (recording_layout; docs/decisions/0314, 0315). An older
+# manifest never gains a ``video`` key when re-saved.
+SCHEMA_VERSION = 7
 # The first version whose rendered manifest carries the session labels.
 TAGS_FROM_VERSION = 5
 
@@ -157,6 +160,9 @@ class SessionManifest:
     session_group: Optional[str] = None
     test: bool = False
     ephys: Optional[Dict[str, Any]] = None
+    # The video segments (recording_layout.new_segment); None = an older
+    # manifest, which has no ``video`` key.
+    video: Optional[Dict[str, Any]] = None
     schema_version: int = SCHEMA_VERSION
     extra: Dict[str, Any] = field(default_factory=dict)
 
@@ -188,6 +194,7 @@ class SessionManifest:
             provenance=dict(d.get("provenance") or {}),
             post_hoc=list(d.get("post_hoc") or []),
             firmware_resets=list(d.get("firmware_resets") or []),
+            video=d.get("video"),
             schema_version=d.get("schema_version", SCHEMA_VERSION),
         )
 
@@ -235,6 +242,8 @@ class SessionManifest:
         Cheap enough to re-render on every update (a handful of keys)."""
         d = asdict(self)
         extra = d.pop("extra")
+        if d["video"] is None:
+            d.pop("video")
         version = d.get("schema_version")
         if not (isinstance(version, int) and version >= TAGS_FROM_VERSION):
             for k in TAG_KEYS:

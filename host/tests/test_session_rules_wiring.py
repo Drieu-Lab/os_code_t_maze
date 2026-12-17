@@ -47,7 +47,7 @@ from tmaze.core.reward import valve_liquids
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.rules_engine import FireReward, Scale
 from tmaze.core.session import (
-    bundle_audit, session_meta, session_notes, session_registry,
+    bundle_audit, recording_layout, session_meta, session_notes, session_registry,
     session_start, task_interface)
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.io.rig_io import RigClient
@@ -152,8 +152,32 @@ class _FakeCamera:
     def get_latest_frame(self):
         return None
 
+    def start_tracking_log(self, path, header):
+        # Like CameraView: header and column row at Start, rows until stop.
+        if getattr(self, "_tracking_path", None):
+            return False
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "x", encoding="utf-8") as fh:
+            fh.writelines(f"# {k}: {v}\n"
+                          for k, v in dict(header, tracking_on_at_start="yes").items())
+            fh.write(",".join(recording_layout.TRACKING_COLUMNS) + "\n")
+        self._tracking_path = path
+        self._tracking_row()
+        return True
+
+    def _tracking_row(self):
+        with open(self._tracking_path, "a", encoding="utf-8") as fh:
+            fh.write(f"{time.time():.6f}\n")
+
+    def stop_tracking_log(self):
+        if getattr(self, "_tracking_path", None):
+            self._tracking_row()
+        self._tracking_path = None
+        return True
+
     def start_recording(self, session_id, out_dir=None, session_t0=None,
-                        animal=None):
+                        animal=None, segment=None):
+        self.segment = segment
         self._path = os.path.join(out_dir, f"{session_id}.mkv")
         self._recording = True
         self._frames = 0
@@ -1309,10 +1333,16 @@ class SessionRulesWiringTest(unittest.TestCase):
 
         sid = self.session._session_id
         streams = self._manifest()["streams"]
-        self.assertEqual(self._manifest()["schema_version"], 6)
+        self.assertEqual(self._manifest()["schema_version"], 7)
         for key in ("camera_background", "dlc_head", "camera_stats"):
             self.assertIn(key, streams)
         self.assertEqual(streams["camera_stats"], f"video/{sid}_camera_stats.json")
+        # The format-12 segment history names the same files (ADR-0314, 0315).
+        (seg,) = self._manifest()["video"]["segments"]
+        self.assertEqual((seg["camera_stats"], seg["dlc_head"], seg["ended_by"]),
+                         (streams["camera_stats"], streams["dlc_head"], "stop"))
+        self.assertEqual(streams["tracking"], f"tracking/{sid}_tracking.csv")
+        self.assertEqual(self.camera.segment, 1)
         self.assertEqual(streams["config_dir"], "config")
         for key, value in streams.items():
             if key != "camera_codec":

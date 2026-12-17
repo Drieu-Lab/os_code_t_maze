@@ -286,13 +286,18 @@ times come from the sidecar: `cam_timestamp` (camera clock) or `host_unix_s`
   Cohort 1 bundle) means a Phase 3 task session, not a test, no ephys.
 - **Firmware resets.** `firmware_resets` in the manifest lists Arduino reboots
   the host noticed; each one also restarts the firmware clock (a new segment).
-- **Video segments (format 12, not written yet).** A session may have no video
-  or several video segments listed in the manifest's `video` block; segment 1
-  is `video/<id>.mp4`, later ones `video/<id>_v02.mp4`, ... Never treat
-  `video/<id>.mp4` or its sidecar as the whole session when the block lists
-  more than one; positions for the whole session will be in
-  `tracking/<id>_tracking.csv` ([ADR-0314](decisions/0314-video-segments-tracking-file-and-their-readers.md),
-  [records schema](records-schema.md#video-segments-and-the-tracking-file-format-12-adr-0314)).
+- **Video segments and the tracking file (format 12).** A session may have no
+  video or several video segments listed in the manifest's `video` block;
+  segment 1 is `video/<id>.mp4`, later ones `video/<id>_v02.mp4`, ... (until
+  the video toggle every new session has one). Never treat `video/<id>.mp4` or
+  its sidecar as the whole session when the block lists more than one.
+  Positions for the whole session, with or without video, are in
+  `tracking/<id>_tracking.csv`: one row per tracker result, `video_segment` /
+  `video_frame_idx` filled only for a frame the video confirmed it saved
+  (blank never means "probably this frame"), and a header-only file when
+  tracking was off ([ADR-0314](decisions/0314-video-segments-tracking-file-and-their-readers.md),
+  [ADR-0315](decisions/0315-session-tracking-file-and-segment-history.md),
+  [records schema](records-schema.md#video-segments-and-the-tracking-file-format-12-manifest-v7-adr-0314-0315)).
   Both examples list the segments and warn.
 
 ## Keeping this current

@@ -29,7 +29,8 @@ from tmaze.core.maze_state import (
     CENTRAL_STEM, HUB, IN_WELL, LEFT_CHOICE, RIGHT_CHOICE, UP_STEM, RatState)
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.reward import valve_liquids
-from tmaze.core.session import bundle_audit, session_config, session_registry, task_summary
+from tmaze.core.session import (bundle_audit, recording_layout, session_config,
+                                session_registry, task_summary)
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.io.rig_io import RigClient
 from tmaze.ui import session_controller
@@ -2195,6 +2196,55 @@ class SessionDay(presets._Harness):
             self.assertEqual(session_registry.bundle_row(folder)[0]["session_id"],
                              Path(folder).name)
         self.assertNotEqual(*folders)
+
+    def test_tracking_continues_after_the_video_is_lost(self):
+        """R8 (docs/decisions/0315): video lost mid-session still leaves the
+        tracking file running to Stop, and a relocated copy reads with the
+        format-12 readers and audits the loss as a warning, not an error."""
+        self.camera.tracking = True
+        self._prepare()
+        folder = Path(self._start_session())
+        sid = folder.name
+        self._run_correct_trial()
+        self.camera.stop_recording()             # the camera drops out
+        self.session._resolve_paths()
+        self.assertEqual(self.camera.tracking_path, str(
+            folder / "tracking" / f"{sid}_tracking.csv"))   # tracking still open
+        self._stop()
+        self.assertIsNone(self.camera.tracking_path)
+
+        manifest = json.loads((folder / f"session_{sid}.json").read_bytes())
+        self.assertEqual(manifest["schema_version"], 7)
+        self.assertEqual(manifest["streams"]["tracking"], f"tracking/{sid}_tracking.csv")
+        (seg,) = manifest["video"]["segments"]
+        self.assertEqual((manifest["video"]["requested"], seg["n"], seg["video"],
+                          seg["sidecar"], seg["camera_stats"], seg["started_by"],
+                          seg["ended_by"]),
+                         (True, 1, f"video/{sid}.mkv", f"video/{sid}.csv",
+                          f"video/{sid}_camera_stats.json", "start", "lost"))
+        self.assertLessEqual(manifest["t0"]["wall"], seg["start"]["wall"])
+        self.assertLessEqual(seg["end"]["wall"], manifest["t_end"]["wall"])
+        self.assertEqual(self.camera.tracking_header["session_id"], sid)
+        fmt = json.loads((folder / "config" / "format.json").read_bytes())
+        self.assertEqual(fmt["format_version"], 12)
+
+        copy = Path(self.recordings, "archive", sid)
+        shutil.copytree(folder, copy)
+        shutil.rmtree(folder)
+        layout = recording_layout.layout_in(str(copy))
+        self.assertTrue(layout.declared)
+        self.assertEqual([s.ended_by for s in layout.segments], ["lost"])
+        self.assertEqual(recording_layout.single_video_in(str(copy)),
+                         (str(copy / "video" / f"{sid}.mkv"), ""))
+        b = load_inputs(str(copy))
+        self.assertEqual(len(b.tracking_times), 2)
+        report = bundle_audit.audit_bundle(b)
+        self.assertEqual([i for i in report.issues if i.severity == "error"], [])
+        # The loss is recorded, so the segment is not "unclosed"; its gap to
+        # Stop is shorter than the audit's slack here.
+        self.assertNotIn("unclosed:1", [i.key.split(":", 2)[2] for i in report.issues])
+        self.assertFalse([i for i in report.issues if i.check == "tracking"])
+
     def test_missing_settings_in_a_copy(self):
         self._cohort()
         self._use_tab()
@@ -2398,6 +2448,16 @@ class SessionDay(presets._Harness):
         with mock.patch.object(self.camera, "start_recording", return_value=False) as start:
             self._start_session()
         start.assert_called_once()
+        self._failed_start()
+        self.assertIsNone(self.camera.tracking_path)    # the tracking file was closed
+
+    def test_tracking_file_refused_fails_start_before_video(self):
+        """The tracking file is required at Start like the video (ADR-0297, 0315)."""
+        self._prepare()
+        with mock.patch.object(self.camera, "start_tracking_log", return_value=False), \
+                mock.patch.object(self.camera, "start_recording") as start:
+            self._start_session()
+        start.assert_not_called()
         self._failed_start()
 
     def test_no_queued_trip_or_success_before_camera_confirmation(self):

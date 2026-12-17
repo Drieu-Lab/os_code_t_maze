@@ -32,7 +32,7 @@ from tmaze.core.phase3.phase3_task import ABANDONED, CORRECT, INCORRECT, UNCUED
 from tmaze.core.phase3.trial_sequence import HIGH, LEFT, LOW, RIGHT
 from tmaze.core.reward import deliveries
 from tmaze.core.reward import valve_liquids
-from tmaze.core.session import manual_pulse_log
+from tmaze.core.session import manual_pulse_log, recording_layout
 
 # Bump when the format.json layout / semantics change; a reader can check it to
 # fail loudly on a newer format than it knows.
@@ -76,7 +76,12 @@ from tmaze.core.session import manual_pulse_log
 # task and manual, with its outcome and the firmware echo credited to it
 # (``files.deliveries``); manual_pulses gains liquid, calibrated, outcome and
 # delivery columns (its proto 2), and manual_water gains unknown_pulses.
-FORMAT_VERSION = 11
+# v12 (ADR-0314, 0315): the session manifest (schema 7) gains a ``video`` block,
+# the history of saved video segments (``video_segments``), and a new
+# tracking/<id>_tracking.csv holds every tracker result, video or not
+# (``files.tracking``, ``tracking_columns``), linked to a saved frame only when
+# the video confirmed it.
+FORMAT_VERSION = 12
 
 # The firmware serial protocol version at/after which the body-beam (S) and lick
 # (L) state bit is CORRECTED (1 = broken/contact); below it the recorded meaning
@@ -278,6 +283,53 @@ def _sidecar_columns() -> Dict[str, str]:
     return out
 
 
+# The tracking file's leading columns (recording_layout.TRACKING_COLUMNS).
+_TRACKING_LEAD_DOC: Dict[str, str] = {
+    "host_unix_s": "host wall-clock epoch seconds when the tracked frame was grabbed",
+    "cam_block_id": "camera frame counter of the tracked frame (see cam_block_id)",
+    "cam_block_id_unwrapped": "cam_block_id with the restarts taken out, counted from "
+                              "the header's block_id_anchor; video segment 1's sidecar "
+                              "and DLC head file count from the same anchor",
+    "cam_timestamp": "camera hardware-clock tick at exposure (ns)",
+    "video_segment": "the video segment (manifest video.segments[].n) that saved this "
+                     "frame; blank when no saved video has it (video off, a dropped "
+                     "frame, or not confirmed within 2 s)",
+    "video_frame_idx": "the frame's frame_idx in that segment's sidecar = its frame "
+                       "number in the video; blank with video_segment",
+}
+
+
+def _tracking_columns() -> Dict[str, str]:
+    """Ordered {column: meaning} for ``tracking/<id>_tracking.csv`` (format 12+,
+    docs/decisions/0315): one row per tracker result, written whether or not
+    video is saving. The tracker, head and task columns mean what they mean in
+    the sidecar; each row is the tracked frame itself, so there is no
+    ``track_src_block_id``."""
+    out = {k: _TRACKING_LEAD_DOC[k] for k in recording_layout.TRACKING_COLUMNS}
+    names = list(_SIDECAR_BASE_DOC)
+    for k in names[names.index("track_state"):names.index("track_src_block_id")]:
+        out[k] = _SIDECAR_BASE_DOC[k]
+    out.update(head_columns.column_doc())
+    out.update(task_position.column_doc())
+    return out
+
+
+def _video_segments() -> Dict[str, Any]:
+    """The session manifest's ``video`` block (format 12+, docs/decisions/0314)."""
+    return {
+        "manifest_key": recording_layout.VIDEO_BLOCK,
+        "requested": "true when the session asked for video at Start",
+        "segment_keys": ["n", "video", "sidecar", "camera_stats", "dlc_head",
+                         "start", "end", "started_by", "ended_by"],
+        "started_by": list(recording_layout.STARTED_BY),
+        "ended_by": list(recording_layout.ENDED_BY),
+        "naming": "segment 1 keeps video/<id>.*; segment N > 1 is video/<id>_vNN.*",
+        "note": "ended_by null = nothing recorded why the segment ended (a crash); "
+                "a bundle without this block has at most one video, in streams; "
+                "read both with tmaze.core.session.recording_layout",
+    }
+
+
 # The Rules Shaping event log's column row; ui/rules_view writes it from here.
 RULES_LOG_COLUMNS = ("idx", "host_unix_s", "firmware_mode", "event", "rule_id",
                      "port", "pulse_ms", "detail")
@@ -351,6 +403,13 @@ def _files() -> Dict[str, Dict[str, Any]]:
         "camera_background": {
             "path": "video/<id>_background.png",
             "what": "empty-rig reference image the tracker used"},
+        recording_layout.TRACKING_STREAM: {
+            "path": recording_layout.tracking_path("<id>"),
+            "what": "one row per tracker result from Start to Stop, with or without "
+                    "video; '# key: value' header lines (block_id_anchor, "
+                    "tracking_on_at_start); header and column row only when "
+                    "tracking never ran (format 12+, docs/decisions/0315)",
+            "columns": "tracking_columns"},
         "summary_json": {
             "path": "summary/session_summary_<id>.json",
             "what": "behaviour and water summary written at Stop"},
@@ -471,6 +530,8 @@ def format_manifest(firmware_proto: Optional[int] = None) -> Dict[str, Any]:
         "sidecar_task_columns": task_position.column_doc(),
         "files": _files(),
         "sidecar_columns": _sidecar_columns(),
+        "tracking_columns": _tracking_columns(),
+        "video_segments": _video_segments(),
         "cam_block_id": _cam_block_id(),
         "head_dir_deg": _head_dir_deg(),
         "excursions": _excursions(),

@@ -292,11 +292,13 @@ Either marker also makes the bundle audit report the folder as an error
 (`files:start_not_confirmed`), and offline tracking and `sync_fit` refuse it,
 so nothing writes into the preserved folder (ADR-0314).
 
-### Video segments and the tracking file (format 12; ADR-0314)
+### Video segments and the tracking file (format 12, manifest v7; ADR-0314, 0315)
 
-Defined in `core/session/recording_layout.py`; **written from WP-DC12b**
-(until then the rig writes format 11, one video). A session can have zero or
-more video segments. The manifest's `video` block lists them:
+Defined in `core/session/recording_layout.py` and written by the rig from
+WP-DC12b (manifest `schema_version` 7, `format.json` 12). Until the video
+toggle (DC13) every session has exactly one segment, ended `stop` at Stop or
+`lost` when the video stopped before it. A session can have zero or more video
+segments. The manifest's `video` block lists them:
 
 ```json
 "video": {"requested": true, "segments": [
@@ -314,8 +316,19 @@ more video segments. The manifest's `video` block lists them:
 - `tracking/<id>_tracking.csv` (stream `tracking`): `# key: value` lines, then
   `host_unix_s, cam_block_id, cam_block_id_unwrapped, cam_timestamp,
   video_segment, video_frame_idx` and the sidecar's `track_*` / `head_*` /
-  `task_*` columns; one row per tracker result, segment and frame blank while
-  no segment was saving.
+  `task_*` columns (no `track_src_block_id`); one row per tracker result, in
+  grab order. Header lines: `session_id`, `animal`, `t0_wall`, `t0_mono`,
+  `block_id_anchor`, `tracking_on_at_start` (`yes`/`no`).
+- **Link rule (ADR-0315).** `video_segment` / `video_frame_idx` are filled
+  only when the video writer confirmed it saved that exact frame for that
+  segment; otherwise both are blank (video off, a frame the video dropped,
+  a closed or failed recording, or not confirmed within 2 s). A blank never
+  means "probably this frame". A linked row joins its segment's sidecar row on
+  `cam_block_id_unwrapped` (segment 1 counts from the same `block_id_anchor`)
+  or on `host_unix_s`.
+- With tracking off (the default) the file holds only its header lines and
+  column row; the audit notes it when the header says
+  `tracking_on_at_start: no`. A failed `process()` writes no row.
 - A manifest without the block is an older bundle: one video, no tracking file.
 - Tools that handle one video (offline tracking, `sync_fit`, DLC offline,
   frame picking, head-point tools, workbench) refuse a session with several
