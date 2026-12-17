@@ -166,6 +166,15 @@ class SessionTask(Protocol):
     def set_intervention_sink(self, cb: Optional[Callable[[dict], None]]) -> None:
         """Where the task hands its automatic session events (docs/decisions/0111)."""
 
+    def set_paused(self, paused: bool, cause: str = "operator") -> None:
+        """Pause or resume the run; ``cause`` is saved with the pause (ADR-0318)."""
+
+    def is_paused(self) -> bool:
+        """Whether the run is paused now."""
+
+    def at_safe_point(self) -> bool:
+        """Between trials: a fault that may wait pauses here (ADR-0318)."""
+
 
 # Every name of the list, in its order (tests check both tabs answer each).
 TASK_METHODS = (
@@ -177,7 +186,8 @@ TASK_METHODS = (
     "manifest_provenance", "config_copy", "config_files", "settings_used",
     "stage_label",
     "current_trial_index", "limit_reached",
-    "summary_inputs", "set_intervention_sink")
+    "summary_inputs", "set_intervention_sink",
+    "set_paused", "is_paused", "at_safe_point")
 
 
 class NoTask:
@@ -268,6 +278,15 @@ class NoTask:
 
     def set_intervention_sink(self, cb) -> None:
         return None
+
+    def set_paused(self, paused: bool, cause: str = "operator") -> None:
+        return None
+
+    def is_paused(self) -> bool:
+        return False
+
+    def at_safe_point(self) -> bool:
+        return True
 
 
 class FreeTask(NoTask):

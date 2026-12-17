@@ -531,7 +531,9 @@ bundles and on Free Recording). Offsets are seconds from Start.
 - `elapsed_s`, `training_s` (elapsed minus pauses), `paused_s`,
   `observed_after_limit_s` (recording continued after the limit).
 - `pauses` - list of `begin_s`, `end_s` (null if open), `cause`
-  (`operator` now).
+  (`operator`, or the fault that paused it: `record_lost`, `camera_failed`,
+  `tracker_failed`, `video_lost`, `tracking_off`, `space_immediate`,
+  `space_critical`; ADR-0318).
 
 ## `session_settings_used.json` (v3 prepared training plans)
 

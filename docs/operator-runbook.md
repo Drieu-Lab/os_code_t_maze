@@ -206,6 +206,17 @@ is the only way to activate a task in dev. There is no Arm step
      chosen, the choice keeps its score and the task moves on to the next trial;
      a reward already earned is still counted. Neither is retried once the time
      limit has passed (ADR-0303).
+   - **Automatic pause when the rig fails** (ADR-0318). The session pauses by
+     itself, shows why in the status line and adds a session note, when the camera
+     stops, the tracker gives no answer for 2 s, requested video stops saving,
+     tracking is switched off, or the recordings drive is nearly full (between trials
+     when critical, at once when urgent; the video is closed). A rat the tracker
+     cannot see does not pause. It never resumes by itself: Resume is refused,
+     with the reason, until the fault is gone; after lost video, tick **Record
+     video** to start a new segment first. If a behavioural file stops saving, the
+     session halts: manual reward presses are refused too, so press Stop and
+     start a new session. Stop always works. A failed video start leaves its
+     files as `*.partialN` in `video/`; keep them.
    - **No Back or Repeat button in Phase 3** (ADR-0304, ADR-0305): to run an
      unchosen trial again use Pause and Resume; a trial the rat already
      started still finishes after the time limit, even if it went back to the

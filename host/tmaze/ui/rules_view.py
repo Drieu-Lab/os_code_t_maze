@@ -455,7 +455,11 @@ class RulesControlView(VisionActuator):
     def is_paused(self) -> bool:
         return self._paused
 
-    def set_paused(self, paused: bool) -> None:
+    def at_safe_point(self) -> bool:
+        """Shaping has no trials to finish: a fault pauses at once (ADR-0318)."""
+        return True
+
+    def set_paused(self, paused: bool, cause: str = "operator") -> None:
         """Pause or Resume the rules of the recording. Pause takes permission
         away at once, cancels unsent rewards and top-ups (never replayed) and
         stops the training clock; tracking, logging and video go on. Resume
@@ -473,7 +477,7 @@ class RulesControlView(VisionActuator):
                 if not self._interrupt_pending:
                     self._interrupt_stamp = {"wall": time.time()}
                 self._interrupt_pending = True
-                self._limit.pause(now, "operator")
+                self._limit.pause(now, cause or "operator")
             else:
                 self._limit.resume(now)
         self._set_snapshot(replace(self._act_snapshot, gate_open=self._gate_open(),

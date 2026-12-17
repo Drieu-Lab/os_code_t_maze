@@ -1356,7 +1356,13 @@ def main() -> int:
 
             def _toggle_pause():
                 task = _pausable_task()
-                if task is not None:
+                if task is None:
+                    return
+                session = session_ref.get("session")
+                guard = getattr(session, "toggle_pause", None)
+                if callable(guard):
+                    guard(task)     # Resume is refused while a fault remains
+                else:
                     task.toggle_paused()
 
             def _paused():

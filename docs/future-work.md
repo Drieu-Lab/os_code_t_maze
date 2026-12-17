@@ -161,6 +161,7 @@ criteria).
 | [FW-0112](#fw-0112-give-a-tab-arm-the-roster-volume-for-a-rule-type-with-no-editor-boxes) | Give a Tab arm the roster volume for a rule type with no editor boxes | `ui/rules_view.py`, `core/rules_tab.py` | Proposed |
 | [FW-0116](#fw-0116-flag-differing-copies-of-a-session-and-a-disputed-animal) | Flag differing copies of one session ID across recordings roots, and a bundle whose files disagree on the animal, and withhold their numbers from daily totals | `core/session/session_registry.py`, `core/session/bundle_audit.py` | Proposed |
 | [FW-0117](#fw-0117-offline-tools-for-sessions-with-several-video-segments) | Offline tools (clock fit, re-tracking, DLC, frame picking, head-point tools, workbench) for sessions with several video segments; they refuse such sessions today (ADR-0314) | `tools/sync_fit.py`, `core/offline_track.py`, `tools/dlc_offline.py`, `ui/offline_workbench.py` | Proposed |
+| [FW-0118](#fw-0118-record-faults-as-structured-data-in-the-manifest) | Faults and automatic pauses as a structured list in the manifest instead of notes only | `ui/session_controller.py`, `core/session/session_log.py` | Proposed |
 
 ## Entries
 
@@ -4990,6 +4991,35 @@ across a gap with few LED flashes in a short segment.
 **Open questions.** One clock fit per session or per segment.
 
 **ADR needed?** Yes, per tool or one shared ADR extending ADR-0314.
+
+### FW-0118: Record faults as structured data in the manifest
+
+- **Status:** Proposed
+- **Date added:** 2026-12-17
+- **Author / Agent:** Agent (Cursor) on behalf of Céline Drieu
+- **Area / modules:** `host/tmaze/ui/session_controller.py`,
+  `host/tmaze/core/session/session_log.py`, `docs/bundle-dictionary` pages,
+  `core/session/bundle_audit.py`
+- **Related ADRs:** [ADR-0318](decisions/0318-protective-pause-and-recovery.md),
+  [ADR-0317](decisions/0317-fault-priority-and-storage-thresholds.md)
+
+**Motivation / context.** Deferred from WP-DC14b. Faults and their automatic
+pauses are written as session notes and as the pause cause in the clock and
+attempt labels. A later analysis cannot list "which faults, when, how long"
+without parsing note text.
+
+**Sketch of approach.** A `faults` list in the manifest: kind, started and
+cleared wall time, whether it paused, and the resulting segment or attempt.
+Add to the dictionary and have the audit cross-check against segments.
+
+**Evaluation / acceptance.** A simulated camera fault, record loss and space
+fault each appear once with times that match the notes; old bundles still read.
+
+**Effort / risk.** Small to medium; a schema addition.
+
+**Open questions.** Whether a manifest format number must change.
+
+**ADR needed?** Yes (format change).
 
 ## Completed
 

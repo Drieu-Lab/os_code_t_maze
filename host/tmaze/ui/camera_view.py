@@ -55,6 +55,7 @@ from tmaze.core import protocol  # noqa: E402  (shared serial-line parser; see d
 from tmaze.core import head_columns  # noqa: E402  (learned head-point sidecar columns; ADR-0220)
 from tmaze.core import task_position  # noqa: E402  (the task's point + its sidecar columns; ADR-0230)
 from tmaze.core import runtime_errors  # noqa: E402  (red error badge + session notes; ADR-0255)
+from tmaze.core.session import fault_policy  # noqa: E402  (what counts as a usable tracker answer; ADR-0317)
 from tmaze.core.task_position import com_of  # noqa: E402
 from tmaze.core.camera_health import BlockIdUnwrapper, account_block_gap, fps_measured, recording_deltas  # noqa: E402  (pure BlockID-gap accounting + per-recording deltas + measured fps; ADR-0147)
 from tmaze.core.records.animals import resources_root  # noqa: E402  (sibling resources-repo resolver)
@@ -429,6 +430,12 @@ class CameraView:
         self._latest_block_id: Optional[int] = None  # its BlockID (the recording anchor)
         self._rec_unwrapper = BlockIdUnwrapper()     # encode thread only; reset per recording
         self._grab_counter = BlockIdUnwrapper()      # grab thread only; every grabbed frame
+        # What the session's fault check reads (docs/decisions/0318): plain
+        # floats and a flag, each written by one thread, read on the Tk thread.
+        self._cam_up = False                         # grab loop owns an open camera
+        self._last_frame_mono: Optional[float] = None    # newest good frame, host monotonic
+        self._last_usable_track_mono: Optional[float] = None  # newest usable tracker answer
+        self._track_on_mono: Optional[float] = None  # when tracking was last switched on
 
         # Optional markerless tracker (shared RatTracker injected by
         # experiment_control.py). Tracking is OFF by default - flipped on from the
@@ -654,6 +661,8 @@ class CameraView:
         if self._tracker is None:
             return
         if on:
+            if not self._track_on.is_set():
+                self._track_on_mono = time.monotonic()
             self._track_on.set()
         else:
             self._track_on.clear()
@@ -666,6 +675,38 @@ class CameraView:
 
     def tracking_enabled(self) -> bool:
         return self._tracker is not None and self._track_on.is_set()
+
+    def health(self) -> dict:
+        """What the session's fault check needs (docs/decisions/0318):
+        ``camera_open``; ``last_frame`` (host monotonic seconds of the newest
+        good frame, None if none yet); ``tracking_on``; ``last_usable_track``
+        (newest tracker answer that says something about the rat, or the
+        moment tracking was switched on, whichever is later; None if tracking
+        is off or nothing yet); ``codec`` (the Format choice); ``head_mode``
+        and ``head_helper_running``. Cheap, no I/O."""
+        on = self.tracking_enabled()
+        usable = None
+        if on:
+            seen = [x for x in (getattr(self, "_last_usable_track_mono", None),
+                              getattr(self, "_track_on_mono", None))
+                    if x is not None]
+            usable = max(seen) if seen else None
+        try:
+            codec = self._selected_codec()[0]
+        except Exception:
+            codec = "ffv1"
+        head_mode, helper = False, True
+        try:
+            head_mode = self.task_position_mode() == task_position.MODE_DLC_HEAD
+            if head_mode:
+                dlc = dlc_head_of(self._tracker)
+                helper = bool(dlc is not None and dlc.ready)
+        except Exception:
+            pass
+        return {"camera_open": getattr(self, "_cam_up", False),
+                "last_frame": getattr(self, "_last_frame_mono", None),
+                "tracking_on": on, "last_usable_track": usable, "codec": codec,
+                "head_mode": head_mode, "head_helper_running": helper}
 
     def start_tracking_log(self, path: str, header: dict) -> bool:
         """Start the session's tracking file at ``path`` (docs/decisions/0315):
@@ -1485,6 +1526,7 @@ class CameraView:
             camera.StartGrabbing(pylon.GrabStrategy_OneByOne)
             self._post(self._set_conn_status, self._describe_device(device))
             self._post(self._set_record_enabled, True)
+            self._cam_up = True
             runtime_errors.resolve("camera_open")
         except Exception as e:  # camera busy (Pylon Viewer open), unreachable, etc.
             self._post(self._set_conn_status,
@@ -1539,6 +1581,7 @@ class CameraView:
                                 self._counters.incomplete += 1
                     if not succeeded:
                         continue
+                    self._last_frame_mono = grab_mono
 
                     # Stamp host wall time at GRAB - the instant this buffer came
                     # back from the camera - NOT after debayer/undistort/orient
@@ -1613,6 +1656,7 @@ class CameraView:
                                   ongoing=True)
             traceback.print_exc()
         finally:
+            self._cam_up = False
             self._safe_stop_grabbing(camera)
             self._safe_close_camera(camera)
             self._post(self._set_record_enabled, False)
@@ -1649,6 +1693,11 @@ class CameraView:
                 result = None
             with self._counters_lock:
                 self._counters.note_track_ms((time.perf_counter() - t0) * 1000.0)
+            # An answer about the rat, even "not found", shows the tracker works;
+            # a raised error or no empty-rig reference does not (ADR-0317).
+            if result is not None and fault_policy.usable_track_state(
+                    getattr(result, "state", None)):
+                self._last_usable_track_mono = time.monotonic()
             dlc = dlc_head_of(tracker)
             # The task's point for this frame: the CoM, or the newest DLC head
             # centre with a CoM fallback; it reaches every maze-state consumer

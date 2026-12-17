@@ -238,7 +238,7 @@ class TrackingFile:
                 self._fh.flush()
                 os.fsync(self._fh.fileno())
                 self._last_flush = now
-        except (OSError, ValueError) as exc:
+        except Exception as exc:   # any failure stops the file and is reported (ADR-0318)
             self._fail(exc)
 
     def _fail(self, exc: BaseException) -> None:

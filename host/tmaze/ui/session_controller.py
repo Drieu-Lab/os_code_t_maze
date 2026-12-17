@@ -134,6 +134,7 @@ from tmaze.core.reward import reward_calibration
 from tmaze.core.reward import reward_volume
 from tmaze.core.reward import valve_liquids
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
+from tmaze.core.session import fault_policy
 from tmaze.core.session import plan_record
 from tmaze.core.session import recording_choices
 from tmaze.core.session import recording_layout
@@ -216,6 +217,10 @@ DELIVERIES_STREAM_KEY = deliveries.STREAM_KEY
 MANUAL_REWARD_SOL = reward_calibration.VALVES.index(reward_calibration.TASK_VALVE)
 # Bundle files whose failure stops manual reward until fixed (ADR-0307).
 _MANUAL_RECORD_SLOTS = ("serial", "manual_pulses", "deliveries")
+# The write-error slot of each record file -> its fault_policy source name.
+_SLOT_SOURCE = {"serial": "serial_file", "manual_pulses": "manual_pulse",
+                "deliveries": "deliveries_file"}
+FREE_SPACE_CHECK_S = 5.0
 # The liquid in each reward valve, locked at Start, in config/ (ADR-0306).
 VALVE_LIQUIDS_STREAM_KEY = valve_liquids.STREAM_KEY
 SESSION_META_DEFAULTS_PATH = os.path.join(str(host_dir()), "session_meta.json")
@@ -484,6 +489,21 @@ class SessionControlView:
         # file whose last atomic write FAILED, so the status line can warn - by
         # name - that data is not on disk, instead of the old silent ``pass``.
         self._write_errors: dict = {}
+        # Fault handling for the running session (docs/decisions/0318); all
+        # reset at Start. ``_faults`` holds the latched loss of a behavioural
+        # record; ``_video_wanted`` is "video is meant to be saving now", False
+        # after a deliberate video-off.
+        self._faults: Optional[fault_policy.SessionFaults] = None
+        self._video_wanted = False
+        self._video_lost_since_pause = False
+        self._video_err_base: dict = {}
+        self._fault_kinds: set = set()
+        self._fault_pause_kind = ""
+        self._fault_started_mono = 0.0
+        self._plan_minutes: Optional[float] = None
+        self._free_bytes: Optional[int] = None
+        self._free_checked_mono = 0.0
+        self._tracking_seen_on: Optional[bool] = None
         # The base status text (without the write-failure prefix) so the periodic
         # poll can re-render the warning over it without losing the live message.
         self._status_base: str = ""
@@ -577,6 +597,9 @@ class SessionControlView:
         """Check the selected run at the socket, without touching widgets."""
         if not self._active or self.is_stopping() or self._mode == session_meta.MODE_FREE:
             return None
+        faults = self._faults
+        if faults is not None and faults.halted:
+            return None     # a behavioural record is lost: no more automatic action
         return self._session_task().command_permission()
 
     def is_stopping(self) -> bool:
@@ -757,6 +780,9 @@ class SessionControlView:
         if self.valve_blocked(port, sol):
             return (f"{name} NOT SENT - uncalibrated valve during a recording; tick "
                     "'Allow uncalibrated reward valves' to use it (volume unknown)")
+        if self._faults is not None and self._faults.halted:
+            return (f"{name} NOT SENT - a behavioural record stopped saving; no "
+                    "reward in this session. Stop, then Start a new session.")
         failed = sorted(self._write_errors[s] for s in _MANUAL_RECORD_SLOTS
                         if s in self._write_errors)
         if failed:
@@ -1004,6 +1030,10 @@ class SessionControlView:
             self._update_cap_alert()
             self._refresh_mode_readout()
             self._note_new_rig_errors()
+            try:
+                self._poll_faults()
+            except Exception as exc:        # never break the poll chain
+                runtime_errors.report("session_faults", exc)
         finally:
             try:
                 self._cap_after = self.frame.after(
@@ -2240,6 +2270,10 @@ class SessionControlView:
         # first, before anything exists on disk.
         choices = self._selected_choices()
         bench = choices.bench
+        space_refusal = self._start_space_refusal(prepared, mode, choices)
+        if space_refusal:
+            self._show_refusal(space_refusal)
+            return
 
         def recheck(latest=None):
             # Modal dialogs let Tk process selection and device events.
@@ -2337,6 +2371,7 @@ class SessionControlView:
                 self._session_timer.reset()
                 self._session_timer.start(self._manifest.t0["wall"])
                 self._active = True
+                self._begin_fault_watch(mode, prepared)
                 task.recording_ready()
         except Exception as exc:
             self._abort_start(task, folder, pending_notes, exc)
@@ -2379,6 +2414,9 @@ class SessionControlView:
         self._mode = mode
         self._session_bench = bench
         self._session_choices = choices
+        self._faults = None
+        self._video_wanted = False
+        self._video_err_base = {}
         self._session_date = session_date
         self._session_tags = tags
         # A fresh error badge for this session; parts still broken stay red and
@@ -2886,7 +2924,11 @@ class SessionControlView:
         return None
 
     def _open_segment(self, n: int) -> str:
-        """Have the camera start video segment ``n`` and confirm its files."""
+        """Have the camera start video segment ``n`` and confirm its files.
+        Files a failed earlier try left under this segment's name are moved
+        aside first, never overwritten (docs/decisions/0318)."""
+        if n >= 2:
+            self._keep_partial_segment_files(n)
         if not self._camera_start(self._video_dir, n):
             raise OSError("Video or frame log not ready; check Camera and storage")
         video = self._owned_video()
@@ -2895,6 +2937,28 @@ class SessionControlView:
         if not os.path.isfile(os.path.splitext(video)[0] + ".csv"):
             raise OSError("Missing video frame log")
         return video
+
+    def _keep_partial_segment_files(self, n: int) -> None:
+        """Rename what a failed start of segment ``n`` left in ``video/`` (the
+        video, frame log and companions share its stem) to ``<name>.partial<k>``,
+        so the next try cannot overwrite that evidence. Raises ``OSError`` if one
+        cannot be moved: the try then fails instead of overwriting it."""
+        stem = recording_layout.segment_stem(self._session_id, n)
+        folder = self._video_dir
+        if not folder or not os.path.isdir(folder):
+            return
+        for name in sorted(os.listdir(folder)):
+            if not (name.startswith(stem) and name[len(stem):len(stem) + 1] in (".", "_")):
+                continue
+            if ".partial" in name:
+                continue
+            k = 1
+            while os.path.exists(os.path.join(folder, f"{name}.partial{k}")):
+                k += 1
+            os.rename(os.path.join(folder, name),
+                      os.path.join(folder, f"{name}.partial{k}"))
+            self._add_auto_note(session_notes.AUTO_RIG_ERROR,
+                                f"kept partial video file {name} as {name}.partial{k}")
 
     def _add_segment(self, video: str, n: int, started_by: str) -> None:
         """Add a confirmed segment to the manifest's format-12 history.
@@ -2913,6 +2977,8 @@ class SessionControlView:
         self._video_segments().append(recording_layout.new_segment(
             n, bundle_relative(video, folder), bundle_relative(base + ".csv", folder),
             clock_snapshot(), started_by))
+        self._video_wanted = True
+        self._note_video_error_baseline()
 
     def _video_open(self) -> bool:
         """Whether the last segment has not ended yet."""
@@ -2934,8 +3000,14 @@ class SessionControlView:
             self._show_video_state()
             return
         if wanted and not self._video_open():
-            self._start_video_segment()
+            before = self._video_wanted
+            self._video_wanted = True
+            if not self._start_video_segment():
+                # A failed try to turn deliberate video-off back on is not a
+                # loss of requested video; a failed recovery stays one.
+                self._video_wanted = before
         elif not wanted and self._video_open():
+            self._video_wanted = False      # deliberate: never a fault (ADR-0318)
             self._stop_video_segment()
         self._show_video_state()
 
@@ -2948,16 +3020,19 @@ class SessionControlView:
             pass
         self._refresh_bench_banner()
 
-    def _start_video_segment(self) -> None:
+    def _start_video_segment(self) -> bool:
+        """Start the next segment; True once it is confirmed saving. After lost
+        video it is a ``recovery`` segment, which Resume waits for (ADR-0318)."""
         segments = self._video_segments()
         n = len(segments) + 1
         if self._camera_path():
             self._set_status("Video not started: the Camera tab is recording on its own. "
                              "Stop that recording first.")
-            return
+            return False
+        started_by = "recovery" if self._video_lost_since_pause else "operator"
         try:
             video = self._open_segment(n)
-            self._add_segment(video, n, "operator")
+            self._add_segment(video, n, started_by)
             if not self._write_manifest():
                 raise OSError("Cannot save session manifest")
             with self._camera.recording_handoff(video):
@@ -2973,8 +3048,10 @@ class SessionControlView:
                 self._write_manifest()
             self._set_status(f"Video segment {n} not started: {exc}. The session "
                              "continues without video.")
-            return
+            return False
+        self._video_lost_since_pause = False
         self._set_status(f"ACTIVE  {self._session_id}  [video on: segment {n}]")
+        return True
 
     def _stop_video_segment(self) -> None:
         n = len(self._video_segments())
@@ -2987,6 +3064,215 @@ class SessionControlView:
         self._write_manifest()
         self._set_status(f"ACTIVE  {self._session_id}  [video off after segment {n}]")
 
+    # ------------------------------------------------- faults (ADR-0317/0318)
+    def _begin_fault_watch(self, mode: str, prepared) -> None:
+        """Start watching the rig for this session: fresh fault memory, so a
+        fault from an earlier session never carries over."""
+        self._faults = fault_policy.SessionFaults()
+        self._fault_kinds = set()
+        self._fault_started_mono = time.monotonic()
+        self._plan_minutes = self._plan_limit_minutes(prepared, mode)
+        self._free_bytes = None
+        self._free_checked_mono = 0.0
+        self._tracking_seen_on = None
+        self._video_lost_since_pause = False
+
+    def _note_video_error_baseline(self) -> None:
+        """Count the video writers' errors so far: only new ones are a loss of
+        THIS segment (the error list keeps earlier segments' errors)."""
+        base = {}
+        for source in fault_policy.VIDEO_SOURCES:
+            entry = runtime_errors.get(source)
+            base[source] = entry.count if entry is not None else 0
+        self._video_err_base = base
+
+    def _failing_sources(self) -> frozenset:
+        """Runtime-error sources failing now: record writers (latched by the
+        policy) and video writers with an error since this segment began."""
+        out = {_SLOT_SOURCE[slot] for slot in self._write_errors if slot in _SLOT_SOURCE}
+        for entry in runtime_errors.entries():
+            if entry.source in fault_policy.RECORD_SOURCES:
+                out.add(entry.source)
+            elif (entry.source in fault_policy.VIDEO_SOURCES
+                  and entry.count > self._video_err_base.get(entry.source, 0)):
+                out.add(entry.source)
+        return frozenset(out)
+
+    def _free_space(self, now: float) -> Optional[int]:
+        """Free bytes under the session folder, measured at most every 5 s."""
+        if now - self._free_checked_mono >= FREE_SPACE_CHECK_S or self._free_checked_mono == 0.0:
+            try:
+                self._free_bytes = shutil.disk_usage(self._session_dir or ".").free
+            except OSError:
+                self._free_bytes = None
+            self._free_checked_mono = now
+        return self._free_bytes
+
+    def _camera_health(self, now: float) -> dict:
+        """The camera's health report; a stand-in camera without one (tests)
+        counts as healthy."""
+        get = getattr(self._camera, "health", None)
+        health = get() if callable(get) else None
+        if health is None:
+            return {"camera_open": True, "last_frame": now, "tracking_on": True,
+                    "last_usable_track": now, "codec": "h264", "head_mode": False,
+                    "head_helper_running": True}
+        return health
+
+    def _fault_observations(self, now: float, task_active: bool):
+        """The rig as :mod:`fault_policy` sees it at ``now`` (Tk thread)."""
+        health = self._camera_health(now)
+        video_saving = bool(self._video_open() and self._owned_video() is not None)
+        level = disk_space.LEVEL_OK
+        if self._session_choices is not None and self._session_choices.save:
+            codec = health.get("codec") if self._video_wanted else None
+            left = None
+            if self._plan_minutes is not None:
+                left = max(0.0, self._plan_minutes
+                           - (now - self._fault_started_mono) / 60.0)
+            level = disk_space.storage_level(self._free_space(now), codec,
+                                             paths.low_disk_warn_gb(), left)
+        return fault_policy.Observations(
+            now=now, started_at=self._fault_started_mono, task_active=task_active,
+            camera_open=bool(health["camera_open"]), last_frame_at=health["last_frame"],
+            tracking_on=bool(health["tracking_on"]),
+            last_usable_track_at=health["last_usable_track"],
+            video_requested=self._video_wanted, video_saving=video_saving,
+            head_mode=bool(health.get("head_mode")),
+            head_helper_running=bool(health.get("head_helper_running", True)),
+            failed_sources=self._failing_sources(), space_level=level)
+
+    def _poll_faults(self) -> None:
+        """Every poll while a session is active: assess the rig, tell the
+        operator what is wrong, and pause the task when the policy says so.
+        Never resumes anything (docs/decisions/0318)."""
+        faults = self._faults
+        if not self._active or faults is None or self.is_stopping():
+            return
+        now = time.monotonic()
+        task = self._session_task()
+        free_mode = self._mode == session_meta.MODE_FREE
+        # Phase 3 has nothing left to pause once its limit ended it; Rules
+        # Shaping still pays lick top-ups then, so a fault pauses those too.
+        task_active = (not free_mode
+                       and (self._mode == session_meta.MODE_RULES
+                            or self._ask(task, task.limit_reached, None) is None))
+        obs = self._fault_observations(now, task_active)
+        assessment = faults.assess(obs)
+        self._note_fault_changes(assessment, obs)
+        paused = bool(self._ask(task, task.is_paused, False))
+        pause = assessment.action in (fault_policy.ACTION_PAUSE_NOW,
+                                      fault_policy.ACTION_HALT)
+        if assessment.action == fault_policy.ACTION_PAUSE_BETWEEN_TRIALS:
+            pause = bool(self._ask(task, task.at_safe_point, True))
+        if pause and not paused and not free_mode and (task_active or assessment.halted):
+            cause = assessment.pause_cause or fault_policy.RECORD_LOST
+            self._ask(task, task.set_paused, None, True, cause)
+            paused = bool(self._ask(task, task.is_paused, False))
+            if paused:
+                self._add_auto_note(session_notes.AUTO_RIG_ERROR,
+                                    f"training paused automatically: {cause}")
+        if assessment.close_video and (paused or not task_active) and self._video_open():
+            self._close_video_for_space()
+
+    def _note_fault_changes(self, assessment, obs) -> None:
+        """One note when a fault begins and one when it clears; the status line
+        shows what is wrong now. Also notes tracking switched on or off."""
+        if self._tracking_seen_on is not None and obs.tracking_on != self._tracking_seen_on:
+            self._add_auto_note(session_notes.AUTO_RIG_ERROR,
+                                "tracking switched " + ("on" if obs.tracking_on else "off"))
+        self._tracking_seen_on = obs.tracking_on
+        kinds = set(assessment.kinds())
+        if kinds == self._fault_kinds:
+            return
+        for fault in assessment.faults:
+            if fault.kind not in self._fault_kinds:
+                tag = ("; the session is incomplete"
+                       if fault.kind == fault_policy.RECORD_LOST else "")
+                self._add_auto_note(session_notes.AUTO_RIG_ERROR,
+                                    f"FAULT {fault.kind}: {fault.text}{tag}")
+        for kind in sorted(self._fault_kinds - kinds):
+            self._add_auto_note(session_notes.AUTO_RIG_ERROR, f"fault cleared: {kind}")
+        self._fault_kinds = kinds
+        if assessment.faults:
+            text = " ".join(f.text for f in assessment.faults)
+            self._set_status(f"ACTIVE  {self._session_id}  [{text}]")
+        elif self._ask(self._session_task(), self._session_task().is_paused, False):
+            self._set_status(f"ACTIVE  {self._session_id}  [faults cleared; Resume "
+                             "when ready]")
+        else:
+            self._set_status(f"ACTIVE  {self._session_id}")
+
+    def _close_video_for_space(self) -> None:
+        """Close the saving segment because the drive is nearly full. It is
+        recorded as lost, so Resume waits for space and a new segment."""
+        self._end_segment("lost")
+        try:
+            self._camera.stop_recording()
+        except Exception as error:
+            runtime_errors.report("video_close", error)
+        self._write_manifest()
+        self._add_auto_note(session_notes.AUTO_RIG_ERROR,
+                            "video closed: the recordings drive is nearly full")
+        self._show_video_state()
+
+    def resume_refusal(self) -> str:
+        """Why Resume is not allowed now, in plain words, or "" (ADR-0318)."""
+        faults = self._faults
+        if not self._active or faults is None:
+            return ""
+        task = self._session_task()
+        obs = self._fault_observations(time.monotonic(), True)
+        limit = self._ask(task, task.limit_reached, None) is not None
+        return " ".join(faults.resume_blockers(
+            obs, limit_reached=limit,
+            new_segment_confirmed=not self._video_lost_since_pause))
+
+    def toggle_pause(self, tab) -> None:
+        """The Pause/Resume button: Resume goes through the fault check."""
+        if tab.is_paused():
+            why = self.resume_refusal()
+            if why:
+                self._set_status(f"ACTIVE  {self._session_id}  [Resume refused: {why}]")
+                return
+        tab.set_paused(not tab.is_paused())
+
+    def _plan_limit_minutes(self, prepared, mode: str) -> Optional[float]:
+        """The session's time limit in minutes from the frozen plan, or None
+        (no limit, Free Recording, or not readable)."""
+        try:
+            vals = dict(prepared.proposed.values())
+            if mode == session_meta.MODE_PHASE3:
+                return float(vals["session_cap.max_minutes"]) \
+                    if vals.get("session_cap.enabled") else None
+            minutes = vals.get("session_limit.max_minutes")
+            return float(minutes) if minutes else None
+        except Exception:
+            return None
+
+    def _start_space_refusal(self, prepared, mode: str, choices):
+        """Refuse Start when the drive cannot hold the session and its closing
+        files (ADR-0317). None when it can, or nothing is saved."""
+        if not choices.save:
+            return None
+        path = self._bench_root() if choices.bench else self._recordings_root
+        while path and not os.path.isdir(path):
+            parent = os.path.dirname(path)
+            if not parent or parent == path:
+                break
+            path = parent
+        try:
+            free: Optional[int] = shutil.disk_usage(path or os.path.abspath(os.sep)).free
+        except OSError:
+            free = None
+        codec = self._camera_health(time.monotonic()).get("codec") if choices.video else None
+        check = disk_space.start_space_check(
+            free, codec, self._plan_limit_minutes(prepared, mode))
+        if check.ok:
+            return None
+        return session_start.Refusal("Start refused: not enough disk space",
+                                     "Session - not enough disk space", check.reason)
+
     def _video_segments(self) -> list:
         block = self._manifest.video if self._manifest is not None else None
         return block["segments"] if block else []
@@ -2996,7 +3282,10 @@ class SessionControlView:
         segments = self._video_segments()
         if not segments:
             return False
-        return recording_layout.end_segment(segments[-1], clock_snapshot(), ended_by)
+        ended = recording_layout.end_segment(segments[-1], clock_snapshot(), ended_by)
+        if ended and ended_by == "lost":
+            self._video_lost_since_pause = True     # Resume needs a new segment
+        return ended
 
     def _start_tracking(self) -> None:
         """Open the session's tracking file (docs/decisions/0315); a file that

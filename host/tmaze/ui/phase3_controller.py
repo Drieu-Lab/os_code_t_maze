@@ -92,7 +92,7 @@ from tmaze.core.phase3.trial_sequence import (
 from tmaze.core.phase3.excursion_log import (
     ExcursionLog, OUTCOME_SCORED, classify as classify_excursion)
 from tmaze.core.phase3.phase3_log import (
-    CAUSE_OPERATOR, CAUSE_STOP, EDIT_PAUSE, STAGE_BEFORE_CHOICE,
+    CAUSE_FAULT, CAUSE_OPERATOR, CAUSE_STOP, EDIT_PAUSE, STAGE_BEFORE_CHOICE,
     STAGE_COLLECTION, STAGE_RETURN, Phase3Log, Phase3StateSnapshot)
 from tmaze.core.session import task_summary
 from tmaze.core.session import session_limit
@@ -429,6 +429,7 @@ class Phase3ControlView(VisionActuator):
         # Host decision time of the Pause that set ``_interrupt_pending`` (the
         # actuation thread handles it a moment later; ADR-0303).
         self._interrupt_iso: Optional[str] = None
+        self._interrupt_cause = CAUSE_OPERATOR   # the attempt label's cause for that Pause
         self._interrupt_mono: Optional[float] = None
         # Tk (Pause) and the worker (handling it) share the three fields above.
         self._interrupt_lock = threading.Lock()
@@ -685,8 +686,11 @@ class Phase3ControlView(VisionActuator):
         """Append one balanced block of trials to the live plan (docs/decisions/0059)."""
         self._enqueue_act(("cmd", "extend"))
 
-    def set_paused(self, paused: bool) -> None:
-        """Mute/unmute the cues (freezes trial progress without disarming)."""
+    def set_paused(self, paused: bool, cause: str = CAUSE_OPERATOR) -> None:
+        """Mute/unmute the cues (freezes trial progress without disarming).
+        ``cause`` is what saves with the pause: ``operator``, or the kind of
+        fault that paused it (the session's fault check; ADR-0318). Open
+        attempts are labelled ``operator`` or ``fault`` to match."""
         if self._session_id and not self._sealed and not self._withdrawn:
             paused = bool(paused)
             if paused != self._paused:
@@ -696,16 +700,20 @@ class Phase3ControlView(VisionActuator):
                     if self._clock is not None:
                         now = time.monotonic()
                         if paused:
-                            self._clock.pause(now, "operator")
+                            self._clock.pause(now, cause or CAUSE_OPERATOR)
                         else:
                             self._clock.resume(now)
             if paused:
                 with self._interrupt_lock:
-                    # The FIRST Pause not yet handled keeps its time, even if
-                    # Resume and a second Pause came before the worker looked.
+                    # The FIRST Pause not yet handled keeps its time and
+                    # cause, even if Resume and a second Pause came before
+                    # the worker looked.
                     if not self._interrupt_pending:
                         self._interrupt_iso = _now_iso()
                         self._interrupt_mono = time.monotonic()
+                        self._interrupt_cause = (CAUSE_OPERATOR
+                                                 if cause == CAUSE_OPERATOR
+                                                 else CAUSE_FAULT)
                     self._interrupt_pending = True
             self._paused = paused
             self._publish_snapshot()
@@ -717,6 +725,15 @@ class Phase3ControlView(VisionActuator):
 
     def is_paused(self) -> bool:
         return self._paused
+
+    def at_safe_point(self) -> bool:
+        """Between trials: no cue sounding, no trip or return in flight. The
+        session pauses here for a fault that may wait (ADR-0318). Read from
+        the Tk thread without a lock; a stale answer only delays the pause by
+        one poll."""
+        task = self._task
+        return (self._active_cue is None and not self._last_trip
+                and not (task is not None and task.awaiting_return))
 
     def cap_reached(self) -> Optional[dict]:
         """The session-cap hit for the current run (docs/decisions/0190) as
@@ -811,9 +828,10 @@ class Phase3ControlView(VisionActuator):
             self._interrupt_pending = False
             iso = self._interrupt_iso or _now_iso()
             cut = self._interrupt_mono
+            cause = self._interrupt_cause
         if self._active_cue is not None:
             self._cue_off(iso=iso, log_stop=True)
-        self._interrupt_attempts(CAUSE_OPERATOR, iso)
+        self._interrupt_attempts(cause, iso)
         if self._well is not None:
             self._well.reset()
         self._reward_trial_index = None
@@ -1231,7 +1249,7 @@ class Phase3ControlView(VisionActuator):
             # A Pause the worker never got to handle keeps its own time/cause,
             # even if the operator had already pressed Resume.
             self._interrupt_pending = False
-            self._label_open_attempts(CAUSE_OPERATOR, self._interrupt_iso or iso)
+            self._label_open_attempts(self._interrupt_cause, self._interrupt_iso or iso)
         self._label_open_attempts(CAUSE_STOP, iso)
         if self._cap_reached is None:
             st = self._clock_status()
