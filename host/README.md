@@ -94,7 +94,7 @@ and Tk. Each module's docstring has the details.
 | `rules_settings.py` | The shaping settings an armed Rules session ran with, each with its source (`rules.json`, `tab`, `animals.json`), as rows for `session_settings_used.json`, for "Settings from" Files or Tab (ADR-0280, ADR-0281). |
 | `rules_tab.py` | The Rules editor's boxes read as rules (for Save and a "Tab" arm, refusing a box the rig cannot use), what they show under Files (the rat's roster volume in the reward box), and which settings have a box (ADR-0281). |
 | `behavior_stats.py` | Live Phase 2a training readout. |
-| `camera_health.py`, `disk_space.py` | Camera frame-drop accounting and the free-disk-space display. |
+| `camera_health.py`, `disk_space.py` | Camera frame-drop accounting; the free-disk-space display, the space a session needs at Start and the low / critical / urgent space levels during it (ADR-0151, 0317). |
 | `cpu_policy.py` | The logical processors rig programs stay off (the faulty core, ADR-0240; per machine, ADR-0258). |
 | `machine_config.py` | This PC's interpreter paths and CPU list from the git-ignored `host/machine_local.json`, and the same-name conda env lookup (ADR-0258). |
 | `provenance.py`, `timeutil.py`, `recent_tally.py` | Session provenance (code, env, firmware), ISO time stamps, and rolling event counts. |
@@ -138,6 +138,7 @@ and Tk. Each module's docstring has the details.
 | `bundle_audit.py`, `bundle_audit_inputs.py` | Read-only integrity checks inside each bundle, including video segments, coverage gaps, the tracking file and failed Starts (ADR-0204, 0314). |
 | `recording_layout.py` | The one reader of a bundle's video segments, tracking file and failed-Start markers; tools that handle one video ask it and refuse segmented sessions (ADR-0314). Also builds and ends the manifest's segment entries (ADR-0315). |
 | `recording_choices.py` | The Session panel's three recording controls (Bench / Test Run, Save bundle, Record video): how they combine, when each can change, the labels and the return to experimental defaults after each session (ADR-0316). |
+| `fault_policy.py` | What a session does when part of the rig fails: which observations are faults, their priority, whether to warn, pause between trials, pause now or end training (a lost behavioural record), and what must clear before Resume (ADR-0317). |
 | `tracking_log.py` | The session's tracking file, written by the camera from Start to Stop on its own thread: one row per tracker result in grab order, linked to a video frame only when the video confirmed saving it (ADR-0315). |
 
 | `core/records/` | What it is for |

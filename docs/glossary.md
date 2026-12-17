@@ -940,6 +940,15 @@ automatic rewards and top-ups are dropped (never replayed) and tracking, logging
 and video go on. Paused time is not training time. Works on both the cued task
 and Rules Shaping. See ADR-0301.
 
+### Protective pause
+A **Pause** the rig makes by itself when the camera, the tracker or requested
+video stops working, when the recordings drive is nearly full, or when tracking
+is switched off during a task. The pause saves its cause. It never resumes by
+itself: the operator clicks Resume once the problem has cleared. A rat the
+tracker simply cannot see (climbing, in a hand) never causes one. If a
+behavioural record stops saving, training ends for the session instead. See
+ADR-0317.
+
 ### Trial epoch (free / in-block / post-block)
 How the longitudinal analysis tags each trial by its relationship to an
 [intervention block](#intervention-tag): **free** = a normal, counterbalanced
