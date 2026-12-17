@@ -178,7 +178,8 @@ class _FakeCamera:
     def start_recording(self, session_id, out_dir=None, session_t0=None,
                         animal=None, segment=None):
         self.segment = segment
-        self._path = os.path.join(out_dir, f"{session_id}.mkv")
+        self._path = os.path.join(
+            out_dir, recording_layout.segment_stem(session_id, segment or 1) + ".mkv")
         self._recording = True
         self._frames = 0
         with open(self._path, "wb") as fh:

@@ -1,6 +1,7 @@
 """
 test_session_bench_wiring.py - the Session panel's Bench / Test Run switch
-(docs/decisions/0254).
+(docs/decisions/0254) and its Save bundle and Record video boxes, with the
+return to experimental defaults after each session (docs/decisions/0316).
 
 A bench, demo or dry run used to land among the real sessions, and was kept
 out of the records only by typing its id into host/session_ignore.json. With
@@ -30,7 +31,7 @@ from tmaze.core import protocol
 from tmaze.core.reward import valve_liquids
 from tmaze.core.records import daily_log, records_audit
 from tmaze.core.records.animals import AnimalRegistry
-from tmaze.core.session import session_registry
+from tmaze.core.session import recording_choices, session_registry
 from tmaze.io import derivatives_io
 from tmaze.tools import dlc_offline
 from tmaze.ui import session_controller
@@ -111,7 +112,7 @@ class SessionBenchWiringTest(unittest.TestCase):
             [{"id": "600"}, {"id": "601", "active": False}])
 
     # ------------------------------------------------------------- helpers
-    def _run(self, bench):
+    def _run(self, bench, during=None):
         if self.mode == "rules":
             # Use an actual prepared dummy run, including for the shared
             # destination-collision tests. No physical sender or live roster.
@@ -134,6 +135,8 @@ class SessionBenchWiringTest(unittest.TestCase):
         self.session._start_session()
         started = self.session._active
         if started:
+            if during is not None:
+                during()
             self.session._stop_session()
         return started
 
@@ -219,15 +222,191 @@ class SessionBenchWiringTest(unittest.TestCase):
         s._start_session()
         self.assertTrue(s._active)
         self.assertEqual(str(s._bench_cb.cget("state")), "disabled")
+        self.assertEqual(str(s._save_cb.cget("state")), "disabled")
         s._stop_session()
         self.assertEqual(str(s._bench_cb.cget("state")), "normal")
-        s._bench_var.set(False)
-        s._refresh_bench_banner()
-        self.assertEqual(s._bench_banner.winfo_manager(), "")
+        # Stop put the panel back to Experimental (ADR-0316); one click on a
+        # recording box clears the notice.
+        self.assertFalse(s._bench_var.get())
         self.assertNotIn("BENCH", s._mode_var.get())
+        s._on_choice_changed()
+        self.assertEqual(s._bench_banner.winfo_manager(), "")
 
     def test_switch_starts_off(self):
         self.assertFalse(self.session._bench_var.get())
+        self.assertTrue(self.session._save_var.get())
+        self.assertTrue(self.session._video_var.get())
+
+    # ------------------------------------------ three controls (ADR-0316)
+    def _set(self, bench, save=True, video=True):
+        s = self.session
+        s._bench_var.set(bench)
+        s._save_var.set(save)
+        s._video_var.set(video)
+        s._on_choice_changed()
+
+    def _unsaved_dirs(self):
+        return [n for n in os.listdir(tempfile.gettempdir())
+                if n.startswith(session_controller.UNSAVED_PREFIX)]
+
+    def test_bench_test_returns_to_visible_experimental_defaults(self):
+        """A finished bench test never carries over to the next Start: the
+        next one records an experiment, saved with video, and says so."""
+        s = self.session
+        self.assertTrue(self._run(bench=True))
+        self.assertEqual((s._bench_var.get(), s._save_var.get(), s._video_var.get()),
+                         (False, True, True))
+        self.assertEqual(s._bench_banner.winfo_manager(), "grid")
+        self.assertIn("EXPERIMENTAL again", s._bench_banner.cget("text"))
+        self.assertNotIn("BENCH", s._mode_var.get())
+        # The next Start is an experiment, and the notice goes with it.
+        s._start_session()
+        self.assertTrue(s._active)
+        self.assertTrue(s._session_dir.startswith(self.recordings))
+        self.assertEqual(s._bench_banner.winfo_manager(), "")
+        s._stop_session()
+        self.assertEqual(s._bench_banner.winfo_manager(), "")
+
+    def test_save_is_forced_on_for_experiments_and_optional_for_bench(self):
+        s = self.session
+        self._set(bench=False, save=False)
+        self.assertTrue(s._save_var.get())
+        self.assertEqual(str(s._save_cb.cget("state")), "disabled")
+        self._set(bench=True, save=False)
+        self.assertFalse(s._save_var.get())
+        self.assertFalse(s._video_var.get())          # video needs saving
+        self.assertEqual(str(s._save_cb.cget("state")), "normal")
+        self.assertEqual(str(s._video_cb.cget("state")), "disabled")
+
+    def test_saving_again_puts_video_back_on(self):
+        """Video was off only because saving was: unticking Bench (what the
+        rostered-rat question advises) or ticking Save again restores it, so
+        a real session is never filmed-off by accident."""
+        s = self.session
+        for undo in ("bench", "save"):
+            with self.subTest(undo=undo):
+                self._set(bench=True, save=False)
+                self.assertFalse(s._video_var.get())
+                (s._bench_var if undo == "bench" else s._save_var).set(undo == "save")
+                s._on_choice_changed()
+                self.assertTrue(s._save_var.get())
+                self.assertTrue(s._video_var.get())
+
+    def test_unsaved_bench_test_leaves_no_bundle_and_no_video(self):
+        s = self.session
+        before = self._unsaved_dirs()
+        self._set(bench=True, save=False)
+        s._start_session()
+        self.assertTrue(s._active, s._status_base)
+        folder = s._session_dir
+        self.assertNotIn(folder, (self.recordings, self.bench))
+        self.assertTrue(os.path.isdir(folder))
+        self.assertIn(recording_choices.NOT_SAVING_LABEL, s._status_base)
+        self.assertTrue(s._bench_banner.cget("text").startswith(
+            recording_choices.NOT_SAVING_LABEL))
+        self.assertIn("NOT SAVING", s._mode_var.get())
+        self.assertIsNone(getattr(s._camera, "segment", None))   # never filmed
+        self.assertEqual(s._manifest.video, {"requested": False, "segments": []})
+        s._stop_session()
+        self.assertFalse(s._active)
+        self.assertFalse(os.path.exists(folder))
+        self.assertEqual(self._unsaved_dirs(), before)
+        self.assertEqual(os.listdir(self.recordings), [])
+        self.assertFalse(os.path.exists(self.bench))
+        self.assertIn("nothing kept", s._status_base)
+        self.assertEqual(session_registry.build(self.recordings)[0], [])
+        self.assertEqual((s._bench_var.get(), s._save_var.get(), s._video_var.get()),
+                         (False, True, True))
+
+    def test_unsaved_bench_rostered_rat_is_told_nothing_is_saved(self):
+        self.animal = "600"
+        self.answers = [False]
+        self._set(bench=True, save=False)
+        self.session._start_session()
+        self.assertFalse(self.session._active)
+        self.assertIn("NOTHING is saved", self.asked[0])
+        self.assertEqual(os.listdir(self.recordings), [])
+
+    def test_failed_unsaved_start_keeps_nothing(self):
+        s = self.session
+        before = self._unsaved_dirs()
+        self._set(bench=True, save=False)
+        with mock.patch.object(s._camera, "start_tracking_log", return_value=False):
+            s._start_session()
+        self.assertFalse(s._active)
+        self.assertIn("Nothing was saved", s._status_base)
+        self.assertEqual(self._unsaved_dirs(), before)
+        self.assertEqual(os.listdir(self.recordings), [])
+        # A failed Start is not a finished test: the choices stay for a retry.
+        self.assertTrue(s._bench_var.get())
+        self.assertFalse(s._save_var.get())
+
+    def test_experiment_with_video_off_records_and_video_comes_back_on(self):
+        s = self.session
+        self._set(bench=False, video=False)
+        s._start_session()
+        self.assertTrue(s._active, s._status_base)
+        self.assertIsNone(getattr(s._camera, "segment", None))
+        sid, folder = s._session_id, s._session_dir
+        s._stop_session()
+        manifest = self._read(f"session_{sid}.json")
+        self.assertEqual(manifest["video"], {"requested": False, "segments": []})
+        self.assertEqual(os.listdir(os.path.join(folder, "video")), [])
+        self.assertTrue(s._video_var.get())
+        self.assertIn("video is back on", s._bench_banner.cget("text"))
+
+    def test_video_turned_off_during_a_session_gets_the_notice_too(self):
+        s = self.session
+
+        def video_off():
+            s._video_var.set(False)
+            s._on_video_toggle()
+
+        self.assertTrue(self._run(bench=False, during=video_off))
+        self.assertTrue(s._video_var.get())
+        self.assertIn("video is back on", s._bench_banner.cget("text"))
+
+    def test_video_toggles_in_free_and_rules_sessions(self):
+        """Video off and on again changes only coverage in Free Recording and
+        Rules Shaping too: one session, two operator-ended segments."""
+        s = self.session
+
+        def off_then_on():
+            sid = s._session_id
+            for on in (False, True):
+                s._video_var.set(on)
+                s._on_video_toggle()
+            self.assertEqual(s._session_id, sid)
+
+        from tests.test_session_day import at_second
+        for n, mode in enumerate(("free", "rules")):
+            with self.subTest(mode=mode):
+                self.mode = mode
+                with at_second(f"20261217_1200{n:02d}"):
+                    self.assertTrue(self._run(bench=False, during=off_then_on),
+                                    s._status_base)
+                sid = s._session_id
+                manifest = self._read(f"session_{sid}.json")
+                self.assertEqual(manifest["session_mode"], mode)
+                self.assertEqual(
+                    [(g["n"], g["started_by"], g["ended_by"])
+                     for g in manifest["video"]["segments"]],
+                    [(1, "start", "operator"), (2, "operator", "stop")])
+                self.assertTrue(os.path.isfile(os.path.join(
+                    s._session_dir, "video", f"{sid}_v02.mkv")))
+
+    def test_only_an_unsaved_temporary_folder_is_ever_removed(self):
+        other = tempfile.mkdtemp(dir=self.base)
+        self.assertFalse(session_controller._discard_unsaved(other))
+        self.assertTrue(os.path.isdir(other))
+        lookalike = os.path.join(self.base, session_controller.UNSAVED_PREFIX + "x")
+        os.makedirs(lookalike)
+        self.assertFalse(session_controller._discard_unsaved(lookalike))
+        self.assertTrue(os.path.isdir(lookalike))
+        self.assertTrue(session_controller._discard_unsaved(None))
+        mine = tempfile.mkdtemp(prefix=session_controller.UNSAVED_PREFIX)
+        self.assertTrue(session_controller._discard_unsaved(mine))
+        self.assertFalse(os.path.exists(mine))
 
     def test_000_without_switch_shows_hint(self):
         self.session._bench_var.set(False)

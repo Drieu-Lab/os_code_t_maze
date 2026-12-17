@@ -32,8 +32,8 @@ from tmaze.paths import host_dir
 from tmaze.core import protocol
 from tmaze.core import runtime_errors
 from tmaze.core.reward import valve_liquids
-from tmaze.core.session import (session_meta, session_start, task_interface,
-                                task_summary)
+from tmaze.core.session import (recording_layout, session_meta, session_start,
+                                task_interface, task_summary)
 from tmaze.core.session.session_notes import (
     AUTO_CAP_REACHED, AUTO_EARLIER_SESSION, AUTO_FIRMWARE_RESET,
     AUTO_RIG_ERROR, AUTO_SEND_FAILED, AUTO_WRITE_FAILED)
@@ -98,7 +98,8 @@ class _FakeCamera:
     def start_recording(self, session_id, out_dir=None, session_t0=None,
                         animal=None, segment=None):
         self.segment = segment
-        self._path = os.path.join(out_dir, f"{session_id}.mkv")
+        self._path = os.path.join(
+            out_dir, recording_layout.segment_stem(session_id, segment or 1) + ".mkv")
         self._recording = True
         self.animal = animal
         if self.write_files:

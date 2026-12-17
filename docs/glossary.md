@@ -43,7 +43,10 @@ hardware bring-up), not a rat's real session. Ticking the yellow **Bench / Test
 Run** switch on the Session panel saves it to `bench_tests\` beside the real
 recordings and labels it `test`, so the session list, integrity check, water
 total and DLC leave it out. See ADR-0254 and
-[`operator-runbook.md`](operator-runbook.md).
+[`operator-runbook.md`](operator-runbook.md). With **Save bundle** unticked
+it is an **unsaved bench test**: it runs in a temporary folder with no video,
+shows "BENCH TEST — NOT SAVING SESSION" and leaves nothing after Stop. After
+every Stop the panel returns to Experimental, saving, video on (ADR-0316).
 
 ### Benchmark (shaping)
 A reference figure saved with a Guided or Independent shaping plan at Start,

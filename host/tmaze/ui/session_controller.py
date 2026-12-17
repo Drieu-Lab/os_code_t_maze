@@ -51,6 +51,14 @@ root (a folder no records tool scans), labelled ``test: true``, and Start asks
 no weight. With an Animal ID the roster knows, Start asks first. The switch is
 off at every launch and locked while a session records.
 
+Beside it, **Save session bundle** (forced on for experiments) and **Record
+video** (needs a saved bundle; docs/decisions/0316). An unsaved bench test
+runs in a temporary folder that is removed when it ends, with no video.
+Turning video off and on during a saved session only adds or ends video
+segments: same id, plan, clock and task file. Every completed session puts
+the three back to Experimental, saving, video on, with a notice if that
+changed anything.
+
 Start alone activates the selected task (ADR-0299). Stop leaves the
 final results visible but read-only (ADR-0287).
 The button's Start/Stop times also drive the
@@ -104,8 +112,10 @@ import copy
 import os
 import queue
 import shutil
+import tempfile
 import time
 import tkinter as tk
+from contextlib import nullcontext
 from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Callable, Optional
@@ -125,6 +135,7 @@ from tmaze.core.reward import reward_volume
 from tmaze.core.reward import valve_liquids
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.session import plan_record
+from tmaze.core.session import recording_choices
 from tmaze.core.session import recording_layout
 from tmaze.core.session import session_plan
 from tmaze.core.session import manual_pulse_log
@@ -160,6 +171,10 @@ BENCH_TESTS_SUBDIR = "bench_tests"
 # The dry-run animal id (docs/operator-runbook.md "Bench and test sessions").
 DRY_RUN_ANIMAL = "000"
 _BENCH_BG = "#FFD800"
+_NOTICE_BG = "#9FD3FF"
+# An unsaved bench test runs in a fresh folder under the system temporary
+# directory, removed when it ends; never under a recordings root (ADR-0316).
+UNSAVED_PREFIX = "tmaze_unsaved_bench_"
 
 # Per-session subfolders (one per stream family).
 VIDEO_SUBDIR = "video"
@@ -272,6 +287,23 @@ def _reserve_session_folder(folder: str) -> None:
         os.mkdir(os.path.join(folder, name))
 
 
+def _discard_unsaved(root: Optional[str]) -> bool:
+    """Remove an unsaved bench test's temporary folder (docs/decisions/0316).
+
+    Only a folder this program created directly under the system temporary
+    directory with ``UNSAVED_PREFIX`` is ever removed; anything else is left
+    alone and reported as not removed. True when nothing is left."""
+    if not root:
+        return True
+    real = os.path.realpath(root)
+    if (os.path.normcase(os.path.dirname(real))
+            != os.path.normcase(os.path.realpath(tempfile.gettempdir()))
+            or not os.path.basename(real).startswith(UNSAVED_PREFIX)):
+        return False
+    shutil.rmtree(real, ignore_errors=True)
+    return not os.path.exists(real)
+
+
 class SessionControlView:
     """Tk module: the Session panel - one-click start/stop + a shared manifest
     and a per-session folder tree (docs/decisions/0048, 0049)."""
@@ -319,8 +351,11 @@ class SessionControlView:
         # (docs/decisions/0091). None -> the declaration is only recorded.
         self._dispatcher = dispatcher
         self._recordings_root = recordings_root or DEFAULT_RECORDINGS_ROOT
-        # Whether the session being recorded is a bench run, fixed at Start.
+        # The recording choices of the session being recorded, fixed at Start
+        # (docs/decisions/0316), and the temporary folder of an unsaved one.
         self._session_bench = False
+        self._session_choices = recording_choices.DEFAULTS
+        self._unsaved_root: Optional[str] = None
         # The Phase 3 sessions recorded since the program opened, as their Stop
         # left them, and the current session's date and built summary: a later
         # Start for the same rat that day names them (docs/decisions/0285).
@@ -497,6 +532,15 @@ class SessionControlView:
         self._bench_var = tk.BooleanVar(value=False)
         self._bench_cb: Optional[tk.Checkbutton] = None
         self._bench_banner: Optional[tk.Label] = None
+        # Save session bundle and Record video (docs/decisions/0316), and the
+        # notice shown after a session returned them to the defaults.
+        self._save_var = tk.BooleanVar(value=True)
+        self._video_var = tk.BooleanVar(value=True)
+        self._save_cb: Optional[ttk.Checkbutton] = None
+        self._video_cb: Optional[ttk.Checkbutton] = None
+        self._reset_notice = ""
+        # What the boxes showed after the last idle refresh, for after_change.
+        self._idle_choices = recording_choices.DEFAULTS
         # Keep the dispatcher's active liquid in sync with center R2, live
         # and from the restored grid (docs/decisions/0091, 0306).
         self._liquids.add_listener(self._apply_active_liquid)
@@ -1051,9 +1095,8 @@ class SessionControlView:
         Start. Only touches a variable whose text changed."""
         try:
             mode = self._display_mode()
-            text = f"Mode: {session_start.session_mode_label(mode)}"
-            if self._display_bench():
-                text += " - BENCH"
+            text = (f"Mode: {session_start.session_mode_label(mode)}"
+                    + recording_choices.mode_suffix(self._display_choices()))
             if self._mode_var.get() != text:
                 self._mode_var.set(text)
             if not self._active:
@@ -1067,12 +1110,19 @@ class SessionControlView:
     def _display_bench(self) -> bool:
         """Whether the session being recorded is a bench run, else whether the
         next Start would be one (docs/decisions/0254)."""
-        if self._active:
-            return self._session_bench
+        return self._display_choices().bench
+
+    def _selected_choices(self) -> recording_choices.Choices:
+        """What the next Start would record (docs/decisions/0316)."""
         try:
-            return bool(self._bench_var.get())
+            return recording_choices.resolve(
+                self._bench_var.get(), self._save_var.get(), self._video_var.get())
         except tk.TclError:
-            return False
+            return recording_choices.DEFAULTS
+
+    def _display_choices(self) -> recording_choices.Choices:
+        """The recording session's own choices while one is active."""
+        return self._session_choices if self._active else self._selected_choices()
 
     def _bench_root(self) -> str:
         """The folder bench runs are written to: ``bench_tests`` beside the
@@ -1081,12 +1131,43 @@ class SessionControlView:
         parent = os.path.dirname(os.path.normpath(self._recordings_root))
         return os.path.join(parent, BENCH_TESTS_SUBDIR)
 
+    def _on_choice_changed(self) -> None:
+        """A recording box was clicked while idle: the boxes now show what the
+        next Start records, so the post-session notice no longer applies."""
+        if not self._active:
+            self._reset_notice = ""
+            try:
+                new = recording_choices.after_change(
+                    self._idle_choices, self._bench_var.get(),
+                    self._save_var.get(), self._video_var.get())
+                self._video_var.set(new.video)
+            except tk.TclError:
+                pass
+        self._refresh_bench_banner()
+
     def _refresh_bench_banner(self) -> None:
-        """Show the yellow banner row while the switch is ticked; lock the
-        switch while a session records (its kind was fixed at Start)."""
+        """Show the bench label (or the post-session notice) and keep the three
+        recording boxes consistent: experiments save, video needs saving, type
+        and saving are locked while a session records (docs/decisions/0316)."""
+        if not self._active:
+            selected = self._selected_choices()
+            try:
+                if self._save_var.get() != selected.save:
+                    self._save_var.set(selected.save)
+                if self._video_var.get() != selected.video:
+                    self._video_var.set(selected.video)
+            except tk.TclError:
+                pass
+            self._idle_choices = selected
+        shown = self._display_choices()
         try:
             if self._bench_banner is not None:
-                if self._display_bench():
+                text = recording_choices.banner(shown)
+                colour = _BENCH_BG
+                if not text and not self._active and self._reset_notice:
+                    text, colour = self._reset_notice, _NOTICE_BG
+                if text:
+                    self._bench_banner.configure(text=text, bg=colour)
                     self._bench_banner.grid(row=4, column=0, columnspan=3,
                                             sticky="we", padx=6, pady=(0, 4))
                 else:
@@ -1094,25 +1175,47 @@ class SessionControlView:
             if self._bench_cb is not None:
                 self._bench_cb.configure(
                     state="disabled" if self._active else "normal")
+            if self._save_cb is not None:
+                self._save_cb.configure(state="normal" if recording_choices.can_edit_save(
+                    shown, self._active) else "disabled")
+            if self._video_cb is not None:
+                self._video_cb.configure(state="normal" if recording_choices.can_edit_video(
+                    shown, self._active, self.is_stopping()) else "disabled")
         except tk.TclError:
             pass
         self._refresh_mode_readout()
 
-    def _confirm_bench_run(self, raw_animal: str) -> bool:
+    def _reset_choices(self, finished: recording_choices.Choices) -> None:
+        """After a completed session: back to Experimental, saving, video on,
+        with a visible notice when that changed anything (docs/decisions/0316)."""
+        defaults = recording_choices.DEFAULTS
+        try:
+            self._bench_var.set(defaults.bench)
+            self._save_var.set(defaults.save)
+            self._video_var.set(defaults.video)
+        except tk.TclError:
+            pass
+        self._reset_notice = recording_choices.reset_notice(finished)
+
+    def _confirm_bench_run(self, raw_animal: str, save: bool = True) -> bool:
         """With the switch on and an Animal ID the roster knows (retired rats
         included), ask before recording: a real session saved as a bench run
-        is missing from the records and the water total (docs/decisions/0254).
-        Other ids (``000``, blank, unknown) start without asking."""
+        is missing from the records and the water total (docs/decisions/0254);
+        an unsaved one leaves nothing at all (ADR-0316). Other ids (``000``,
+        blank, unknown) start without asking."""
         canonical = (self._current_registry().normalize(raw_animal)
                      if raw_animal else None)
         if canonical is None:
             return True
         title = "Session - Bench / Test Run"
+        kept = ("it is saved to bench_tests and left out of the records, "
+                "the water total and DLC." if save else
+                "NOTHING is saved - no bundle, no video and no record of "
+                "any water given - and nothing is kept after Stop.")
         message = (f"Bench / Test Run is ticked, but the Animal ID is rat "
                    f"{canonical}.\n\n"
                    f"This run will NOT count as a session for rat {canonical}: "
-                   "it is saved to bench_tests and left out of the records, "
-                   "the water total and DLC.\n\nStart the bench run?\n"
+                   f"{kept}\n\nStart the bench run?\n"
                    "(No = don't start; nothing is recorded. Untick Bench / "
                    "Test Run for a real session.)")
         if self._confirm is not None:
@@ -1374,14 +1477,22 @@ class SessionControlView:
         # below appears only while it is ticked.
         self._bench_cb = tk.Checkbutton(
             storage, text="Bench / Test Run", variable=self._bench_var,
-            command=self._refresh_bench_banner, bg=_BENCH_BG,
+            command=self._on_choice_changed, bg=_BENCH_BG,
             activebackground=_BENCH_BG, font=("TkDefaultFont", 8, "bold"))
         self._bench_cb.pack(side="left", padx=(12, 0))
+        # Save session bundle (bench only) and Record video, live during a
+        # saved session (docs/decisions/0316).
+        self._save_cb = ttk.Checkbutton(
+            storage, text="Save bundle", variable=self._save_var,
+            command=self._on_choice_changed)
+        self._save_cb.pack(side="left", padx=(6, 0))
+        self._video_cb = ttk.Checkbutton(
+            storage, text="Record video", variable=self._video_var,
+            command=self._on_video_toggle)
+        self._video_cb.pack(side="left", padx=(6, 0))
         self._bench_banner = tk.Label(
             root, bg=_BENCH_BG, font=("TkDefaultFont", 9, "bold"),
-            anchor="w", justify="left", wraplength=360,
-            text=("BENCH / TEST RUN: saved to bench_tests, not counted as a "
-                  "rat session (no records, no water total, no DLC)"))
+            anchor="w", justify="left", wraplength=360, text="")
         self._refresh_bench_banner()
         self._refresh_mode_readout()
         self._update_disk_free()
@@ -2124,9 +2235,11 @@ class SessionControlView:
         liquids = self._liquids.get()
         raw_animal = (self._animal_text() or self._learned_animal or "").strip()
         animal, id_warning = self._resolve_animal_id(raw_animal)
-        # Bench / Test Run (docs/decisions/0254): fixed here until Stop. A
-        # rostered rat's id asks first, before anything exists on disk.
-        bench = self._display_bench()
+        # Bench / Test Run, saving and video (docs/decisions/0254, 0316):
+        # type and saving are fixed here until Stop. A rostered rat's id asks
+        # first, before anything exists on disk.
+        choices = self._selected_choices()
+        bench = choices.bench
 
         def recheck(latest=None):
             # Modal dialogs let Tk process selection and device events.
@@ -2135,7 +2248,7 @@ class SessionControlView:
             if self._active or self.is_stopping():
                 return False
             try:
-                if (self._selected_mode() != mode or self._display_bench() != bench
+                if (self._selected_mode() != mode or self._selected_choices() != choices
                         or (self._animal_text() or self._learned_animal or "").strip() != raw_animal
                         or self._liquids.get() != liquids):
                     return self._review_start(task)
@@ -2160,7 +2273,7 @@ class SessionControlView:
         if not recheck(checks):
             return
         if bench:
-            confirmed = self._confirm_bench_run(raw_animal)
+            confirmed = self._confirm_bench_run(raw_animal, save=choices.save)
             if not recheck():
                 return
             if not confirmed:
@@ -2179,14 +2292,21 @@ class SessionControlView:
             return
         stamp = time.strftime("%Y%m%d_%H%M%S")
         session_id = f"{animal}_{stamp}"
-        root = self._bench_root() if bench else self._recordings_root
+        unsaved_root = None
+        root = (self._bench_root() if bench else self._recordings_root) if choices.save \
+            else tempfile.gettempdir()
         folder = os.path.join(root, session_id)
         try:
+            if not choices.save:
+                unsaved_root = tempfile.mkdtemp(prefix=UNSAVED_PREFIX)
+                folder = os.path.join(unsaved_root, session_id)
             _reserve_session_folder(folder)
         except OSError as exc:
             # Never mark or touch a directory we didn't reserve (ADR-0286).
+            _discard_unsaved(unsaved_root)
             self._show_refusal(session_start.storage_refusal(session_id, folder, exc))
             return
+        self._unsaved_root = unsaved_root
 
         # Do not publish a recording until every writer has confirmed. Keep
         # the operator's pre-Start notes separate from this attempt's notices.
@@ -2200,7 +2320,7 @@ class SessionControlView:
                 task.install_plan(prepared)
             notes, video = self._open_recording(
                 task, prepared, session_id, folder, animal, session_date, pre_state,
-                bench, id_warning, task_errors_before)
+                choices, id_warning, task_errors_before)
             # Keep the manifest invisible to the registry through the rename.
             # Wait for any frame already being written, then release the task
             # before another write can start (ADR-0297).
@@ -2208,7 +2328,8 @@ class SessionControlView:
             self._atomic_write(marker, "Start not confirmed. Preserve this folder.\n")
             if not self._write_manifest():
                 raise OSError("Cannot save session manifest")
-            with self._camera.recording_handoff(video):
+            # Without video there is no writer to hand off (ADR-0316).
+            with (self._camera.recording_handoff(video) if video else nullcontext()):
                 os.remove(marker)
                 self._last_summary = None
                 self._operator_pulses = []
@@ -2223,6 +2344,7 @@ class SessionControlView:
 
         self._mark_session_start(self._manifest.t0)
         self._start_btn.configure(text="Stop session")
+        self._reset_notice = ""
         self._refresh_bench_banner()
         self._resolve_paths()
         extra = f"  [{'; '.join(notes)}]" if notes else ""
@@ -2231,9 +2353,11 @@ class SessionControlView:
         paths.write_prefs(trainer=self._trainer_var.get().strip())
 
     def _open_recording(self, task, prepared, session_id, folder, animal, session_date,
-                        pre_state, bench, id_warning, task_errors_before):
-        """Stage a single Start before the final camera handoff (ADR-0297)."""
+                        pre_state, choices, id_warning, task_errors_before):
+        """Stage a single Start before the final camera handoff (ADR-0297).
+        Returns the confirmed video, or None when video is off (ADR-0316)."""
         mode = task.mode
+        bench = choices.bench
         tags = session_meta.new_session_tags(session_id, session_mode=mode, test=bench)
         snapshot = None
         liquid = None
@@ -2254,6 +2378,7 @@ class SessionControlView:
         self._session_dir = folder
         self._mode = mode
         self._session_bench = bench
+        self._session_choices = choices
         self._session_date = session_date
         self._session_tags = tags
         # A fresh error badge for this session; parts still broken stay red and
@@ -2323,7 +2448,9 @@ class SessionControlView:
         # (docs/decisions/0075).
         if id_warning:
             notes.append(id_warning)
-        if bench:
+        if bench and not choices.save:
+            notes.append(recording_choices.NOT_SAVING_LABEL)
+        elif bench:
             notes.append("BENCH / TEST RUN -> bench_tests")
         elif animal == DRY_RUN_ANIMAL:
             # A 000 run without the switch lands among the real sessions
@@ -2371,19 +2498,18 @@ class SessionControlView:
         self._open_deliveries(task_dir, config_dir, prepared)
         if self._write_errors:
             raise OSError(self._write_warn())
-        if self._camera_path():
+        if choices.video and self._camera_path():
             raise OSError("Camera already recording independently; finish it first")
         # Tracking starts before the video so video segment 1 counts frames
         # from the same anchor (docs/decisions/0315).
         self._start_tracking()
-        if not self._camera_start(self._video_dir):
-            raise OSError("Video or frame log not ready; check Camera and storage")
-        video = self._owned_video()
-        if not video or not os.path.isfile(video):
-            raise OSError("No confirmed video in this session")
-        if not os.path.isfile(os.path.splitext(video)[0] + ".csv"):
-            raise OSError("Missing video frame log")
-        self._register_video(video)
+        self._manifest.video = {"requested": choices.video, "segments": []}
+        if not choices.video:
+            if choices.save:
+                notes.append("video off")
+            return notes, None
+        video = self._open_segment(1)
+        self._add_segment(video, 1, "start")
         return notes, video
 
     def _start_cleanup_warning(self, task):
@@ -2441,11 +2567,19 @@ class SessionControlView:
         self._notelog = pending_notes
         self._refresh_notes_button()
         self._refresh_notes_list()
-        message = f"Start failed: {exc}. Partial folder retained: {folder}."
-        try:
-            self._atomic_write(os.path.join(folder, session_registry.START_FAILED), message + "\n")
-        except OSError:
-            message += " Could not save the failure label."
+        unsaved, self._unsaved_root = self._unsaved_root, None
+        if unsaved:
+            # An unsaved bench test keeps nothing, failed or not (ADR-0316).
+            message = f"Start failed: {exc}. Nothing was saved (unsaved bench test)."
+            if not _discard_unsaved(unsaved):
+                message += f" Temporary files left in {unsaved}."
+        else:
+            message = f"Start failed: {exc}. Partial folder retained: {folder}."
+            try:
+                self._atomic_write(os.path.join(folder, session_registry.START_FAILED),
+                                   message + "\n")
+            except OSError:
+                message += " Could not save the failure label."
         message += (" Keep the rat off the maze. If activity was possible, review trials "
                     "and rewards with the session lead before retrying. ")
         message += ("Check storage and Camera, review the preview before another Start."
@@ -2578,6 +2712,20 @@ class SessionControlView:
             self._start_btn.configure(text="Start session")
         except tk.TclError:
             pass
+        unsaved, self._unsaved_root = self._unsaved_root, None
+        if unsaved:
+            kept = ("unsaved bench test: nothing kept" if _discard_unsaved(unsaved)
+                    else f"unsaved bench files left in {unsaved}")
+            self._stop_note = "; ".join(filter(None, (self._stop_note, kept)))
+        # Compare with how the session ended, so video turned off during it
+        # also gets the notice.
+        finished = self._session_choices
+        try:
+            finished = recording_choices.Choices(
+                finished.bench, finished.save, bool(self._video_var.get()))
+        except tk.TclError:
+            pass
+        self._reset_choices(finished)
         self._refresh_bench_banner()
         # Repeat any write-failure warning at Stop (docs/decisions/0174) so a disk
         # fault that struck during the run is not lost when the status changes; the
@@ -2674,13 +2822,12 @@ class SessionControlView:
         self._write_deliveries()
         changed = False
 
-        video = self._owned_video()
-        # The camera stops reporting its path as soon as Stop is pressed, but the
-        # stats file is written only when it closes after that: at Stop, find the
+        # The single-video streams describe segment 1 only (ADR-0314). The
+        # stats file is written only when that segment closes, so find its
         # companions from the video already in the manifest.
         listed = self._manifest.streams.get("camera_video")
-        if not video and isinstance(listed, str) and listed:
-            video = os.path.join(self._session_dir or "", listed)
+        video = (os.path.join(self._session_dir or "", listed)
+                 if isinstance(listed, str) and listed else None)
         if video:
             # Listed only once written, so the manifest never names a missing file.
             base = os.path.splitext(video)[0]
@@ -2694,10 +2841,11 @@ class SessionControlView:
                 if segment.get(key) is None and os.path.exists(base + suffix):
                     segment[key] = bundle_relative(base + suffix, self._session_dir or "")
                     changed = True
-        # Video stopped while the session runs: a write failure or a lost
-        # camera, never the operator (no video toggle before DC13).
-        if reschedule and not self._owned_video():
-            changed |= self._end_segment("lost")
+        # Video stopped while the session runs and the operator did not end
+        # the segment: a write failure or a lost camera (ADR-0316).
+        if reschedule and not self._owned_video() and self._end_segment("lost"):
+            changed = True
+            self._show_video_state()
 
         # The recorded task's data files: Phase 3's trial file and excursion
         # log (ADR-0109), or the Rules tab's event log (ADR-0245). Restart
@@ -2726,28 +2874,118 @@ class SessionControlView:
                 self._resolve_after = None
 
     def _owned_video(self):
-        """Never adopt or stop an independent Record-button file."""
+        """The session's saving video segment. Never adopt or stop an
+        independent Record-button file."""
         path = self._camera_path()
         if path and self._video_dir and path_within_session(path, self._video_dir):
-            if os.path.splitext(os.path.basename(path))[0] == self._session_id:
+            stem = os.path.splitext(os.path.basename(path))[0]
+            n = len(self._video_segments())
+            if stem in {recording_layout.segment_stem(self._session_id, k)
+                        for k in (n, n + 1) if k >= 1}:
                 return path
         return None
 
-    def _register_video(self, video):
+    def _open_segment(self, n: int) -> str:
+        """Have the camera start video segment ``n`` and confirm its files."""
+        if not self._camera_start(self._video_dir, n):
+            raise OSError("Video or frame log not ready; check Camera and storage")
+        video = self._owned_video()
+        if not video or not os.path.isfile(video):
+            raise OSError("No confirmed video in this session")
+        if not os.path.isfile(os.path.splitext(video)[0] + ".csv"):
+            raise OSError("Missing video frame log")
+        return video
+
+    def _add_segment(self, video: str, n: int, started_by: str) -> None:
+        """Add a confirmed segment to the manifest's format-12 history.
+        Segment 1 also fills the single-video streams older readers use
+        (docs/decisions/0314, 0315)."""
         base, ext = os.path.splitext(video)
-        self._set_stream_path("camera_video", video)
-        self._set_stream_path("camera_sidecar", base + ".csv")
-        ext = ext.lower()
-        self._manifest.set_stream("camera_codec", _CODEC_BY_EXT.get(ext, ext.lstrip(".")))
-        for key, suffix in _CAMERA_COMPANIONS:
-            if os.path.exists(base + suffix):
-                self._set_stream_path(key, base + suffix)
-        # The format-12 segment history; the streams above stay for older
-        # readers (docs/decisions/0314, 0315).
+        if n == 1:
+            self._set_stream_path("camera_video", video)
+            self._set_stream_path("camera_sidecar", base + ".csv")
+            ext = ext.lower()
+            self._manifest.set_stream("camera_codec", _CODEC_BY_EXT.get(ext, ext.lstrip(".")))
+            for key, suffix in _CAMERA_COMPANIONS:
+                if os.path.exists(base + suffix):
+                    self._set_stream_path(key, base + suffix)
         folder = self._session_dir or ""
-        self._manifest.video = {"requested": True, "segments": [recording_layout.new_segment(
-            1, bundle_relative(video, folder), bundle_relative(base + ".csv", folder),
-            clock_snapshot(), "start")]}
+        self._video_segments().append(recording_layout.new_segment(
+            n, bundle_relative(video, folder), bundle_relative(base + ".csv", folder),
+            clock_snapshot(), started_by))
+
+    def _video_open(self) -> bool:
+        """Whether the last segment has not ended yet."""
+        segments = self._video_segments()
+        return bool(segments) and not segments[-1].get("ended_by")
+
+    def _on_video_toggle(self) -> None:
+        """Record video clicked. Idle: only the choice for the next Start.
+        During a saved session: end or start a video segment; the task, clock,
+        tracking and session id are untouched (docs/decisions/0316)."""
+        if not self._active:
+            self._on_choice_changed()
+            return
+        try:
+            wanted = bool(self._video_var.get())
+        except tk.TclError:
+            return
+        if self.is_stopping() or not self._session_choices.save:
+            self._show_video_state()
+            return
+        if wanted and not self._video_open():
+            self._start_video_segment()
+        elif not wanted and self._video_open():
+            self._stop_video_segment()
+        self._show_video_state()
+
+    def _show_video_state(self) -> None:
+        """Keep the Record video box showing whether video is being saved."""
+        try:
+            if self._video_var.get() != self._video_open():
+                self._video_var.set(self._video_open())
+        except tk.TclError:
+            pass
+        self._refresh_bench_banner()
+
+    def _start_video_segment(self) -> None:
+        segments = self._video_segments()
+        n = len(segments) + 1
+        if self._camera_path():
+            self._set_status("Video not started: the Camera tab is recording on its own. "
+                             "Stop that recording first.")
+            return
+        try:
+            video = self._open_segment(n)
+            self._add_segment(video, n, "operator")
+            if not self._write_manifest():
+                raise OSError("Cannot save session manifest")
+            with self._camera.recording_handoff(video):
+                pass
+        except Exception as exc:
+            if self._owned_video():
+                try:
+                    self._camera.stop_recording()
+                except Exception as error:
+                    runtime_errors.report("video_close", error)
+            if len(segments) == n:
+                self._end_segment("lost")
+                self._write_manifest()
+            self._set_status(f"Video segment {n} not started: {exc}. The session "
+                             "continues without video.")
+            return
+        self._set_status(f"ACTIVE  {self._session_id}  [video on: segment {n}]")
+
+    def _stop_video_segment(self) -> None:
+        n = len(self._video_segments())
+        # Mark the end first, so the poll never reads it as lost video.
+        self._end_segment("operator")
+        try:
+            self._camera.stop_recording()
+        except Exception as error:
+            runtime_errors.report("video_close", error)
+        self._write_manifest()
+        self._set_status(f"ACTIVE  {self._session_id}  [video off after segment {n}]")
 
     def _video_segments(self) -> list:
         block = self._manifest.video if self._manifest is not None else None
@@ -2790,11 +3028,11 @@ class SessionControlView:
                                       "the tracking file did not finish closing",
                                       kind=runtime_errors.KIND_WRITE)
 
-    def _camera_start(self, out_dir: str) -> bool:
+    def _camera_start(self, out_dir: str, segment: int) -> bool:
         # Never retry a TypeError as an unanchored manual request (ADR-0297).
         return self._camera is not None and self._camera.start_recording(
             self._session_id, out_dir=out_dir, session_t0=self._manifest.t0,
-            animal=self._manifest.animal, segment=1)
+            animal=self._manifest.animal, segment=segment)
 
     def _set_stream_path(self, name: str, path: str) -> bool:
         """Record one stream file in the manifest, relative to the bundle folder

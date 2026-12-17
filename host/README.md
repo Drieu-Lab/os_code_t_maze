@@ -137,6 +137,7 @@ and Tk. Each module's docstring has the details.
 | `session_detail.py` | One session as shown in the Records Manager. |
 | `bundle_audit.py`, `bundle_audit_inputs.py` | Read-only integrity checks inside each bundle, including video segments, coverage gaps, the tracking file and failed Starts (ADR-0204, 0314). |
 | `recording_layout.py` | The one reader of a bundle's video segments, tracking file and failed-Start markers; tools that handle one video ask it and refuse segmented sessions (ADR-0314). Also builds and ends the manifest's segment entries (ADR-0315). |
+| `recording_choices.py` | The Session panel's three recording controls (Bench / Test Run, Save bundle, Record video): how they combine, when each can change, the labels and the return to experimental defaults after each session (ADR-0316). |
 | `tracking_log.py` | The session's tracking file, written by the camera from Start to Stop on its own thread: one row per tracker result in grab order, linked to a video frame only when the video confirmed saving it (ADR-0315). |
 
 | `core/records/` | What it is for |

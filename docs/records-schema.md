@@ -295,10 +295,13 @@ so nothing writes into the preserved folder (ADR-0314).
 ### Video segments and the tracking file (format 12, manifest v7; ADR-0314, 0315)
 
 Defined in `core/session/recording_layout.py` and written by the rig from
-WP-DC12b (manifest `schema_version` 7, `format.json` 12). Until the video
-toggle (DC13) every session has exactly one segment, ended `stop` at Stop or
-`lost` when the video stopped before it. A session can have zero or more video
-segments. The manifest's `video` block lists them:
+WP-DC12b (manifest `schema_version` 7, `format.json` 12). A session can have
+zero or more video segments: **Record video** on the Session panel starts and
+ends them during a session (ADR-0316). `requested` says whether video was on
+at Start; a session started without video has `{"requested": false,
+"segments": []}` until the operator turns it on. Format-12 recordings made
+before ADR-0316 have exactly one segment, ended `stop` at Stop or `lost` when the video stopped
+before it. The manifest's `video` block lists them:
 
 ```json
 "video": {"requested": true, "segments": [

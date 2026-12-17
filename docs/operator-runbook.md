@@ -501,13 +501,27 @@ integrity check, the water total, `sync_fit --all`, DLC and the training log. No
 weight is asked. See ADR-0254.
 
 - The switch is off each time Experiment Control opens, and can't be changed
-  while a session records. It stays on after **Stop**: untick it before the
-  next real rat.
+  while a session records. After **Stop** the panel goes back to Experimental
+  by itself (saving, video on) and a blue notice says so. Tick the switch
+  again for another test (ADR-0316).
+- **Save bundle** (next to the switch) can be unticked only for a bench test.
+  An unsaved test shows **BENCH TEST — NOT SAVING SESSION** while it runs:
+  live statistics only, no video, and nothing is kept after Stop. Use it for
+  quick checks; leave Save bundle ticked when you may need the files.
+  Unticking the switch or ticking Save again also turns Record video back on.
+  If Start fails, your choices stay as they were for the retry.
 - If the Animal ID is a real rat, Start asks first: **No** if this is the rat's
   real session (untick the switch), **Yes** only for a bench run. The question
   needs the roster (`animals.json`): on a PC that can't read it there is no
   question, so check the switch yourself.
 - Don't move bench runs into `phase3_recordings`.
+
+**Record video** (Session panel, same row) is on by default. Untick it before
+Start to run without video, or untick and tick it during a session to stop
+and restart filming. This changes only what is filmed: the session keeps its
+id, plan, clock, trials and water, and the recording lists each stretch of
+video. It goes back on after every Stop. If the Camera tab is recording on
+its own, stop that first.
 
 **Gate dry runs** test the real save path, so they run with the switch **off**
 and animal `000` (the status line reminds you). Afterwards, add the session id

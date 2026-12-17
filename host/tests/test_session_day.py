@@ -2245,6 +2245,104 @@ class SessionDay(presets._Harness):
         self.assertNotIn("unclosed:1", [i.key.split(":", 2)[2] for i in report.issues])
         self.assertFalse([i for i in report.issues if i.check == "tracking"])
 
+    def _video(self, on):
+        """The operator clicks Record video (docs/decisions/0316)."""
+        self.session._video_var.set(on)
+        self.session._on_video_toggle()
+
+    def test_video_off_on_off_on_is_one_session_of_48_trials(self):
+        """R8, design section 2 (ADR-0316): five trials before video, forty
+        filmed and three after are 48 trials in ONE session, and video on again
+        adds a segment. Same id, plan, clock and tracking file; the deliberate
+        gaps audit as notes, not losses."""
+        s = self.session
+        self._prepare()
+        self._video(False)
+        folder = Path(self._start_session())
+        sid, t0 = folder.name, dict(s._manifest.t0)
+        self.assertIsNone(getattr(self.camera, "segment", None))
+        for _ in range(5):
+            self._run_correct_trial()
+        self._video(True)
+        self.assertEqual(self.camera.segment, 1)
+        for _ in range(40):
+            self._run_correct_trial()
+        self._video(False)
+        s._resolve_paths()          # the poll must not call the operator's end a loss
+        for _ in range(3):
+            self._run_correct_trial()
+        self._video(True)
+        self.assertEqual(self.camera.segment, 2)
+        s._resolve_paths()
+        self.assertEqual((s._session_id, s._manifest.t0, s._session_dir),
+                         (sid, t0, str(folder)))
+        self.assertEqual(self.camera.tracking_path,
+                         str(folder / "tracking" / f"{sid}_tracking.csv"))
+        self._stop()
+
+        summary = self._summary_of(str(folder))
+        self.assertEqual(summary["cued_task"]["correct"], 48)
+        self.assertEqual([p.name for p in (folder / "task").glob("phase3_*.csv")
+                          if not p.name.endswith("_excursions.csv")], [f"phase3_{sid}.csv"])
+        manifest = json.loads((folder / f"session_{sid}.json").read_bytes())
+        video = manifest["video"]
+        self.assertIs(video["requested"], False)
+        self.assertEqual([(g["n"], g["video"], g["started_by"], g["ended_by"])
+                          for g in video["segments"]],
+                         [(1, f"video/{sid}.mkv", "operator", "operator"),
+                          (2, f"video/{sid}_v02.mkv", "operator", "stop")])
+        self.assertEqual(manifest["streams"]["camera_video"], f"video/{sid}.mkv")
+        self.assertEqual(video["segments"][1]["camera_stats"],
+                         f"video/{sid}_v02_camera_stats.json")
+
+        copy = Path(self.recordings, "archive", sid)
+        shutil.copytree(folder, copy)
+        layout = recording_layout.layout_in(str(copy))
+        self.assertEqual([g.n for g in layout.segments], [1, 2])
+        self.assertTrue(recording_layout.single_video_in(str(copy))[1])
+        report = bundle_audit.audit_bundle(load_inputs(str(copy)))
+        self.assertEqual([i for i in report.issues if i.severity == "error"], [])
+        self.assertFalse([i for i in report.issues
+                          if i.check == "video" and i.severity != "note"], report.issues)
+        self.assertEqual(session_registry.bundle_row(str(copy))[0]["correct"], 48)
+
+    def test_a_later_segment_lost_is_still_a_loss(self):
+        """Segment 2 has its own file name (``<id>_v02``); losing it must read
+        as lost video, and the box shows video is off (ADR-0314, 0316)."""
+        s = self.session
+        self._prepare()
+        folder = Path(self._start_session())
+        self._video(False)
+        self._video(True)
+        s._resolve_paths()
+        self.assertTrue(s._video_open())
+        self.camera.stop_recording()             # the camera drops out
+        s._resolve_paths()
+        self.assertFalse(s._video_var.get())
+        self._stop()
+        manifest = json.loads((folder / f"session_{folder.name}.json").read_bytes())
+        self.assertEqual([(g["started_by"], g["ended_by"]) for g in manifest["video"]["segments"]],
+                         [("start", "operator"), ("operator", "lost")])
+
+    def test_video_on_refused_while_the_camera_records_on_its_own(self):
+        """A Camera-tab recording is never adopted as a session segment; the
+        session continues without video (ADR-0316)."""
+        s = self.session
+        self._prepare()
+        self._video(False)
+        folder = Path(self._start_session())
+        manual = tempfile.mkdtemp(prefix="test_manual_recording_")
+        self.addCleanup(shutil.rmtree, manual, ignore_errors=True)
+        self.camera.start_recording("manual", out_dir=manual)
+        self._video(True)
+        self.assertIn("Camera tab", s._status_base)
+        self.assertFalse(s._video_var.get())
+        self.assertEqual(s._video_segments(), [])
+        self.camera.stop_recording()
+        self._run_correct_trial()
+        self._stop()
+        self.assertEqual(self._summary_of(str(folder))["cued_task"]["correct"], 1)
+
     def test_missing_settings_in_a_copy(self):
         self._cohort()
         self._use_tab()
