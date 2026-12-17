@@ -238,7 +238,10 @@ TIPS: Dict[str, Entry] = {
                              "for the whole task (cue trigger, zones, behaviour "
                              "stats). If DLC has no trusted head point, the last "
                              "one is kept for task_hold_s (0.15 s), then the body "
-                             "centre is used. Each frame's source is recorded in the "
+                             "centre is used. A head point off the body (over 40 px "
+                             "from a trusted neck, or 130 px from the blob if the "
+                             "neck isn't usable) counts as not trusted; the status "
+                             "shows how many (ADR-0314). Each frame's source is recorded in the "
                              "video sidecar (task_src). Needs DLC-Live ready; can't "
                              "be changed while recording (ADR-0230).",
     "tracker.define_region": "Define the maze ROI by clicking a captured still "

@@ -19,6 +19,13 @@ Sources (the sidecar's ``task_src`` column):
   * ``com_fallback`` - switch on, but no trusted head centre for longer than
     ``hold_s`` (or the helper is not running): the CoM.
 
+A head centre is trusted only if it is also where a head can be
+(``head_plausible``, docs/decisions/0314): within ``neck_max_px`` of a trusted
+neck that is itself near the blob, else within ``blob_max_px`` of the blob. DLC
+places each part on its own, so a confident head can land off the rat while the
+neck and spine are right. A rejected head is treated like an untrusted one
+(hold, then fallback) and counted in ``rejected``.
+
 Only the two DLC sources replace the tracker's point (``dlc_override``); for
 ``com`` and ``com_fallback`` the consumers read the tracker result as they
 always have, so the switch off changes nothing. Stdlib only (pure core).
@@ -32,7 +39,7 @@ from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
 from tmaze.core.camera_health import block_id_step
-from tmaze.core.dlc_head import HEAD_PART
+from tmaze.core.dlc_head import DEFAULT_PCUTOFF, HEAD_PART
 from tmaze.core.recent_tally import RecentTally, TallySnapshot
 
 SRC_COM = "com"
@@ -53,6 +60,13 @@ DEFAULT_MAX_LAG_FRAMES = 2
 # Long enough to bridge a few `low` / `skipped` frames, short enough that the
 # rat (~1 px/ms at a run) hasn't left a zone on a stale point.
 DEFAULT_HOLD_S = 0.15
+# Where a head can be, full-frame px (docs/decisions/0314). Measured on 600/601,
+# 2026-12-09..17: head centre to neck median 12-14, 99% within 23; neck to blob
+# centre 99% within 89; head centre to blob centre 99% within ~106.
+DEFAULT_NECK_MAX_PX = 40.0
+DEFAULT_NECK_BLOB_MAX_PX = 100.0
+DEFAULT_BLOB_MAX_PX = 130.0
+NECK_PART = "neck"
 
 TASK_COLUMNS = ("task_src", "task_x", "task_y")
 _BLANKS = ("",) * len(TASK_COLUMNS)
@@ -99,6 +113,27 @@ def _finite(v) -> bool:
         return False
 
 
+def head_plausible(head: Point, neck, com: Optional[Point],
+                   pcutoff: float = DEFAULT_PCUTOFF,
+                   neck_max_px: float = DEFAULT_NECK_MAX_PX,
+                   neck_blob_max_px: float = DEFAULT_NECK_BLOB_MAX_PX,
+                   blob_max_px: float = DEFAULT_BLOB_MAX_PX) -> bool:
+    """Whether a head centre is where a head can be. ``neck`` is DLC's
+    (x, y, likelihood) or None, ``com`` the blob's point or None.
+
+    A trusted neck (likelihood >= ``pcutoff``) within ``neck_blob_max_px`` of
+    the blob (or with no blob to check it against) is the anchor: the head must
+    be within ``neck_max_px`` of it. Otherwise the blob is: within
+    ``blob_max_px``. With neither, the head is accepted."""
+    if neck is not None and all(_finite(v) for v in neck[:3]) and neck[2] >= pcutoff:
+        nxy = (float(neck[0]), float(neck[1]))
+        if com is None or math.dist(nxy, com) <= neck_blob_max_px:
+            return math.dist(head, nxy) <= neck_max_px
+    if com is not None:
+        return math.dist(head, com) <= blob_max_px
+    return True
+
+
 class TaskPositionSelector:
     """Chooses each frame's task point. ``select`` runs on the camera's track
     worker; ``set_enabled`` / ``configure`` / ``counts`` are called from Tk, so
@@ -111,10 +146,17 @@ class TaskPositionSelector:
         self._enabled = False
         self.max_lag_frames = int(max_lag_frames)
         self.hold_s = float(hold_s)
+        self.head_check = True
+        self.pcutoff = DEFAULT_PCUTOFF
+        self.neck_max_px = DEFAULT_NECK_MAX_PX
+        self.neck_blob_max_px = DEFAULT_NECK_BLOB_MAX_PX
+        self.blob_max_px = DEFAULT_BLOB_MAX_PX
         self._held: Optional[Tuple[float, float, float]] = None   # x, y, likelihood
         self._held_t = 0.0
         # Frames per source, over the last few seconds and since reset_counts.
         self._tally = RecentTally()
+        # Trusted head centres rejected by head_plausible, same windows.
+        self._rejects = RecentTally()
 
     # ------------------------------------------------------------ settings
     @property
@@ -131,10 +173,19 @@ class TaskPositionSelector:
             self._enabled = bool(on)
             self._held = None
 
-    def configure(self, max_lag_frames: int, hold_s: float) -> None:
+    def configure(self, max_lag_frames: int, hold_s: float, *, head_check: bool = True,
+                  pcutoff: float = DEFAULT_PCUTOFF,
+                  neck_max_px: float = DEFAULT_NECK_MAX_PX,
+                  neck_blob_max_px: float = DEFAULT_NECK_BLOB_MAX_PX,
+                  blob_max_px: float = DEFAULT_BLOB_MAX_PX) -> None:
         with self._lock:
             self.max_lag_frames = max(0, int(max_lag_frames))
             self.hold_s = max(0.0, float(hold_s))
+            self.head_check = bool(head_check)
+            self.pcutoff = float(pcutoff)
+            self.neck_max_px = float(neck_max_px)
+            self.neck_blob_max_px = float(neck_blob_max_px)
+            self.blob_max_px = float(blob_max_px)
 
     def counts(self) -> Dict[str, int]:
         """Frames per source since the last ``reset_counts``."""
@@ -145,8 +196,18 @@ class TaskPositionSelector:
         """Frames per source over the last ``window_s`` and since the reset."""
         return self._tally.snapshot(now)
 
+    def rejected_count(self) -> int:
+        """Implausible head centres since the last ``reset_counts``."""
+        return self._rejects.total().get("rejected", 0)
+
+    def rejected(self, now: float) -> TallySnapshot:
+        """Trusted head centres rejected as implausible (key ``rejected``), over
+        the last ``window_s`` and since the reset."""
+        return self._rejects.snapshot(now)
+
     def reset_counts(self) -> None:
         self._tally.reset()
+        self._rejects.reset()
 
     # ------------------------------------------------------------ per frame
     def select(self, block_id: Optional[int], now: float, com: Optional[Point],
@@ -162,6 +223,11 @@ class TaskPositionSelector:
                 point = _com_point(com, SRC_COM)
             else:
                 head = self._fresh_head(block_id, sample)
+                if head is not None and self.head_check and not head_plausible(
+                        head[:2], sample.points.get(NECK_PART), com, self.pcutoff,
+                        self.neck_max_px, self.neck_blob_max_px, self.blob_max_px):
+                    self._rejects.add(now, "rejected")
+                    head = None
                 if head is not None:
                     self._held, self._held_t = head, now
                     point = TaskPoint(head[0], head[1], SRC_DLC, head[2])
@@ -223,4 +289,8 @@ def header_fields(selector: Optional[TaskPositionSelector], pcutoff=None) -> Dic
             "task_position_part": HEAD_PART,
             "task_position_max_lag_frames": str(selector.max_lag_frames),
             "task_position_hold_s": f"{selector.hold_s:g}",
-            "task_position_pcutoff": "" if pcutoff is None else f"{float(pcutoff):g}"}
+            "task_position_pcutoff": "" if pcutoff is None else f"{float(pcutoff):g}",
+            "task_position_head_check": (
+                f"neck_max_px={selector.neck_max_px:g} "
+                f"neck_blob_max_px={selector.neck_blob_max_px:g} "
+                f"blob_max_px={selector.blob_max_px:g}" if selector.head_check else "off")}

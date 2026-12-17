@@ -351,6 +351,14 @@ class TestDlcStatusText(unittest.TestCase):
             "since recording started: -/frame (mean), 0% skipped (helper busy) "
             "| task: dlc 80%, dlc_hold 20%"])
 
+    def test_rejected_heads_are_counted(self):
+        from tmaze.core.recent_tally import TallySnapshot
+        task = TallySnapshot(recent={"dlc": 3}, total={"dlc": 8})
+        rejected = TallySnapshot(recent={}, total={"rejected": 5})
+        lines = TV.dlc_status_text(self.STATS, task, True, rejected).splitlines()
+        self.assertNotIn("off the body", lines[1])
+        self.assertTrue(lines[2].endswith("| head off the body: 5 frames"))
+
     def test_task_on_com_has_no_task_shares(self):
         stats = dict(self.STATS, since="helper")
         lines = TV.dlc_status_text(stats, None, recording=False).splitlines()
