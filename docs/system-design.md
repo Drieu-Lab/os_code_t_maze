@@ -224,7 +224,10 @@ regardless of echo or licking ([ADR-0308](decisions/0308-reward-events-and-volum
 Exclude free, top-up and manual deliveries. Report delivery problems
 separately; missing evidence is unknown. Do not pool repeats, count them
 as extra days, rescale the goal with the cap, stop at the goal or require
-a streak. The operator decides whether to advance.
+a streak. The rig reports the earned count in the benchmark window, the
+time observed and the saved benchmark, with no verdict; the operator makes
+the comparison and decides whether to advance
+([ADR-0310](decisions/0310-earned-rewards-in-the-benchmark-window.md)).
 
 ### What counts as a reward?
 

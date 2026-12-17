@@ -154,6 +154,7 @@ and Tk. Each module's docstring has the details.
 | `reward_dispatcher.py`, `reward_dispenser.py` | Shared reward sending (task and manual) and well visits; canceled primes cannot enable top-ups; an uncertain write is never retried (ADR-0068, 0299, 0307). |
 | `deliveries.py` | The delivery ledger: every task and manual valve command with its outcome and the one echo credited to it, the per-valve liquid/calibration book, and the bundle's `task/deliveries_<id>.csv` (ADR-0307). |
 | `reward_accounting.py` | Reward events (earned, free) and delivered volume (supported, unknown, uncertain, not delivered) per source from the delivery ledger rows, live or saved (ADR-0308). |
+| `progression.py` | Earned rewards within a shaping plan's saved benchmark window of training time, the time observed and the saved benchmark, with no verdict, for the Rules summary's `progression` block (ADR-0310). |
 | `first_reward.py` | A shaping profile's one-off first reward per recording (ADR-0272). |
 | `training_clock.py` | The training clock: starts at Start, subtracts pauses only, latches the first count or time limit that fires and reports the reason and times; supplied times only (ADR-0300). |
 | `shaping_limit.py` | A shaping profile's session limit: read `session_limit`, count reward events (sent `prime` / `first_reward` on center R2) from Start, live or from the saved ledger, say when N rewards or M minutes are reached (ADR-0273, 0309). |

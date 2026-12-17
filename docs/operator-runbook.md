@@ -189,7 +189,12 @@ is the only way to activate a task in dev. There is no Arm step
      (`cap: 87/150 · 22:10/45:00`). Lick top-ups
      and your **Solenoid test** presses are not counted. The Guided and
      Independent benchmark (105 earned in 45 training minutes) is separate
-     from both limits. It never moves the animal on automatically.
+     from both limits. It never moves the animal on automatically. At Stop
+     the session summary shows `Earned in window: 98 in 45:00 observed
+     (saved benchmark: ≥105 in 45 min)`; compare the two yourself. "of the
+     45:00 window" means the session stopped earlier, "at least" means some
+     records could not be read, and "not sent" counts earned rewards whose
+     command failed or may not have gone out (left out of the count).
    - **Pause / Resume** (the rig control bar's Pause button, which controls the Rules tab while it is recording) stops
      rewards at once; unsent rewards and top-ups are dropped, not replayed.
      Recording and tracking go on. Paused time does not count toward the

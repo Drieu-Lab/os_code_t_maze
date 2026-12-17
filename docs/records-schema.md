@@ -41,7 +41,7 @@ is a discrepancy. The in-memory preparation result is not a v2 record.
 Related per-bundle streams these join (not re-defined here): the session manifest
 `session_<id>.json` (ADR-0048; v5 carries the session labels below, ADR-0244),
 the behavioural summary `summary/session_summary_<id>.json`
-(ADR-0071/0073/0078; v14, ADR-0245/0262/0272/0273/0284; v15, ADR-0301; v16 `manual_water.unknown_pulses` + `other_valve_pulses`, ADR-0307), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
+(ADR-0071/0073/0078; v14, ADR-0245/0262/0272/0273/0284; v15, ADR-0301; v16 `manual_water.unknown_pulses` + `other_valve_pulses`, ADR-0307; v17 Rules `progression`, ADR-0310), and the notes log `summary/notes_<id>.jsonl` (ADR-0074).
 
 **Where the bundles are.** The folders scanned for bundles are the tracked
 `host/recordings_roots.json` (ADR-0156): `primary` (null = the rig's write folder)
@@ -378,7 +378,14 @@ Session Start. It differs from a Phase 3 bundle in these places:
   `pre_start_trials` and `seed` are `null`. From ADR-0309 (schema still 16)
   `session_limit.rewards` counts reward events only: each sent `prime` or
   `first_reward` on center R2. Earlier summaries also counted the free
-  reward's top-ups.
+  reward's top-ups. From schema 17 it has `progression` (ADR-0310): for a
+  procedure whose plan saved a benchmark, `{benchmark: {earned, minutes},
+  window_s, observed_s, window_complete, earned, complete, missing,
+  earned_not_sent}` - the sent earned rewards (`prime`, any port) within the
+  first `minutes` of training time, no verdict. `earned` is `null` when the
+  ledger, Start time or training clock is missing; `complete: false` makes it
+  a lower bound, with the reasons in `missing`. `progression` is `null` for a
+  procedure without a benchmark.
 
 From ADR-0309 (schema still 16, same keys), when the session ran with the
 shared dispatcher, `estimated_water.ul` of a Phase 3 or Rules Shaping summary

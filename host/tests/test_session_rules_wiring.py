@@ -3099,6 +3099,29 @@ class SessionRulesWiringTest(unittest.TestCase):
             self.rules._save_rules()
             self.assertEqual(self.rules._profiles[key]["session_limit"]["max_rewards"], 125)
 
+    def test_guided_summary_counts_earned_in_the_saved_benchmark_window(self):
+        """ADR-0310: the benchmark saved at Start, not the file after it."""
+        self._write_rules(json.loads((Path(__file__).parents[1] / "rules.json").read_bytes()))
+        self._choose("pilot_guided")
+        self._ready()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        raw = json.loads(Path(self.rules_path).read_bytes())
+        raw["profiles"]["pilot_guided"]["guidance"]["benchmark_earned"] = 90
+        Path(self.rules_path).write_text(json.dumps(raw), encoding="utf-8")
+        self._rule_reward()
+        self._rule_reward(reason="topup")
+        self._rule_reward()
+        self.session._stop_session()
+        block = self._summary()["progression"]
+        self.assertEqual(block["benchmark"], {"earned": 105, "minutes": 45})
+        self.assertEqual((block["earned"], block["complete"], block["window_complete"]),
+                         (2, True, False))
+        with open(os.path.join(self.session._session_dir, "summary",
+                               f"session_summary_{self.session._session_id}.txt"),
+                  encoding="utf-8") as fh:
+            self.assertIn("Earned in window: 2 in ", fh.read())
+
     def _declare_left_r2(self, liquid):
         decl = self.session.reward_declaration()
         decl.set(decl.get().with_cell("left", "R2", liquid))

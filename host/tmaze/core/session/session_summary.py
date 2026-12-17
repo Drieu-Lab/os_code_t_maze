@@ -83,7 +83,7 @@ from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from tmaze.core.cue_command import (
     FAST_LABEL, SLOW_LABEL, STIM_AM_NOISE, format_rate)
-from tmaze.core.reward import reward_volume
+from tmaze.core.reward import progression, reward_volume
 from tmaze.core.reward.reward_calibration import (
     liquid_label, normalize_liquid, normalize_port)
 from tmaze.core.session import session_limit
@@ -152,7 +152,12 @@ if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
 # and ``other_valve_pulses`` (sent R1/R3 presses, liquid and volume unknown, not
 # in ``pulses``) (docs/decisions/0307). Older summaries estimated every R2 press
 # on the center liquid's curve and did not count R1/R3.
-SCHEMA_VERSION = 16
+# v17: a Rules summary adds ``progression`` (docs/decisions/0310): for a
+# procedure whose plan saved a benchmark, the earned rewards within its window
+# of training time, the time observed and the saved benchmark, with no
+# verdict; None when the procedure has no benchmark. Phase 3 and Free
+# summaries have the same contents as in v16.
+SCHEMA_VERSION = 17
 
 # Both inputs are measured from the Phase 3 arm edge, not Session Start (see the
 # module docstring + docs/future-work.md FW-0028); recorded so a reader knows what
@@ -242,6 +247,9 @@ class SessionSummary:
     # volume, frozen per delivery at Start; None (no ledger) keeps the
     # estimate from counts on the current curve. Not written to the JSON.
     reward_account: Optional["RewardAccount"] = None
+    # The benchmark the Rules plan saved at Start (``progression.saved_
+    # benchmark``); None when the procedure has none (docs/decisions/0310).
+    benchmark: Optional[Dict[str, Any]] = None
     generated_iso: Optional[str] = None
     schema_version: int = SCHEMA_VERSION
     scope: str = SCOPE
@@ -441,6 +449,16 @@ class SessionSummary:
                 "unknown_pulses": unknown,
                 "other_valve_pulses": int(self.other_valve_pulses)}
 
+    @property
+    def progression(self) -> Optional[Dict[str, Any]]:
+        """Earned rewards inside the saved benchmark window (Rules only;
+        docs/decisions/0310), or None with no benchmark."""
+        if self.session_mode != MODE_RULES:
+            return None
+        return progression.earned_in_window(
+            self.benchmark, self.reward_account,
+            (self.t0 or {}).get("wall"), self.training_clock)
+
     def _task_pulse_ul(self, pulse_ms: float) -> float:
         """Volume (uL) of one task reward pulse on the session's (port, liquid)
         curve (docs/decisions/0238)."""
@@ -480,6 +498,7 @@ class SessionSummary:
         }
         if self.session_mode == MODE_RULES:
             out["session_limit"] = self.session_limit
+            out["progression"] = self.progression
         if self.training_clock is not None:
             out["training_clock"] = self.training_clock
         return out
@@ -533,6 +552,9 @@ class SessionSummary:
                          f"{'s' if len(ports) > 1 else ''}")
             lines.append(f"  Water (est): {_rules_water_str(self.estimated_water)}")
             lines.append(f"  Limit:       {_limit_line(self.session_limit)}")
+            earned = progression.text(self.progression)
+            if earned:
+                lines.append(f"  Earned in window: {earned}")
         elif self.session_mode == MODE_FREE:
             # No task: only the water given by hand (docs/decisions/0284).
             lines.append("")
@@ -595,6 +617,7 @@ def build_summary(*, session_id: str, animal: str,
                   session_limit: Optional[Dict[str, Any]] = None,
                   training_clock: Optional[Dict[str, Any]] = None,
                   reward_account: Optional["RewardAccount"] = None,
+                  benchmark: Optional[Dict[str, Any]] = None,
                   generated_iso: Optional[str] = None) -> SessionSummary:
     """Build a :class:`SessionSummary` from the session metadata + the two frozen
     stat readouts, plus the folded task ``params``, the operator ``notes``
@@ -618,7 +641,8 @@ def build_summary(*, session_id: str, animal: str,
     no task water, scope "Session Start to Stop" (docs/decisions/0284). The
     default is a Phase 3 summary, unchanged. ``reward_account`` is the
     recording's classified delivery ledger: when given, task water is its
-    supported volume (docs/decisions/0309).
+    supported volume (docs/decisions/0309). ``benchmark`` is the Rules
+    plan's saved benchmark (docs/decisions/0310).
     ``generated_iso`` defaults to now (the moment the summary was built)."""
     mode = str(session_mode or MODE_PHASE3)
     return SessionSummary(
@@ -644,6 +668,7 @@ def build_summary(*, session_id: str, animal: str,
         water_target=dict(water_target) if water_target else None,
         restart_water=dict(restart_water) if restart_water else None,
         reward_account=reward_account,
+        benchmark=dict(benchmark) if benchmark else None,
         generated_iso=generated_iso or now_iso(timespec="seconds"))
 
 

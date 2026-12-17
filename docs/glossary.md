@@ -45,6 +45,13 @@ recordings and labels it `test`, so the session list, integrity check, water
 total and DLC leave it out. See ADR-0254 and
 [`operator-runbook.md`](operator-runbook.md).
 
+### Benchmark (shaping)
+A reference figure saved with a Guided or Independent shaping plan at Start,
+initially at least 105 earned rewards within 45 training minutes. It is not a
+limit and not a pass mark: the session summary shows how many earned rewards
+fell in that window and how much of it was observed, and the operator decides
+whether the rat moves on. See ADR-0310 and design §7.
+
 ### Behavioural mode (mode decomposition)
 A named *style* of behaving that an animal falls into for a stretch of trials —
 e.g. *disengaged*, *side-bias* (keeps picking one arm), *alternating* (keeps

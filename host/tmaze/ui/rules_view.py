@@ -92,7 +92,7 @@ from tmaze.core.rules_engine import (
 )
 from tmaze.core import rules_defaults, rules_tab
 from tmaze.core.records import animals, file_mtime
-from tmaze.core.reward import reward_accounting, reward_volume, shaping_limit
+from tmaze.core.reward import progression, reward_accounting, reward_volume, shaping_limit
 from tmaze.core.session import session_start, settings_switch, task_summary
 from tmaze.core.session import session_plan, session_preview
 from tmaze.ui.session_preview_view import PreviewPanel, shaping_summary
@@ -263,6 +263,8 @@ class RulesControlView(VisionActuator):
         # bind; same lock.
         self._session_rewarded = False
         self._session_first_pulses = 0
+        # The plan's benchmark saved at bind (docs/decisions/0310); same lock.
+        self._session_benchmark = None
         # The bound recording's session limit (docs/decisions/0273): the
         # active profile's, fixed at bind, counted and checked under the same
         # lock. Kept after release so Stop's summary can read it.
@@ -424,6 +426,8 @@ class RulesControlView(VisionActuator):
                 self._session_pulses = []
                 self._session_rewarded = False
                 self._session_first_pulses = 0
+                self._session_benchmark = progression.saved_benchmark(
+                    self._run.prepared.proposed.values().get("guidance"))
                 self._limit.start(limit_cfg, float(t0) if t0 is not None
                                   else time.monotonic())
                 self._paused = False
@@ -650,13 +654,14 @@ class RulesControlView(VisionActuator):
     def summary_inputs(self, ctx) -> dict:
         with self._log_lock:
             first = self._session_first_pulses
+            benchmark = self._session_benchmark
             limit = self._limit.summary_block()
             cutoff = self._stop_at
             clock = self._limit.clock_record(
                 cutoff["mono"] if cutoff else time.monotonic())
         return task_summary.rules_summary_kwargs(
             self.session_reward_pulses(), first_reward_pulses=first,
-            session_limit=limit, training_clock=clock)
+            session_limit=limit, training_clock=clock, benchmark=benchmark)
 
     def set_intervention_sink(self, cb) -> None:
         """Attach (or clear) the Session panel's enqueue-only note sink; a

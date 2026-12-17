@@ -43,10 +43,12 @@ Stdlib only. Headless tests: python -m unittest tests.test_reward_accounting
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from tmaze.core.reward import deliveries as dl
 from tmaze.core.reward.first_reward import REASON_FIRST_REWARD
+from tmaze.core.timeutil import receipt_iso
 
 EARNED_REASONS = ("prime", "phase3_prime")
 FREE_REASONS = (REASON_FIRST_REWARD,)
@@ -104,6 +106,11 @@ class RewardAccount:
     unreadable: int = 0
     # Task reasons this module does not know: not counted as events.
     unknown_reasons: List[str] = field(default_factory=list)
+    # Send time (epoch s) of each earned event, None when unreadable; the
+    # benchmark window places them on training time (docs/decisions/0310).
+    earned_walls: List[Optional[float]] = field(default_factory=list)
+    # Earned grants whose command failed, was uncertain, held or stopped.
+    earned_not_sent: int = 0
 
     @property
     def reward_events(self) -> int:
@@ -130,6 +137,14 @@ class _Row:
     ack: str
     ul: Optional[float]
     liquid: str
+    wall: Optional[float] = None
+
+
+def _wall(iso) -> Optional[float]:
+    try:
+        return datetime.fromisoformat(str(iso).strip()).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 def _read(row) -> Optional[_Row]:
@@ -139,7 +154,9 @@ def _read(row) -> Optional[_Row]:
             return _Row(row.source, row.reason, int(row.port), int(row.sol),
                         row.outcome or "", row.ack or "",
                         None if row.ul is None or not row.calibrated else float(row.ul),
-                        row.liquid or "")
+                        row.liquid or "",
+                        # As saved (ms), so live and saved ledgers agree.
+                        None if row.wall is None else _wall(receipt_iso(row.wall)))
         ul_text = str(row.get("ul") or "").strip()
         calibrated = str(row.get("calibrated") or "").strip() == "1"
         return _Row(str(row.get("source") or "").strip(),
@@ -148,7 +165,8 @@ def _read(row) -> Optional[_Row]:
                     str(row.get("outcome") or "").strip(),
                     str(row.get("ack") or "").strip(),
                     float(ul_text) if ul_text and calibrated else None,
-                    str(row.get("liquid") or "").strip())
+                    str(row.get("liquid") or "").strip(),
+                    _wall(row.get("host_iso")))
     except (AttributeError, TypeError, ValueError):
         return None
 
@@ -195,6 +213,9 @@ def _count_event(out: RewardAccount, r: _Row) -> None:
     if r.reason in EARNED_REASONS:
         if r.outcome == dl.SENT:
             out.earned += 1
+            out.earned_walls.append(r.wall)
+        elif r.outcome in (dl.UNCERTAIN, dl.FAILED, dl.STOPPED, dl.BACKSTOP):
+            out.earned_not_sent += 1
     elif r.reason in FREE_REASONS:
         if r.outcome == dl.SENT:
             out.free += 1

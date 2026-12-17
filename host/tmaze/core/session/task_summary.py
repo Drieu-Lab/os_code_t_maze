@@ -140,14 +140,16 @@ def phase3_summary_kwargs(*, snapshot, t0_iso: Optional[str], locomotor,
 def rules_summary_kwargs(pulses: List[tuple],
                          first_reward_pulses: int = 0,
                          session_limit: Optional[dict] = None,
-                         training_clock: Optional[dict] = None) -> Dict[str, Any]:
+                         training_clock: Optional[dict] = None,
+                         benchmark: Optional[dict] = None) -> Dict[str, Any]:
     """A Rules Shaping session's summary arguments: the rule-fired pulses
     counted between Start and Stop, named on the port the rules fired on (the
     first pulse's; each pulse is still converted on its own port's curve), or
     the reward well when none fired (docs/decisions/0245). ``first_reward_
     pulses`` is how many of them were the profile's one-off first reward and
     its top-ups (docs/decisions/0272); ``session_limit`` is the recording's
-    shaping limit block, or None (docs/decisions/0273)."""
+    shaping limit block, or None (docs/decisions/0273); ``benchmark`` the
+    plan's saved benchmark, or None (docs/decisions/0310)."""
     pulses = list(pulses)
     out = {
         "reward_port": pulses[0][0] if pulses else CENTER_PORT,
@@ -158,6 +160,8 @@ def rules_summary_kwargs(pulses: List[tuple],
     }
     if training_clock is not None:
         out["training_clock"] = training_clock
+    if benchmark is not None:
+        out["benchmark"] = benchmark
     return out
 
 
