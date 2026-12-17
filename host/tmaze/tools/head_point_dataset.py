@@ -207,6 +207,9 @@ def _test_set(args) -> None:
             continue
         if args.sessions and sid not in args.sessions:
             continue
+        if OT.video_problem(bundle):
+            print(f"{sid}: skipped - {OT.video_problem(bundle)}", file=sys.stderr)
+            continue
         settings, tracker, background = _setup(bundle)
         if background is None:
             continue
@@ -283,6 +286,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             bundle = max(bundles, key=len)
             sid = os.path.basename(bundle)
             if args.sessions and sid not in args.sessions:
+                continue
+            if OT.video_problem(bundle):
+                print(f"{sid}: skipped - {OT.video_problem(bundle)}", file=sys.stderr)
                 continue
             _train_session(sid, pred_csv, bundle, args)
     return 0

@@ -21,8 +21,10 @@ from tmaze.core.phase3.phase3_log_reader import _parse_header
 from tmaze.core.records import parse_commented_csv
 from tmaze.core.reward import valve_liquids
 from tmaze.core.reward import deliveries, delivery_check
-from tmaze.core.session import manual_pulse_log, session_serial, settings_evidence
-from tmaze.core.session.bundle_audit import BundleInputs, StreamFile, rebase_stream
+from tmaze.core.session import (manual_pulse_log, recording_layout, session_serial,
+                                settings_evidence)
+from tmaze.core.session.bundle_audit import (BundleInputs, SegmentData, StreamFile,
+                                             rebase_stream)
 from tmaze.core.session.session_config import sha256_file
 from tmaze.core.sync import spans
 
@@ -179,4 +181,37 @@ def load_inputs(bundle: str) -> BundleInputs:
         if times:
             b.sidecar_span_s = (min(times), max(times))
     b.camera_stats = _json(os.path.join(bundle, "video", f"{sid}_camera_stats.json"))
+    b.start_problem = recording_layout.start_not_confirmed_in(bundle)
+    _load_layout(b, bundle)
     return b
+
+
+def _load_layout(b: BundleInputs, bundle: str) -> None:
+    """Format 12+: every declared video segment and the tracking file
+    (docs/decisions/0314). An older bundle leaves both empty."""
+    layout = recording_layout.from_manifest(b.manifest)
+    if not layout.declared:
+        return
+    for seg in layout.segments:
+        d = SegmentData(seg.n)
+        for key in ("video", "sidecar", "camera_stats", "dlc_head"):
+            rel = getattr(seg, key)
+            if rel and not os.path.isfile(recording_layout.resolve(bundle, rel)):
+                d.missing.append(key)
+        if seg.sidecar:
+            text = _text(recording_layout.resolve(bundle, seg.sidecar))
+            if text:
+                _header, frames = spans.parse_sidecar_csv(text.splitlines())
+                d.sidecar_rows = len(frames)
+                times = [f.host_unix_s for f in frames if f.host_unix_s is not None]
+                if times:
+                    d.sidecar_span_s = (min(times), max(times))
+        if seg.camera_stats:
+            d.camera_stats = _json(recording_layout.resolve(bundle, seg.camera_stats))
+        b.segments.append(d)
+    if layout.tracking:
+        expected, inside = rebase_stream(layout.tracking, bundle, b.folder_id)
+        if inside and os.path.isfile(expected):
+            text = _text(expected)
+            b.tracking_times = recording_layout.tracking_times(text.splitlines())[1] \
+                if text is not None else []

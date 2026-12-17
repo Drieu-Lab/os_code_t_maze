@@ -482,6 +482,9 @@ def _main_video(args) -> int:
         sid = os.path.basename(bundle)
         if args.sessions and sid not in args.sessions:
             continue
+        if OT.video_problem(bundle):
+            print(f"{sid}: skipped - {OT.video_problem(bundle)}", file=sys.stderr)
+            continue
         summaries, dir_summaries = _run_video(sid, pred_csv, bundle, out, args.min_likelihood,
                                               args.max_frames, wanted, learned)
         cm = cm or _cm_per_px(bundle)
@@ -520,6 +523,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not OT.is_bundle(bundle):
             print(f"no rig bundle for {sid} under {args.recordings_root}; skipped",
                   file=sys.stderr)
+            continue
+        if OT.video_problem(bundle):
+            print(f"{sid}: skipped - {OT.video_problem(bundle)}", file=sys.stderr)
             continue
         sessions.append((sid, d, bundle))
     if not sessions:

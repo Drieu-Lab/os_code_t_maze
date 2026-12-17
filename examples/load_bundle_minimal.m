@@ -74,6 +74,16 @@ if isfield(b.streams, 'sync_clock_fit')
     b.clock_fit = load_clock_fit(b.streams.sync_clock_fit);
 end
 
+% From format 12 a session can have no video or several video segments
+% (docs/decisions/0314); camera_sidecar is then segment 1 only, never the
+% whole session. Empty for an older bundle (its one video is video/<id>.mp4).
+b.has_video_block = isfield(manifest, 'video') && isstruct(manifest.video) ...
+    && isfield(manifest.video, 'segments');
+b.video_segments = [];
+if b.has_video_block
+    b.video_segments = manifest.video.segments;
+end
+
 print_summary(b);
 end
 
@@ -563,6 +573,12 @@ if ~isempty(fit)
         fprintf(['  WARNING: the serial file has %d segment(s) by this script''s ' ...
                  'count but the clock fit lists %d; trust the clock fit''s list\n'], ...
                 max([b.serial.segment; 0]) + 1, numel(fit.bounds));
+    end
+end
+if b.has_video_block
+    fprintf('video segments: %d\n', numel(b.video_segments));
+    if numel(b.video_segments) > 1
+        fprintf('  WARNING: the video sidecar below is segment 1 only, not the whole session\n');
     end
 end
 if isempty(b.camera_sidecar)

@@ -160,6 +160,7 @@ criteria).
 | [FW-0111](#fw-0111-check-the-rosters-stamp-without-reading-the-whole-file-each-poll) | Check the roster's stamp without reading the whole `animals.json` at each Rules-tab poll | `ui/rules_view.py` (`_preview_registry`) | Proposed |
 | [FW-0112](#fw-0112-give-a-tab-arm-the-roster-volume-for-a-rule-type-with-no-editor-boxes) | Give a Tab arm the roster volume for a rule type with no editor boxes | `ui/rules_view.py`, `core/rules_tab.py` | Proposed |
 | [FW-0116](#fw-0116-flag-differing-copies-of-a-session-and-a-disputed-animal) | Flag differing copies of one session ID across recordings roots, and a bundle whose files disagree on the animal, and withhold their numbers from daily totals | `core/session/session_registry.py`, `core/session/bundle_audit.py` | Proposed |
+| [FW-0117](#fw-0117-offline-tools-for-sessions-with-several-video-segments) | Offline tools (clock fit, re-tracking, DLC, frame picking, head-point tools, workbench) for sessions with several video segments; they refuse such sessions today (ADR-0314) | `tools/sync_fit.py`, `core/offline_track.py`, `tools/dlc_offline.py`, `ui/offline_workbench.py` | Proposed |
 
 ## Entries
 
@@ -4948,6 +4949,47 @@ records.
 on archive copies that may have been repaired (FW-0092).
 
 **ADR needed?** Yes, extending ADR-0311's `history_flag` values.
+
+### FW-0117: Offline tools for sessions with several video segments
+
+- **Status:** Proposed
+- **Date added:** 2026-12-17
+- **Author / Agent:** Agent (Cursor) on behalf of Céline Drieu
+- **Area / modules:** `host/tmaze/tools/sync_fit.py`,
+  `host/tmaze/core/offline_track.py` + `tools/offline_track.py`,
+  `tools/dlc_offline.py`, `tools/dlc_pick_frames.py`,
+  `tools/head_point_eval.py`, `tools/head_point_dataset.py`,
+  `ui/offline_workbench.py`, `core/session/recording_layout.py`
+- **Related ADRs:** [ADR-0314](decisions/0314-video-segments-tracking-file-and-their-readers.md),
+  [ADR-0153](decisions/0153-led-fiducial-auto-roi.md), [ADR-0211](decisions/0211-offline-tracking-of-recorded-video.md),
+  [ADR-0226](decisions/0226-derived-data-folder.md)
+
+**Motivation / context.** Deferred from WP-DC12a. From format 12 a session
+may have several video segments (video turned off and on, or a lost segment
+recovered by DC14). Today each of these tools handles one video, and
+ADR-0314 makes them refuse a segmented session rather than treat segment 1
+as the session. The default session stays one segment, and behaviour lines up
+with tracking through the tracking file without a video, so nothing is
+blocked until the first segmented session needs fitting, re-tracking or DLC.
+
+**Sketch of approach.** Per tool, loop over `recording_layout.from_manifest`
+segments. `sync_fit`: fit each segment's LED flashes (one clock fit with a
+per-segment frame offset, or one fit per segment; decide with real data).
+Offline tracking and DLC: one output per segment named after its stem
+(`<id>_vNN_...`), and DLC's done-markers per segment. Frame picking and the
+head-point tools: draw from all segments with the segment number in the
+frame reference. Workbench: a segment chooser.
+
+**Evaluation / acceptance.** A synthetic two-segment bundle with a gap: each
+tool produces per-segment outputs whose frame times land on the right host
+times; a one-segment session's outputs are unchanged byte for byte.
+
+**Effort / risk.** Medium; offline code only. Main risk is the clock fit
+across a gap with few LED flashes in a short segment.
+
+**Open questions.** One clock fit per session or per segment.
+
+**ADR needed?** Yes, per tool or one shared ADR extending ADR-0314.
 
 ## Completed
 

@@ -32,7 +32,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from tmaze.core import dlc_frame_pick as P
 from tmaze.core.dlc_head import HEAD_PART
 from tmaze.core.maze_state import ZoneMap
-from tmaze.core.offline_track import find_video
+from tmaze.core.offline_track import find_video, video_problem
 
 DETAIL_PARTS = ("nose", "right_ear", "left_ear", HEAD_PART, "neck", "mid_spine_neck")
 
@@ -153,6 +153,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for sid in a.session:
         bundle = bundles.get(sid)
         video = find_video(bundle, sid) if bundle else None
+        why = video_problem(bundle) if bundle else ""
+        if why:
+            print(f"{sid}: skipped - {why}")
+            continue
         if not video or not os.path.isfile(os.path.join(bundle, "video", sid + "_dlc_head.csv")):
             print(f"{sid}: no bundle / video / _dlc_head.csv - skipped")
             continue

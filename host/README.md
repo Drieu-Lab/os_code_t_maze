@@ -135,7 +135,8 @@ and Tk. Each module's docstring has the details.
 | `session_summary.py`, `session_notes.py`, `session_timer.py` | Behavioural summary (task water from the delivery ledger, ADR-0309), operator notes log, and session timer (ADR-0071, 0074). |
 | `session_registry.py` | The cross-session index `session_registry.csv`; excludes attempts marked `START_FAILED.txt` (ADRs 0081, 0297). |
 | `session_detail.py` | One session as shown in the Records Manager. |
-| `bundle_audit.py`, `bundle_audit_inputs.py` | Read-only integrity checks inside each bundle (ADR-0204). |
+| `bundle_audit.py`, `bundle_audit_inputs.py` | Read-only integrity checks inside each bundle, including video segments, coverage gaps, the tracking file and failed Starts (ADR-0204, 0314). |
+| `recording_layout.py` | The one reader of a bundle's video segments, tracking file and failed-Start markers; tools that handle one video ask it and refuse segmented sessions (ADR-0314). |
 
 | `core/records/` | What it is for |
 |--------|----------------|

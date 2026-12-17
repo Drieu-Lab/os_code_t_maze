@@ -979,6 +979,16 @@ The operator declares what each valve holds on the Task tab's **Liquids...**
 grid; only the task valve's liquid sizes the reward, and every bundle records
 the grid in `config/valve_liquids.json`. See ADR-0306.
 
+### Video segment / video coverage
+A **video segment** is one continuous stretch of saved video inside a session,
+with its own video file, frame file (sidecar) and start and end times. A
+session can have none, one or several; segment 1 is `video/<id>.mp4`, later
+ones `video/<id>_v02.mp4` and so on. **Coverage** is which parts of the
+session have video. Turning video off on purpose is a coverage choice and the
+session continues; losing video the operator asked for is a fault, and the
+manifest records which it was (`started_by` / `ended_by`). Positions for the
+whole session live in the tracking file, not in a video. See ADR-0314.
+
 ### Watchdog
 Code whose only job is to notice that something has stopped working and raise the
 alarm. The [broker](#broker)'s watchdog uses a

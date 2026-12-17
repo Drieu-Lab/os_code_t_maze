@@ -9,7 +9,8 @@ itself. The streams of one session record the same events more than once - a
 reward is a trial-CSV row, a ``REWARD`` echo in the serial capture and a count
 in the summary - so they can be reconciled (docs/decisions/0204):
 
-- ``files``     every stream the manifest lists exists, inside its own bundle;
+- ``files``     every stream the manifest lists exists, inside its own bundle,
+                and the folder is not an unconfirmed Start (ADR-0297);
 - ``config``    each snapshotted config file still matches its SHA-256;
 - ``identity``  the session id / animal agree across manifest, trial CSV,
                 serial capture, video sidecar and animal state;
@@ -26,7 +27,10 @@ in the summary - so they can be reconciled (docs/decisions/0204):
 - ``serial``    no lines dropped by the firmware (``TXDROP``), no silences
                 longer than the liveness probe allows, no firmware clock jumps;
 - ``summary``   the summary's counts equal the trial CSV's;
-- ``video``     frames lost by the camera, the sidecar covers the session.
+- ``video``     frames lost by the camera, the sidecar covers the session; from
+                format 12 per declared segment, with each gap between segments
+                and its reason (off by choice, lost, unknown; ADR-0314);
+- ``tracking``  from format 12, the tracking file covers the session.
 
 ``bundle_audit_inputs`` reads the files into ``BundleInputs``; nothing here
 touches the disk, so a check that fails is testable from a dict. A check whose
@@ -56,6 +60,7 @@ from tmaze.core.phase3.phase3_config import to_trial_config
 from tmaze.core.reward import (
     delivery_check, reward_accounting, shaping_limit, valve_liquids)
 from tmaze.core.reward.reward_calibration import TASK_VALVE, normalize_port
+from tmaze.core.session import recording_layout
 from tmaze.core.session.settings_used import rows_to_nested
 from tmaze.core.session.session_meta import (MODE_FREE, MODE_PASSIVE,
                                              MODE_PHASE3, MODE_RULES,
@@ -88,11 +93,15 @@ MANUAL_OPERATOR_ONLY_FROM = 5
 VIDEO_COVER_SLACK_S = 5.0
 # Frames the camera lost above this fraction are a warning; below, a note.
 LOST_FRAMES_WARN = 0.01
+# A stretch longer than this with no tracking row is a tracking gap. The same
+# slack as the video edges above: the tracker runs at the camera's ~30 fps, so
+# a 5 s hole is a stopped camera or tracker, not ordinary jitter (ADR-0314).
+TRACKING_GAP_S = VIDEO_COVER_SLACK_S
 # The Rules Shaping event CSV's manifest stream (docs/decisions/0244).
 RULES_TASK_STREAM = "rules_task"
 # Streams whose file must be non-empty (notes / excursions may legitimately be).
 MUST_HAVE_DATA = ("phase3_task", RULES_TASK_STREAM, "serial_full", "camera_video",
-                  "camera_sidecar")
+                  "camera_sidecar", recording_layout.TRACKING_STREAM)
 # The task file each session mode must list (docs/decisions/0244): a Passive
 # session and a Free Recording (docs/decisions/0284) run no task. An unknown
 # mode is checked like a Phase 3 one.
@@ -120,6 +129,17 @@ class StreamFile:
     size: Optional[int]      # bytes (None = not found)
     inside: bool             # the path names this bundle's folder
     relocated: bool = False  # found only by re-rooting an absolute path
+
+
+@dataclass
+class SegmentData:
+    """One declared video segment as the shell found it (format 12+,
+    docs/decisions/0314). ``missing`` names the declared files not on disk."""
+    n: int
+    sidecar_rows: Optional[int] = None
+    sidecar_span_s: Optional[Tuple[float, float]] = None
+    camera_stats: Optional[dict] = None
+    missing: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -156,6 +176,12 @@ class BundleInputs:
     settings_error: Optional[str] = None
     settings_unknown: bool = False  # no identifiable format (ADR-0288)
     plan: Optional[dict] = None  # verified prepared settings only (ADR-0292)
+    # Why this folder is an unconfirmed Start ("" = it is not; ADR-0297).
+    start_problem: str = ""
+    # Format 12+ only (docs/decisions/0314): every declared video segment, and
+    # the tracking file's row times (None = no tracking file was read).
+    segments: List[SegmentData] = field(default_factory=list)
+    tracking_times: Optional[List[float]] = None
 
     @property
     def tags(self) -> SessionTags:
@@ -941,23 +967,112 @@ def check_summary(b: BundleInputs, sid: str) -> List[Issue]:
     return out
 
 
-def check_video(b: BundleInputs, sid: str, t0_s, t_end_s) -> Tuple[List[Issue], Optional[str]]:
-    if b.sidecar_rows is None and b.camera_stats is None:
-        return [], "no video sidecar / camera stats"
+def _frame_issues(stats: Optional[dict], rows: Optional[int], sid: str,
+                  tag: str = "", what: str = "the camera") -> List[Issue]:
+    """Saved frames vs sidecar rows, and frames the camera lost."""
     out = []
-    c = (b.camera_stats or {}).get("counters_this_recording") or (b.camera_stats or {}).get("counters") or {}
+    c = (stats or {}).get("counters_this_recording") or (stats or {}).get("counters") or {}
     saved = c.get("saved")
-    if isinstance(saved, int) and b.sidecar_rows is not None and saved != b.sidecar_rows:
-        out.append(_issue("video", ERROR, sid, "sidecar_rows",
-                          f"the camera saved {saved} frames but the sidecar lists {b.sidecar_rows}"))
+    if isinstance(saved, int) and rows is not None and saved != rows:
+        out.append(_issue("video", ERROR, sid, "sidecar_rows" + tag,
+                          f"{what} saved {saved} frames but the sidecar lists {rows}"))
     lost = sum(c.get(k) or 0 for k in ("src_drops", "incomplete", "queue_drops"))
     grabbed = c.get("grabbed")
     if lost and isinstance(grabbed, int) and grabbed:
         frac = lost / (grabbed + (c.get("src_drops") or 0))
-        out.append(_issue("video", WARNING if frac >= LOST_FRAMES_WARN else NOTE, sid, "lost_frames",
-                          f"{lost} frames lost by the camera ({frac:.2%}: "
+        out.append(_issue("video", WARNING if frac >= LOST_FRAMES_WARN else NOTE, sid, "lost_frames" + tag,
+                          f"{lost} frames lost by {what} ({frac:.2%}: "
                           + ", ".join(f"{k} {c.get(k) or 0}" for k in ("src_drops", "incomplete", "queue_drops"))
                           + ")"))
+    return out
+
+
+# What a gap between video segments means, by the reason recorded at its edge:
+# the next segment's started_by for the gap before the first segment, else the
+# previous segment's ended_by (blank = nothing recorded why).
+_GAP_TEXT = {
+    "operator": "video was off by choice",
+    "lost": "video was lost",
+    "start": "no video although it was requested at Start",
+    "stop": "no video: the last segment ended before Stop",
+    "recovery": "no video before the recovered segment",
+    "unknown": "no video, and nothing recorded why",
+}
+
+
+def _check_segments(b: BundleInputs, sid: str, layout, t0_s, t_end_s) -> List[Issue]:
+    """Format 12+: each declared segment's files and frames, then each gap in
+    coverage with its reason (docs/decisions/0314)."""
+    out = []
+    if layout.problem:
+        return [_issue("video", ERROR, sid, "layout",
+                       f"the manifest's video block is unreadable: {layout.problem}")]
+    if not layout.segments:
+        if layout.requested:
+            return [_issue("video", ERROR, sid, "none",
+                           "video was requested but no segment was saved")]
+        return [_issue("video", NOTE, sid, "off", "video was off for the whole session")]
+    data = {d.n: d for d in b.segments}
+    listed = {s.path.replace("\\", "/") for s in b.streams}
+    spans = []
+    for seg in layout.segments:
+        d = data.get(seg.n) or SegmentData(seg.n)
+        for key in d.missing:
+            if (getattr(seg, key, None) or "").replace("\\", "/") not in listed:
+                out.append(_issue("files", ERROR, sid, f"missing:segment{seg.n}:{key}",
+                                  f"video segment {seg.n}'s {key} file is missing"))
+        out += _frame_issues(d.camera_stats, d.sidecar_rows, sid, f":{seg.n}",
+                             f"video segment {seg.n}")
+        if not seg.ended_by:
+            out.append(_issue("video", WARNING, sid, f"unclosed:{seg.n}",
+                              f"video segment {seg.n} has no recorded end: it may "
+                              "not have closed cleanly"))
+        span = d.sidecar_span_s or (None, None)
+        spans.append((seg.start_s if seg.start_s is not None else span[0],
+                      seg.end_s if seg.end_s is not None else span[1]))
+    edges = [(t0_s, layout.segments[0].started_by or "unknown")]
+    for k, seg in enumerate(layout.segments):
+        edges.append((spans[k][0], None))
+        edges.append((spans[k][1], seg.ended_by or "unknown"))
+    edges.append((t_end_s, None))
+    # Pairs (gap start, its reason) .. (gap end): before, between and after.
+    for k in range(0, len(edges), 2):
+        (a, reason), (z, _) = edges[k], edges[k + 1]
+        if a is None or z is None or z - a <= VIDEO_COVER_SLACK_S:
+            continue
+        sev = NOTE if reason == "operator" else WARNING
+        out.append(_issue("video", sev, sid, f"gap:{k // 2}:{reason}",
+                          f"{_GAP_TEXT.get(reason, _GAP_TEXT['unknown'])} from "
+                          f"{a - t0_s:.0f} s to {z - t0_s:.0f} s after Start"
+                          if t0_s is not None else _GAP_TEXT.get(reason, "")))
+    return out
+
+
+def check_tracking(b: BundleInputs, sid: str, layout, t0_s, t_end_s) -> List[Issue]:
+    """Format 12+: the tracking file exists and covers Start..Stop. Older
+    bundles have no tracking file by design, so nothing is checked."""
+    if not layout.declared:
+        return []
+    if layout.tracking is None:
+        return [_issue("tracking", ERROR, sid, "missing",
+                       "the manifest lists no tracking file")]
+    if b.tracking_times is None:
+        return []          # listed but not found: check_files reports it
+    if not b.tracking_times:
+        return [_issue("tracking", ERROR, sid, "empty", "the tracking file has no readable rows")]
+    return [_issue("tracking", WARNING, sid, f"gap:{a - t0_s:.0f}" if t0_s is not None else "gap",
+                   f"no tracking from {a - t0_s:.0f} s to {z - t0_s:.0f} s after Start")
+            for a, z in recording_layout.gaps(b.tracking_times, t0_s, t_end_s, TRACKING_GAP_S)
+            if t0_s is not None]
+
+
+def check_video(b: BundleInputs, sid: str, t0_s, t_end_s) -> Tuple[List[Issue], Optional[str]]:
+    layout = recording_layout.from_manifest(b.manifest)
+    if layout.declared:
+        return _check_segments(b, sid, layout, t0_s, t_end_s), None
+    if b.sidecar_rows is None and b.camera_stats is None:
+        return [], "no video sidecar / camera stats"
+    out = _frame_issues(b.camera_stats, b.sidecar_rows, sid)
     if b.sidecar_span_s and t0_s is not None:
         first, last = b.sidecar_span_s
         if first > t0_s + VIDEO_COVER_SLACK_S:
@@ -977,6 +1092,10 @@ def audit_bundle(b: BundleInputs) -> BundleAudit:
     t0_s = _wall((b.manifest or {}).get("t0"))
     t_end_s = _wall((b.manifest or {}).get("t_end"))
     res = BundleAudit(sid, t0_s=t0_s, t_end_s=t_end_s)
+    if b.start_problem:
+        res.issues.append(_issue("files", ERROR, sid, "start_not_confirmed",
+                                 f"not a session: {b.start_problem} (preserved evidence "
+                                 "of a failed Start; docs/decisions/0297)"))
     if b.manifest is None:
         res.issues.append(_issue("files", ERROR, sid, "manifest", "no readable session manifest"))
     res.issues += check_files(b, sid)
@@ -1032,6 +1151,8 @@ def audit_bundle(b: BundleInputs) -> BundleAudit:
     res.issues += issues
     if why:
         res.not_checked["video"] = why
+    res.issues += check_tracking(b, sid, recording_layout.from_manifest(b.manifest),
+                                 t0_s, t_end_s)
     return res
 
 

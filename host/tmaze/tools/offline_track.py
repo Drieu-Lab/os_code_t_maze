@@ -16,6 +16,10 @@ unless ``--no-blocker``. Every slider/tolerance from the live Tracking tab can b
 changed with ``--set key=value`` or ``--params-file``; ``--list-params`` lists
 them. See docs/decisions/0211.
 
+A failed-Start folder (``START_FAILED.txt`` / ``UNPUBLISHED.json``) is never
+tracked, and a session with several video segments is skipped with the reason:
+this tool tracks one video as the whole session (docs/decisions/0314).
+
 Run (env ``drieu_t_maze``, any directory):
 
     python -m tmaze.tools.offline_track <bundle_dir>
@@ -44,6 +48,7 @@ from dataclasses import asdict
 from typing import List, Optional, Sequence
 
 from tmaze.core import offline_track as OT
+from tmaze.core.session import recording_layout
 from tmaze.paths import host_dir
 
 
@@ -212,6 +217,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     bundles: List[str] = []
     for b in args.bundles:
+        failed = recording_layout.start_not_confirmed_in(b)
+        if failed:
+            # Preserved evidence: never write tracking output into it (ADR-0297).
+            print(f"error: not a session ({failed}): {b}", file=sys.stderr)
+            return 2
         if not OT.is_bundle(b):
             print(f"error: not a session bundle (no video/<id>.mp4|.mkv): {b}",
                   file=sys.stderr)

@@ -494,6 +494,18 @@ def _load_json(path: Optional[str]) -> Dict[str, Any]:
         return json.load(fh)
 
 
+def video_segments(manifest: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The session's video segments from the manifest's ``video`` block
+    (format 12+, docs/decisions/0314), or None for an older bundle, whose one
+    video is ``video/<id>.mp4``. A session can have no video, or several
+    segments with gaps between them; ``camera_sidecar`` is then segment 1 only,
+    so never treat it as the whole session."""
+    block = manifest.get("video")
+    if not isinstance(block, dict):
+        return None
+    return [s for s in block.get("segments") or [] if isinstance(s, dict)]
+
+
 def load_bundle(bundle_dir: str) -> Dict[str, Any]:
     """Read every stream that exists in ``bundle_dir``; missing ones are None."""
     bundle_dir = os.path.abspath(bundle_dir)
@@ -506,6 +518,7 @@ def load_bundle(bundle_dir: str) -> Dict[str, Any]:
         # Absent label keys (every Cohort 1 bundle) mean a Phase 3 task session.
         "session_mode": manifest.get("session_mode") or "phase3",
         "format": _load_json(streams.get("format")),
+        "video_segments": video_segments(manifest),
     }
     out["serial"] = read_serial(streams["serial_full"]) if "serial_full" in streams else None
     if out["serial"] is not None:
@@ -558,6 +571,15 @@ def summarize(b: Dict[str, Any]) -> List[str]:
             lines.append(f"  WARNING: the serial file has {n_seg} segment(s) by this "
                          "script's count but the clock fit lists "
                          f"{len(fit['segment_bounds'])}; trust the clock fit's list")
+    segs = b.get("video_segments")
+    if segs is not None:
+        lines.append(f"video segments: {len(segs)}"
+                     + "".join(f"\n  segment {s.get('n')}: {s.get('video')} "
+                               f"(started by {s.get('started_by')}, "
+                               f"ended by {s.get('ended_by') or 'unknown'})" for s in segs))
+        if len(segs) > 1:
+            lines.append("  WARNING: the video sidecar below is segment 1 only, "
+                         "not the whole session")
     if b.get("camera_sidecar") is not None:
         header, frames = b["camera_sidecar"]
         ids = [i for i in _ints(frames, "cam_block_id") if i is not None]

@@ -28,6 +28,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from tmaze.core.session import recording_layout
 from tmaze.core.session.session_config import sha256_file
 
 TOOL_VERSION = 1
@@ -111,20 +112,32 @@ def session_id_of(bundle: str) -> str:
 
 
 def find_video(bundle: str, session_id: str) -> Optional[str]:
-    for ext in (".mp4", ".mkv"):
-        p = os.path.join(bundle, "video", session_id + ext)
-        if os.path.isfile(p):
-            return p
-    return None
+    """The session's one video, or None - also when it has several video
+    segments, which a one-video tool must not read as the whole session
+    (:func:`video_problem` says why; docs/decisions/0314)."""
+    if video_problem(bundle):
+        return None
+    return recording_layout.legacy_video_in(bundle, session_id)
+
+
+def video_problem(bundle: str) -> str:
+    """Why this folder's video cannot be tracked as one session video, or ""."""
+    return (recording_layout.start_not_confirmed_in(bundle)
+            or recording_layout.single_video_in(bundle)[1])
 
 
 def is_bundle(path: str) -> bool:
-    """A session bundle = a folder holding ``video/<id>.mp4|.mkv``."""
-    return os.path.isdir(path) and find_video(path, session_id_of(path)) is not None
+    """A session bundle = a folder holding ``video/<id>.mp4|.mkv`` that is not
+    a failed Start (docs/decisions/0297). A segmented session is still one;
+    the tools then report :func:`video_problem`."""
+    return (os.path.isdir(path)
+            and recording_layout.legacy_video_in(path, session_id_of(path)) is not None
+            and not recording_layout.start_not_confirmed_in(path))
 
 
 def find_bundles(root: str) -> List[str]:
-    """Bundles directly under ``root`` (sorted), or ``[root]`` if it is one."""
+    """Bundles directly under ``root`` (sorted), or ``[root]`` if it is one.
+    Failed-Start folders are left out."""
     if is_bundle(root):
         return [root]
     if not os.path.isdir(root):
@@ -193,10 +206,14 @@ def resolve_settings(bundle: str, overrides: Overrides = Overrides(), *,
     """Pick every input file and settings layer for one bundle.
 
     Raises ``FileNotFoundError`` when the bundle has no video or an explicitly
-    named file is missing; a missing DEFAULT (no snapshot model, no background
+    named file is missing, and ``ValueError`` (:func:`video_problem`) for a
+    failed Start or several video segments; a missing DEFAULT (no snapshot model, no background
     PNG, ...) falls back by rule and is noted instead.
     """
     sid = session_id_of(bundle)
+    why = video_problem(bundle)
+    if why:
+        raise ValueError(why)
     video = find_video(bundle, sid)
     if video is None:
         raise FileNotFoundError(f"no video ({sid}.mp4/.mkv) under "

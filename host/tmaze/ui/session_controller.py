@@ -125,6 +125,7 @@ from tmaze.core.reward import reward_volume
 from tmaze.core.reward import valve_liquids
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.session import plan_record
+from tmaze.core.session import recording_layout
 from tmaze.core.session import session_plan
 from tmaze.core.session import manual_pulse_log
 from tmaze.core.session import session_config
@@ -2414,7 +2415,8 @@ class SessionControlView:
         self._allow_uncalibrated = False
         if self._session_dir == folder and self._manifest_path and os.path.isfile(self._manifest_path):
             try:
-                os.replace(self._manifest_path, os.path.join(folder, "UNPUBLISHED.json"))
+                os.replace(self._manifest_path,
+                           os.path.join(folder, recording_layout.UNPUBLISHED))
             except OSError as error:
                 # The marker still excludes this attempt if the disk refuses.
                 runtime_errors.report("manifest", error, kind=runtime_errors.KIND_WRITE)

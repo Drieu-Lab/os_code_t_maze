@@ -92,7 +92,8 @@ from tmaze.core.cue_command import STIM_AM_NOISE, STIM_TONE
 from tmaze.core.phase3.trial_sequence import HIGH, LOW
 from tmaze.core.records import parse_commented_csv
 from tmaze.core.records.rig_log import RigLog
-from tmaze.core.session import session_meta, session_notes, settings_evidence, settings_used
+from tmaze.core.session import (recording_layout, session_meta, session_notes,
+                                settings_evidence, settings_used)
 
 # Bump when the registry CSV column set / semantics change so an offline reader
 # can branch on it (written as a leading `# schema_version=N` comment line, the
@@ -355,7 +356,7 @@ def _find_one(bundle_dir: str, subdir: str, pattern: str) -> Optional[str]:
 
 
 # --------------------------------------------------------------- discovery
-START_FAILED = "START_FAILED.txt"
+START_FAILED = recording_layout.START_FAILED
 
 
 def is_bundle(path: str) -> bool:
@@ -364,7 +365,7 @@ def is_bundle(path: str) -> bool:
         return False
     name = os.path.basename(os.path.normpath(path))
     return (os.path.isfile(os.path.join(path, f"session_{name}.json"))
-            and not os.path.exists(os.path.join(path, START_FAILED)))
+            and not recording_layout.start_not_confirmed_in(path))
 
 
 def scan(root: str) -> List[str]:

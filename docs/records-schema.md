@@ -288,6 +288,39 @@ is kept as `UNPUBLISHED.json` if it can be moved. Partial files alone never
 register a session. A published manifest does not prove Stop completed.
 No historical file or label is rewritten.
 
+Either marker also makes the bundle audit report the folder as an error
+(`files:start_not_confirmed`), and offline tracking and `sync_fit` refuse it,
+so nothing writes into the preserved folder (ADR-0314).
+
+### Video segments and the tracking file (format 12; ADR-0314)
+
+Defined in `core/session/recording_layout.py`; **written from WP-DC12b**
+(until then the rig writes format 11, one video). A session can have zero or
+more video segments. The manifest's `video` block lists them:
+
+```json
+"video": {"requested": true, "segments": [
+  {"n": 1, "video": "video/<id>.mp4", "sidecar": "video/<id>.csv",
+   "camera_stats": "video/<id>_camera_stats.json", "dlc_head": "video/<id>_dlc_head.csv",
+   "start": {"wall": 0.0, "iso": "..."}, "end": {"wall": 0.0, "iso": "..."},
+   "started_by": "start", "ended_by": "operator"},
+  {"n": 2, "video": "video/<id>_v02.mp4", "...": "...",
+   "started_by": "operator", "ended_by": "stop"}]}
+```
+
+- Segment 1 keeps the single-file names; segment *N* > 1 is `<id>_vNN.*`.
+- `started_by`: `start` / `operator` / `recovery`. `ended_by`: `stop` /
+  `operator` (video off by choice) / `lost` / `null` (nothing recorded why).
+- `tracking/<id>_tracking.csv` (stream `tracking`): `# key: value` lines, then
+  `host_unix_s, cam_block_id, cam_block_id_unwrapped, cam_timestamp,
+  video_segment, video_frame_idx` and the sidecar's `track_*` / `head_*` /
+  `task_*` columns; one row per tracker result, segment and frame blank while
+  no segment was saving.
+- A manifest without the block is an older bundle: one video, no tracking file.
+- Tools that handle one video (offline tracking, `sync_fit`, DLC offline,
+  frame picking, head-point tools, workbench) refuse a session with several
+  segments and say so (FW-0117).
+
 ### A Phase 3 bundle with a cued preset (ADR-0275)
 
 In a prepared session use the resolved `phase` in the

@@ -46,6 +46,9 @@ ADR-0154). ``--dry-run`` leaves the bundle and its manifest untouched.
 Thin shell: all pixel work is in ``tmaze.vision.led_detector`` and all matching /
 fitting in ``tmaze.core.sync``; this file only does argument parsing, bundle I/O,
 and report formatting.
+
+It fits ONE video as the whole session: a failed-Start folder or a session with
+several video segments is refused with the reason (docs/decisions/0314).
 """
 
 from __future__ import annotations
@@ -63,7 +66,7 @@ from datetime import datetime
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from tmaze.core.phase3 import bundle_format as BF
-from tmaze.core.session import session_registry, session_serial
+from tmaze.core.session import recording_layout, session_registry, session_serial
 from tmaze.core.session.session_log import SessionManifest
 from tmaze.core.sync import board_layout as BL, event_frames as EF, exclusive as EX
 from tmaze.core.sync import clockfit, led_map as LM, matching, pipeline
@@ -84,11 +87,19 @@ def bundle_id(bundle: str) -> str:
     return os.path.basename(os.path.normpath(bundle))
 
 
+class VideoLayoutUnsupported(RuntimeError):
+    """A failed Start, or a session with several video segments: this tool fits
+    one video as the whole session (docs/decisions/0314)."""
+
+
 def _video_path(bundle: str, sid: str) -> str:
-    for ext in (".mp4", ".mkv"):
-        p = os.path.join(bundle, "video", sid + ext)
-        if os.path.isfile(p):
-            return p
+    why = (recording_layout.start_not_confirmed_in(bundle)
+           or recording_layout.single_video_in(bundle)[1])
+    if why:
+        raise VideoLayoutUnsupported(why)
+    p = recording_layout.legacy_video_in(bundle, sid)
+    if p:
+        return p
     raise FileNotFoundError(f"no video ({sid}.mp4/.mkv) under {os.path.join(bundle, 'video')}")
 
 
@@ -336,6 +347,7 @@ def analyze_bundle(bundle: str, *, start_min: float = 0.0, minutes: Optional[flo
     own rate when that is too uncertain to trust (ADR-0209).
     """
     sid = bundle_id(bundle)
+    _video_path(bundle, sid)          # refuse an unsupported layout before reading
     header, frames = _read_frames(bundle, sid)
     if not frames:
         raise RuntimeError(f"no frames in the sidecar for {sid}")
@@ -1379,7 +1391,7 @@ def fit_one_bundle(bundle: str, *, refit: bool, dry_run_dir: Optional[str] = Non
         return BundleFitResult(sid, FIT_SKIPPED, "already fit (use --refit)")
     try:
         run = analyze_bundle(bundle, **fit_kwargs)
-    except PolarityUnresolved as e:
+    except (PolarityUnresolved, VideoLayoutUnsupported) as e:
         return BundleFitResult(sid, FIT_SKIPPED, str(e))
     except (FileNotFoundError, RuntimeError) as e:
         return BundleFitResult(sid, FIT_SKIPPED, f"no video/data ({e})")

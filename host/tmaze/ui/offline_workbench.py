@@ -1246,8 +1246,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not bundle:
             root.destroy()
             return 1
-    if not OT.is_bundle(bundle):
+    why = OT.video_problem(bundle) if os.path.isdir(bundle) else ""
+    if why or not OT.is_bundle(bundle):
         messagebox.showerror("Offline workbench",
+                             f"Cannot open {bundle}:\n{why}" if why else
                              f"Not a session bundle (no video/<id>.mp4|.mkv):\n{bundle}")
         root.destroy()
         return 2
