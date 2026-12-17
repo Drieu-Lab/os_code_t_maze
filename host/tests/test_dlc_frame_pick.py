@@ -55,5 +55,46 @@ class TestCandidates(unittest.TestCase):
         self.assertIs(rows[2], dlc[2])
 
 
+class TestSpatialCore(unittest.TestCase):
+    def test_cell_and_tally(self):
+        self.assertEqual(P.cell_of(43.0, 21.4, 21.5), (2, 0))
+        t = P.CellTally()
+        t.add({"head_center": 0.1, "neck": 0.9, "tail_base": None}, "HUB")
+        t.add({"head_center": 0.8, "neck": 0.9, "tail_base": 0.7}, "HUB")
+        t.add({"head_center": 0.1, "neck": 0.2, "tail_base": 0.1}, None)
+        self.assertEqual((t.frames, t.head_missed), (3, 1))
+        self.assertAlmostEqual(t.share("neck"), 2 / 3)
+        self.assertEqual(t.share("nose"), 0.0)
+        self.assertEqual(t.zone(), "HUB")
+
+    def test_allocate_is_proportional_and_capped(self):
+        self.assertEqual(P.allocate({(0, 0): 3.0, (1, 0): 1.0}, 4, cap=10), {(0, 0): 3, (1, 0): 1})
+        # The heavy square is full at 2; the rest goes to the others.
+        got = P.allocate({(0, 0): 100.0, (1, 0): 1.0, (2, 0): 1.0}, 5, cap=2)
+        self.assertEqual(got, {(0, 0): 2, (1, 0): 2, (2, 0): 1})
+        # More asked than the squares can hold: everything full, no more.
+        self.assertEqual(sum(P.allocate({(0, 0): 1.0, (1, 0): 1.0}, 9, cap=2).values()), 4)
+        self.assertEqual(P.allocate({(0, 0): 0.0}, 3, cap=2), {})
+
+    def test_animal_budgets_follow_miss_rate_with_a_floor(self):
+        got = P.animal_budgets({"600": 0.06, "601": 0.06, "602": 0.12}, 75, minimum=12)
+        self.assertEqual(sum(got.values()), 75)
+        self.assertGreater(got["602"], got["600"])
+        self.assertEqual(got["600"], got["601"])
+        got = P.animal_budgets({"600": 0.0, "602": 1.0}, 20, minimum=5)
+        self.assertEqual(got["600"], 5)
+
+    def test_spread_takes_sessions_in_turn_and_keeps_the_gap(self):
+        c = [P.FrameRef("a", 100, 0.0), P.FrameRef("a", 110, 0.1), P.FrameRef("a", 500, 0.2),
+             P.FrameRef("b", 100, 0.3)]
+        taken = []
+        got = P.spread(c, 3, min_gap=50, taken=taken)
+        self.assertEqual([(g.session, g.frame_idx) for g in got],
+                         [("a", 100), ("b", 100), ("a", 500)])
+        self.assertEqual(taken, got)
+        # A frame near one already taken in the same session is passed over.
+        self.assertEqual(P.spread([P.FrameRef("a", 120, 0.0)], 1, 50, taken), [])
+
+
 if __name__ == "__main__":
     unittest.main()
