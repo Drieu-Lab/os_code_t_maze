@@ -154,7 +154,7 @@ criteria).
 | [FW-0105](#fw-0105-rename-free-roam-now-that-it-is-the-only-mode-in-use) | Rename "Free Roam" (screen words on the PC; serial-line words at a reflash, with FW-0068): the name no longer says what the mode is for | `ui/experiment_control.py`, `ui/rules_view.py`, `ui/phase3_controller.py`, `core/session/session_start.py`, firmware, docs | Proposed |
 | [FW-0106](#fw-0106-one-water-target-sentence-for-the-summary-and-the-cap-banner) | One water-target sentence for the session summary and the cap banner (the summary keeps its own copy of `format_water_target`'s words) | `core/session/session_summary.py`, `core/phase3/session_cap.py` | Proposed |
 | [FW-0107](#fw-0107-one-shared-roster-with-a-snapshot-per-task-tab) | One shared roster with a snapshot per task tab, instead of three copies of `animals.json` in the window | `core/reward/arm_inputs.py`, `ui/phase3_controller.py`, `ui/rules_view.py`, `ui/session_controller.py` | Proposed |
-| [FW-0108](#fw-0108-the-analysis-repo-reads-the-cue-settings-from-session_settings_usedjson) | The analysis repo reads `cue.min_confidence` / `require_up_stem` from `session_settings_used.json`, not the bundle's `phase3.json` copy | `drieu_lab_analysis` `cue_latency.py` | Proposed (reproduced; WP-DC15 closes after it) |
+| [FW-0108](#fw-0108-the-analysis-repo-reads-the-cue-settings-from-session_settings_usedjson) | The analysis repo reads `cue.min_confidence` / `require_up_stem` from `session_settings_used.json`, not the bundle's `phase3.json` copy | `drieu_lab_analysis` `cue_latency.py` | Done (`drieu_lab_analysis` `6640edb`) |
 | [FW-0109](#fw-0109-draw-a-new-sequence-seed-when-the-animal-id-changes) | Draw a new sequence seed when the Animal ID changes, as the switch and the probe tick already reset | `host/tmaze/ui/phase3_controller.py` | Proposed |
 | [FW-0110](#fw-0110-a-settings-file-for-the-zone-trackers-tuning) | A settings file for the zone tracker's tuning (`MazeStateParams`: built-in, changed only by the Tracking tab, reset at each launch) | `core/maze_state.py`, `ui/experiment_control.py`, `ui/maze_state_view.py` | Proposed |
 | [FW-0111](#fw-0111-check-the-rosters-stamp-without-reading-the-whole-file-each-poll) | Check the roster's stamp without reading the whole `animals.json` at each Rules-tab poll | `ui/rules_view.py` (`_preview_registry`) | Proposed |
@@ -4754,7 +4754,7 @@ handed out by reference and then changed.
 
 ### FW-0108: The analysis repo reads the cue settings from `session_settings_used.json`
 
-- **Status:** Proposed
+- **Status:** Done 2026-12-18 in `drieu_lab_analysis` `6640edb`
 - **Date added:** 2026-12-11
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `drieu_lab_analysis` `src/tmaze_analysis/cue_latency.py`
@@ -4777,6 +4777,12 @@ and `cue.require_up_stem` False (source `tab`) while `config/phase3.json` says
 (`_dev_scratch\dc15\fw0108_repro.py`). Owner, 2026-12-18: fix it in
 `drieu_lab_analysis` as a separate change, and WP-DC15 is not closed until that
 script prints "reader uses the record (fixed)".
+
+Done 2026-12-18 in `drieu_lab_analysis` `6640edb`: `_replay_params` takes
+both keys from the record when it has a row for them, else from
+`config/phase3.json` per key; three new tests (record wins, no record, missing
+row or unreadable record). The scratch script prints "reader uses the record
+(fixed)", and a bundle without the record still gives the copy's values.
 
 **Sketch of approach.** In `_replay_params`, read
 `config/session_settings_used.json` when present (plain JSON; the analysis
