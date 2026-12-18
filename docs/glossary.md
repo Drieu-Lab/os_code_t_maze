@@ -32,8 +32,8 @@ HIGH and LOW (FAST takes the HIGH tone's side; ADR-0222).
 
 ### Arm (arming)
 Historical step that enabled automatic training separately from recording.
-In dev only **Start session** activates a task, after confirming files and
-video. A preview cannot deliver a reward. The older `armed` field is kept
+Only **Start session** activates a task, after confirming required files and
+any requested video. A preview cannot deliver a reward. The older `armed` field is kept
 for readers. See [ADR-0299](decisions/0299-start-only-activation.md) and
 the [operator runbook](operator-runbook.md).
 
@@ -604,10 +604,11 @@ dissociation of Drieu et al. 2025. Like an [intervention block](#intervention-ta
 it is *inserted on top of* the counterbalanced schedule (it doesn't consume the
 seed-deterministic left/right spine) and it is internally 5/5 balanced, but it is
 orthogonal to the debias/alternation corrections and takes priority over them.
-A probe fires **automatically** on a *correct choice*: the config gives one or more
-trial-number *windows* (e.g. trials 40–60), and the first correct choice on a
-normal trial inside an un-fired window has its reward withheld (the **trigger**
-trial, marked `probe_trigger`) and starts an unrewarded block of `block_len`
+A probe fires **automatically**. The plan draws a start trial in each enabled
+window (one draw in 40–100 for an auditory pilot). The first correct normal
+choice **at or after the draw**, even beyond the window, has its reward withheld
+([ADR-0233](decisions/0233-probe-random-start-in-initiation-window.md)). This **trigger** trial (`probe_trigger`)
+starts an unrewarded block of `block_len`
 (default 10) trials — so the unrewarded run is `block_len + 1` (11) trials. That
 block is internally 5/5 counterbalanced and honours the session's anti-bias run
 caps (`max_same_run`/`max_alt_run`), so it is never more biased than the main
@@ -616,7 +617,8 @@ trigger trial is always correct by construction, so it is kept out of the probe
 accuracy read-out (but still shown as a probe trial). There is no manual start, but a
 single control-bar toggle can turn probes **off** (and back on) mid-session: off stops
 any further window from firing and aborts a running block, so the experimenter can call
-off probes after a session has started (Stop, then Start re-arms). Each probe is marked by the
+off probes after a session has started. Pause preserves progress; a new session
+starts from the procedure again. Each probe is marked by the
 `probe` column in the log and excluded from reinforced accuracy everywhere; a
 mid-session disable is recorded in the session notes and flagged in the CSV header so
 the saved data shows it. See
@@ -859,22 +861,18 @@ board's true uptime is never sent. Worth remembering when comparing timestamps
 across a reconnect or a mode change. See ADR-0064.
 
 ### Session cap (soft cap)
-The Phase 3 rule that ends the *task* after a fixed number of scored trials or a
-fixed number of minutes since Session Start, whichever comes first (120 trials /
-45 min by default, in `phase3.json`'s `session_cap`). It is **soft**: the rig
-stops cueing and rewarding and shows a `CAP REACHED` banner, but the recording
-keeps running until the operator removes the rat and clicks Stop — nothing is
-closed automatically. Fixing the number of *opportunities* per session is what
-makes the water a rat earns depend on its strategy (an alternating rat is right
-half the time, so it earns half of what a cue-following rat does). Checked only
-at a **trial boundary**, so a trial already under way finishes normally. See
-ADR-0190 and [water target](#water-target-daily-water).
+The first enabled count or time limit ends training, not recording.
+The clock runs from Start, including placement and idle time, minus pauses.
+Only the current trial or reward visit can finish. If interrupted after the
+limit, it cannot restart. At `CAP REACHED`, remove the rat and press Stop.
 
-Shaping (Phase 1 / 2a / 2b) has its own soft cap, the **session limit**: a
-profile's `session_limit` in `rules.json` stops the rules after a number of
-earned rewards (150) or minutes (45), once the last reward's lick top-ups are
-given, with the same "cap reached" words, red Stop button and banner. Lick top-ups and manual presses are not counted. See
-ADR-0273.
+- **Phase 3:** the base `phase3.json` and auditory pilots use 120 scored
+  non-probe trials or 60 training minutes. Neither the trigger nor the
+  following probes count. Check the preview: other presets can differ.
+- **Shaping:** Habituation uses 20 minutes only. Guided and Independent
+  use 150 sent reward events or 45 training minutes. A free reward counts
+  toward the cap but not the [benchmark](#benchmark-shaping). Neither
+  top-ups nor manual presses advance either count (ADR-0309).
 
 ### Session group
 The label that links the sessions one rat recorded on one day, such as the

@@ -9,6 +9,9 @@
 - [`operator-runbook.md`](operator-runbook.md) - running a training day on the
   rig: the daily checklist, end-of-day records, warnings, recovery and
   rollback, bench tests, where recordings go.
+- [Gate 4-I and handover](decisions/0327-gate-and-operator-handover.md) —
+  release checks, manual checks on disputed water evidence and the separate
+  operator rehearsal. See [rollback](operator-runbook.md#roll-back-the-rig-code-after-a-gate).
 - [`how-tracking-and-rules-work.md`](how-tracking-and-rules-work.md) - a
   plain-language, no-coding walkthrough of the camera pipeline: the blob
   tracker, the maze-state estimator, the task-event layer, and the rules

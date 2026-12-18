@@ -65,7 +65,7 @@ digraph os_code_t_maze {
                   shape=box, style="rounded,filled", fillcolor="#dcedc8"];
         task     [label="Task tab\nPhase 3 controller / Rules",
                   shape=box, style="rounded,filled", fillcolor="#dcedc8"];
-        session  [label="Session panel\nstart/stop the bundle",
+        session  [label="Session panel\nStart / Stop and recording options",
                   shape=box, style="rounded,filled", fillcolor="#dcedc8"];
         views    [label="Rig view + Metrics\n(read-only displays)",
                   shape=box, style="rounded,filled", fillcolor="#dcedc8"];
@@ -132,15 +132,15 @@ digraph os_code_t_maze {
     tracker -> task    [color="#2e7d32", style=dashed, label="zone / direction"];
     exp -> task        [color="#2e7d32", style=dashed, label="serial lines"];
     task -> views      [color="#2e7d32", style=dashed, label="Phase 3 snapshot"];
-    session -> camview [color="#2e7d32", style=dashed, label="start / stop"];
-    session -> task    [color="#2e7d32", style=dashed, label="arm into task/"];
+    session -> camview [color="#2e7d32", style=dashed, label="optional video segments"];
+    session -> task    [color="#2e7d32", style=dashed, label="Start: checked plan\n(no task for Free)"];
     tracker -> dlc     [dir=both, color="#ad1457", style=dashed,
                         label="crops / head points\n127.0.0.1:5560"];
 
     // Session output
     camview -> bundle [color="#827717", style=dashed, label="video + sidecar"];
-    task    -> bundle [color="#827717", style=dashed, label="trial + excursion CSVs"];
-    session -> bundle [color="#827717", style=dashed, label="manifest, serial capture,\nconfig snapshot, summary"];
+    task    -> bundle [color="#827717", style=dashed, label="trials + excursions or Rules events"];
+    session -> bundle [color="#827717", style=dashed, label="manifest, serial, tracking,\nsettings, deliveries, summary"];
     session -> records [color="#827717", style=dashed, label="reads animal + daily row"];
 
     // After the session

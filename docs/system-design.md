@@ -113,7 +113,8 @@ Stop and a new Start with its own preview, sequence and limits.
 1. **Experimental / Bench test:** independent of task. Keep saved tests
    separate and out of animal records, even when using a rat's settings.
 2. **Save session bundle:** on and locked for experiments. Optional for
-   tests. An unsaved test keeps live statistics and diagnostic logs. Show
+   tests. An unsaved test shows live statistics; Stop discards the temporary
+   session files (ADR-0316). Save a bench bundle to keep diagnostics. Show
    **BENCH TEST — NOT SAVING SESSION** throughout.
 3. **Record video:** on by default for experiments; requires a saved bundle.
    Deliberately stopping or restarting video changes only coverage, never
@@ -454,15 +455,21 @@ and rerun the whole workflow after each change.
   the registry and workbook **before** excluding test IDs; bench runs must
   never appear. Keep scratch IDs out of live cleanup. If the candidate
   changes, repeat the gate checks.
-- Have the incoming experimenter independently run the day from the candidate
-  runbook, including bench-to-experiment, animal and phase changes, a second
-  session, mistakes, interruptions, recovery and records review. Record
-  results and resolve discrepancies before the switch.
+- The owner checks the candidate, including recovery and manual reconciliation
+  of the day across recording folders, before deciding whether to switch.
+  Acceptance of the independent review is not permission to deploy.
 
 ### Before handover
 
 Complete the approved gate procedure, including `pre-gate-4-i`, live `000`
-checks and watched first sessions. Confirm Bench Gate 0 machine health,
+checks and watched first sessions. **After Gate 4-I**, the incoming
+experimenter independently follows the runbook without coaching: bench to
+experiment, animal and phase changes, a second session, mistakes, interruption,
+recovery and records review. Record results separately, fix failures and
+repeat the affected checks before handover. This rehearsal does not block
+the owner's first watched Cohort 1 session
+([ADR-0327](decisions/0327-gate-and-operator-handover.md)).
+Confirm Bench Gate 0 machine health,
 records access, archive retrieval and operator sign-off. A failed essential
 check blocks handover; do not silently drop it to meet a date.
 

@@ -4,7 +4,8 @@
 - **Date:** 2026-12-15
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `rules.json`, `phase3_presets.json`, session preparation and legacy Arm
-- **Supersedes / Superseded by:** —; extends [0289](0289-prepare-one-session-plan.md)
+- **Supersedes / Superseded by:** extends [0289](0289-prepare-one-session-plan.md);
+  Habituation top-ups and AM rates amended by [0326](0326-cohort-2-pilot-defaults.md).
 
 ## Context
 

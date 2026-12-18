@@ -129,7 +129,7 @@ and Tk. Each module's docstring has the details.
 | `session_log.py` | The session manifest `session_<id>.json` (ADR-0048). |
 | `session_config.py`, `session_meta.py` | The per-session config snapshot and sticky metadata (ADR-0079; trainer / reward type remembered in `rig_prefs.json`, ADR-0243). |
 | `session_start.py` | Mode and Free Roam checks, review messages, earlier-session information and shaping stage (ADR-0245, 0299). |
-| `settings_used.py`, `settings_switch.py` | Settings record, historical Files / Tab conventions, Arm lifetime and Save change list (rules matched by `id`). |
+| `settings_used.py`, `settings_switch.py` | Settings records, change lists and historical Files / Tab and Arm conventions. New task recordings use the plan checked at Start (ADRs 0292, 0299). |
 | `settings_evidence.py` | Checks which settings a recording can prove, including older Phase 3 copies, for Stop, the earlier-session note and the bundle checker (ADR-0288). |
 | `session_plan.py` | Prepares the plan for preview, execution and recording from the procedure, animal assignment, port contents, calibration and session differences; checks shared edits separately (ADR-0289, 0293–0294). |
 | `session_preview.py` | Owns temporary edits, usual/proposed values and the upcoming cued schedule for both views; clears the draft on selection change or Stop (ADR-0291). |

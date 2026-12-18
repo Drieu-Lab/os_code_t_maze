@@ -334,7 +334,7 @@ The chain of records is the audit trail.
 | [0287](0287-stop-closes-the-task.md) | Stop ends automatic activity before video close, saves captured events and leaves read-only results (FW-0113) | Accepted | 2026-12-14 |
 | [0288](0288-require-evidence-for-session-settings.md) | Require evidence of the settings used; only identifiable historical Phase 3 copies can stand in for a settings record | Accepted | 2026-12-15 |
 | [0289](0289-prepare-one-session-plan.md) | Prepare one experimental plan from a named procedure, animal, declared liquid and measured calibration; check shaping evidence | Accepted | 2026-12-15 |
-| [0290](0290-pilot-procedures.md) | Prepare five named pilot procedures with separate guidance, first-frame choice and one optional probe | Accepted | 2026-12-15 |
+| [0290](0290-pilot-procedures.md) | Prepare five named pilot procedures with separate guidance, first-frame choice and one optional probe | Accepted; defaults amended by [0326](0326-cohort-2-pilot-defaults.md) | 2026-12-15 |
 | [0291](0291-preview-one-session.md) | Keep edits with one selection, preview the prepared schedule and reject nonpositive active shaping caps | Accepted | 2026-12-15 |
 | [0292](0292-record-prepared-plan.md) | Preserve prepared settings, original inputs and the initial schedule separately from adaptive trial history | Accepted | 2026-12-15 |
 | [0293](0293-shaping-preview.md) | Run and record the shaping procedure shown in the preview; keep shared edits separate | Accepted | 2026-12-15 |
@@ -371,3 +371,4 @@ The chain of records is the audit trail.
 | [0324](0324-dlc-head-plausibility-check.md) | Reject a DLC head centre that is off the body before it drives the task | Accepted | 2026-12-17 |
 | [0325](0325-gate-4-i-migration-and-rollback.md) | Gate 4-I upgrades records in place (v4/v5/v6 rosters saved once prepare identical plans; unknown keys kept) and rolls back to `pre-gate-4-i`, the live commit rechecked on the day (`b756fd4` on 2026-12-18), with its tracked settings; untracked settings backed up, left in place; later records kept; while rolled back: Cohort 1 only, no `sync_fit` on post-gate sessions (drops labels and video segments), profile-less shortcuts, Generate once; RJ's first profiled Records Manager needs Generate; DC15 closes after FW-0108 is fixed | Accepted | 2026-12-18 |
 | [0326](0326-cohort-2-pilot-defaults.md) | Cohort 2: one lick top-up after the free reward and each earned reward in Habituation; 2/32 Hz for the AM pilot | Accepted | 2026-12-18 |
+| [0327](0327-gate-and-operator-handover.md) | Separate Gate 4-I from operator handover; check conflicting recording evidence manually | Accepted | 2026-12-18 |

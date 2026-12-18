@@ -178,9 +178,10 @@ From the code repo's `host\` folder, in `drieu_t_maze`:
 run_tests.bat
 ```
 
-All tests pass. Then start the rig with `host\start_rig.bat` and run a short
-session with animal `000` on the empty maze
-([`operator-runbook.md`](operator-runbook.md)).
+Require a pass. With other rig programs closed, from `host\` run
+`.\start_rig.bat` and use `000` on the empty maze. For a setup check
+tick **Bench / Test Run**. For the separate experimental-path checks
+follow the [gate instructions](operator-runbook.md#bench-and-test-sessions).
 
 ## Experimenter profiles
 
@@ -200,11 +201,18 @@ shortcuts (ADR-0319):
    ```
    Add `-Port COM5` if the Due is not on COM3. Re-running replaces that
    person's pair. Without `-Profile` it makes the shared-folder pair.
-4. In the Records Manager's **Roster** tab, set the **experimenter** of each of
+4. After the approved code switch, in the Records Manager's **Roster** tab,
+   set the **experimenter** of each of
    their rats. Until a rat has one, Start refuses it under any profile.
 
 *Check:* each shortcut opens its windows with the initials in the title, and
-the Records Manager's folder bar reads "Experimenter profile: GY".
+the Records Manager's folder bar reads "Experimenter profile: GY". Press
+**Generate files** in each profiled Records Manager; its session list is
+separate. At Gate 4-I generate RJ's list before comparing it with the
+previous list. Check the write, scan and archive folders and retrieve an
+earlier session. Resolve missing sessions before relying on the totals.
+For rollback use the [old launchers and shortcuts](operator-runbook.md#roll-back-the-rig-code-after-a-gate),
+not `--profile` (ADR-0325).
 
 ## For developers: the dev worktree
 

@@ -102,10 +102,10 @@ is the only way to activate a task in dev. There is no Arm step
    the preview.
 2. **Controller:** pick the kind of session:
    - **Phase 3 Cued**: the cued left/right task.
-   - **Rules Shaping**: the Phase 1 / 2a / 2b shaping rules.
-   - **Free Recording**: the rat on the maze with no task. Camera, serial log and
-     settings are recorded; neither task is enabled. The host gives no reward on
-     its own, so give water with **Solenoid test** (each press is counted).
+   - **Rules Shaping**: Habituation, Guided, Independent or a legacy phase.
+   - **Free Recording**: the rat on the maze with no task. The bundle includes
+     serial activity and settings; video is optional. Neither task is enabled.
+     Only manual reward presses contribute to water (see step 6).
      Start needs `Mode: Free Roam`;
      the stage is `Free`; the summary lists the hand-given water and the
      notes only (ADR-0284). Nothing else to set on the Task tab: go to the
@@ -163,9 +163,12 @@ is the only way to activate a task in dev. There is no Arm step
      difference, [create and assign a separate variant](config-reference.md#five-pilot-procedures-dev-preparation-only).
    - Resolve any warning and check **This session**. Start fixes the seed,
      settings, sound calibration and reward duration. Stop before changing
-     them. Recording can start while the task waits for Free Roam, tracking
-     or a valid zone map; check the task status as well as the recording.
-     `gated:` names a missing condition. `waiting for tracking frame`
+     them. Phase 3 can record while the task waits for Free Roam, tracking
+     or a valid zone map. `gated:` names the missing condition. **If Free
+     Roam is missing during recording, keep the rat off the maze and Stop.**
+     The mode controls are locked until Stop. Select Free Roam, wait for
+     `Mode: Free Roam`, review the new preview and Start a new session.
+     `waiting for tracking frame`
      means the checks passed but the task has not seen a new frame yet.
      After Start or a gate reopening, the tracker must see the rat at
      the hub before a departure up the stem can start a trial.
@@ -200,8 +203,9 @@ is the only way to activate a task in dev. There is no Arm step
    - **Habituation** starts with a 20-minute limit only. Other shipped
      shaping phases start with **150 rewards or 45 minutes** from **Start
      session**, whichever comes first. The Rules status line counts down
-     (`cap: 87/150 · 22:10/45:00`). Lick top-ups
-     and your **Solenoid test** presses are not counted. The Guided and
+     (`cap: 87/150 · 22:10/45:00`). A sent free reward counts toward the
+     cap, but not the earned benchmark. Lick top-ups and **Solenoid test**
+     presses count toward neither. The Guided and
      Independent benchmark (105 earned in 45 training minutes) is separate
      from both limits. It never moves the animal on automatically. At Stop
      the session summary shows `Earned in window: 98 in 45:00 observed
@@ -232,8 +236,9 @@ is the only way to activate a task in dev. There is no Arm step
      Resume: once nothing else is wrong it asks "Resume without video?" (No
      keeps it paused); Yes resumes and saves your choice as a session note
      (ADR-0321). If a behavioural file stops saving, the
-     session halts: manual reward presses are refused too, so press Stop and
-     start a new session. Stop always works. A failed video start leaves its
+     session halts: manual reward presses are refused too. Press Stop, check
+     that closing succeeded and resolve the fault before a new session.
+     Follow step 7 for **Stop incomplete**. A failed video start leaves its
      files as `*.partialN` in `video/`; keep them.
    - **No Back or Repeat button in Phase 3** (ADR-0304, ADR-0305): to run an
      unchosen trial again use Pause and Resume; a trial the rat already
@@ -258,8 +263,9 @@ is the only way to activate a task in dev. There is no Arm step
    procedure, side, reward, limits and planned trials before pressing Start again.
    An invalid animal ID clears session edits, even an unfinished number.
    Check the ID and re-enter only the changes you still intend.
-3. Start checks the required files and waits for the video writer and frame
-   log, including in Bench and Free. Do not start a separate camera recording.
+3. Start checks the required files. With **Record video** on, it also waits
+   for the video writer and frame log, including in Bench and Free.
+   Do not start a separate camera recording.
    Wait for `ACTIVE <session id>`, check the ID and resolve any warnings in
    `[...]` before placing the rat on the maze. If Start is refused, keep the
    rat off the maze. Neither host task runs during preparation or after a
@@ -284,12 +290,11 @@ is the only way to activate a task in dev. There is no Arm step
    calibrated; the summary lists their presses apart, as "on R1/R3". The
    box clears itself at every Start and Stop. Drain and rinse are never
    blocked and never count as water (ADR-0307).
-6. When the cap is reached the maze view shows `CAP REACHED` and the button
-   turns into **STOP SESSION - cap reached**. The task stops cueing and
-   rewarding on its own. In Rules Shaping this is the session limit (150
-   rewards or 45 minutes): the last reward still gets its lick top-ups, then
-   the rules stop and give nothing more, and the Rules tab line reads
-   `CAP REACHED`. **Solenoid test** presses still give water.
+6. The first enabled limit ends training, not recording. Placement and
+   idle time count from Start; paused time does not. Only the current trial
+   or reward visit can finish, including eligible top-ups, unless interrupted.
+   Never extend a session to finish a probe block. At `CAP REACHED` use
+   **STOP SESSION - cap reached** as below. **Solenoid test** still works.
 
 ### 7. Stop
 
@@ -310,7 +315,7 @@ is the only way to activate a task in dev. There is no Arm step
    cap-reached note (for Rules Shaping, the water earned only). That
    shortfall ignores the rat's other sessions, bottle water and supplements,
    so do not set the supplement from it.
-   The figure to act on is on the status line after **session ended**:
+   Check the status line after **session ended**:
    today's water for this rat, counting every session of the day once, bottle
    water and supplements already entered, and the estimated supplement still
    to give. If it says the supplement is **not shown**, something is missing
@@ -321,7 +326,17 @@ is the only way to activate a task in dev. There is no Arm step
    never turned into millilitres. A session's detail on the **Sessions** tab says
    "delivery record: INCOMPLETE (...)" when its delivery file may be missing
    deliveries.
-3. Give the home-cage supplement and enter it in the Records Manager (step 9).
+3. **Before relying on an estimate**, check the rat and sessions against
+   today's log. After a copy, restore or folder change, compare duplicate
+   session IDs across the recording and archive folders. Only the first
+   copy is used, even if damaged. A summary naming a different rat can
+   still contribute numbers without a warning ([FW-0116](future-work.md#fw-0116-flag-differing-copies-of-a-session-and-a-disputed-animal)).
+   If copies or IDs disagree, or the estimate is unavailable, do not use
+   the displayed amount to decide the supplement. Keep both originals,
+   check the manifest, animal state, summary and deliveries with the session
+   lead, and reconcile the whole day by hand. Record any identity dispute
+   below. After resolving it, regenerate and check the totals again.
+4. Enter the home-cage supplement given in the Records Manager (step 9).
    The Dashboard shows the same estimate per rat. A **?** in the Daily
    table's water cells, or "water unavailable" on the water trend, means the
    identity corrections file cannot be read; report it. If a session was recorded
@@ -383,7 +398,10 @@ Then open the **Records Manager** from your records shortcut
    (water given outside the task only), **Supp. water (mL)** / **Supp. access
    (min)**, **Notes**, then **Save row**. Task and manual water (**Task mL**,
    **Man mL**) come from the sessions; don't type them.
-3. **Fit pending sessions** (lines up video and Arduino clocks for new sessions).
+3. **Fit pending sessions** lines up video and Arduino clocks for eligible
+   recordings. No video means no video fit. Tools expecting one video,
+   including `sync_fit` and offline DLC, refuse multiple segments. Keep
+   every segment and report the gap; do not substitute the first clip.
 4. **Generate files** (rebuilds the session list and the Excel workbooks).
 5. **Integrity check**: read anything new.
 6. **Commit records** (it saves only the records files and never pushes), then
@@ -400,11 +418,11 @@ Then open the **Records Manager** from your records shortcut
 | **Session - another experimenter's rat** | Nothing was recorded. The rig was started with someone else's shortcut. Quit the rig and start it from the rat's owner's shortcut. If the Roster names the wrong experimenter, the owner corrects it first. Never change the experimenter just to get past this. |
 | **Session - rat has no experimenter** / **animal not on the roster** | Nothing was recorded. Check the Animal ID. Otherwise ask the rat's owner to set its experimenter (or add it) in the Records Manager's **Roster** tab, then press Start again. |
 | **Session - no experimenter profile**: "... start here anyway?" | Answer **No** and use the rat's owner's shortcut, so its session and water land in their records. Answer Yes only if the owner agrees and will add the shared folder to their records. |
-| **Session - rig not in Free Roam** | In Rig view click **Free Roam**, wait for `Mode: Free Roam`, recheck the preview and press Start again. |
+| **Session - rig not in Free Roam** | Rules Shaping or Free Recording refused Start. In Rig view click **Free Roam**, wait for `Mode: Free Roam`, recheck the selection and press Start again. For an **active** Phase 3 recording, Stop first (step 4). |
 | **Session - review changes** | Nothing was recorded. Check the ID, mode, Bench choice, physical liquid, calibration and revised preview. Resolve errors and press Start again. |
 | **Session - shutdown incomplete** | Keep the rat off the maze, confirm cue silence and retry **Quit rig**. Do not start another session. |
 | **Session - check failed** | Check the named task and preview. If the error repeats, stop and report the message. |
-| Session summary note: "the ... tab's task data could not be read" | The summary has no trials, task water or water target. Count the rewards by hand (the file in the session's `task` folder lists them) before setting the supplement, and report it. |
+| Session summary note: "the ... tab's task data could not be read" | Report it. Review the delivery log, manual presses and any failed or uncertain commands with the session lead. Reconcile the day as in step 7; a trial count cannot establish volume. |
 | **Task preview**: "no measured curve" | Check the actual port and liquid against the declaration and procedure. If the measurement is missing, stop and ask for calibration. Do not choose a different liquid to get past the warning. |
 | **Task reward** line red | The task's valve (R2 of the named port) is empty, holds another liquid than the procedure, or has no measured curve. Fix the declaration in **Liquids...** to match what is physically loaded, or stop and ask for calibration. Do not declare a different liquid to get past it. |
 | **Stop the session before changing the liquids** | The grid is locked while recording. Stop first. |
@@ -415,7 +433,7 @@ Then open the **Records Manager** from your records shortcut
 | **Start failed** | Keep the rat off the maze. Check that the task is inactive and silent. If any activity was possible, follow step 6.3. Preserve the partial folder; never remove `START_FAILED.txt`, even if you see a manifest. Check the named file, storage and Camera. Finish any independent recording separately. Wait for the writer to close. Once resolved, review the preview and edits, then start a new recording. |
 | **Start failed: cue may still be sounding / cleanup incomplete** | Keep the rat off the maze. Check sound and the broker connection. Use **Quit rig** and retry Quit after reconnecting. Verify silence. Do not press Start to clear this warning. This also applies after a folder collision. |
 | **Session - recording already exists** | Recording did **not** start. Leave the existing folder untouched, even if empty. If the rat was on the maze or activity was possible, follow step 6.3 before retrying. Otherwise keep the rat off the maze, check Animal ID, wait a second, review the preview before Start. If this repeats, check the computer clock. |
-| **Session - cannot create recording folders** | Recording did **not** start. Disarm any task and keep the rat off the maze. If the rat was on the maze or activity was possible, follow step 6.3. Leave partial folders untouched. Check **Storage...**, drive availability, free space and write access before preparing a new session. |
+| **Session - cannot create recording folders** | Recording did **not** start. Keep the rat off the maze and check for silence. If activity was possible, follow step 6.3. Leave partial folders untouched. Check **Storage...**, drive availability, free space and write access before preparing a new session. |
 | **Storage**: "Can't change the recordings folder while a session is running." | Change it between sessions. |
 | **Storage**: folder greyed out, "from experimenter profile ..." | Your folders come from your profile file. Change them there (see [Experimenter profiles](#experimenter-profiles)). |
 | Camera: "The video writer has stopped - not recording." | Stop the session, restart Experiment Control. |
@@ -509,17 +527,24 @@ folder. Gate 4-I's tag is `pre-gate-4-i`; on 2026-12-18 the live code was
 only older tag; Gate 1b was folded into Gate 4-I, so there is no
 `pre-gate-1b`.) See ADR-0325.
 
-To go back, with the rig and the Records Manager closed:
+To go back, close the rig and Records Manager. In a fresh live shell
+without dev overrides, check the tag against the recorded live-before
+commit and check for local edits:
 
 ```
 cd C:\Users\Celine\Documents\git_repos\os_code_t_maze
 git status
+git rev-list -1 pre-gate-4-i
+```
+
+Stop if the checkout is dirty or the commit differs. Otherwise, with
+the code owner's approval:
+
+```
 git switch --detach pre-gate-4-i
 .\host\make_desktop_shortcuts.ps1
 ```
 
-- `git status` must be clean first. If it isn't, ask the code owner before
-  continuing.
 - This brings back the older code **and** its tracked settings
   (`phase3.json`, `rules.json`, `session_ignore.json` and the rest of the
   committed `host\*.json`). Nothing is deleted: files added by the gate, such
@@ -594,17 +619,17 @@ video. It goes back on after every Stop. If the Camera tab is recording on
 its own, stop that first. While a session records, the Camera tab's own
 Record button is locked; use **Record video** (ADR-0321).
 
-**Gate dry runs** test the real save path, so they run with the switch **off**
-and animal `000` (the status line reminds you). Afterwards, add the session id
-to the `ignore` list in `host/session_ignore.json` and commit it in the code
-repo:
+**Gate 4-I:** use `000` on an empty maze. For the experimental save path
+leave Bench **off**. In dev, close live programs first and use only the
+isolated scratch folders. Audit saved bundles and run **Generate files**.
+Check eligible experimental sessions in the scratch list and workbook
+before exclusion; saved Bench sessions belong in neither. **Never add
+scratch IDs to the live ignore list or edit the tested candidate.**
 
-```json
-{"schema_version": 1, "ignore": ["000_20261205_143607", "..."]}
-```
-
-Ignored sessions stay on disk but are left out of the session list, the
-integrity check, `sync_fit --all`, DLC and the training log.
+After the approved switch, record the separate **live** `000` IDs and
+audit those bundles. Give only those verified live test IDs to the code
+owner for separate cleanup in `host/session_ignore.json` after gate checks.
+Keep the recordings. Regenerate and confirm the tests are excluded.
 
 ## Where Cohort 2 recordings go
 
@@ -648,7 +673,8 @@ archive folders ([config reference](config-reference.md#experimenter-profiles),
   Each profile keeps its own session list (in
   `host\data\phase3_recordings\<initials>\`), so the first time you open your
   Records Manager the list is empty and "built" says never: press **Generate
-  files** once.
+  files** once. At Gate 4-I do this in RJ's Records Manager before
+  comparing the session list with the pre-switch list (ADR-0325).
 - **Without a profile** the rig uses the shared folders above, both windows
   say "No profile", and starting a rat that has an experimenter asks first.
 - **A rat moving to another experimenter:** between sessions, the old owner

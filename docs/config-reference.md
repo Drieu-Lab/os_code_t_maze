@@ -136,13 +136,16 @@ set its cue mapping and save. Leave **Procedure** blank to follow the roster.
    `C:\Users\Celine\Documents\t-maze_recordings`. Bundles go in its
    `phase3_recordings` subfolder.
 6. **Where the Records Manager looks for sessions:** `primary` in
-   `host/recordings_roots.json` (`null` = the rig's write folder), plus its
-   `archives` list. Under an experimenter profile, the profile's
+   `host/recordings_roots.json` (`null` = the rig's write folder), then the
+   write folder if different, then `archives` in order. The first copy
+   of a session ID wins without comparison ([manual check](operator-runbook.md#7-stop)).
+   Under an experimenter profile, the profile's
    `scan_primary` and `archives` replace both. `TMAZE_RECORDINGS_ARCHIVES`
    replaces the archives in either case.
    **Derived data:** `TMAZE_DERIVATIVES_DIR`, else `host/derivatives_root.json`.
-7. **Trainer and Reward defaults on the Session panel:** the last values used,
-   kept in `host/rig_prefs.json`, else `host/session_meta.json`. **Start session
+7. **Trainer** on the Session panel and **Liquids...** on the Task tab use
+   `host/rig_prefs.json`. `host/session_meta.json` supplies fallback trainer
+   and legacy center R2 defaults, not a task reward override. **Start session
    does not write any git-tracked file** (ADR-0243).
 
 ## When a file is broken
@@ -165,7 +168,11 @@ silently:
 ### Task
 
 **`host/phase3.json`** (tracked; in the bundle). The Phase 3 cued task: reward,
-cues, trial sequence, session cap.
+cues, trial sequence, session cap. The base cap is 120 scored non-probe
+trials or 60 training minutes (Start minus pauses). Check the effective
+preview, not a template. A probe window bounds the random draw, not the
+last eligible correct choice; the trigger and following probes do not
+advance the trial cap.
 - **Edit this session** unlocks the inline controls. Only differences
   from **Usual** go into the session edits. **Probe this session** is
   a shortcut; it starts at `sequence.probe_blocks.enabled` after applying
@@ -189,8 +196,9 @@ cues, trial sequence, session cap.
   bundle checker use the session's own evidence. Only an identifiable
   [older effective copy](records-schema.md#session_settings_usedjson-v2)
   can supply historical values (ADR-0288).
-- The cued panel declares the center port (`2`) only. A side port cannot
-  borrow that declaration. Lick top-ups watch the center port.
+- Use **Liquids...** for all nine valves. A side port cannot borrow the
+  center port's declaration or calibration. The cued task uses center R2;
+  lick top-ups watch the center port.
 
 **`host/phase3_presets.json`** (tracked; in the bundle only for a session with
 a preset). A named [cued preset](glossary.md#preset-cued) replaces matching
@@ -243,8 +251,10 @@ Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
   the rules after N reward events (a sent `prime` or `first_reward` on the
   center port's R2 valve; never top-ups, manual presses, failed or uncertain
   sends, or other ports and valves; ADR-0309) or M training minutes after
-  Session Start; the last reward keeps its lick top-ups. Either side may be left out; no block = no limit. Shipped:
-  150 rewards / 45 min on Phase 1, 2a and 2b. Edited in the Rules editor's
+  Session Start, excluding pauses. The last reward can still receive eligible
+  top-ups unless interrupted. Either limit may be left out; no block = no
+  limit. Habituation has 20 minutes only. Guided, Independent and legacy
+  Phase 1, 2a and 2b have 150 events / 45 min. Edited in the Rules editor's
   **Session limit** row (an empty box removes that side). Read at Session
   Start: a Save, Reload or Phase switch applies from the next recording. A
   value the rig cannot read is a load error and **Start session** is refused
@@ -261,7 +271,8 @@ Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
 the resolved pulse width and its source). Measured dispensed volume per
 pulse width, per port, valve and liquid. Schema 2 adds the `valve` column
 (`R1`/`R2`/`R3`; blank = `R2`, so older files read unchanged). Only R2 rows
-size task rewards; R1/R3 rows only mark those valves calibrated (ADR-0306).
+size task rewards. R1/R3 rows can document measurements but their manual
+presses still have unknown volume in the delivery log (ADR-0307).
 - Edit: `python -m tmaze.tools.reward_calibrate [--valve R1|R2|R3]` (never
   with a rat on the maze).
 - Invalid calibration rows block preparation. Check the named row before Start.
@@ -399,8 +410,9 @@ ADR-0319): the folders used when the rig or Records Manager is launched with
   the Notes window (**Manage tags**).
 - **`host/session_ignore.json`** (tracked): session ids left out of the
   session list, integrity check, `sync_fit --all`, DLC and the training log
-  (gate dry runs and test runs recorded without the Bench / Test Run switch,
-  which keeps its own runs out without this file; ADR-0254). Hand-edit, commit.
+  (verified live tests recorded outside Bench; saved Bench runs are already
+  separate, ADR-0254). Never copy scratch IDs here. The code owner handles
+  live exclusions separately after [gate checks](operator-runbook.md#bench-and-test-sessions).
 - **`host/rig_log_categories.json`** (created the first time someone edits the
   list; commit it then): the rig-note categories. Records Manager, **Rig log**
   tab, **Edit categories...**. Missing: the built-in list (bug, rig hardware,

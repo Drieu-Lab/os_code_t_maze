@@ -11,8 +11,8 @@ water outside the session. Do not add it to the session's task count.
 For cued movement totals, closed-gate observations are excluded even if
 the display did not refresh during the gap. No older bundles are rewritten.
 
-Two tested starting points do every step below and import nothing from the rig
-package (`tmaze`):
+Two standalone examples read the core streams and list video segments.
+They do not audit completeness or reconstruct daily totals:
 
 - [`examples/load_bundle_minimal.py`](../examples/load_bundle_minimal.py) - Python 3.8+,
   standard library only: `python examples/load_bundle_minimal.py <bundle_dir>`.
@@ -39,6 +39,19 @@ if locked) is not a registered session. Partial files cannot establish
 that no activity occurred. An early disk failure can prevent even the marker
 ([ADR-0297](decisions/0297-confirm-recording-at-start.md)).
 
+**Video is optional from format 12.** Read the manifest's `video.segments`
+in order, not just `streams.camera_video`. The plain video and sidecar
+names below describe segment 1. Later pairs have `_v02`, `_v03`, etc.
+Check `ended_by` and `close_incomplete` before using coverage. A missing
+`video` block means the older single-video layout, not a deliberate gap.
+
+**For training settings**, use `config/session_settings_used.json`, not
+the copied inputs. The [v3 plan](records-schema.md#session_settings_usedjson-v3-prepared-training-plans)
+records effective values, sources and edits, plus the initial cued schedule
+and probe draws. Actual attempts and omissions are in the trial log. Free
+Recording has a v2 record with `settings: []`. Never fill gaps in an
+older record from today's configuration.
+
 | File (inside the bundle) | Key | What it holds | Times |
 | --- | --- | --- | --- |
 | `session_<id>.json` | - | The manifest: session id, animal, start/end (`t0`, `t_end`), `streams`, `provenance`, `firmware_resets`; from schema 5 the labels `session_mode`, `epoch`, `session_group`, `test`, `ephys`; from schema 6 `streams` paths are relative to the bundle folder ([ADR-0048](decisions/0048-host-session-orchestration-and-manifest.md), [0244](decisions/0244-session-metadata-contract.md), [0249](decisions/0249-bundle-relative-stream-paths.md)) | host wall clock |
@@ -48,14 +61,15 @@ that no activity occurred. An early disk failure can prevent even the marker
 | `task/manual_pulses_<id>.csv` | `manual_pulses` (format 9+) | One row per Experiment Control Solenoid-test press between Start and Stop, any valve; `counted = 1` rows are the summary's `manual_water`. Presses before Start and valves fired by other programs are not listed. Format 11 (schema 2) adds `calibrated` (only a declared R2 with a measured curve for that port and liquid) and `liquid` (its declared liquid; `liquid` and `ul` are blank when uncalibrated, and the full grid is in `config/valve_liquids.json`), `outcome` (`sent`, `uncertain`, `failed`) and `delivery` (the row in `deliveries`). `fw_ms` is the echo the delivery ledger credited to this press, blank when none or ambiguous ([ADR-0257](decisions/0257-manual-pulse-file-in-the-bundle.md), [ADR-0307](decisions/0307-one-delivery-ledger-and-the-uncalibrated-valve-toggle.md)) | `host_iso` host; `fw_ms` firmware |
 | `task/deliveries_<id>.csv` | `deliveries` (format 11+) | One row per valve command the host tried between Start and Stop, task and manual: `delivery` number, `source` (`task`/`manual`), `reason`, `rule_id`, `event` (a reward and its top-ups share one; a label, not a count, with gaps where a command was refused), `ref`, `port`, `sol`, `valve`, `pulse_ms`, `liquid`, `calibrated`, `ul` (as in `manual_pulses`), `outcome` (`sent`, `uncertain`, `failed`, `stopped`, `backstop`), `ack` (`acknowledged`, `ambiguous`, `none`) and the credited echo's `fw_ms`. An echo is credited only when exactly one command of that port, valve and width was written within 1 s before it; the header counts unmatched echoes. An `uncertain` row can still be acknowledged: the valve was commanded although no water was counted, so a Phase 3 trial can then show `reward_cmd_fw_ms` without a counted reward ([ADR-0307](decisions/0307-one-delivery-ledger-and-the-uncalibrated-valve-toggle.md)) | `host_iso` host; `fw_ms` firmware |
 | `serial/serial_<id>.csv` | `serial_full` | Every firmware line received during the session, verbatim ([ADR-0178](decisions/0178-full-verbatim-per-session-serial-capture.md)); grammar in [`firmware/PROTOCOL.md`](../firmware/PROTOCOL.md). Before ADR-0178: `serial/sensors_<id>.csv`, beams and licks only | host at receipt + firmware ms |
-| `video/<id>.mp4` or `.mkv` | `camera_video` | The video (H.264 or lossless FFV1) | see Trap 7 |
+| `tracking/<id>_tracking.csv` | `tracking` (format 12+) | One row per tracker result, including during video gaps. Join to a saved frame only when both `video_segment` and `video_frame_idx` are present. | host + camera |
+| `video/<id>.mp4` or `.mkv` | `camera_video` | First video, if any (H.264 or lossless FFV1) | see Trap 7 |
 | `video/<id>.csv` | `camera_sidecar` | One row per saved frame: `frame_idx`, `host_unix_s`, `rig_ms`, `cam_block_id`, `cam_timestamp`, tracker `track_*`, `track_src_block_id`, `head_*`, `task_*`; from format 8 a last column `cam_block_id_unwrapped` ([ADR-0181](decisions/0181-camera-clock-facts-in-the-sidecar.md), [0252](decisions/0252-complete-format-json-and-shared-block-id-anchor.md)) | camera + host |
 | `video/<id>_dlc_head.csv` | `dlc_head` (schema 6+) | DeepLabCut-Live head points per frame, keyed by `cam_block_id`; files from December 2026 also have `cam_block_id_unwrapped` ([ADR-0224](decisions/0224-dlc-live-head-preview.md), [ADR-0250](decisions/0250-unwrapped-block-id-in-dlc-head.md)) | camera frame id |
 | `video/<id>_camera_stats.json` | `camera_stats` (schema 6+) | Frame counts and drops, measured frame rate `fps_measured`; camera settings (from WP-3C4 also exposure, gain, frame-rate setting, pixel format under `settings.acquisition`); `task_position`: the task's point source and tracked frames per source, and from 2026-12-17 `head_rejected_frames`, head centres rejected as off the body ([ADR-0230](decisions/0230-dlc-head-as-task-position.md), [0324](decisions/0324-dlc-head-plausibility-check.md)) | - |
 | `video/<id>_background.png` | `camera_background` (schema 6+) | Empty-rig reference image | - |
 | `summary/session_summary_<id>.{json,txt}` | `summary_json`, `summary_text` | Behaviour and water summary written at Stop ([ADR-0071](decisions/0071-session-behavioral-summary.md)). From schema 17 a Rules summary's `progression` gives the earned rewards within the saved benchmark's window of training time, with no verdict ([ADR-0310](decisions/0310-earned-rewards-in-the-benchmark-window.md)); fields in `records-schema.md` | - |
 | `summary/notes_<id>.jsonl` | `notes_events` | Operator and automatic notes | host |
-| `config/` | `config_dir`, `config_snapshot` | Copies of the settings that ran (zones, task and rules settings, reward and lens calibrations, DLC and LED-board settings, the rat and blocker models, a loaded camera `.pfs`), `format.json`, `runtime_params.json` (live tracker, maze-state and camera settings), `session_meta.json`, `animal_state.json`; `config_snapshot.json` lists each copy with its checksum ([ADR-0072](decisions/0072-per-session-config-snapshot.md)) | - |
+| `config/` | `config_dir`, `config_snapshot` | Input copies (zones, task, rules, calibrations, models, loaded camera `.pfs`), effective settings record, `format.json`, `runtime_params.json`, `session_meta.json`, `animal_state.json`; `config_snapshot.json` lists copies with checksums ([ADR-0072](decisions/0072-per-session-config-snapshot.md)) | - |
 | `config/valve_liquids.json` | `valve_liquids` (format 10+) | Every session mode, Free Recording included: the operator's liquid per port (`left`/`right`/`center`) and valve (`R1`/`R2`/`R3`) as tokens (`sucrose_10pct`, `water`, `null` = empty), and `task_valves`, the valve(s) the task rewards from (`[{"port": "center", "valve": "R2"}]`; `[]` for Free). Locked from Start to Stop. Older bundles have only the settings' port → liquid `loaded` map; read it as R2 ([ADR-0306](decisions/0306-declare-the-liquid-in-each-reward-valve.md)) | - |
 | `sync/clock_fit_<id>.json`, `sync/led_events_<id>.csv` | `sync_clock_fit`, `sync_led_events` | Video-to-firmware clock fit, added later by `python -m tmaze.tools.sync_fit` ([ADR-0154](decisions/0154-sync-stream-manifest-format-registration.md)) | camera + firmware |
 
@@ -63,10 +77,9 @@ Session-level records (weights, water, annotations, the session registry) live
 outside the bundle; see [`records-schema.md`](records-schema.md). Derived data
 (offline DeepLabCut and so on) is in [`derivatives_format.md`](derivatives_format.md).
 
-Which `task/` files a bundle has depends on its `session_mode`: Phase 3 has the
-two `phase3_*` files, Rules Shaping has `rules_<id>.csv`, and a Free Recording
-(`free`) has only the manual-pulse file
-([ADR-0284](decisions/0284-free-recording-session-mode.md)).
+All current modes have manual-pulse and delivery logs. Phase 3 adds the
+two `phase3_*` files, Rules Shaping adds `rules_<id>.csv`, and Free
+Recording (`free`) has no automatic task log.
 
 ## Clocks
 
@@ -104,8 +117,11 @@ pressed Repeat or Back, the old attempt stays with
 `repeat` / `back` / `uncued` / `pause` ([ADR-0119](decisions/0119-trial-edit-append-only-history.md),
 [0171](decisions/0171-uncued-commit-is-not-a-trial.md)). **Drop `superseded == 1` rows
 before counting behaviour (trials, accuracy), but not before counting water:**
-a preserved attempt can hold a paid reward (`reward_cmd_iso`, `topups`) and
-every paid pulse is water the rig delivered (a pulse sent does not prove it was drunk). A row that still says `UNCUED` (not re-run before
+a preserved attempt can hold a paid reward (`reward_cmd_iso`, `topups`).
+From format 11 use the delivery log for sent commands, not the sum of
+trial, manual and delivery rows. Unknown volume or an uncertain send is
+not zero; a sent command is not proof of consumption.
+A row that still says `UNCUED` (not re-run before
 the session ended) was not a choice: leave it out of accuracy. `ABANDONED` rows
 are not choices either. No Cohort 1 session has any of these rows, but Cohort 2
 sessions can.

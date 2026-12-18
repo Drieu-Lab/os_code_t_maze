@@ -118,7 +118,7 @@ criteria).
 | [FW-0066](#fw-0066-record-the-measured-db-and-meter-placement-with-the-cue-volume-calibration) | Record the measured dB (+ meter / mic placement notes) alongside the per-cue gains, mirroring the measured-frequency fields | `host/cue_calibration.json` schema, the cue-calibration UI/tool, `bundle_format` | Proposed |
 | [FW-0067](#fw-0067-live-central-well-lick-trace-in-the-gui) | Live central-well lick trace in the GUI (replaces eyeballing the retired `rig_logger` console) | Phase 3 live traces / Session panel / Rig View (`ui/`, `core/phase3/`) | Proposed |
 | [FW-0068](#fw-0068-remove-the-deprecated-firmware-full-task) | Remove the deprecated firmware Full task (unused since vision-driven Phase 3; polarity-sensitive FSM) at the next reflash | `firmware/cue-guided-task` (`task_core.h` FSM, `SESSION_SUMMARY`, `MODE,FULL`, handshake), `PROTOCOL.md`, host `protocol.classify` | Deprecated (docs 6f); removal deferred to a reflash |
-| [FW-0069](#fw-0069-phase-3-absorbs-phases-12-as-stages) | Phase 3 absorbs Phases 1-2 as configurable stages (one engine, one trial CSV from day one for the longitudinal analysis) | `core/phase3/{phase3_task,phase3_config}.py`, `core/rules/rules_engine.py`, `ui/rules_view.py` | Proposed (design before the next cohort) |
+| [FW-0069](#fw-0069-phase-3-absorbs-phases-1-2-as-stages) | One engine and trial CSV for shaping and Phase 3 | `core/phase3/`, `core/rules_engine.py`, `ui/rules_view.py` | Deferred beyond Gate 4-I |
 | [FW-0070](#fw-0070-session-cap-fields-in-the-phase-3-tab) | Editable session-cap fields (trials / minutes / enabled) in the Phase 3 tab, saved like the reward knobs | `ui/phase3_controller.py`, `core/phase3/phase3_config.py` | Deferred (hand-edited per ADR-0190) |
 | [FW-0071](#fw-0071-per-day-daily-water-target-override) | Per-day daily-water target override (e.g. from `daily_log.csv`) on top of the per-animal `daily_water_ml` | `core/records/{animals,daily_log}.py`, `ui/phase3_controller.py` | Proposed |
 | [FW-0072](#fw-0072-per-animal-session-cap-overrides) | Per-animal `max_trials` / `max_minutes` overrides in `animals.json` (the ADR-0186 pattern) for slow rats the clock ends early | `core/records/animals.py`, `core/phase3/session_cap.py`, `ui/phase3_controller.py` | Proposed |
@@ -147,7 +147,7 @@ criteria).
 | [FW-0098](#fw-0098-expire-the-pending-reward-echo-so-a-top-up-cant-stamp-the-prime) | Expire the pending reward echo so a lost prime echo doesn't let a top-up stamp `reward_cmd_fw_ms` | `ui/phase3_controller.py` | Done (ADR-0307) |
 | [FW-0099](#fw-0099-collect-start-provenance-before-t0-or-off-the-tk-thread) | Collect Start provenance (two git calls, up to 20 s) before t0 or off the Tk thread | `ui/session_controller.py`, `core/provenance.py` | Proposed |
 | [FW-0100](#fw-0100-move-the-cameras-ip-mac-and-orientation-into-config) | Move the camera's IP, MAC and orientation from `camera_view.py` constants into a tracked config file | `ui/camera_view.py` | Proposed |
-| [FW-0101](#fw-0101-note-a-quick-untick-and-re-tick-of-arm-during-a-recording) | Note a quick untick + re-tick of Arm during a recording (resume note and "settings not applied" warning, as for a slow one) | `ui/phase3_controller.py` | Proposed |
+| [FW-0101](#fw-0101-note-a-quick-untick-and-re-tick-of-arm-during-a-recording) | Note a quick untick + re-tick of Arm during a recording | `ui/phase3_controller.py` | Obsolete (ADR-0299) |
 | [FW-0102](#fw-0102-summary-and-bundle-checker-for-a-recording-that-contains-a-restart) | Summary and bundle checker for a recording that contains a Restart (checker reads only the first trial file; the cued block covers the last run) | `core/session/session_summary.py`, `core/session/bundle_audit.py` | Not needed ([ADR-0311](decisions/0311-count-repeated-trials-once-in-the-registry.md)) |
 | [FW-0103](#fw-0103-refuse-a-cued-reward-volume-without-a-measured-curve) | Refuse a cued reward volume (and flag the summary's water estimate) when the calibration has no measured curve for that port and liquid | `ui/phase3_controller.py`, `core/reward/reward_volume.py` | Done (ADR-0270; summary flag dropped) |
 | [FW-0104](#fw-0104-lock-the-reward-field-once-a-task-is-armed) | Lock the Session panel's Reward field (or refuse Start) once a task has sized its reward for a liquid | `ui/session_controller.py`, `ui/rules_view.py` | Done (ADR-0306; Animal ID note open) |
@@ -155,10 +155,10 @@ criteria).
 | [FW-0106](#fw-0106-one-water-target-sentence-for-the-summary-and-the-cap-banner) | One water-target sentence for the session summary and the cap banner (the summary keeps its own copy of `format_water_target`'s words) | `core/session/session_summary.py`, `core/phase3/session_cap.py` | Proposed |
 | [FW-0107](#fw-0107-one-shared-roster-with-a-snapshot-per-task-tab) | One shared roster with a snapshot per task tab, instead of three copies of `animals.json` in the window | `core/reward/arm_inputs.py`, `ui/phase3_controller.py`, `ui/rules_view.py`, `ui/session_controller.py` | Proposed |
 | [FW-0108](#fw-0108-the-analysis-repo-reads-the-cue-settings-from-session_settings_usedjson) | The analysis repo reads `cue.min_confidence` / `require_up_stem` from `session_settings_used.json`, not the bundle's `phase3.json` copy | `drieu_lab_analysis` `cue_latency.py` | Done (`drieu_lab_analysis` `6640edb`) |
-| [FW-0109](#fw-0109-draw-a-new-sequence-seed-when-the-animal-id-changes) | Draw a new sequence seed when the Animal ID changes, as the switch and the probe tick already reset | `host/tmaze/ui/phase3_controller.py` | Proposed |
+| [FW-0109](#fw-0109-draw-a-new-sequence-seed-when-the-animal-id-changes) | Draw a new sequence seed when the Animal ID changes | `core/session/session_preview.py` | Done (ADR-0291) |
 | [FW-0110](#fw-0110-a-settings-file-for-the-zone-trackers-tuning) | A settings file for the zone tracker's tuning (`MazeStateParams`: built-in, changed only by the Tracking tab, reset at each launch) | `core/maze_state.py`, `ui/experiment_control.py`, `ui/maze_state_view.py` | Proposed |
 | [FW-0111](#fw-0111-check-the-rosters-stamp-without-reading-the-whole-file-each-poll) | Check the roster's stamp without reading the whole `animals.json` at each Rules-tab poll | `ui/rules_view.py` (`_preview_registry`) | Proposed |
-| [FW-0112](#fw-0112-give-a-tab-arm-the-roster-volume-for-a-rule-type-with-no-editor-boxes) | Give a Tab arm the roster volume for a rule type with no editor boxes | `ui/rules_view.py`, `core/rules_tab.py` | Proposed |
+| [FW-0112](#fw-0112-give-a-tab-arm-the-roster-volume-for-a-rule-type-with-no-editor-boxes) | Give a Tab arm the roster volume for a rule type with no editor boxes | `ui/rules_view.py`, `core/rules_tab.py` | Obsolete (ADR-0293, 0299) |
 | [FW-0116](#fw-0116-flag-differing-copies-of-a-session-and-a-disputed-animal) | Flag differing copies of one session ID across recordings roots, and a bundle whose files disagree on the animal, and withhold their numbers from daily totals | `core/session/session_registry.py`, `core/session/bundle_audit.py` | Proposed |
 | [FW-0117](#fw-0117-offline-tools-for-sessions-with-several-video-segments) | Offline tools (clock fit, re-tracking, DLC, frame picking, head-point tools, workbench) for sessions with several video segments; they refuse such sessions today (ADR-0314) | `tools/sync_fit.py`, `core/offline_track.py`, `tools/dlc_offline.py`, `ui/offline_workbench.py` | Proposed |
 | [FW-0118](#fw-0118-record-faults-as-structured-data-in-the-manifest) | Faults and automatic pauses as a structured list in the manifest instead of notes only | `ui/session_controller.py`, `core/session/session_log.py` | Proposed |
@@ -3444,7 +3444,8 @@ them and rely on a pinned old host? Both decided at the reflash ADR.
 
 ### FW-0069: Phase 3 absorbs Phases 1-2 as stages
 
-- **Status:** Proposed (design before the next cohort)
+- **Status:** Deferred beyond Gate 4-I. Rules Shaping keeps its event file;
+  Phase 3 keeps trial attempts. A shared preview does not merge the engines.
 - **Date added:** 2026-09-20
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/core/phase3/{phase3_task,phase3_config}.py`,
@@ -4472,7 +4473,8 @@ dry run before the gate.
 
 ### FW-0101: Note a quick untick and re-tick of Arm during a recording
 
-- **Status:** Proposed
+- **Status:** Obsolete. Start is the only activation; use Pause and Resume
+  during recording (ADR-0299, ADR-0301).
 - **Date added:** 2026-12-08
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/ui/phase3_controller.py` (`_process_frame`,
@@ -4799,7 +4801,8 @@ decisions.
 
 ### FW-0109: Draw a new sequence seed when the Animal ID changes
 
-- **Status:** Proposed
+- **Status:** Done (ADR-0291). `SessionPreview.select` discards the old
+  seed on selection change. A configured seed remains reproducible.
 - **Date added:** 2026-12-11
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/ui/phase3_controller.py`
@@ -4899,7 +4902,8 @@ within a poll or two; an unchanged one is not read.
 
 ### FW-0112: Give a Tab arm the roster volume for a rule type with no editor boxes
 
-- **Status:** Proposed
+- **Status:** Obsolete. Start checks one prepared shaping plan; there is
+  no separate Tab arm (ADR-0293, ADR-0299).
 - **Date added:** 2026-12-14
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/ui/rules_view.py` (`_size_rewards_at_arm`),
@@ -4930,7 +4934,8 @@ Tab" for that case.
 
 ### FW-0116: Flag differing copies of a session and a disputed animal
 
-- **Status:** Proposed
+- **Status:** Proposed. Owner waived implementation for Final on 2026-12-18.
+  [Manual checks](operator-runbook.md#7-stop) still apply (ADR-0327).
 - **Date added:** 2026-12-17
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Area / modules:** `host/tmaze/core/session/session_registry.py`
@@ -4947,8 +4952,8 @@ copy or a damaged rig copy would be used silently (ADR-0286 found two
 different histories sharing an ID in review). Separately, a bundle whose
 summary, serial header or trial file names another animal is not flagged in
 the registry; since ADR-0311 it can no longer relabel the session. The
-2026-12-17 live scan found neither case in 289 bundles, so nothing is wrong
-today.
+2026-12-17 live scan found neither case in 289 bundles. That scan cannot
+establish agreement after a later copy or restore.
 
 **Sketch of approach.** Compare same-ID copies on the manifest, summary,
 trial, serial, ledger and pulse-log files (video by size). Identical: one row.

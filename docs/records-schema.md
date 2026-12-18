@@ -378,8 +378,9 @@ copy and manifest entry below. The base path still has a settings record.
 
 ### A Phase 3 bundle for a rat that already ran today (ADR-0285)
 
-Each Phase 3 bundle holds only its own run: a Start after a Stop needs a
-fresh arm, so no bundle repeats another's trials or water. When the same rat
+Each new Phase 3 bundle holds only its own run. After Stop, Start checks
+a fresh preview and begins a new trial log and water count (ADR-0299).
+For older overlapping logs see `history_flag` below. When the same rat
 already ran Phase 3 sessions that day since Experiment Control was opened,
 the notes hold one `auto:earlier_session` entry naming each of them, with its
 scored trials, task water and probe on/off ("unknown" when not known). It is
@@ -438,7 +439,8 @@ Session Start. It differs from a Phase 3 bundle in these places:
   reward probability the engine was running (`null` for a profile with no
   "choice" rule), the retained `armed` flag (plan installed at Start;
   historically the Arm checkbox), and each enabled rule's prepared reward.
-  Old unarmed records have `[]`. Each `rewards`
+  For current volumes, session edits and measured durations read the v3
+  plan below. Old unarmed records have `[]`. Historically, each `rewards`
   item is `{rule_id, port, reward_ul, pulse_ms, source, liquid, animal,
   ignored_pulse_ms}`: `source` is `roster` (the rat's `reward_ul`),
   `profile_ul` (the rule's `reward_ul`) or `profile_ms` (the rule's typed
@@ -447,8 +449,8 @@ Session Start. It differs from a Phase 3 bundle in these places:
   own, 300 ms for a well rule and 150 ms for a landmark rule). Bundles from before WP-4M2 have no `rewards`. From
   WP-4M4, `session_limit` is the limit in force for the recording,
   `{max_rewards, max_minutes}` (either may be `null`), or `null` for a profile
-  without one (ADR-0273). The rules
-  log also gets a `reward_sized` row per rule for an arm during a recording.
+  without one (ADR-0273). Older rules logs may also have a `reward_sized`
+  row per rule for an arm during a recording.
   There are no `cue_mapping`,
   `session_cap` or `reward_policy` blocks.
 - Summary (`session_summary_<id>.json`, from schema 10) — `session_mode: "rules"`,
@@ -514,13 +516,13 @@ water given only by hand. It differs from a Phase 3 bundle in these places:
   `water_target`, `pre_start_trials` and `seed` all `null`; the hand-given
   water is in `manual_water` as for every mode. The text summary has a "Free
   recording (no task)" section, always shows the hand-given water line, and
-  has no excursions section (the behaviour panel's counts reset only at a
-  Phase 3 arm, so they could be left over from earlier).
+  has no excursions section. Do not attribute earlier task results on
+  screen to this recording.
 
 From schema 10 every summary carries `session_mode`; a Phase 3 summary is
 otherwise unchanged.
 
-From schema 11, when a Restart ended earlier runs during a Phase 3 recording,
+Historical Restart recordings (schema 11 onward): when a Restart ended earlier runs during a Phase 3 recording,
 `estimated_water.ul` / `.pulses` and `water_target` also count those runs'
 water, and `estimated_water.earlier_runs` = `{runs, ul, pulses}` lists them;
 the block's other fields (`rewarded`, `topups`, `pulse_ms`, `by_ms`, ...)
@@ -674,8 +676,8 @@ whether or not it equalled the file.
 
 **Rules Shaping rows** (ADR-0280; core `rules_settings.py`). Written only when
 the rules were armed at Start and `rules.json` had loaded; otherwise there is
-no file. From ADR-0281 Start needs the rules armed, so every new shaping
-bundle has one. The sources below are those of **Files**; under **Tab** see
+no file. ADR-0281 made this mandatory in the v2 workflow. The sources
+below are those of **Files**; under **Tab** see
 the end of this list.
 
 - `rules.active_profile` — the profile picked in the Phase dropdown, source
@@ -710,9 +712,10 @@ the end of this list.
   `rules.json`; `rules.active_profile` stays `tab`. There are no `animals.*`
   rows: the roster is not used under Tab.
 
-The record is taken at Start. From ADR-0281 the shaping values are fixed at
-Arm for the whole recording (Save, Reload and the Phase dropdown are locked),
-so it describes the whole recording. Records made before ADR-0281 may be
+The record was taken at Start. In the ADR-0281 workflow the shaping values
+were fixed at Arm for the whole recording (Save, Reload and the Phase
+dropdown were locked). New training sessions use the v3 plan above.
+Records made before ADR-0281 may be
 followed by `profile_set` / `rules_saved` / `rules_reloaded` rows in
 `task/rules_<id>.csv`, which marked such a change after Start.
 
@@ -901,7 +904,12 @@ back). Then these columns:
 - **Provenance:** `bundle` (the session folder **relative to its root** — for a
   bundle directly under a root, just the session id) and `root` (the absolute
   recordings root it was found under; with duplicates across roots, the
-  first-listed root wins). `session_registry.bundle_path(row)` re-joins them,
+  first-listed root wins). Discovery does not compare copies. The registry
+  takes the animal from animal state, then manifest, folder and finally
+  summary. A conflicting summary can still supply figures; this alone
+  does not create a dispute or withhold a daily estimate. See the
+  [manual check](operator-runbook.md#7-stop) for FW-0116.
+  `session_registry.bundle_path(row)` re-joins them,
   and still accepts a v1 row (absolute `bundle`, no `root`).
 - **Wide tag columns:** one `tag_<name>` per tag in the *current* `note_tags.json`
   vocabulary (0 when the session has none) — a convenience projection of the tidy
