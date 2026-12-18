@@ -89,5 +89,121 @@ class TestCandidates(unittest.TestCase):
         self.assertIs(rows[0], dlc[1])
 
 
+class TestSpatialCore(unittest.TestCase):
+    def test_cell_and_tally(self):
+        self.assertEqual(P.cell_of(43.0, 21.4, 21.5), (2, 0))
+        t = P.CellTally()
+        t.add({"head_center": 0.1, "neck": 0.9, "tail_base": None}, "HUB")
+        t.add({"head_center": 0.8, "neck": 0.9, "tail_base": 0.7}, "HUB")
+        t.add({"head_center": 0.1, "neck": 0.2, "tail_base": 0.1}, None)
+        self.assertEqual((t.frames, t.head_missed), (3, 1))
+        self.assertAlmostEqual(t.share("neck"), 2 / 3)
+        self.assertEqual(t.share("nose"), 0.0)
+        self.assertEqual(t.zone(), "HUB")
+
+    def test_allocate_is_proportional_and_capped(self):
+        self.assertEqual(P.allocate({(0, 0): 3.0, (1, 0): 1.0}, 4, cap=10), {(0, 0): 3, (1, 0): 1})
+        # The heavy square is full at 2; the rest goes to the others.
+        got = P.allocate({(0, 0): 100.0, (1, 0): 1.0, (2, 0): 1.0}, 5, cap=2)
+        self.assertEqual(got, {(0, 0): 2, (1, 0): 2, (2, 0): 1})
+        # More asked than the squares can hold: everything full, no more.
+        self.assertEqual(sum(P.allocate({(0, 0): 1.0, (1, 0): 1.0}, 9, cap=2).values()), 4)
+        self.assertEqual(P.allocate({(0, 0): 0.0}, 3, cap=2), {})
+
+    def test_animal_budgets_follow_miss_rate_with_a_floor(self):
+        got = P.animal_budgets({"600": 0.06, "601": 0.06, "602": 0.12}, 75, minimum=12)
+        self.assertEqual(sum(got.values()), 75)
+        self.assertGreater(got["602"], got["600"])
+        self.assertEqual(got["600"], got["601"])
+        got = P.animal_budgets({"600": 0.0, "602": 1.0}, 20, minimum=5)
+        self.assertEqual(got["600"], 5)
+
+    def test_spread_takes_sessions_in_turn_and_keeps_the_gap(self):
+        c = [P.FrameRef("a", 100, 0.0), P.FrameRef("a", 110, 0.1), P.FrameRef("a", 500, 0.2),
+             P.FrameRef("b", 100, 0.3)]
+        taken = []
+        got = P.spread(c, 3, min_gap=50, taken=taken)
+        self.assertEqual([(g.session, g.frame_idx) for g in got],
+                         [("a", 100), ("b", 100), ("a", 500)])
+        self.assertEqual(taken, got)
+        # A frame near one already taken in the same session is passed over.
+        self.assertEqual(P.spread([P.FrameRef("a", 120, 0.0)], 1, 50, taken), [])
+
+
+class TestSpatialTool(unittest.TestCase):
+    ZONES = ZoneMap.from_dict({"zones": [
+        {"name": "HUB", "polygon_norm": [[0, 0], [0.5, 0], [0.5, 0.9], [0, 0.9]]},
+        {"name": "CENTRAL_STEM", "polygon_norm": [[0.5, 0], [1, 0], [1, 0.9], [0.5, 0.9]]}]})
+
+    @staticmethod
+    def rows(n, x, y, head, body=0.9, start=0):
+        side = [{"frame_idx": str(start + i), "cam_block_id": str(start + i + 1),
+                 "track_state": "TRACKING", "track_cx": str(x), "track_cy": str(y)}
+                for i in range(n)]
+        dlc = [{"cam_block_id": str(start + i + 1), "dlc_status": "ok",
+                **{f"{p}_likelihood": str(body) for p in P.ALL_PARTS},
+                "head_center_likelihood": str(head)} for i in range(n)]
+        return side, dlc
+
+    def test_scan_sorts_frames_into_weak_good_and_edge(self):
+        scan = T.Scan()
+        s1, d1 = self.rows(50, 10, 10, head=0.1)                # HUB, head missed
+        s2, d2 = self.rows(50, 80, 10, head=0.9, start=50)      # stem, all found
+        s3, d3 = self.rows(10, 10, 95, head=0.0, start=100)     # outside every zone
+        share = T.scan_session(scan, "600_x", s1 + s2 + s3, d1 + d2 + d3, self.ZONES,
+                               100, 100, cell_px=20, good_every=10)
+        self.assertEqual(share, 1.0)
+        self.assertEqual(len(scan.weak[(0, 0)]), 50)
+        self.assertEqual(sum(len(v) for v in scan.good.values()), 5)
+        self.assertEqual(len(scan.edge), 10)
+        self.assertEqual((scan.in_zone, scan.in_zone_missed), (100, 50))
+        self.assertEqual(scan.cells[(4, 0)].share("head_center"), 1.0)
+        self.assertEqual(scan.zones[""].frames, 10)
+
+    def test_scan_reports_a_bad_join(self):
+        side, dlc = self.rows(10, 10, 10, head=0.1)
+        for r in dlc[:6]:
+            r["cam_block_id"] = str(int(r["cam_block_id"]) + 1000)
+        self.assertAlmostEqual(T.scan_session(T.Scan(), "600_x", side, dlc, self.ZONES,
+                                              100, 100, 20), 0.4)
+
+    def test_plan_spends_the_budget_by_kind(self):
+        scan = T.Scan()
+        s1, d1 = self.rows(2000, 10, 10, head=0.1)
+        s2, d2 = self.rows(2000, 80, 10, head=0.9, start=2000)
+        s3, d3 = self.rows(200, 10, 95, head=0.0, start=4000)
+        T.scan_session(scan, "600_x", s1 + s2 + s3, d1 + d2 + d3, self.ZONES, 100, 100, 20)
+        picks = T.plan({"600": scan}, budget=10, cap=10, good_share=0.1,
+                       edge_per_animal=2, min_gap=50)
+        kinds = [p.kind for p in picks]
+        self.assertEqual((kinds.count("good"), kinds.count("edge"), kinds.count("weak")), (1, 2, 7))
+        frames = sorted(p.ref.frame_idx for p in picks)
+        self.assertTrue(all(b - a >= 50 for a, b in zip(frames, frames[1:])))
+
+    def test_weak_squares_weighted_by_rate_times_sqrt_time(self):
+        # Busy square: 1000 frames, 50 missed (5%); quiet square: 100 frames,
+        # 50 missed (50%). By count they tie; rate x sqrt(time) favours the quiet one.
+        scan = T.Scan()
+        sa, da = self.rows(950, 10, 10, head=0.9)
+        sb, db = self.rows(50, 10, 10, head=0.1, start=950)
+        sc, dc = self.rows(50, 80, 10, head=0.9, start=1000)
+        sd, dd = self.rows(50, 80, 10, head=0.1, start=1050)
+        T.scan_session(scan, "600_x", sa + sb + sc + sd, da + db + dc + dd, self.ZONES,
+                       100, 100, 20)
+        picks = T.plan({"600": scan}, budget=3, cap=10, good_share=0.0,
+                       edge_per_animal=0, min_gap=1)
+        by = {c: sum(1 for p in picks if p.cell == c) for c in [(0, 0), (4, 0)]}
+        self.assertEqual(by, {(0, 0): 1, (4, 0): 2})
+
+    def test_select_sessions_by_date_animal_and_roster(self):
+        bundles = {s: "" for s in ["600_20261026_100000", "600_20261027_100000",
+                                   "601_20261201_100000", "000_20261101_100000"]}
+        got = T.select_sessions(bundles, [], "20261027", "", [], ["600", "601"])
+        self.assertEqual(got, ["600_20261027_100000", "601_20261201_100000"])
+        self.assertEqual(T.select_sessions(bundles, [], "20261027", "20261130", ["600"], None),
+                         ["600_20261027_100000"])
+        self.assertEqual(T.select_sessions(bundles, ["x"], "", "", [], None), ["x"])
+
+
 if __name__ == "__main__":
     unittest.main()

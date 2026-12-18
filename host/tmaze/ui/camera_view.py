@@ -2109,7 +2109,11 @@ class CameraView:
         selector = self._task_position_selector()
         if selector is None:
             return {}
-        return {"mode": selector.mode, "frames": selector.counts()}
+        out = {"mode": selector.mode, "frames": selector.counts()}
+        rejected = getattr(selector, "rejected_count", None)
+        if callable(rejected):
+            out["head_rejected_frames"] = rejected()
+        return out
 
     def _set_conn_status_keep(self, video_or_csv_path: str):
         name = os.path.basename(video_or_csv_path).rsplit(".", 1)[0] if video_or_csv_path else ""

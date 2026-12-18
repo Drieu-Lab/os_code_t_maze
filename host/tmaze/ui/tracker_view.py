@@ -56,27 +56,33 @@ def _share(counts: dict) -> str:
     return ", ".join(f"{src} {100 * k / n:.0f}%" for src, k in counts.items() if k)
 
 
-def _dlc_line(label: str, part: dict, task_counts, how: str) -> str:
+def _dlc_line(label: str, part: dict, task_counts, how: str, rejected: int = 0) -> str:
     lat = part["latency_ms"]
     text = (f"{label}: {'-' if lat is None else f'{lat:.0f} ms'}/frame ({how}), "
             f"{100 * part['skipped_frac']:.0f}% skipped (helper busy)")
     if task_counts is not None:
         text += f" | task: {_share(task_counts)}"
+        if rejected:
+            text += f" | head off the body: {rejected} frames"
     return text
 
 
-def dlc_status_text(stats: dict, task, recording: bool) -> str:
+def dlc_status_text(stats: dict, task, recording: bool, rejected=None) -> str:
     """The DLC panel's three status lines: state, the last ``window_s``, and the
     totals. ``stats`` is ``DlcHeadClient.stats()``; ``task`` the task-position
-    selector's ``tally()`` when the head drives the task, else None."""
+    selector's ``tally()`` when the head drives the task, else None;
+    ``rejected`` its ``rejected()`` (implausible heads, docs/decisions/0314)."""
     since = ("since recording started" if stats["since"] == "recording"
              else "since DLC started")
     head = "dlc: ready" + (" - recording" if recording else "")
     head += " - task on head" if task is not None else " - task on CoM"
+
+    def n(part):
+        return getattr(rejected, part, {}).get("rejected", 0) if rejected is not None else 0
     recent = _dlc_line(f"last {stats['window_s']:g} s", stats["recent"],
-                       task.recent if task is not None else None, "median")
+                       task.recent if task is not None else None, "median", n("recent"))
     total = _dlc_line(since, stats["total"],
-                      task.total if task is not None else None, "mean")
+                      task.total if task is not None else None, "mean", n("total"))
     return "\n".join((head, recent, total))
 
 # Shared tracking-overlay drawing (so this preview matches the camera tab's).
@@ -1158,7 +1164,11 @@ class TrackerControlView:
             return
         sel = self._task_selector()
         if want and sel is not None:
-            sel.configure(client.cfg.task_max_lag_frames, client.cfg.task_hold_s)
+            c = client.cfg
+            sel.configure(c.task_max_lag_frames, c.task_hold_s, head_check=c.task_head_check,
+                          pcutoff=c.pcutoff, neck_max_px=c.task_neck_max_px,
+                          neck_blob_max_px=c.task_neck_blob_max_px,
+                          blob_max_px=c.task_blob_max_px)
         self._set_dlc_task(want)
 
     def _task_selector(self):
@@ -1208,9 +1218,11 @@ class TrackerControlView:
         elif client.ready:
             now = time.monotonic()
             sel = self._task_selector()
-            task = sel.tally(now) if sel is not None and sel.enabled else None
+            on_head = sel is not None and sel.enabled
+            task = sel.tally(now) if on_head else None
+            rejected = sel.rejected(now) if on_head else None
             self._dlc_status.set(dlc_status_text(client.stats(now), task,
-                                                 client.recording))
+                                                 client.recording, rejected))
 
     # --------------------------------------------------------- poll loop
     def _on_show_mask(self) -> None:

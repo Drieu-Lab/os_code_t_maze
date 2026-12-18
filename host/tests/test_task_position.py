@@ -31,6 +31,11 @@ def sample(block_id, x=10.0, y=20.0, lik=0.9, status=DH.STATUS_OK):
     return DH.DlcHeadSample(block_id, status, points={DH.HEAD_PART: (x, y, lik)})
 
 
+def with_neck(block_id, head, neck, neck_lik=0.9):
+    return DH.DlcHeadSample(block_id, DH.STATUS_OK, points={
+        DH.HEAD_PART: (head[0], head[1], 0.9), "neck": (neck[0], neck[1], neck_lik)})
+
+
 def tr(xy, state="TRACKING", conf=0.9, task_point=None):
     return types.SimpleNamespace(detected=True, state=state, confidence=conf,
                                  frame_size=FRAME, centroid=xy, smoothed=xy,
@@ -97,7 +102,7 @@ class TestSelector(unittest.TestCase):
         for stamp, eligible in ((None, False), (0.99, False), (1.0, True), (2.0, False)):
             with self.subTest(source=stamp):
                 sel = on()
-                answer = sample(65535)
+                answer = sample(65535, *P_STEM)
                 answer.grab_mono = stamp
                 for block, now, latest in ((1, 1.04, answer), (2, 1.08, None)):
                     point = sel.select(block, now, P_STEM, latest)
@@ -127,6 +132,54 @@ class TestSelector(unittest.TestCase):
         self.assertEqual(sum(sel.counts().values()), 0)
 
 
+class TestHeadPlausible(unittest.TestCase):
+    """docs/decisions/0314: the neck is the anchor when it is trusted and near
+    the blob; else the blob, with a looser limit."""
+    BLOB = (100.0, 100.0)
+    NECK = (100.0, 60.0, 0.9)          # 40 px from the blob
+
+    def test_trusted_neck_is_the_anchor(self):
+        f = TP.head_plausible
+        self.assertTrue(f((100.0, 45.0), self.NECK, self.BLOB))       # 15 px from the neck
+        self.assertFalse(f((150.0, 60.0), self.NECK, self.BLOB))      # 50 px: off the body
+        # ...even though that head is within the blob's 130 px.
+        self.assertTrue(f((150.0, 60.0), None, self.BLOB))
+
+    def test_untrusted_or_misplaced_neck_falls_back_to_the_blob(self):
+        f = TP.head_plausible
+        self.assertTrue(f((150.0, 60.0), (100.0, 60.0, 0.3), self.BLOB))
+        self.assertTrue(f((150.0, 60.0), (100.0, float("nan"), 0.9), self.BLOB))
+        far_neck = (300.0, 100.0, 0.9)                                  # 200 px from the blob
+        self.assertTrue(f((150.0, 60.0), far_neck, self.BLOB))
+        self.assertFalse(f((300.0, 110.0), far_neck, self.BLOB))      # 200 px from the blob
+
+    def test_no_blob_trusts_the_neck_and_no_anchor_accepts(self):
+        f = TP.head_plausible
+        self.assertFalse(f((150.0, 60.0), self.NECK, None))
+        self.assertTrue(f((900.0, 900.0), None, None))
+
+    def test_selector_treats_a_rejected_head_as_untrusted(self):
+        sel = on(hold_s=0.15)
+        good = with_neck(10, (100.0, 45.0), (100.0, 60.0))
+        bad = with_neck(11, (180.0, 60.0), (100.0, 60.0))
+        self.assertEqual(sel.select(10, 1.00, self.BLOB, good).source, TP.SRC_DLC)
+        p = sel.select(11, 1.05, self.BLOB, bad)
+        self.assertEqual((p.source, p.xy), (TP.SRC_DLC_HOLD, (100.0, 45.0)))
+        p = sel.select(11, 1.30, self.BLOB, bad)
+        self.assertEqual((p.source, p.xy), (TP.SRC_COM_FALLBACK, self.BLOB))
+        self.assertEqual(sel.rejected_count(), 2)
+        self.assertEqual(sel.rejected(1.31).recent, {"rejected": 2})
+        sel.reset_counts()
+        self.assertEqual(sel.rejected_count(), 0)
+
+    def test_check_can_be_switched_off(self):
+        sel = on()
+        sel.configure(2, 0.15, head_check=False)
+        bad = with_neck(10, (180.0, 60.0), (100.0, 60.0))
+        self.assertEqual(sel.select(10, 0.0, self.BLOB, bad).source, TP.SRC_DLC)
+        self.assertEqual(TP.header_fields(sel)["task_position_head_check"], "off")
+
+
 class TestSidecar(unittest.TestCase):
     def test_rows(self):
         self.assertEqual(TP.task_row(None), ("", "", ""))
@@ -149,6 +202,8 @@ class TestSidecar(unittest.TestCase):
                           h["task_position_max_lag_frames"], h["task_position_hold_s"],
                           h["task_position_pcutoff"]),
                          ("dlc_head", "head_center", "2", "0.15", "0.6"))
+        self.assertEqual(h["task_position_head_check"],
+                         "neck_max_px=40 neck_blob_max_px=100 blob_max_px=130")
 
 
 class TestConsumers(unittest.TestCase):

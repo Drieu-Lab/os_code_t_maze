@@ -2631,6 +2631,10 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.addCleanup(dlc.close)
         self.assertTrue(_wait(lambda: dlc.ready))
         selector = on()
+        # The head stays at the choice arm while the body is at the junction,
+        # so only the head can supply the choice; the off-body check would
+        # reject it before its observation time is ever looked at.
+        selector.configure(selector.max_lag_frames, selector.hold_s, head_check=False)
         v._tracker.task_position = lambda: selector
         v._tracker.get_dlc_head = lambda: dlc
         frame = np.full((1000, 1000, 3), 255, np.uint8)
