@@ -620,7 +620,7 @@ class SessionDay(presets._Harness):
             self._run_correct_trial()
             [cue] = [c for c in self.commands if c.startswith("CUE_ON,CHOICE,")]
             high = p._seq.choice_cue(0) == "HIGH"
-            expected = ("32,46,AM" if high else "24,46,AM") if second == 1 else (
+            expected = ("32,46,AM" if high else "2,46,AM") if second == 1 else (
                 "8000,33" if high else "4000,10")
             self.assertEqual(cue, f"CUE_ON,CHOICE,{expected}")
             self._echo("10000,REWARD,2,MANUAL,365")
@@ -656,7 +656,7 @@ class SessionDay(presets._Harness):
             folder = self._start_at(second)
             self._run_correct_trial()
             [cue] = [c for c in self.commands if c.startswith("CUE_ON,CHOICE,")]
-            rate = 32 if p._seq.choice_cue(0) == "HIGH" else 24
+            rate = 32 if p._seq.choice_cue(0) == "HIGH" else 2
             self.assertEqual(cue, f"CUE_ON,CHOICE,{rate},46,AM")
             self._echo(f"10000,REWARD,2,MANUAL,{width}")
             self._stop()

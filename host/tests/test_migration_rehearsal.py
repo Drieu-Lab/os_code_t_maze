@@ -120,10 +120,9 @@ class RosterMigration(unittest.TestCase):
                 self.assertEqual(cfg["reward"]["reward_ul"], 70)
                 self.assertEqual(cfg["reward"]["port"], 2)
                 self.assertEqual(cfg["cue"]["stimulus"], stimulus)
-        am = after[Selection("701", "phase3")][1]["config"]["cue"]
-        self.assertEqual((am["am_slow_hz"], am["am_fast_hz"]), (24.0, 32.0))
-        c1 = after[Selection("600", "phase3")][1]["config"]["cue"]
-        self.assertEqual((c1["am_slow_hz"], c1["am_fast_hz"]), (2.0, 32.0))
+                if stimulus == "am_noise":
+                    cue = cfg["cue"]
+                    self.assertEqual((cue["am_slow_hz"], cue["am_fast_hz"]), (2.0, 32.0))
         self.assertIs(after[Selection("702", "phase3")][1]["animal_inputs"]["high_tone_is_left"],
                       False)
 

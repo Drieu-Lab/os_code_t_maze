@@ -491,7 +491,7 @@ class ConnectedPilotTest(_Harness):
         cue, = [c for c in commands if c.startswith("CUE_ON,CHOICE,")]
         high = p._seq.choice_cue(0) == "HIGH"
         if key == "pilot_auditory_am":
-            self.assertEqual(cue, f"CUE_ON,CHOICE,{32 if high else 24},46,AM")
+            self.assertEqual(cue, f"CUE_ON,CHOICE,{32 if high else 2},46,AM")
         else:
             tone = values["levels"]["8000" if high else "4000"]
             self.assertEqual(cue, f"CUE_ON,CHOICE,{tone['commanded_hz']},{tone['gain_pct']}")

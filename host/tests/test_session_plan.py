@@ -447,8 +447,9 @@ class Pilots(PlanFiles):
                                                      benchmark_earned=105, benchmark_minutes=45))
                 self.assertEqual(profile["session_limit"], dict(max_rewards=150, max_minutes=45))
             rule, = profile["rules"]
+            topups = 1 if who == HAB else 0
             self.assertEqual((rule["reward_ul"], rule["max_topups"], rule["first_reward_max_topups"]),
-                             (70, 0, 0))
+                             (70, topups, topups))
             h = Harness(rule)
             # Like Arm, install the calibrated width after building the engine.
             h.eng.rules[0].set_pulse_ms(rule["pulse_ms"])
@@ -525,7 +526,7 @@ class Pilots(PlanFiles):
                                      ("tone", 4000, 8000))
                 else:
                     self.assertEqual((cue["stimulus"], cue["am_slow_hz"], cue["am_fast_hz"]),
-                                     ("am_noise", 24, 32))
+                                     ("am_noise", 2, 32))
                 self.assertEqual(seq["probe_blocks"], dict(enabled=True, block_len=10, windows=[[40, 100]]))
                 edits = SessionEdits(selected, {PROBE+"enabled": False})
                 off = self.plan(selected, edits).values()["config"]

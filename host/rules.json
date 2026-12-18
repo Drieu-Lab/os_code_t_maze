@@ -162,14 +162,14 @@
           "port": 2,
           "reward_ul": 70,
           "pulse_ms": 300,
-          "max_topups": 0,
+          "max_topups": 1,
           "lick_debounce_ms": 150,
           "topup_cooldown_ms": 500,
           "seed": null,
           "debias": null,
           "first_reward": true,
           "first_reward_on": "well_arrival",
-          "first_reward_max_topups": 0
+          "first_reward_max_topups": 1
         }
       ]
     },

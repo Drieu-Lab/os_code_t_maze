@@ -3183,6 +3183,42 @@ class SessionRulesWiringTest(unittest.TestCase):
                 self.assertFalse([i for i in self._audit().issues
                                   if i.check in ("config", "identity") and i.severity == bundle_audit.ERROR])
 
+    def test_pilot_lick_topups_after_free_and_earned_rewards(self):
+        """ADR-0326: repeat eligible licks, then change phase and repeat the lap."""
+        from tests.test_well_reward import LEFT_LAP, P_HUB
+
+        def lick_twice():
+            for _ in range(2):
+                self._walk(*[P_HUB] * 6)  # fresh position, past the 500 ms cooldown
+                snap = rules_view._GateSnapshot(gate_open=self.rules._gate_open(), needs_task=True)
+                self.rules._process_act_item(("lick", "1,L,2,1", self._t - 0.09), snap)
+
+        self._write_rules(json.loads((Path(__file__).parents[1] / "rules.json").read_bytes()))
+        for n, key in enumerate(("pilot_habituation", "pilot_guided", "pilot_independent")):
+            with self.subTest(phase=key), at_second(f"20261218_1000{n:02}"):
+                self._choose(key)
+                self.sent.clear()
+                self._start_walk()
+                self._ready()
+                self.session._start_session()
+                self.assertTrue(self.session.is_active(), self.session._status_var.get())
+                self._visit()
+                lick_twice()
+                for _ in range(2):
+                    self._walk(*LEFT_LAP[1:])
+                    lick_twice()
+                self.session._stop_session()
+                habituation = key == "pilot_habituation"
+                expected = (["first_reward", "first_reward_topup"] + ["prime", "topup"] * 2
+                            if habituation else ["prime", "prime"])
+                path = Path(self.session._session_dir) / "task" / deliveries.filename(self.session._session_id)
+                ledger = deliveries.parse_csv(path.read_text(encoding="utf-8"))
+                self.assertEqual([row["reason"] for row in ledger], expected)
+                self.assertEqual(self.sent, ["R21,365"] * len(expected))
+                summary = self._summary()
+                self.assertEqual(summary["estimated_water"]["pulses"], len(expected))
+                self.assertEqual(summary["session_limit"]["rewards"], 3 if habituation else 2)
+
     def test_habituation_free_reward_and_changed_width_use_the_same_plan(self):
         self._write_rules(json.loads((Path(__file__).parents[1] / "rules.json").read_bytes()))
         self._choose("pilot_habituation")

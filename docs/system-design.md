@@ -1,6 +1,6 @@
 # T-maze system design
 
-> **Approved behavioral target · 2026-12-14, pilot amendment 2026-12-15.**
+> **Approved behavioral target · 2026-12-14, pilot amendments 2026-12-15 and 2026-12-18.**
 > Approval is not deployment. For live sessions use the procedure verified
 > for the running release; ask the session lead if it is missing or conflicts
 > with the software. The [dev runbook](operator-runbook.md) is not a live
@@ -161,11 +161,14 @@ All five start with 70 µL of 10% sucrose at the center port.
 - **Guided shaping (phase 2)** and **Independent shaping (shaping phase 3):**
   45 training minutes or 150 events, whichever comes first. Return arms
   may be blocked in Guided; leave them open in Independent. No sprinkles.
-  Free reward off by default. All three profiles have separate adjustable
-  lick top-ups after free and earned rewards, both initially zero.
+  Free reward off by default.
+- **Lick top-ups** after the free reward and after an earned reward have
+  separate limits. Habituation allows one of each by default: at most one
+  additional delivery on an eligible lick per rewarded visit. Guided and
+  Independent default to zero for both. See [ADR-0326](decisions/0326-cohort-2-pilot-defaults.md).
 - **Auditory two-choice** (recording mode `phase3`, not Independent shaping):
-  4 vs 8 kHz tones or 24 vs 32 Hz amplitude-modulated noise. Cohort 1's
-  2 vs 32 Hz stays available. Show the animal's side mapping, limits and
+  4 vs 8 kHz tones or 2 vs 32 Hz amplitude-modulated noise, the same rates
+  as Cohort 1. Show the animal's side mapping, limits and
   probe window. See [ADR-0290](decisions/0290-pilot-procedures.md).
 
 ### Preparing one session

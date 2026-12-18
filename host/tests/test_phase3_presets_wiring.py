@@ -749,7 +749,7 @@ class PresetShownTest(_Harness):
         p3._edit_session()
         p3._reward_ul_var.set("80")
         p3._procedure_var.set("pilot_auditory_am")
-        self.assertIn("AM noise 32/24 Hz", p3._seq_info_var.get())
+        self.assertIn("AM noise 32/2 Hz", p3._seq_info_var.get())
         p3._procedure_var.set("pilot_auditory_tones")
         self._prepare()
         record = self._bundle_settings_used(self._start_at(0))

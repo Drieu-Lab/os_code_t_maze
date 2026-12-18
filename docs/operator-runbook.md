@@ -129,6 +129,9 @@ is the only way to activate a task in dev. There is no Arm step
      Compare **Usual** with **This session**:
      sound pair, HIGH/FAST side, reward volume and calculated valve time,
      top-ups, trial and minute limits, probe window and drawn start.
+     For Cohort 2 check **2 Hz slow / 32 Hz fast** for `pilot_auditory_am`
+     or **4 / 8 kHz** for `pilot_auditory_tones`. The AM rates match
+     Cohort 1, so check the procedure key as well as the sound.
      For tones, HIGH must exceed LOW both in the requested pitches and in
      the calibrated commands. If refused, check both pairs before Start.
      Only dummy `000` lets you explicitly pick left or right. For a real
@@ -184,10 +187,16 @@ is the only way to activate a task in dev. There is no Arm step
      selects the procedure. Tell the developer about the tracked change.
    - Check the preview and confirm Free Roam. Start fixes the rules and
      reward settings for this recording. Stop before changing them.
-   - **Phase 1** and **Habituation** give one free reward the first time the rat
-     reaches the well after **Start session**. A rat already at the well gets
-     it after it leaves the hub and comes back. The Stop summary lists it as
-     "incl. 1 first-reward pulse".
+   - For Cohort 2 choose **Habituation** (`pilot_habituation`), not legacy
+     **Phase 1**. Both offer one free reward on the first eligible well
+     arrival before an earned reward. A rat already at the well must leave
+     the hub and come back first.
+   - In **Habituation**, check both lick top-up limits are **1**. An eligible
+     lick can add one 70 µL delivery after the free reward and one after
+     each earned reward, never a second in the same visit. The Stop summary
+     includes any free-reward top-up in its first-reward pulse count.
+     **Guided** and **Independent** have both top-ups off by default
+     ([ADR-0326](decisions/0326-cohort-2-pilot-defaults.md)).
    - **Habituation** starts with a 20-minute limit only. Other shipped
      shaping phases start with **150 rewards or 45 minutes** from **Start
      session**, whichever comes first. The Rules status line counts down

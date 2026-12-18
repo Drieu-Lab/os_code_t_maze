@@ -68,9 +68,15 @@ to preparation, not written back to these files.
   a deliberately unused limit rather than deleting the field.
   In the single rule, `first_reward` switches the free arrival reward;
   `first_reward_max_topups` and `max_topups` are independent counts
-  after free and earned rewards respectively (zero means none).
+  after free and earned rewards respectively. Both are **1** for
+  `pilot_habituation` and **0** for `pilot_guided` and `pilot_independent`.
+  One allows a single extra delivery per rewarded visit, not per lick
+  ([ADR-0326](decisions/0326-cohort-2-pilot-defaults.md)).
 - `host/phase3_presets.json` → `presets`: `pilot_auditory_tones` or
-  `pilot_auditory_am`. Select explicitly or by named assignment. A blank
+  `pilot_auditory_am`. The tones are 4 and 8 kHz; the AM rates are
+  2 Hz (slow) and 32 Hz (fast), as in Cohort 1. Use the pilot key to
+  keep its own procedure and probe settings. Select explicitly or by
+  named assignment. A blank
   selection and blank assignment still use `phase3.json`. Keep the active
   sound pair, reward (including `max_topups`), `session_cap` and
   `sequence.probe_blocks` explicit.
@@ -230,8 +236,9 @@ Phase 1 / 2a / 2b, the three shaping pilots and the minimum reward gap.
   Active counts are positive integers; uniform requires `min <= max`.
 - `first_reward` on a well rule gives one reward per recording without an
   earned credit, on `first_reward_on` (`well_arrival` or `well_lick`), plus up
-  to `first_reward_max_topups` lick top-ups (default 0). Shipped on for
-  Phase 1 and Habituation (ADR-0272, ADR-0290).
+  to `first_reward_max_topups` lick top-ups. The free reward is on for
+  legacy Phase 1 (zero free-reward top-ups) and pilot Habituation (one)
+  (ADR-0272, ADR-0290, ADR-0326).
 - `session_limit` on a profile, `{"max_rewards": N, "max_minutes": M}`, stops
   the rules after N reward events (a sent `prime` or `first_reward` on the
   center port's R2 valve; never top-ups, manual presses, failed or uncertain

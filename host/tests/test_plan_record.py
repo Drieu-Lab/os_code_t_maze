@@ -142,7 +142,8 @@ class PlanRecordTests(PlanFiles):
                     self.assertEqual(task_summary.task_params_from_bundle(moved)["reward_pulse_ms"], 365)
                     self.assertEqual(evidence.effective["sequence"]["high_tone_is_left"], who.animal == "600")
                 if who in (CUED, AM):
-                    self.assertEqual(evidence.effective["cue"]["am_slow_hz"], 2 if who == CUED else 24)
+                    cue = evidence.effective["cue"]
+                    self.assertEqual((cue["am_slow_hz"], cue["am_fast_hz"]), (2, 32))
 
     def test_guidance_and_comparison_window_are_not_labels_limits_or_current_defaults(self):
         edits = {"rules.guided_choice.reward_ul": 50, "session_limit.max_minutes": 30}
@@ -343,6 +344,10 @@ class PlanRecordTests(PlanFiles):
             self.preview(CUED)
 
     def test_mismatched_schedule_header_and_summary_seed(self):
+        # A pre-ADR-0326 pilot must still audit against its own 24 Hz, not today's 2 Hz.
+        presets = self.read("phase3_presets.json")
+        presets["presets"][AM.phase]["cue"]["am_slow_hz"] = 24.0
+        self.write("phase3_presets.json", presets)
         self.save(self.preview(AM))
         saved = self.evidence().plan
         initial = saved["initial_schedule"]
