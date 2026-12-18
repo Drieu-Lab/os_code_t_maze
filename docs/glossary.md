@@ -375,8 +375,10 @@ true/false. Nothing fires while the gate is closed. See ADR-0043.
 
 A second sense, in the handover work: a *switchover gate* is the planned moment
 new code from the [worktree](#worktree) is merged into the live checkout the rig
-runs from, after a dry run. Each one leaves a `pre-gate-<n>` tag to roll back
-to (see [`operator-runbook.md`](operator-runbook.md)).
+runs from, after a dry run. Each one first tags the commit the rig was running
+as `pre-gate-<name>` (Gate 4-I: `pre-gate-4-i`) to roll back to (see
+[`operator-runbook.md`](operator-runbook.md#roll-back-the-rig-code-after-a-gate),
+ADR-0325).
 
 ### Handshake
 A short exchange of messages by which two parties agree to switch modes or hand

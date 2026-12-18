@@ -492,29 +492,64 @@ Rig GUI and broker closed (**Quit rig**). From the repo root:
 
 ### Roll back the rig code after a gate
 
-A *gate* is the planned moment new code reaches this checkout; each one leaves a
-tag named `pre-gate-<n>` (`pre-gate-1a` exists, Gate 1b will create
-`pre-gate-1b`). To go back, with the rig closed:
+A *gate* is the planned moment new code reaches this checkout. Just before it,
+the gate procedure tags the commit the rig was really running as
+`pre-gate-<name>` and copies the untracked settings (below) to a dated backup
+folder. Gate 4-I's tag is `pre-gate-4-i`; on 2026-12-18 the live code was
+`b756fd4`, and the gate rechecks that on the day. (`pre-gate-1a` is the
+only older tag; Gate 1b was folded into Gate 4-I, so there is no
+`pre-gate-1b`.) See ADR-0325.
+
+To go back, with the rig and the Records Manager closed:
 
 ```
 cd C:\Users\Celine\Documents\git_repos\os_code_t_maze
 git status
-git switch --detach pre-gate-1b
+git switch --detach pre-gate-4-i
+.\host\make_desktop_shortcuts.ps1
 ```
 
 - `git status` must be clean first. If it isn't, ask the code owner before
   continuing.
-- This runs the older code without deleting anything. To return to the current
-  code: `git switch restructure-tmaze`.
+- This brings back the older code **and** its tracked settings
+  (`phase3.json`, `rules.json`, `session_ignore.json` and the rest of the
+  committed `host\*.json`). Nothing is deleted: files added by the gate, such
+  as `host\experimenter_profiles\`, come back when you return.
+- **Records are not rolled back.** Everything saved in
+  `os_code_t_maze_resources` and the recordings after the gate stays. The
+  older code reads the newer roster without losing fields (experimenter,
+  preset, cohort), and the daily log, annotations and rig log have the same
+  format in both.
+- **Untracked settings stay as they are** (`host\rig_prefs.json`,
+  `host\records_manager.json`, `host\machine_local.json`, `host\ratmodels\`,
+  `host\head_models\dlc\`, `host\data\`): the older code reads them as they
+  are. If one is broken, copy it back from the gate's backup folder.
+- **Shortcuts:** the last command recreates the "T-maze Rig" and "T-maze
+  Records Manager" pair. Don't use the "(RJ)" / "(GY)" shortcuts while rolled
+  back: the older launcher doesn't know profiles. The rig one opens the
+  windows but its broker window shows a serial-port error, so nothing reaches
+  the rig; the Records Manager one stops with "not found". Close everything
+  and use the pair without initials.
 - Run a short `000` session before a real rat.
 - While rolled back:
+  - **Cohort 1 rats only.** The older code has no presets and no pilot
+    procedures. A Cohort 2 rat would get Cohort 1's sound (AM 32 / 2 Hz) with
+    the probe on, and, if its reward volume is blank, a reward worked out from
+    its daily water (about 67 µL for 8 mL) instead of 70 µL. Don't train
+    them until the code is back; give their water outside the task and enter
+    it in **Daily entry** (Bottle water or Supp. water) as usual.
   - **Don't run Fit pending sessions or `sync_fit` on sessions recorded after
     the gate.** The older `sync_fit` rewrites the session file and drops the
-    newer session labels (mode, group, test).
-  - **After rolling back to `pre-gate-1a`, don't save the Roster.** That code
-    deletes roster fields it doesn't know (cohort, active).
+    session labels (mode, group, test, epoch), the ephys block and the list of
+    video segments.
+  - Identity corrections are ignored: a corrected session counts under the
+    ID it was recorded with.
   - Run **Generate files** once; the session list is rebuilt in the older
     format.
+- To return: close everything, check `git status` is clean, `git switch
+  restructure-tmaze`, rerun
+  `.\host\make_desktop_shortcuts.ps1` with and without `-Profile` as at the
+  gate, and press **Generate files** in each Records Manager.
 - Firmware does not need re-flashing for a code rollback.
 
 ## Bench and test sessions
@@ -601,6 +636,10 @@ archive folders ([config reference](config-reference.md#experimenter-profiles),
   rig reads it at Start.
 - **Records Manager under a profile** shows only your rats in Daily, the
   Dashboard and Sessions. The Roster shows every rat so rats can be assigned.
+  Each profile keeps its own session list (in
+  `host\data\phase3_recordings\<initials>\`), so the first time you open your
+  Records Manager the list is empty and "built" says never: press **Generate
+  files** once.
 - **Without a profile** the rig uses the shared folders above, both windows
   say "No profile", and starting a rat that has an experimenter asks first.
 - **A rat moving to another experimenter:** between sessions, the old owner
