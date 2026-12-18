@@ -340,7 +340,7 @@ def draw_dlc_head(img_bgr, scale: float, sample) -> None:
     not. The line runs from the neck through the head centre and on for
     ``HEAD_ARROW_PX``, drawn only when the neck is trusted too: the nose is the
     model's least reliable part. ``sample`` is a ``dlc_head.DlcHeadSample``
-    (full-frame px). See docs/decisions/0224, 0313."""
+    (full-frame px). See docs/decisions/0224, 0323."""
     def finite(pt):   # DLC reports NaN for a part it couldn't place
         return pt is not None and math.isfinite(pt[0]) and math.isfinite(pt[1])
 

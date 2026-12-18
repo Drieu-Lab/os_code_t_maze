@@ -312,7 +312,11 @@ both maze-state views (display and the fast one that drives cues) go into
 
 - **`host/dlc_head.json`** (tracked; in the bundle): the live head-tracking helper (which
   Python, which model, crop, likelihood cut-off). Hand-edit. Required when
-  **Track head (DLC-Live)** is ticked.
+  **Track head (DLC-Live)** is ticked. With **Use head for task** on, a head
+  centre drives the task only if it is within `task_neck_max_px` of a trusted
+  neck (itself within `task_neck_blob_max_px` of the blob centre), else within
+  `task_blob_max_px` of the blob centre; `task_head_check: false` turns the
+  check off (ADR-0324).
 - **`host/dlc_offline.json`** (tracked): the offline DeepLabCut run (Python
   environments, `config.yaml` on `Z:\`, how often to check the rig is closed).
   Hand-edit; unknown keys are dropped.

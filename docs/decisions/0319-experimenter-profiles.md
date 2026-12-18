@@ -127,6 +127,11 @@ concept is always written **experimenter profile**.
 - A no-profile launch can still write a profiled rat's session to the shared
   folders after the confirmation. Unprofiled use should end once both people
   have shortcuts.
+- *Added 2026-12-18 (WP-DC14d):* each person's pair of shortcuts is made by
+  `host/make_desktop_shortcuts.ps1 -Profile <initials>` (from the live branch,
+  commit c40ba9b, given `-Profile` when merged into dev). Both shortcuts run
+  `start_rig.bat` / `start_records.bat`, so the profile and dev checks above
+  apply to them.
 
 ## Evidence / links
 

@@ -1,6 +1,6 @@
 """
 dlc_frame_pick - which video frames to label next for the DeepLabCut model
-(docs/decisions/0231; the spatial pick across sessions: 0312).
+(docs/decisions/0231; the spatial pick across sessions: 0322).
 
 From a session's live head file (``<session>_dlc_head.csv``, ADR-0224) joined
 to its video sidecar: frames where the model clearly sees the rat's body but
@@ -89,7 +89,7 @@ def image_name(frame_idx: int, n_frames: int) -> str:
     return f"img{frame_idx:0{len(str(max(n_frames, 1)))}d}.png"
 
 
-# --------------------------------------------------- spatial pick (ADR-0312)
+# --------------------------------------------------- spatial pick (ADR-0322)
 # Across many sessions: map how often each body part is found in each square
 # of the camera image, then spend a frame budget where the head is missed
 # most often, plus a few frames from well-tracked squares (so the retrained

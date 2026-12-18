@@ -71,7 +71,7 @@ def dlc_status_text(stats: dict, task, recording: bool, rejected=None) -> str:
     """The DLC panel's three status lines: state, the last ``window_s``, and the
     totals. ``stats`` is ``DlcHeadClient.stats()``; ``task`` the task-position
     selector's ``tally()`` when the head drives the task, else None;
-    ``rejected`` its ``rejected()`` (implausible heads, docs/decisions/0314)."""
+    ``rejected`` its ``rejected()`` (implausible heads, docs/decisions/0324)."""
     since = ("since recording started" if stats["since"] == "recording"
              else "since DLC started")
     head = "dlc: ready" + (" - recording" if recording else "")

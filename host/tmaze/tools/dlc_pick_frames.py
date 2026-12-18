@@ -16,7 +16,7 @@ apart. It writes ``<out>/<sid>/img<frame>.png`` (DeepLabCut's labelled-frame
 names) and ``<out>/picks.csv``. Nothing in the bundle or the DLC project is
 changed: copying the images into the project is part of the retraining.
 
-``--strategy spatial`` (docs/decisions/0312) reads many sessions at once
+``--strategy spatial`` (docs/decisions/0322) reads many sessions at once
 (``--from``/``--to``/``--animal``, or ``--session``), maps per animal how often
 each body part is found in each grid square (``--cell-cm``) of the image, and
 spreads ``--budget`` frames: split among animals by how often the head is
@@ -75,11 +75,10 @@ def _float(v: Optional[str]) -> Optional[float]:
         return None
 
 
-def candidates(sidecar: Sequence[Dict[str, str]], dlc: Sequence[Dict[str, str]],
-               zones: ZoneMap, width: int, height: int, regions: Sequence[str],
-               cutoff: float = 0.6
-               ) -> Tuple[List[P.Candidate], Dict[int, Dict[str, str]]]:
-    """Frames that may be picked, and the DLC row of each (by frame_idx)."""
+def join_keys(sidecar: Sequence[Dict[str, str]], dlc: Sequence[Dict[str, str]]
+              ) -> Tuple[Dict[int, Dict[str, str]], List[int]]:
+    """The DLC rows by frame key, and each sidecar row's key, so the two files
+    join frame for frame."""
     dlc_has = bool(dlc) and bool(dlc[0].get("cam_block_id_unwrapped"))  # since ADR-0250
     if dlc_has:
         keys = [int(r["cam_block_id_unwrapped"]) for r in dlc]
@@ -94,6 +93,15 @@ def candidates(sidecar: Sequence[Dict[str, str]], dlc: Sequence[Dict[str, str]],
         side_keys = [int(r["cam_block_id_unwrapped"]) for r in sidecar]
     else:
         side_keys = P.unwrap_block_ids(int(r["cam_block_id"]) for r in sidecar)
+    return by_key, side_keys
+
+
+def candidates(sidecar: Sequence[Dict[str, str]], dlc: Sequence[Dict[str, str]],
+               zones: ZoneMap, width: int, height: int, regions: Sequence[str],
+               cutoff: float = 0.6
+               ) -> Tuple[List[P.Candidate], Dict[int, Dict[str, str]]]:
+    """Frames that may be picked, and the DLC row of each (by frame_idx)."""
+    by_key, side_keys = join_keys(sidecar, dlc)
     out: List[P.Candidate] = []
     rows: Dict[int, Dict[str, str]] = {}
     for k, s in zip(side_keys, sidecar):
@@ -152,7 +160,7 @@ def pick_session(bundle: str, sid: str, regions: Sequence[str], per_region: int,
     return picks, rows, len(sidecar), fps
 
 
-# ------------------------------------------------- spatial strategy (ADR-0312)
+# ------------------------------------------------- spatial strategy (ADR-0322)
 @dataclass
 class Scan:
     """One animal's sessions read together (``--strategy spatial``)."""
@@ -171,12 +179,9 @@ def scan_session(scan: Scan, sid: str, sidecar: Sequence[Dict[str, str]],
                  cell_px: float, cutoff: float = 0.6, good_every: int = 25) -> float:
     """Add one session to ``scan``; return the share of tracked frames that found
     their DLC row (a low share means the two files don't line up)."""
-    keys = P.unwrap_block_ids(int(r["cam_block_id"]) for r in dlc)
-    by_key: Dict[int, Dict[str, str]] = {}
-    for k, r in zip(keys, dlc):
-        by_key.setdefault(k, r)
+    by_key, side_keys = join_keys(sidecar, dlc)
     tracked = joined = 0
-    for k, s in zip(P.unwrap_block_ids(int(r["cam_block_id"]) for r in sidecar), sidecar):
+    for k, s in zip(side_keys, sidecar):
         if s.get("track_state") != "TRACKING":
             continue
         tracked += 1
@@ -337,6 +342,11 @@ def run_spatial(a, bundles: Dict[str, str], sids: Sequence[str]) -> int:
         bundle = bundles.get(sid)
         video = find_video(bundle, sid) if bundle else None
         v = os.path.join(bundle, "video") if bundle else ""
+        why = video_problem(bundle) if bundle else ""
+        if why:
+            log.append((sid, f"skipped: {why}", 0, ""))
+            print(f"{sid}: skipped - {why}")
+            continue
         if not video or not os.path.isfile(os.path.join(v, sid + "_dlc_head.csv")):
             log.append((sid, "skipped: no bundle / video / _dlc_head.csv", 0, ""))
             continue
@@ -441,7 +451,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--strategy", choices=["per-region", "spatial"], default="per-region",
                     help="per-region: N lowest per region per session (ADR-0231); spatial: "
                          "map every part over a grid, then spread --budget frames by head-miss "
-                         "rate x sqrt(time spent) per square (ADR-0312)")
+                         "rate x sqrt(time spent) per square (ADR-0322)")
     ap.add_argument("--regions", nargs="+", default=["well_side", "returns"],
                     choices=sorted(P.REGIONS))
     ap.add_argument("--per-region", type=int, default=5, help="frames per region per session")

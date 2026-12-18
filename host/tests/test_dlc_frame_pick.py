@@ -167,6 +167,33 @@ class TestSpatialTool(unittest.TestCase):
         self.assertAlmostEqual(T.scan_session(T.Scan(), "600_x", side, dlc, self.ZONES,
                                               100, 100, 20), 0.4)
 
+    def test_scan_joins_on_the_unwrapped_columns_when_both_files_have_them(self):
+        side, dlc = self.rows(10, 10, 10, head=0.1)
+        for s, d in zip(side, dlc):
+            s["cam_block_id_unwrapped"] = d["cam_block_id_unwrapped"] = \
+                str(int(s["cam_block_id"]) + 65535)
+            d["cam_block_id"] = str(int(d["cam_block_id"]) + 1000)   # raw ids disagree
+        self.assertEqual(T.scan_session(T.Scan(), "600_x", side, dlc, self.ZONES,
+                                        100, 100, 20), 1.0)
+
+    def test_spatial_skips_a_folder_its_video_check_refuses(self):
+        import csv
+        import os
+        import tempfile
+        import types
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as out:
+            a = types.SimpleNamespace(out=out)
+            with mock.patch.object(T, "video_problem", return_value="2 video segments"), \
+                    mock.patch.object(T, "find_video", return_value="v.mp4"), \
+                    mock.patch.object(T, "read_table") as read:
+                self.assertEqual(T.run_spatial(a, {"600_x": "b"}, ["600_x"]), 1)
+            read.assert_not_called()
+            with open(os.path.join(out, "sessions.csv"), encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+        self.assertEqual([(r["session"], r["status"]) for r in rows],
+                         [("600_x", "skipped: 2 video segments")])
+
     def test_plan_spends_the_budget_by_kind(self):
         scan = T.Scan()
         s1, d1 = self.rows(2000, 10, 10, head=0.1)

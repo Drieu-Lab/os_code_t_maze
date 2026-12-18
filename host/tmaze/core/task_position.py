@@ -20,7 +20,7 @@ Sources (the sidecar's ``task_src`` column):
     ``hold_s`` (or the helper is not running): the CoM.
 
 A head centre is trusted only if it is also where a head can be
-(``head_plausible``, docs/decisions/0314): within ``neck_max_px`` of a trusted
+(``head_plausible``, docs/decisions/0324): within ``neck_max_px`` of a trusted
 neck that is itself near the blob, else within ``blob_max_px`` of the blob. DLC
 places each part on its own, so a confident head can land off the rat while the
 neck and spine are right. A rejected head is treated like an untrusted one
@@ -60,7 +60,7 @@ DEFAULT_MAX_LAG_FRAMES = 2
 # Long enough to bridge a few `low` / `skipped` frames, short enough that the
 # rat (~1 px/ms at a run) hasn't left a zone on a stale point.
 DEFAULT_HOLD_S = 0.15
-# Where a head can be, full-frame px (docs/decisions/0314). Measured on 600/601,
+# Where a head can be, full-frame px (docs/decisions/0324). Measured on 600/601,
 # 2026-12-09..17: head centre to neck median 12-14, 99% within 23; neck to blob
 # centre 99% within 89; head centre to blob centre 99% within ~106.
 DEFAULT_NECK_MAX_PX = 40.0

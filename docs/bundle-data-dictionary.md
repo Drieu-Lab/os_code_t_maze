@@ -51,7 +51,7 @@ that no activity occurred. An early disk failure can prevent even the marker
 | `video/<id>.mp4` or `.mkv` | `camera_video` | The video (H.264 or lossless FFV1) | see Trap 7 |
 | `video/<id>.csv` | `camera_sidecar` | One row per saved frame: `frame_idx`, `host_unix_s`, `rig_ms`, `cam_block_id`, `cam_timestamp`, tracker `track_*`, `track_src_block_id`, `head_*`, `task_*`; from format 8 a last column `cam_block_id_unwrapped` ([ADR-0181](decisions/0181-camera-clock-facts-in-the-sidecar.md), [0252](decisions/0252-complete-format-json-and-shared-block-id-anchor.md)) | camera + host |
 | `video/<id>_dlc_head.csv` | `dlc_head` (schema 6+) | DeepLabCut-Live head points per frame, keyed by `cam_block_id`; files from December 2026 also have `cam_block_id_unwrapped` ([ADR-0224](decisions/0224-dlc-live-head-preview.md), [ADR-0250](decisions/0250-unwrapped-block-id-in-dlc-head.md)) | camera frame id |
-| `video/<id>_camera_stats.json` | `camera_stats` (schema 6+) | Frame counts and drops, measured frame rate `fps_measured`; camera settings (from WP-3C4 also exposure, gain, frame-rate setting, pixel format under `settings.acquisition`) | - |
+| `video/<id>_camera_stats.json` | `camera_stats` (schema 6+) | Frame counts and drops, measured frame rate `fps_measured`; camera settings (from WP-3C4 also exposure, gain, frame-rate setting, pixel format under `settings.acquisition`); `task_position`: the task's point source and tracked frames per source, and from 2026-12-17 `head_rejected_frames`, head centres rejected as off the body ([ADR-0230](decisions/0230-dlc-head-as-task-position.md), [0324](decisions/0324-dlc-head-plausibility-check.md)) | - |
 | `video/<id>_background.png` | `camera_background` (schema 6+) | Empty-rig reference image | - |
 | `summary/session_summary_<id>.{json,txt}` | `summary_json`, `summary_text` | Behaviour and water summary written at Stop ([ADR-0071](decisions/0071-session-behavioral-summary.md)). From schema 17 a Rules summary's `progression` gives the earned rewards within the saved benchmark's window of training time, with no verdict ([ADR-0310](decisions/0310-earned-rewards-in-the-benchmark-window.md)); fields in `records-schema.md` | - |
 | `summary/notes_<id>.jsonl` | `notes_events` | Operator and automatic notes | host |
@@ -262,7 +262,9 @@ integers if you need them exact.
 ([glossary: head direction](glossary.md#head-direction)). For the usual
 counter-clockwise maths angle, negate it. In Cohort 1 head tracking was off, so
 the column is blank; the task position came from DeepLabCut-Live
-(`task_position: dlc_head` in the sidecar header).
+(`task_position: dlc_head` in the sidecar header). From 2026-12-17 the header's
+`task_position_head_check` gives the pixel limits a head centre must meet to
+drive the task, or `off` ([ADR-0324](decisions/0324-dlc-head-plausibility-check.md)).
 
 **Never use the video file's own timestamps.** The encoder writes them at a
 perfect nominal frame rate, but the real rate differs and frames can be dropped

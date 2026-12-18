@@ -1,7 +1,8 @@
-# ADR 0312: Pick frames to label by where in the maze the model misses the head (`dlc_pick_frames --strategy spatial`)
+# ADR 0322: Pick frames to label by where in the maze the model misses the head (`dlc_pick_frames --strategy spatial`)
 
 - **Status:** Accepted
 - **Date:** 2026-12-17
+- **Number:** committed as ADR-0312 on the live branch (e694114); renumbered 0322 when merged into dev (WP-DC14d), where 0312 was already taken
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/core/dlc_frame_pick.py` (grid squares, per-square
   tallies, budget sharing, session spreading), `host/tmaze/tools/dlc_pick_frames.py`

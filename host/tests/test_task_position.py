@@ -133,7 +133,7 @@ class TestSelector(unittest.TestCase):
 
 
 class TestHeadPlausible(unittest.TestCase):
-    """docs/decisions/0314: the neck is the anchor when it is trusted and near
+    """docs/decisions/0324: the neck is the anchor when it is trusted and near
     the blob; else the blob, with a looser limit."""
     BLOB = (100.0, 100.0)
     NECK = (100.0, 60.0, 0.9)          # 40 px from the blob
@@ -171,6 +171,21 @@ class TestHeadPlausible(unittest.TestCase):
         self.assertEqual(sel.rejected(1.31).recent, {"rejected": 2})
         sel.reset_counts()
         self.assertEqual(sel.rejected_count(), 0)
+
+    def test_a_rejected_newer_answer_never_refreshes_the_held_heads_time(self):
+        # ADR-0299 / 0324: the hold after a rejection is the old head, seen
+        # before the opening, so it still cannot authorise the task.
+        sel = on(hold_s=0.15)
+        good = with_neck(10, (100.0, 45.0), (100.0, 60.0))
+        good.grab_mono = 0.99
+        bad = with_neck(11, (180.0, 60.0), (100.0, 60.0))
+        bad.grab_mono = 1.04
+        sel.select(10, 1.00, self.BLOB, good)
+        held = sel.select(11, 1.05, self.BLOB, bad)
+        self.assertEqual((held.source, held.grab_mono), (TP.SRC_DLC_HOLD, 0.99))
+        self.assertFalse(TP.observed_since(tr(self.BLOB, task_point=held), 1.05, 1.0))
+        fallback = sel.select(11, 1.30, self.BLOB, bad)
+        self.assertTrue(TP.observed_since(tr(self.BLOB, task_point=fallback), 1.30, 1.0))
 
     def test_check_can_be_switched_off(self):
         sel = on()

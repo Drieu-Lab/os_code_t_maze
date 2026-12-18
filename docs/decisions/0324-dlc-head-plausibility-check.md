@@ -1,7 +1,8 @@
-# ADR 0314: Reject a DLC head centre that is off the body before it drives the task
+# ADR 0324: Reject a DLC head centre that is off the body before it drives the task
 
 - **Status:** Accepted
 - **Date:** 2026-12-17
+- **Number:** committed as ADR-0314 on the live branch (b756fd4); renumbered 0324 when merged into dev (WP-DC14d), where 0314 was already taken
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/core/task_position.py` (`head_plausible`,
   `TaskPositionSelector`, `header_fields`), `host/tmaze/io/dlc_head_client.py`
@@ -85,7 +86,7 @@ version 7 (no bump needed in the analysis repo's matching format version).
 - A real, very fast head movement more than 40 px from the neck would be
   rejected; with the measured 99th percentile at ~23 px this should be rare,
   and the status count makes it visible.
-- The DLC overlay (ADR-0313) still draws the raw head centre, so the operator
+- The DLC overlay (ADR-0323) still draws the raw head centre, so the operator
   can see a rejected point as a long line leaving the neck.
 - Sessions recorded before this change used every trusted head centre; the
   sidecar header's `task_position_head_check` tells the two apart (absent =

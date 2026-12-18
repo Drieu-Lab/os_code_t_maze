@@ -248,7 +248,7 @@ TIPS: Dict[str, Entry] = {
                              "centre is used. A head point off the body (over 40 px "
                              "from a trusted neck, or 130 px from the blob if the "
                              "neck isn't usable) counts as not trusted; the status "
-                             "shows how many (ADR-0314). Each frame's source is recorded in the "
+                             "shows how many (ADR-0324). Each frame's source is recorded in the "
                              "video sidecar (task_src). Needs DLC-Live ready; can't "
                              "be changed while recording (ADR-0230).",
     "tracker.define_region": "Define the maze ROI by clicking a captured still "

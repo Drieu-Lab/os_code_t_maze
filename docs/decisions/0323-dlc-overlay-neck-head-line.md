@@ -1,7 +1,8 @@
-# ADR 0313: Draw the DLC overlay's head-direction line from the neck through the head centre
+# ADR 0323: Draw the DLC overlay's head-direction line from the neck through the head centre
 
 - **Status:** Accepted
 - **Date:** 2026-12-17
+- **Number:** committed as ADR-0313 on the live branch (ed392a1); renumbered 0323 when merged into dev (WP-DC14d), where 0313 was already taken
 - **Author / Agent:** Agent (Cursor) on behalf of Celine
 - **Affects:** `host/tmaze/vision/tracker.py` (`draw_dlc_head`),
   `host/tmaze/ui/tooltip_text.py` (`tracker.dlc_head_show`)

@@ -70,7 +70,7 @@ class DlcHeadConfig:
     # Using the head as the task's position (docs/decisions/0230).
     task_max_lag_frames: int = TP.DEFAULT_MAX_LAG_FRAMES
     task_hold_s: float = TP.DEFAULT_HOLD_S
-    # Reject a head centre that is not where a head can be (docs/decisions/0314).
+    # Reject a head centre that is not where a head can be (docs/decisions/0324).
     task_head_check: bool = True
     task_neck_max_px: float = TP.DEFAULT_NECK_MAX_PX
     task_neck_blob_max_px: float = TP.DEFAULT_NECK_BLOB_MAX_PX

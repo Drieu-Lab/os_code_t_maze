@@ -1,46 +1,71 @@
 # make_desktop_shortcuts.ps1 - put "T-maze Rig" and "T-maze Records Manager"
-# shortcuts on the current user's desktop.
+# shortcuts on the current user's desktop, optionally for one experimenter.
 #
-#     .\host\make_desktop_shortcuts.ps1                 # from the repo root
-#     .\host\make_desktop_shortcuts.ps1 -Port COM5
+#     .\host\make_desktop_shortcuts.ps1 -Profile GY     # from the repo root
+#     .\host\make_desktop_shortcuts.ps1 -Profile GY -Port COM5
+#     .\host\make_desktop_shortcuts.ps1                 # shared folders, "No profile"
 #     .\host\make_desktop_shortcuts.ps1 -RepoRoot C:\...\os_code_t_maze
 #
 # start_rig.bat needs the drieu_t_maze conda env already active (see
 # docs/decisions/0004), so each shortcut runs conda's activate.bat first and then
-# the program, from <repo>\host so that checkout's tmaze package is the one
-# imported. Re-running replaces the two shortcuts. If PowerShell refuses to run
+# start_rig.bat / start_records.bat, from <repo>\host so that checkout's tmaze
+# package is the one imported. With -Profile both launchers get
+# "--profile <initials>" and the shortcut names end in "(<initials>)"; the
+# launcher refuses to open until host\experimenter_profiles\<initials>.json is
+# valid and the initials are in host\operators.json (docs/decisions/0319).
+# Re-running replaces that set of shortcuts. If PowerShell refuses to run
 # scripts, start it with: powershell -ExecutionPolicy Bypass
 
 param(
+    [Alias("Profile")]
+    [string]$Initials = "",
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$CondaRoot = "C:\Users\Celine\anaconda3",
     [string]$CondaEnv = "drieu_t_maze",
-    [string]$Port = "COM3"
+    [string]$Port = "COM3",
+    [string]$Desktop = [Environment]::GetFolderPath("Desktop")
 )
 
 $ErrorActionPreference = "Stop"
 
+if ($Initials -and $Initials -notmatch '^[A-Za-z0-9]+$') {
+    throw "-Profile must be initials (letters and digits), got '$Initials'"
+}
+
 $RepoRoot = (Resolve-Path $RepoRoot).Path
 $hostDir = Join-Path $RepoRoot "host"
 $startRig = Join-Path $hostDir "start_rig.bat"
+$startRecords = Join-Path $hostDir "start_records.bat"
 $activate = Join-Path $CondaRoot "Scripts\activate.bat"
 
 if (-not (Test-Path $startRig)) { throw "start_rig.bat not found: $startRig" }
+if (-not (Test-Path $startRecords)) { throw "start_records.bat not found: $startRecords" }
 if (-not (Test-Path $activate)) { throw "conda activate.bat not found: $activate" }
 if (-not (Test-Path (Join-Path $CondaRoot "envs\$CondaEnv"))) { throw "conda env not found: $CondaEnv" }
+if (-not (Test-Path $Desktop)) { throw "desktop folder not found: $Desktop" }
 
 $branch = (git -C $RepoRoot rev-parse --abbrev-ref HEAD 2>$null)
 if ($branch -ne "restructure-tmaze") {
     Write-Host "WARNING: $RepoRoot is on branch '$branch', not the live branch restructure-tmaze." -ForegroundColor Yellow
 }
 
-$desktop = [Environment]::GetFolderPath("Desktop")
+$profileArg = ""
+$suffix = ""
+if ($Initials) {
+    $profileArg = " --profile $Initials"
+    $suffix = " ($Initials)"
+    $profileFile = Join-Path $hostDir "experimenter_profiles\$Initials.json"
+    if (-not (Test-Path $profileFile)) {
+        Write-Host "WARNING: $profileFile does not exist yet; both shortcuts will refuse to start until it does." -ForegroundColor Yellow
+    }
+}
+
 $shell = New-Object -ComObject WScript.Shell
 
 # cmd /c strips the outer pair of quotes, so the inner quoted paths survive.
 # "|| pause" keeps the window open if activation or the program fails.
 function New-Shortcut([string]$name, [string]$command, [int]$windowStyle, [string]$description) {
-    $path = Join-Path $desktop "$name.lnk"
+    $path = Join-Path $Desktop "$name.lnk"
     $lnk = $shell.CreateShortcut($path)
     $lnk.TargetPath = $env:ComSpec
     $lnk.Arguments = "/c `"`"$activate`" $CondaEnv && $command || pause`""
@@ -51,9 +76,10 @@ function New-Shortcut([string]$name, [string]$command, [int]$windowStyle, [strin
     Write-Host "Created $path"
 }
 
-New-Shortcut "T-maze Rig" "`"$startRig`" $Port" 1 `
-    "Start the T-maze rig (broker, Lick Tuner, Experiment Control) on $Port"
-New-Shortcut "T-maze Records Manager" "python -m tmaze.ui.records_manager" 7 `
-    "Open the T-maze Records Manager"
+$who = if ($Initials) { "$Initials's profile" } else { "the shared folders (no profile)" }
+New-Shortcut "T-maze Rig$suffix" "`"$startRig`"$profileArg $Port" 1 `
+    "Start the T-maze rig (broker, Lick Tuner, Experiment Control) on $Port with $who"
+New-Shortcut "T-maze Records Manager$suffix" "`"$startRecords`"$profileArg" 1 `
+    "Open the T-maze Records Manager with $who"
 
 Write-Host "Shortcuts point at $RepoRoot (branch $branch)."
