@@ -593,6 +593,84 @@ class SessionFaultsTest(presets._Harness):
         self.assertEqual(len(shown), 1)
         self.assertIn("space", shown[0].title.lower())
 
+    def _start_space(self, free_gb):
+        """Try Start with ``free_gb`` free; the minutes and codec checked."""
+        seen = []
+        real = disk_space.start_space_check
+
+        def spy(free, codec, minutes):
+            seen.append((codec, minutes))
+            return real(free, codec, minutes)
+        self._prepare()
+        with mock.patch.object(self.session, "_show_refusal",
+                               lambda r: self._refusals.append(r)), \
+                mock.patch.object(session_controller.disk_space,
+                                  "start_space_check", spy), \
+                mock.patch.object(session_controller.shutil, "disk_usage",
+                                  return_value=mock.Mock(free=int(free_gb * 1e9))):
+            self.session._start_session()
+        return seen[-1]
+
+    def test_start_space_uses_the_frozen_session_limit(self):
+        """Final review FINAL-SPACE-LIMIT: Start read no limit and assumed
+        90 min (admitted 120 min at 41 GB, refused 60 min at 30 GB)."""
+        self._check_start_space(
+            [({"enabled": True, "max_minutes": 120}, 41, 120.0, False),
+             ({"enabled": True, "max_minutes": 180}, 41, 180.0, False),
+             ({"enabled": True, "max_minutes": 60}, 30, 60.0, True)])
+
+    def test_start_space_without_a_limit_assumes_the_default(self):
+        self._check_start_space(
+            [({"enabled": False, "max_minutes": 60}, 30, None, False),
+             ({"enabled": False, "max_minutes": 60}, 41, None, True)])
+
+    def _check_start_space(self, cases):
+        """One admitted Start per test: a second within the same second
+        would reuse the session id."""
+        for cap, free_gb, minutes, admitted in cases:
+            with self.subTest(cap=cap, free_gb=free_gb):
+                self._refusals = []
+                wiring._change_config(self.phase3, session_cap=cap)
+                codec, used = self._start_space(free_gb)
+                self.assertEqual((codec, used), ("h264", minutes))
+                self.assertEqual(self.session.is_active(), admitted,
+                                 [r.title for r in self._refusals]
+                                 or self.session._status_var.get())
+                self.assertEqual(bool(self._refusals), not admitted)
+                if admitted:
+                    self.assertEqual(self.session._plan_minutes, minutes)
+                    self._stop()
+
+    def _minutes_left(self):
+        seen = []
+
+        def spy(free, codec, warn_gb, minutes_left=None):
+            seen.append(minutes_left)
+            return disk_space.LEVEL_OK
+        with mock.patch.object(session_controller.disk_space, "storage_level", spy):
+            self._poll()
+        return seen[-1]
+
+    def test_running_warning_counts_training_time_not_pauses(self):
+        wiring._change_config(self.phase3, session_cap={"enabled": True,
+                                                        "max_minutes": 120})
+        self._begin()
+        self._quiet_start(600)                          # 10 min of training
+        self.assertAlmostEqual(self._minutes_left(), 110, delta=0.1)
+        self.session.toggle_pause(self.phase3)
+        self.assertTrue(self.phase3.is_paused())
+        self._minutes_left()                            # the poll sees the pause
+        self.session._fault_started_mono -= 1200        # 20 min paused
+        self.session._paused_since -= 1200
+        self.assertAlmostEqual(self._minutes_left(), 110, delta=0.1)
+        self.session.toggle_pause(self.phase3)
+        self.assertAlmostEqual(self._minutes_left(), 110, delta=0.1)
+        self.assertAlmostEqual(self.session._paused_s, 1200, delta=6)
+
+    def test_free_recording_has_no_plan_limit(self):
+        from tmaze.core.session import session_meta
+        self.assertIsNone(self.session._plan_limit_minutes(None, session_meta.MODE_FREE))
+
     def test_video_close_failure_is_reported_and_stop_still_works(self):
         self._begin()
         self._quiet_start()

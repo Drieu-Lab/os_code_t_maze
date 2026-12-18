@@ -230,6 +230,18 @@ def prepared_rewards(plan: SessionPlan):
         for r in profile["rules"] if r["enabled"])
 
 
+def time_limit_minutes(plan: SessionPlan) -> float | None:
+    """The frozen plan's training-time limit in minutes, read the way each
+    task reads it; None when the plan has no time limit (ADR-0317)."""
+    config = plan.values()["config"]
+    if plan.selection.task == MODE_RULES:
+        limit = shaping_limit.parse_session_limit(
+            config["profiles"][plan.procedure], plan.procedure)
+        return None if limit is None else limit.max_minutes
+    cap = p3.to_session_cap_config(config)
+    return cap.max_minutes if cap.enabled else None
+
+
 def reward_ports(plan: SessionPlan) -> tuple[str, ...]:
     """The ports whose R2 valve the prepared task rewards from (ADR-0306)."""
     values = plan.values()

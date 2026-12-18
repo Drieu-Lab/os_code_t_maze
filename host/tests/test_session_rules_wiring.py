@@ -51,7 +51,7 @@ from tmaze.core.session import (
     session_start, task_interface)
 from tmaze.core.session.bundle_audit_inputs import load_inputs
 from tmaze.io.rig_io import RigClient
-from tmaze.ui import experiment_control, rules_view
+from tmaze.ui import experiment_control, rules_view, session_controller
 from tmaze.ui.rules_view import RulesControlView
 from tmaze.ui.session_controller import SessionControlView
 from tmaze.ui.task_view import TaskControlView
@@ -3795,6 +3795,36 @@ class SessionRulesWiringTest(unittest.TestCase):
         self._rule_reward()
         self.assertEqual(self.rules.limit_reached()["max_rewards"], 2)
         self.assertNotIn("session_limit", self.rules._profiles["phase2a"])
+
+    def _space_minutes(self):
+        """Start, returning the minutes the disk-space check was given."""
+        seen = []
+        real = session_controller.disk_space.start_space_check
+
+        def spy(free, codec, minutes):
+            seen.append(minutes)
+            return real(free, codec, minutes)
+        with mock.patch.object(session_controller.disk_space,
+                               "start_space_check", spy):
+            self.session._start_session()
+        return seen[-1] if seen else "not checked"
+
+    def test_start_space_uses_the_frozen_shaping_limit(self):
+        """Final review FINAL-SPACE-LIMIT: the Rules limit as edited for this
+        session, not 90 min, is what Start and the running check use."""
+        self._edit()
+        self.rules._limit_vars["max_minutes"].set("150")
+        self._ready()
+        self.assertEqual(self._space_minutes(), 150.0)
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self.session._plan_minutes, 150.0)
+
+    def test_start_space_without_a_shaping_time_limit_has_none(self):
+        self._use_limit(max_rewards=3)
+        self._ready()
+        self.assertIsNone(self._space_minutes())
+        self.assertTrue(self.session.is_active())
+        self.assertIsNone(self.session._plan_minutes)
 
     def test_under_tab_a_roster_change_after_preview_still_blocks_start(self):
         """The roster is not used under Tab, but Start still refuses after

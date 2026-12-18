@@ -506,6 +506,8 @@ class SessionControlView:
         self._fault_pause_kind = ""
         self._fault_started_mono = 0.0
         self._plan_minutes: Optional[float] = None
+        self._paused_s = 0.0
+        self._paused_since: Optional[float] = None
         self._free_bytes: Optional[int] = None
         self._free_checked_mono = 0.0
         self._tracking_seen_on: Optional[bool] = None
@@ -3189,7 +3191,12 @@ class SessionControlView:
         self._faults = fault_policy.SessionFaults()
         self._fault_kinds = set()
         self._fault_started_mono = time.monotonic()
-        self._plan_minutes = self._plan_limit_minutes(prepared, mode)
+        try:
+            self._plan_minutes = self._plan_limit_minutes(prepared, mode)
+        except (KeyError, TypeError, ValueError):
+            self._plan_minutes = None     # Start already checked this plan
+        self._paused_s = 0.0
+        self._paused_since = None
         self._free_bytes = None
         self._free_checked_mono = 0.0
         self._tracking_seen_on = None
@@ -3247,12 +3254,9 @@ class SessionControlView:
         level = disk_space.LEVEL_OK
         if self._session_choices is not None and self._session_choices.save:
             codec = health.get("codec") if self._video_wanted else None
-            left = None
-            if self._plan_minutes is not None:
-                left = max(0.0, self._plan_minutes
-                           - (now - self._fault_started_mono) / 60.0)
             level = disk_space.storage_level(self._free_space(now), codec,
-                                             paths.low_disk_warn_gb(), left)
+                                             paths.low_disk_warn_gb(),
+                                             self._training_minutes_left(now))
         return fault_policy.Observations(
             now=now, started_at=self._fault_started_mono, task_active=task_active,
             camera_open=bool(health["camera_open"]), last_frame_at=health["last_frame"],
@@ -3263,6 +3267,26 @@ class SessionControlView:
             head_helper_running=bool(health.get("head_helper_running", True)),
             failed_sources=self._failing_sources(), space_level=level,
             video_last_write_at=health.get("last_write") if video_saving else None)
+
+    def _training_minutes_left(self, now: float) -> Optional[float]:
+        """Minutes of training left under the plan's time limit, or None with
+        no limit. Paused time is not training (ADR-0300), so it is not spent:
+        the drive still has to hold the rest of the session after a pause."""
+        if self._plan_minutes is None:
+            return None
+        paused = self._paused_s
+        if self._paused_since is not None:
+            paused += now - self._paused_since
+        training = max(0.0, now - self._fault_started_mono - paused)
+        return max(0.0, self._plan_minutes - training / 60.0)
+
+    def _track_pause(self, now: float, paused: bool) -> None:
+        """Count paused time as seen by the fault poll."""
+        if paused and self._paused_since is None:
+            self._paused_since = now
+        elif not paused and self._paused_since is not None:
+            self._paused_s += max(0.0, now - self._paused_since)
+            self._paused_since = None
 
     def _poll_faults(self) -> None:
         """Every poll while a session is active: assess the rig, tell the
@@ -3288,6 +3312,7 @@ class SessionControlView:
             paused_cause = self._pause_task(
                 assessment.pause_cause or fault_policy.RECORD_LOST, assessment.halted)
         paused = bool(self._ask(task, task.is_paused, False))
+        self._track_pause(now, paused)
         self._take_lost_segment()
         self._note_fault_changes(assessment, obs)
         if paused_cause:
@@ -3477,16 +3502,11 @@ class SessionControlView:
 
     def _plan_limit_minutes(self, prepared, mode: str) -> Optional[float]:
         """The session's time limit in minutes from the frozen plan, or None
-        (no limit, Free Recording, or not readable)."""
-        try:
-            vals = dict(prepared.proposed.values())
-            if mode == session_meta.MODE_PHASE3:
-                return float(vals["session_cap.max_minutes"]) \
-                    if vals.get("session_cap.enabled") else None
-            minutes = vals.get("session_limit.max_minutes")
-            return float(minutes) if minutes else None
-        except Exception:
+        (no limit or Free Recording). A plan that reached Start was already
+        validated, so a value it cannot read here is a fault, not "no limit"."""
+        if prepared is None or mode == session_meta.MODE_FREE:
             return None
+        return session_plan.time_limit_minutes(prepared.proposed)
 
     def _start_space_refusal(self, prepared, mode: str, choices):
         """Refuse Start when the drive cannot hold the session and its closing
@@ -3504,8 +3524,16 @@ class SessionControlView:
         except OSError:
             free = None
         codec = self._camera_health(time.monotonic()).get("codec") if choices.video else None
-        check = disk_space.start_space_check(
-            free, codec, self._plan_limit_minutes(prepared, mode))
+        try:
+            minutes = self._plan_limit_minutes(prepared, mode)
+        except (KeyError, TypeError, ValueError) as exc:
+            return session_start.Refusal(
+                "Start refused: session limit unreadable",
+                "Session - session limit unreadable",
+                f"The session's time limit could not be read ({exc}), so the "
+                f"space it needs cannot be checked. Review the settings and "
+                f"try again.")
+        check = disk_space.start_space_check(free, codec, minutes)
         if check.ok:
             return None
         return session_start.Refusal("Start refused: not enough disk space",

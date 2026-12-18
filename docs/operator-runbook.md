@@ -284,7 +284,8 @@ is the only way to activate a task in dev. There is no Arm step
    `task/manual_pulses_<id>.csv`, and reward-spout presses count as water.
    Presses before Start are in neither. Presses still work while paused.
    A reward valve (R1–R3) with no declared liquid or no measured calibration
-   is greyed out during a recording. Tick **Allow uncalibrated reward valves**
+   is greyed out during a rat recording (not in a Bench / Test Run, where
+   every valve stays usable). Tick **Allow uncalibrated reward valves**
    under the buttons to use it; the summary then lists the press as unknown
    volume. R1 and R3 (buttons `R<port>0` and `R<port>2`) are never
    calibrated; the summary lists their presses apart, as "on R1/R3". The
@@ -435,6 +436,8 @@ Then open the **Records Manager** from your records shortcut
 | **Start failed: cue may still be sounding / cleanup incomplete** | Keep the rat off the maze. Check sound and the broker connection. Use **Quit rig** and retry Quit after reconnecting. Verify silence. Do not press Start to clear this warning. This also applies after a folder collision. |
 | **Session - recording already exists** | Recording did **not** start. Leave the existing folder untouched, even if empty. If the rat was on the maze or activity was possible, follow step 6.3 before retrying. Otherwise keep the rat off the maze, check Animal ID, wait a second, review the preview before Start. If this repeats, check the computer clock. |
 | **Session - cannot create recording folders** | Recording did **not** start. Keep the rat off the maze and check for silence. If activity was possible, follow step 6.3. Leave partial folders untouched. Check **Storage...**, drive availability, free space and write access before preparing a new session. |
+| **Session - not enough disk space** | Nothing was recorded. The drive cannot hold the session's time limit (90 min when it has none) at the chosen video codec, plus room to close the files. Free space or choose another folder in **Storage...**, then press Start again. Do not shorten the limit just to get past this. |
+| **Session - session limit unreadable** | Nothing was recorded. Check the task's settings and preview, then press Start again. If it repeats, stop and report the message. |
 | **Storage**: "Can't change the recordings folder while a session is running." | Change it between sessions. |
 | **Storage**: folder greyed out, "from experimenter profile ..." | Your folders come from your profile file. Change them there (see [Experimenter profiles](#experimenter-profiles)). |
 | Camera: "The video writer has stopped - not recording." | Stop the session, restart Experiment Control. |
@@ -465,7 +468,7 @@ happens during a session, the session's notes already record it. What to do:
 | `dlc_helper`, `dlc_head_file`, `dlc_submit` | Head tracking stopped; the task falls back to the body centre. Check the Tracking tab; restart DLC between sessions. |
 | `camera_open`, `camera_grab` | Check the camera cable and the camera status line; a camera that won't open needs Experiment Control restarted (between sessions). |
 | `video_sidecar`, `video_file`, `session_summary` | A file did not fully reach the disk (the end of the video, its per-frame CSV, or the summary). Check free disk space and note it with **Rig note...**. |
-| `tracking_file` | The session's tracking file (every position, with or without video) stopped saving; positions after the error are missing from the bundle. Check free disk space, finish the session and note it with **Rig note...**. If it happens at Start, Start fails like a video that will not open. |
+| `tracking_file` | The session's tracking file (every position, with or without video) stopped saving; positions after the error are missing from the bundle. Training halts for the rest of the session and cannot be resumed: press **Stop**, check free disk space and note it with **Rig note...**. If it happens at Start, Start fails like a video that will not open. |
 | `tracker`, `task_position`, `vision_actuation`, `track_subscriber`, `fast_view_subscriber` | A software fault. Finish the session, note it with **Rig note...**, and send the console window's `[rig error]` lines to whoever maintains the rig. |
 
 **Clear** in the details window and Session Start both empty the badge, except
