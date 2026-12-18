@@ -77,10 +77,17 @@ class SessionFreeWiringTest(unittest.TestCase):
         self.dispatcher = RewardDispatcher(send)
         self.camera = _FakeCamera(os.path.join(self.tmp, "camera_out"))
         self.animal = "600"
-        roster = os.path.join(self.tmp, "animals.json")
+        roster = self.roster_path = os.path.join(self.tmp, "animals.json")
         with open(roster, "w", encoding="utf-8") as fh:
             json.dump({"schema_version": 5, "animals": [
                 {"id": "600", "aliases": [], "reward_ul": 70.0}]}, fh)
+        # The panel rereads the roster at Start: this one, never the rig's.
+        from tmaze.core.records import animals as animals_mod
+        real_load = animals_mod.load_registry
+        p = mock.patch.object(animals_mod, "load_registry",
+                              lambda path=None: real_load(path or roster))
+        p.start()
+        self.addCleanup(p.stop)
         cal_path = os.path.join(self.tmp, "reward_cal.csv")
         with open(cal_path, "w", encoding="utf-8") as fh:
             fh.write(_CALIBRATION_CSV)
@@ -191,6 +198,142 @@ class SessionFreeWiringTest(unittest.TestCase):
         self._serial("0,MODE,FREEROAM")
         self.session._start_session()
         self.assertTrue(self.session.is_active())
+
+    # ------------------------------------------- experimenter profiles
+    def _assign(self, owner):
+        """Save rat 600's experimenter in the roster file, as the Roster tab
+        would."""
+        with open(self.roster_path, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 7, "animals": [
+                {"id": "600", "aliases": [], "reward_ul": 70.0,
+                 "experimenter": owner}]}, fh)
+
+    def _owned_by(self, owner, profile=""):
+        """The roster says rat 600 belongs to ``owner``; the rig was launched
+        with ``profile`` (docs/decisions/0319)."""
+        self._assign(owner)
+        p = mock.patch("tmaze.paths.active_experimenter_profile_name",
+                       return_value=profile)
+        p.start()
+        self.addCleanup(p.stop)
+        self._serial("0,MODE,FREEROAM")
+
+    def test_profile_uses_a_reassignment_saved_after_the_window_opened(self):
+        from tmaze.core.records import animals as animals_mod
+        self._owned_by("GY", profile="GY")
+        self.session._animals = animals_mod.load_registry()  # as when opened
+        self._assign("RJ")
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("belongs to RJ", self.session._status_var.get())
+        self._assign("GY")
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+
+    def test_reassignment_during_a_dialog_cancels_start(self):
+        self._owned_by("RJ")
+
+        def reassign_then_yes(title, message):
+            self.asked.append(message)
+            self._assign("GY")
+            return True
+
+        self.session._confirm = reassign_then_yes
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(os.listdir(self.recordings), [])
+        self.assertIn("experimenter changed", self.showwarning.call_args[0][1])
+
+    def test_removal_during_a_dialog_cancels_start(self):
+        self._owned_by("RJ")
+
+        def remove_then_yes(title, message):
+            with open(self.roster_path, "w", encoding="utf-8") as fh:
+                json.dump({"schema_version": 7, "animals": []}, fh)
+            return True
+
+        self.session._confirm = remove_then_yes
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(os.listdir(self.recordings), [])
+
+    def test_an_alias_moved_during_the_weight_question_cancels_start(self):
+        """Both rats are GY's; "sample" moves from 600 to 601 while the weight
+        is typed. The session must not be filed under 600 (ADR-0295)."""
+        def roster(sample_on):
+            with open(self.roster_path, "w", encoding="utf-8") as fh:
+                json.dump({"schema_version": 7, "animals": [
+                    {"id": i, "aliases": ["sample"] if i == sample_on else [],
+                     "reward_ul": 70.0, "experimenter": "GY"}
+                    for i in ("600", "601")]}, fh)
+
+        roster("600")
+        p = mock.patch("tmaze.paths.active_experimenter_profile_name",
+                       return_value="GY")
+        p.start()
+        self.addCleanup(p.stop)
+        self._serial("0,MODE,FREEROAM")
+        self.animal = "sample"
+
+        def move_alias(animal):
+            self.weights_asked.append(animal)
+            roster("601")
+            return 350.0
+
+        self.session._ask_weight = move_alias
+        self.session._start_session()
+        self.assertEqual(self.weights_asked, ["600"])
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(os.listdir(self.recordings), [])
+        self.assertIn("another rat", self.showwarning.call_args[0][1])
+
+    def test_profile_refuses_another_experimenters_rat_before_any_folder(self):
+        self._owned_by("RJ", profile="GY")
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(os.listdir(self.recordings), [])
+        self.assertIn("belongs to RJ", self.session._status_var.get())
+        self.assertEqual(self.showwarning.call_args[0][0],
+                         "Session - another experimenter's rat")
+        self.assertEqual(self.weights_asked, [])
+
+    def test_profile_refuses_an_unassigned_rat(self):
+        self._owned_by("", profile="GY")
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertIn("no experimenter", self.session._status_var.get())
+
+    def test_profile_starts_its_own_rat_without_asking(self):
+        self._owned_by("gy", profile="GY")
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self.asked, [])
+
+    def test_profile_lets_the_dummy_animal_start(self):
+        self._owned_by("RJ", profile="GY")
+        self.animal = "000"
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+
+    def test_no_profile_asks_before_starting_someone_elses_rat(self):
+        self._owned_by("RJ")
+        answers = iter([False])
+        self.session._confirm = lambda title, message: (
+            self.asked.append(message) or next(answers))
+        self.session._start_session()
+        self.assertFalse(self.session.is_active())
+        self.assertEqual(os.listdir(self.recordings), [])
+        self.assertIn("belongs to RJ", self.asked[0])
+        self.assertIn("RJ's shortcut", self.session._status_var.get())
+        self.session._confirm = lambda title, message: True
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+
+    def test_no_profile_and_no_experimenter_starts_as_before(self):
+        self._owned_by("")
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.assertEqual(self.asked, [])
 
     def test_weight_is_asked_as_in_the_other_modes(self):
         self.animal = "999"                            # no daily-log row

@@ -62,7 +62,8 @@ from tmaze.core.records import records_audit
 from tmaze.core.records import rig_log
 from tmaze.core.records import session_ignore
 from tmaze.core.session import session_registry
-from tmaze.paths import host_dir, phase3_recordings_root, phase3_recordings_roots
+from tmaze.paths import (host_dir, phase3_recordings_root,
+                         phase3_recordings_roots, registry_output_dir)
 
 # The scan INPUT default: the full recordings search path (primary rig folder +
 # any archive roots), single-sourced from tmaze.paths so it matches where the rig
@@ -75,7 +76,8 @@ from tmaze.paths import host_dir, phase3_recordings_root, phase3_recordings_root
 # directory (ADR-0083).
 _HERE = str(host_dir())
 DEFAULT_SCAN_ROOT = str(phase3_recordings_root())
-REGISTRY_OUTPUT_DIR = os.path.join(_HERE, "data", "phase3_recordings")
+# Per experimenter profile when one is launched (docs/decisions/0319).
+REGISTRY_OUTPUT_DIR = str(registry_output_dir())
 NOTE_TAGS_PATH = os.path.join(_HERE, "note_tags.json")
 
 REGISTRY_FILENAME = "session_registry.csv"
@@ -194,7 +196,7 @@ def run_build(roots: Optional[List[str]] = None,
     # Default (no --root): the full recordings search path (primary + archives),
     # resolved fresh so an edited config / env var is honoured (ADR-0113, 0156).
     roots = list(roots) if roots else [str(p) for p in phase3_recordings_roots()]
-    out_dir = out_dir or REGISTRY_OUTPUT_DIR
+    out_dir = out_dir or str(registry_output_dir())
     reg_path = os.path.join(out_dir, REGISTRY_FILENAME)
     tags_path = os.path.join(out_dir, TAGS_FILENAME)
     cue_sets_path = os.path.join(out_dir, CUE_SETS_FILENAME)

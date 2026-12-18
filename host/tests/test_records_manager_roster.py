@@ -2,6 +2,9 @@
 window (docs/decisions/0242). Headless:
 python -m unittest test_records_manager_roster."""
 
+import json
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -28,6 +31,12 @@ class FakeManager:
     _roster_add = RM.RecordsManager._roster_add
     _roster_rename = RM.RecordsManager._roster_rename
     _on_toggle_retired = RM.RecordsManager._on_toggle_retired
+    _for_profile = RM.RecordsManager._for_profile
+    _in_profile = RM.RecordsManager._in_profile
+    _owned_now = RM.RecordsManager._owned_now
+    _refuse_outside_profile = RM.RecordsManager._refuse_outside_profile
+    _session_rows_filtered = RM.RecordsManager._session_rows_filtered
+    experimenter = ""
 
     def __init__(self):
         self.roster = animals.normalize_records([
@@ -40,7 +49,9 @@ class FakeManager:
         self.r_cue = _Var(RM._CUE_DEFAULT)
         self.r_water, self.r_reward, self.r_cohort = _Var(), _Var(), _Var()
         self.r_preset = _Var("")
+        self.r_experimenter = _Var("")
         self.r_active = _Var(True)
+        self.profile_ids = None
         self.status = ""
         self.prefs = {}
         self.show_retired = False
@@ -56,6 +67,7 @@ class FakeManager:
         self.r_aliases.set(", ".join(rec["aliases"]))
         self.r_reward.set(RM._num_label(rec.get("reward_ul")))
         self.r_preset.set(rec.get("task_preset", ""))
+        self.r_experimenter.set(rec.get("experimenter", ""))
         self.r_active.set(not animals.marked_retired(rec))
 
     def ids(self):
@@ -171,7 +183,7 @@ class TestCuedPresetCell(unittest.TestCase):
 
             def item(self, _row, _what):
                 return (600, "Rat 600", "", "", RM._CUE_DEFAULT, "", 70,
-                        7, "", "active")
+                        7, "", "", "active")
 
         self.m.r_tree = _Tree()
         RM.RecordsManager._load_selected_roster(self.m)
@@ -219,6 +231,153 @@ class TestShowRetiredToggle(unittest.TestCase):
         m.roster = [dict(r, active=False) for r in m.roster]   # staged only
         m._on_toggle_retired()
         self.assertEqual(m.d_animal["values"], ["600"])
+
+
+class TestExperimenterProfileViews(unittest.TestCase):
+    """Under an experimenter profile the daily and session views list only
+    that person's rats; the Roster tab still edits every rat
+    (docs/decisions/0319)."""
+
+    def _save_roster(self, owners):
+        """Write the roster file as the Roster tab would: rat -> experimenter."""
+        with open(self.animals_path, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 7, "animals": [
+                {"id": rid, "experimenter": owner,
+                 "aliases": ["Rat 602"] if rid == "602" else []}
+                for rid, owner in owners.items()]}, fh)
+
+    def _manager(self, profile_ids):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.animals_path = os.path.join(tmp.name, "animals.json")
+        self._save_roster({"600": "GY", "601": "RJ", "602": "gy"})
+        m = FakeManager()
+        m.animals_path = self.animals_path
+        m.roster = animals.load_records(self.animals_path)
+        m.saved_roster = list(m.roster)
+        m.profile_ids = profile_ids
+        m.experimenter = "GY" if profile_ids is not None else ""
+        return m
+
+    def test_a_rat_reassigned_after_loading_is_not_saved_or_estimated(self):
+        """Another window moves 600 to RJ; this GY window declined to reload,
+        so its loaded lists still show 600 (docs/decisions/0319)."""
+        m = self._manager(["600", "602"])
+        self._save_roster({"600": "RJ", "601": "RJ", "602": "gy"})
+        self.assertTrue(m._in_profile("600"))            # the stale view
+        with mock.patch.object(RM, "messagebox") as box:
+            self.assertTrue(m._refuse_outside_profile("600"))
+            self.assertFalse(m._refuse_outside_profile("602"))
+        self.assertIn("Reload", box.showwarning.call_args[0][1])
+        m.daily_path = os.path.join(os.path.dirname(self.animals_path), "daily.csv")
+        m._roster_target = lambda aid, roster=None: 8.0
+        m.__dict__["_day_rows_cache"] = {"2026-12-17": ([], [])}
+        with mock.patch.object(RM.today_water, "today") as today:
+            RM.RecordsManager._day_water(m, "600", "2026-12-17")
+            self.assertIn("no longer assigned", today.call_args.kwargs["extra_problems"][0])
+            RM.RecordsManager._day_water(m, "602", "2026-12-17")
+            self.assertEqual(today.call_args.kwargs["extra_problems"], [])
+        with open(self.animals_path, "w", encoding="utf-8") as fh:
+            fh.write("{broken")
+        self.assertFalse(m._owned_now("602"))
+
+    def test_daily_list_shows_only_the_profiles_rats(self):
+        m = self._manager(animals.experimenter_ids(
+            animals.normalize_records([{"id": "600", "experimenter": "GY"},
+                                       {"id": "602", "experimenter": "gy"}]),
+            "GY"))
+        m._on_toggle_retired()
+        self.assertEqual(m.d_animal["values"], ["600", "602"])
+
+    def test_no_profile_lists_every_rat(self):
+        m = self._manager(None)
+        m._on_toggle_retired()
+        self.assertEqual(m.d_animal["values"], ["600", "601", "602"])
+
+    def test_session_list_keeps_only_the_profiles_rats_aliases_included(self):
+        m = self._manager(["600", "602"])
+        m.ignored_sessions = set()
+        m.annot_rows = [{"session_id": "601_b", "animal": "601", "date": "d"}]
+        m.registry_rows = [
+            {"session_id": "600_a", "animal": "600", "date": "d"},
+            {"session_id": "601_a", "animal": "601", "date": "d"},
+            {"session_id": "602_a", "animal": "Rat 602", "date": "d"}]
+        m.s_filter = _Var("All")
+        ids = [r["session_id"] for r in m._session_rows_filtered()]
+        self.assertEqual(sorted(ids), ["600_a", "602_a"])
+
+    def test_roster_form_sets_and_loads_the_experimenter(self):
+        m = self._manager(["600", "602"])
+        with mock.patch.object(RM, "messagebox"):
+            m.select("601")
+            self.assertEqual(m.r_experimenter.get(), "RJ")
+            m.r_experimenter.set("GY")
+            m._roster_add()
+        self.assertEqual(
+            next(r for r in m.roster if r["id"] == "601")["experimenter"], "GY")
+
+    def _daily_table(self, m, rows, show="All"):
+        class _Tree:
+            def get_children(self):
+                return ()
+
+            def delete(self, *items):
+                pass
+
+            def insert(self, parent, index, values, tags):
+                return f"i{index}{len(m._daily_row_by_iid)}"
+
+        m.d_tree, m.d_filter, m.daily_rows = _Tree(), _Var(show), rows
+        m._daily_cell = lambda row, col: ""
+        m._daily_row_tags = lambda row: ()
+        RM.RecordsManager._refresh_daily_table(m)
+        return sorted(r["animal_id"] for r in m._daily_row_by_iid.values())
+
+    def test_daily_table_all_shows_only_the_profiles_rats(self):
+        rows = [{"animal_id": "600", "date": "2026-12-17"},
+                {"animal_id": "601", "date": "2026-12-17"},
+                {"animal_id": "Rat 602", "date": "2026-12-16"},
+                {"animal_id": "999", "date": "2026-12-16"}]
+        self.assertEqual(self._daily_table(self._manager(["600", "602"]), rows),
+                         ["600", "Rat 602"])
+        self.assertEqual(self._daily_table(self._manager(["600", "602"]), rows,
+                                           show="601"), [])
+        self.assertEqual(self._daily_table(self._manager([]), rows), [])
+        self.assertEqual(len(self._daily_table(self._manager(None), rows)), 4)
+
+    def test_saving_another_experimenters_rat_is_refused(self):
+        m = self._manager(["600", "602"])
+        m.experimenter = "GY"
+        with mock.patch.object(RM, "messagebox") as box:
+            self.assertTrue(m._refuse_outside_profile("601"))
+            self.assertTrue(m._refuse_outside_profile("999"))
+            self.assertFalse(m._refuse_outside_profile("Rat 602"))
+        self.assertEqual(box.showwarning.call_count, 2)
+        self.assertIn("GY", box.showwarning.call_args[0][1])
+        with mock.patch.object(RM, "messagebox") as box:
+            self.assertFalse(self._manager(None)._refuse_outside_profile("601"))
+        box.showwarning.assert_not_called()
+
+    def test_workbook_builders_read_the_profiles_registry(self):
+        calls = []
+        m = mock.Mock()
+        m.registry_path = r"C:\host\data\phase3_recordings\GY\session_registry.csv"
+        m._run_script.side_effect = lambda name, args: (
+            calls.append((name, args)) or RM._StepResult(name, True, ""))
+        m._build_registry_inprocess.return_value = mock.Mock(
+            ok=True, refused_shrink=False, unknown_animals=[])
+        RM.RecordsManager._do_generate(m)
+        RM.RecordsManager._do_import(m, "GY")
+        training = [args for name, args in calls
+                    if name == "build_session_training_log.py"]
+        self.assertEqual(len(training), 2)
+        for args in training:
+            self.assertEqual(args[args.index("--registry") + 1], m.registry_path)
+
+    def test_change_log_rows_include_the_experimenter(self):
+        rows = RM.RecordsManager._roster_as_rows(animals.normalize_records([
+            {"id": "600", "experimenter": "GY"}, {"id": "601"}]))
+        self.assertEqual([r["experimenter"] for r in rows], ["GY", ""])
 
 
 class _Banner:

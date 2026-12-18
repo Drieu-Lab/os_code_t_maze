@@ -123,13 +123,17 @@ set its cue mapping and save. Leave **Procedure** blank to follow the roster.
    `reward.min_interval_ms` (500 ms when absent). Rules Shaping uses
    `rules.json` (`defaults.global_min_interval_ms` or the profile's own value).
    Neither affects the other (ADR-0243).
-5. **Where sessions are written:** `recordings_base` in `host/rig_prefs.json`
-   (set with **Storage...**), else the `TMAZE_RECORDINGS_DIR` environment
-   variable, else `C:\Users\Celine\Documents\t-maze_recordings`. Bundles go in
-   its `phase3_recordings` subfolder.
+5. **Where sessions are written:** under an
+   [experimenter profile](#experimenter-profiles), its `recordings_base`.
+   Otherwise `recordings_base` in `host/rig_prefs.json` (set with
+   **Storage...**), else the `TMAZE_RECORDINGS_DIR` environment variable, else
+   `C:\Users\Celine\Documents\t-maze_recordings`. Bundles go in its
+   `phase3_recordings` subfolder.
 6. **Where the Records Manager looks for sessions:** `primary` in
    `host/recordings_roots.json` (`null` = the rig's write folder), plus its
-   `archives` list (replaced by `TMAZE_RECORDINGS_ARCHIVES` when that is set).
+   `archives` list. Under an experimenter profile, the profile's
+   `scan_primary` and `archives` replace both. `TMAZE_RECORDINGS_ARCHIVES`
+   replaces the archives in either case.
    **Derived data:** `TMAZE_DERIVATIVES_DIR`, else `host/derivatives_root.json`.
 7. **Trainer and Reward defaults on the Session panel:** the last values used,
    kept in `host/rig_prefs.json`, else `host/session_meta.json`. **Start session
@@ -261,7 +265,10 @@ header). The roster: ids and aliases, date of birth, cohort, `active` (untick
 when retired: hidden from daily alarms and dropdowns), per-rat cue side
 (`high_tone_is_left`), `daily_water_ml`, legacy `reward_ul`; `implanted` and
 `tracker_profile` are reserved for the ephys work; `task_preset` names the rat's
-cued preset (blank = none; the Roster tab's "cued preset" drop-down). Schema v6 (the live file is upgraded at Gate 4-I),
+cued preset (blank = none; the Roster tab's "cued preset" drop-down);
+`experimenter` is the initials of the rat's owner (blank = unassigned; checked
+at Start under an [experimenter profile](#experimenter-profiles), ADR-0319).
+Schema v7 (the live file is upgraded at Gate 4-I),
 columns in [`records-schema.md`](records-schema.md).
 - Edit: Records Manager, **Roster** tab, then **Commit records**. Older rig code
   keeps fields it doesn't know (ADR-0242), except code from before Gate 1a.
@@ -337,7 +344,39 @@ in `host/machine_local.json` (below), not by editing these files.
   the Records Manager's **Browse...** / **Archives...**, then commit.
 - **`host/derivatives_root.json`** (tracked): the derived-data folder
   (`Z:\Ravi\derivatives`). Hand-edit and commit. Missing with no
-  `TMAZE_DERIVATIVES_DIR`: the DLC tools stop with an error.
+  `TMAZE_DERIVATIVES_DIR`: the DLC tools stop with an error. Shared by every
+  experimenter profile.
+
+#### Experimenter profiles
+
+**`host/experimenter_profiles/<INITIALS>.json`** (tracked, one per person;
+ADR-0319): the folders used when the rig or Records Manager is launched with
+`--profile <INITIALS>`. The file name must be the person's initials as in
+`host/operators.json` (letters and digits).
+
+```json
+{
+  "recordings_base": "Z:\\Ravi\\cohort2",
+  "scan_primary": null,
+  "archives": ["Z:\\Ravi\\phase3_recordings"]
+}
+```
+
+- `recordings_base` (required): where the rig writes; bundles go in its
+  `phase3_recordings` subfolder.
+- `scan_primary` (optional, `null` = the write folder's `phase3_recordings`):
+  the primary folder the Records Manager and offline tools scan.
+- `archives` (optional list): read-only folders also scanned, e.g. a rat's
+  earlier sessions under its previous experimenter.
+- Every folder must be a full path. In the dev worktree every folder must lie
+  in the scratch folder.
+- The session registry is kept per profile, in
+  `host/data/phase3_recordings/<INITIALS>/`.
+- Missing, unreadable or invalid, or initials not in `operators.json`: the
+  launcher stops with the reason before any window opens. The rig never falls
+  back to the shared folders. Edit by hand, commit, and restart from the
+  shortcut. Under a profile the **Storage...**, **Browse...** and
+  **Archives...** folder controls are locked.
 
 ### Records and sessions
 

@@ -129,7 +129,7 @@ class TestRosterEditing(unittest.TestCase):
             {"id": "601"},                                     # no aliases key
         ])
         v5 = {"cohort": "", "active": True, "implanted": False,
-              "tracker_profile": None, "task_preset": ""}
+              "tracker_profile": None, "task_preset": "", "experimenter": ""}
         self.assertEqual(recs, [
             {"id": "600", "aliases": ["Rat 600", "R600"], "date_of_birth": "",
              "high_tone_is_left": None, "daily_water_ml": None, "reward_ul": None,
@@ -542,11 +542,12 @@ class TestUnknownKeyPassthrough(unittest.TestCase):
             write_records(load_records(path), path)
             doc = self._read(path)
         self.assertEqual(doc["animals"], [
-            dict(_V5_SAMPLE["animals"][0], task_preset=""),
+            dict(_V5_SAMPLE["animals"][0], task_preset="", experimenter=""),
             {"id": "701", "aliases": [], "date_of_birth": "",
              "high_tone_is_left": None, "daily_water_ml": None,
              "reward_ul": None, "cohort": "cohort2", "active": True,
-             "implanted": False, "tracker_profile": None, "task_preset": ""}])
+             "implanted": False, "tracker_profile": None, "task_preset": "",
+             "experimenter": ""}])
         self.assertEqual(doc["_schema"], {"note": "hand note"})
 
     def test_known_fields_still_coerced_and_validated(self):
@@ -585,6 +586,7 @@ class TestUnknownKeyPassthrough(unittest.TestCase):
         with mock.patch.object(A, "KNOWN_FIELDS", v4_known), \
                 mock.patch.object(A, "V5_DEFAULTS", {}), \
                 mock.patch.object(A, "V6_DEFAULTS", {}), \
+                mock.patch.object(A, "V7_DEFAULTS", {}), \
                 mock.patch.object(A, "ANIMALS_SCHEMA_VERSION", 4), \
                 tempfile.TemporaryDirectory() as d:
             path = self._write_sample(d)
@@ -703,13 +705,13 @@ class TestSchemaV6(unittest.TestCase):
             with open(path, "r", encoding="utf-8") as fh:
                 return reg, json.load(fh)
 
-    def test_v5_file_loads_with_no_preset_and_is_written_as_v6(self):
+    def test_v5_file_loads_with_no_preset_and_is_written_as_current(self):
         reg, out = self._roundtrip(_V5_SAMPLE)
         self.assertEqual(reg.task_preset("600"), "")
         self.assertEqual(reg.task_preset("701"), "")
         self.assertEqual(reg.cohort("701"), "cohort2")         # rest unchanged
         self.assertIs(reg.high_tone_is_left("600"), True)
-        self.assertEqual(out["schema_version"], 6)
+        self.assertEqual(out["schema_version"], ANIMALS_SCHEMA_VERSION)
         self.assertEqual([a["task_preset"] for a in out["animals"]], ["", ""])
 
     def test_registry_reads_the_cell(self):
@@ -761,6 +763,7 @@ class TestSchemaV6(unittest.TestCase):
             {"id": "700", "aliases": [], "task_preset": "template_tones"}]}
         with mock.patch.object(A, "KNOWN_FIELDS", v5_known), \
                 mock.patch.object(A, "V6_DEFAULTS", {}), \
+                mock.patch.object(A, "V7_DEFAULTS", {}), \
                 mock.patch.object(A, "ANIMALS_SCHEMA_VERSION", 5):
             _, out = self._roundtrip(doc)
         self.assertEqual(out["animals"][0]["task_preset"], "template_tones")
@@ -780,6 +783,80 @@ class TestSchemaV6(unittest.TestCase):
         cleared = normalize_records([{"id": "700", "task_preset": ""}])[0]
         self.assertEqual(apply_roster_edit(roster, cleared)[0]["task_preset"],
                          "")
+
+
+class TestSchemaV7(unittest.TestCase):
+    """experimenter: the initials of the rat's experimenter (ADR-0319)."""
+
+    def _roundtrip(self, doc):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "animals.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            reg = load_registry(path)
+            write_records(load_records(path), path)
+            with open(path, "r", encoding="utf-8") as fh:
+                return reg, json.load(fh)
+
+    def test_v6_file_loads_unassigned_and_is_written_as_v7(self):
+        reg, out = self._roundtrip({"schema_version": 6, "animals": [
+            {"id": "600", "task_preset": "700"}]})
+        self.assertEqual(reg.experimenter("600"), "")
+        self.assertEqual(reg.task_preset("600"), "700")
+        self.assertEqual(out["schema_version"], 7)
+        self.assertEqual(out["animals"][0]["experimenter"], "")
+
+    def test_registry_reads_the_cell_through_aliases(self):
+        reg = AnimalRegistry(normalize_records([
+            {"id": "700", "aliases": ["Rat 700"], "experimenter": " GY "},
+            {"id": "600"}]))
+        self.assertEqual(reg.experimenter("rat 700"), "GY")
+        self.assertEqual(reg.experimenter("600"), "")
+        self.assertEqual(reg.experimenter("999"), "")
+
+    def test_validate_rejects_non_text(self):
+        for bad in (7, True, ["GY"]):
+            errs = validate_records(normalize_records(
+                [{"id": "700", "experimenter": bad}]))
+            self.assertTrue(any("experimenter" in e for e in errs), msg=repr(bad))
+        self.assertEqual(validate_records(normalize_records(
+            [{"id": "700", "experimenter": "GY"}, {"id": "701"}])), [])
+
+    def test_v6_stock_note_is_refreshed(self):
+        from tmaze.core.records.animals import _V6_NOTE
+        _, out = self._roundtrip({"_schema": {"note": _V6_NOTE},
+                                  "schema_version": 6,
+                                  "animals": [{"id": "600"}]})
+        self.assertIn("experimenter", out["_schema"]["note"])
+
+    def test_v7_file_through_v6_style_writer_keeps_the_cell(self):
+        # Rolling the code back must not delete assignments (ADR-0242).
+        from unittest import mock
+        from tmaze.core.records import animals as A
+        v6_known = tuple(k for k in KNOWN_FIELDS if k != "experimenter")
+        doc = {"schema_version": 7, "animals": [
+            {"id": "700", "aliases": [], "experimenter": "GY"}]}
+        with mock.patch.object(A, "KNOWN_FIELDS", v6_known), \
+                mock.patch.object(A, "V7_DEFAULTS", {}), \
+                mock.patch.object(A, "ANIMALS_SCHEMA_VERSION", 6):
+            _, out = self._roundtrip(doc)
+        self.assertEqual(out["animals"][0]["experimenter"], "GY")
+        self.assertEqual(out["schema_version"], 7)
+
+    def test_roster_form_edits_the_cell(self):
+        self.assertIn("experimenter", ROSTER_FORM_FIELDS)
+        roster = normalize_records([{"id": "700", "experimenter": "GY"}])
+        form = normalize_records([{"id": "700", "experimenter": "RJ"}])[0]
+        self.assertEqual(apply_roster_edit(roster, form)[0]["experimenter"], "RJ")
+
+    def test_experimenter_ids_matches_case_insensitively(self):
+        from tmaze.core.records.animals import experimenter_ids
+        recs = normalize_records([
+            {"id": "600", "experimenter": "GY"}, {"id": "601", "experimenter": "RJ"},
+            {"id": "602", "experimenter": "gy "}, {"id": "603"}])
+        self.assertEqual(experimenter_ids(recs, "GY"), ["600", "602"])
+        self.assertEqual(experimenter_ids(recs, "xx"), [])
+        self.assertIsNone(experimenter_ids(recs, ""))
 
 
 class TestApplyRosterEdit(unittest.TestCase):

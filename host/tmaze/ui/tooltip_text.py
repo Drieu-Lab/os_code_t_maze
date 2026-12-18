@@ -173,7 +173,8 @@ TIPS: Dict[str, Entry] = {
 
     # ---- camera_view.py ----
     "camera.record": "Start/stop recording video (+ a per-frame sidecar CSV) to "
-                     "the output folder.",
+                     "the output folder. Locked while a session records: use "
+                     "the session's Record video box then.",
     "camera.format": "Recording codec: lossless FFV1 (large, bit-exact) or "
                      "compressed H.264 (much smaller, lossy).",
     "camera.crf": "H.264 quality: lower = better/larger (~18 is visually "

@@ -134,10 +134,12 @@ class StreamFile:
 @dataclass
 class SegmentData:
     """One declared video segment as the shell found it (format 12+,
-    docs/decisions/0314). ``missing`` names the declared files not on disk."""
+    docs/decisions/0314). ``missing`` names the declared files not on disk;
+    ``sidecar_unreadable``: the sidecar is on disk but could not be read."""
     n: int
     sidecar_rows: Optional[int] = None
     sidecar_span_s: Optional[Tuple[float, float]] = None
+    sidecar_unreadable: bool = False
     camera_stats: Optional[dict] = None
     missing: List[str] = field(default_factory=list)
 
@@ -1001,6 +1003,34 @@ _GAP_TEXT = {
 }
 
 
+def _segment_cover(d: SegmentData, seg, sid: str) -> List[Issue]:
+    """The frames a segment's sidecar holds against the bounds the manifest
+    declares for it: none is an error, a start or end short by more than
+    VIDEO_COVER_SLACK_S a warning, so the gap check (which uses the declared
+    bounds) cannot hide missing video (ADR-0321)."""
+    if d.sidecar_unreadable:
+        return [_issue("video", ERROR, sid, f"unreadable:{seg.n}",
+                       f"video segment {seg.n}'s sidecar could not be read")]
+    if d.sidecar_rows is None:
+        return []          # missing: reported with the files
+    if d.sidecar_rows == 0 or d.sidecar_span_s is None:
+        return [_issue("video", ERROR, sid, f"empty:{seg.n}",
+                       f"video segment {seg.n}'s sidecar lists no saved frames")]
+    first, last = d.sidecar_span_s
+    late = first - seg.start_s if seg.start_s is not None else 0.0
+    early = seg.end_s - last if seg.end_s is not None else 0.0
+    parts = []
+    if late > VIDEO_COVER_SLACK_S:
+        parts.append(f"its first frame is {late:.0f} s after the segment start")
+    if early > VIDEO_COVER_SLACK_S:
+        parts.append(f"its last frame is {early:.0f} s before the segment end")
+    if not parts:
+        return []
+    return [_issue("video", WARNING, sid, f"short:{seg.n}",
+                   f"video segment {seg.n} is shorter than recorded: "
+                   + "; ".join(parts))]
+
+
 def _check_segments(b: BundleInputs, sid: str, layout, t0_s, t_end_s) -> List[Issue]:
     """Format 12+: each declared segment's files and frames, then each gap in
     coverage with its reason (docs/decisions/0314)."""
@@ -1028,6 +1058,12 @@ def _check_segments(b: BundleInputs, sid: str, layout, t0_s, t_end_s) -> List[Is
             out.append(_issue("video", WARNING, sid, f"unclosed:{seg.n}",
                               f"video segment {seg.n} has no recorded end: it may "
                               "not have closed cleanly"))
+        if seg.close_incomplete:
+            out.append(_issue("video", ERROR, sid, f"close_incomplete:{seg.n}",
+                              f"video segment {seg.n}'s files did not close "
+                              "cleanly (still closing, or a final write or "
+                              "close failed): they may be incomplete"))
+        out += _segment_cover(d, seg, sid)
         span = d.sidecar_span_s or (None, None)
         spans.append((seg.start_s if seg.start_s is not None else span[0],
                       seg.end_s if seg.end_s is not None else span[1]))

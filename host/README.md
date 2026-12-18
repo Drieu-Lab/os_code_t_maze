@@ -56,9 +56,15 @@ Tuner and Experiment Control. Run it from `host/` in an Anaconda Prompt with the
 rig's conda env activated:
 
 ```
-start_rig.bat            REM defaults to COM3, the Due's Programming port
-start_rig.bat COM5       REM override the serial port
+start_rig.bat --profile GY        REM GY's folders and rats; COM3, the Due's Programming port
+start_rig.bat --profile GY COM5   REM override the serial port
+start_rig.bat                     REM no experimenter profile: the shared folders
+start_records.bat --profile GY    REM the Records Manager with GY's profile
 ```
+
+An experimenter profile (`host/experimenter_profiles/<INITIALS>.json`) sets that
+person's folders, and Start then allows only their rats
+([ADR-0319](../docs/decisions/0319-experimenter-profiles.md)).
 
 The console lives on the Programming port because the Native USB port wedges
 ~1030 s after the host opens it (see [ADR-0065](../docs/decisions/0065-console-on-the-programming-port.md)).

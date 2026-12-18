@@ -57,14 +57,15 @@ machine without `TMAZE_RECORDINGS_ARCHIVES` set it sees the rig folder alone. Th
 file is plain JSON (`{"primary": path|null, "archives": [path, ...]}`), so a
 mirror reader there is a small addition when needed.
 
-## `animals.json` (v6)
+## `animals.json` (v7)
 
 Canonical animal identity — the join key between recordings and husbandry.
 
 - `schema_version` — layout version (a GUI save writes the current one, but
   never lowers a newer one already in the file; ADR-0242).
 - `animals[]` — `{id, aliases[], date_of_birth, high_tone_is_left, reward_ul,
-  daily_water_ml, cohort, active, implanted, tracker_profile, task_preset}`:
+  daily_water_ml, cohort, active, implanted, tracker_profile, task_preset,
+  experimenter}`:
   - `id` + `aliases` — the canonical id plus any loose spellings that normalize
     to it (ADR-0075).
   - `date_of_birth` (v2, ADR-0161) — `YYYY-MM-DD`, or `""` when not yet
@@ -96,8 +97,14 @@ Canonical animal identity — the join key between recordings and husbandry.
     without changing the assignment. Changing Animal ID clears the selection.
     Blank follows this cell; if the cell is also
     `""` (default), use `host/phase3.json` alone (ADR-0294).
+  - `experimenter` (v7, ADR-0319) — the initials (from `host/operators.json`)
+    of the person whose rat this is; `""` (default) = unassigned. Edited on the
+    Roster form's **experimenter** drop-down. Under an
+    [experimenter profile](glossary.md#experimenter-profile) Start allows only
+    that person's rats (matched case-insensitively), and the Records Manager's
+    daily views list only them.
 
-  An older file (v1-v5) still loads, with the missing fields at their defaults.
+  An older file (v1-v6) still loads, with the missing fields at their defaults.
 
   A save keeps any per-animal key the code does not know, unchanged (ADR-0242).
   This lets a newer schema add fields without an older copy of the code
@@ -316,6 +323,18 @@ before it. The manifest's `video` block lists them:
 - Segment 1 keeps the single-file names; segment *N* > 1 is `<id>_vNN.*`.
 - `started_by`: `start` / `operator` / `recovery`. `ended_by`: `stop` /
   `operator` (video off by choice) / `lost` / `null` (nothing recorded why).
+- `close_incomplete: true` (optional, ADR-0320): the segment's files did not
+  close cleanly (the writer was still closing when the session stopped
+  waiting, or a final write or close failed), so they may be incomplete; such
+  a segment ends `lost` and the audit reports it as an error. A frame that
+  failed to save just before Stop counts too, and after a failed frame no
+  later frame of that segment is written (ADR-0321).
+- The audit also compares each segment's sidecar with its `start` / `end`
+  (ADR-0321): no saved frame (or an empty sidecar) is an error (`empty:N`), a
+  sidecar that cannot be read an error (`unreadable:N`), a first or last
+  frame more than 5 s inside the declared bounds a warning (`short:N`).
+- After lost video, an operator who resumed without video confirmed it; the
+  notes then hold one `auto:resume_without_video` entry (ADR-0321).
 - `tracking/<id>_tracking.csv` (stream `tracking`): `# key: value` lines, then
   `host_unix_s, cam_block_id, cam_block_id_unwrapped, cam_timestamp,
   video_segment, video_frame_idx` and the sidecar's `track_*` / `head_*` /

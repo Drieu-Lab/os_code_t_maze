@@ -182,6 +182,29 @@ All tests pass. Then start the rig with `host\start_rig.bat` and run a short
 session with animal `000` on the empty maze
 ([`operator-runbook.md`](operator-runbook.md)).
 
+## Experimenter profiles
+
+Each person who runs rats gets an
+[experimenter profile](glossary.md#experimenter-profile) and two desktop
+shortcuts (ADR-0319):
+
+1. Add their initials to `host/operators.json`.
+2. Create `host/experimenter_profiles/<INITIALS>.json` with their folders
+   (format in the
+   [config reference](config-reference.md#experimenter-profiles)) and commit it.
+3. Create two desktop shortcuts (right-click the desktop, **New** →
+   **Shortcut**), with these targets, using their initials in place of `GY`:
+   ```
+   %windir%\System32\cmd.exe /K "C:\Users\Celine\anaconda3\Scripts\activate.bat drieu_t_maze && cd /d C:\Users\Celine\Documents\git_repos\os_code_t_maze\host && start_rig.bat --profile GY"
+   %windir%\System32\cmd.exe /K "C:\Users\Celine\anaconda3\Scripts\activate.bat drieu_t_maze && cd /d C:\Users\Celine\Documents\git_repos\os_code_t_maze\host && start_records.bat --profile GY"
+   ```
+   Name them, for example, "T-maze rig (GY)" and "T-maze records (GY)".
+4. In the Records Manager's **Roster** tab, set the **experimenter** of each of
+   their rats. Until a rat has one, Start refuses it under any profile.
+
+*Check:* each shortcut opens its windows with the initials in the title, and
+the Records Manager's folder bar reads "Experimenter profile: GY".
+
 ## For developers: the dev worktree
 
 `host/dev_preflight.ps1` assumes the conda env is at

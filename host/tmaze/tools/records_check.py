@@ -45,6 +45,7 @@ from tmaze.core.records import (
     session_ignore,
 )
 from tmaze.core.session import session_registry
+from tmaze import paths
 from tmaze.paths import phase3_recordings_roots
 from tmaze.tools import build_session_registry
 
@@ -99,14 +100,15 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--registry", default=None,
                     help="path to session_registry.csv (default: "
-                         "host/data/phase3_recordings/session_registry.csv)")
+                         "host/data/phase3_recordings[/<experimenter profile>]"
+                         "/session_registry.csv)")
     ap.add_argument("--show-acknowledged", action="store_true",
                     help="also list the individual acknowledged (dismissed) "
                          "findings under each section")
     args = ap.parse_args(argv)
 
     reg_path = args.registry or os.path.join(
-        build_session_registry.REGISTRY_OUTPUT_DIR,
+        str(paths.registry_output_dir()),
         build_session_registry.REGISTRY_FILENAME)
 
     registry_rows = _read_csv_skip_comments(reg_path)

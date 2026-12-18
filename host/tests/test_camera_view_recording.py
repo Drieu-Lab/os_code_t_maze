@@ -30,6 +30,7 @@ from unittest import mock
 
 try:
     import numpy as np
+    from tmaze.core import runtime_errors
     from tmaze.ui import camera_view as CV
 except Exception as exc:  # pragma: no cover - deps missing
     raise unittest.SkipTest(f"camera_view unavailable: {exc}")
@@ -125,18 +126,18 @@ def _make_view(out_dir: str) -> "CV.CameraView":
         v.frames.append((csv_writer.video_path, meta[0]))
         return True
 
-    def flush_remaining(writer, csv_writer, saved_idx):
+    def flush_remaining(writer, csv_writer, saved_idx, skip=False):
         while True:
             try:
                 frame, meta = v._queue.get_nowait()
             except queue.Empty:
-                return
+                return True
             write_frame(writer, csv_writer, saved_idx, frame, meta)
 
     def close_outputs(_writer, _csv):
         time.sleep(FAKE_CLOSE_S)
         v.closed.append(time.monotonic())
-        return ""
+        return "", True
 
     v._open_outputs = open_outputs
     v._write_frame = write_frame
@@ -188,7 +189,7 @@ class CameraRecordingSyncTest(unittest.TestCase):
             return original(params)
 
         self.v._open_outputs = stalled
-        self.v._close_outputs = lambda *_: self.v.closed.append(True) or "000_a.mkv"
+        self.v._close_outputs = lambda *_: (self.v.closed.append(True) or "000_a.mkv", True)
         try:
             with mock.patch.object(CV, "WRITER_OPEN_TIMEOUT_S", 0.6):
                 ready = self.v.start_recording("000_a", out_dir=self.out, session_t0={})
@@ -232,7 +233,7 @@ class CameraRecordingSyncTest(unittest.TestCase):
         self.assertIn("incomplete", self.v._conn_status.lower())
 
     def test_only_a_confirmed_session_reports_saved(self):
-        self.v._close_outputs = lambda *_: self.v._rec_params.video_path
+        self.v._close_outputs = lambda *_: (self.v._rec_params.video_path, True)
         self.assertTrue(self.v.start_recording("000_a", out_dir=self.out, session_t0={}))
         with self.v.recording_handoff(self.v.current_recording_path()):
             self.assertFalse(self.v._rec_params.accepted)
@@ -252,7 +253,7 @@ class CameraRecordingSyncTest(unittest.TestCase):
                                                out_dir=self.out))
         self._wait_open(1)
         self._feed(100.0)
-        self.v.stop_recording()
+        self.assertTrue(self.v.stop_recording())
         # Closed + camera_stats written before stop_recording returned.
         self.assertEqual(len(self.v.closed), 1)
         self.assertEqual(len(self.v.stats), 1)
@@ -301,16 +302,219 @@ class CameraRecordingSyncTest(unittest.TestCase):
     def test_stop_gives_up_after_the_timeout(self):
         self.assertTrue(self.v.start_recording("000_a", out_dir=self.out))
         self._wait_open(1)
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
         with mock.patch.object(CV, "WRITER_CLOSE_TIMEOUT_S", 0.05), \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             t0 = time.monotonic()
-            self.v.stop_recording()
+            closed = self.v.stop_recording()
             waited = time.monotonic() - t0
+        self.assertFalse(closed)
         self.assertLess(waited, FAKE_CLOSE_S)
         self.assertIn("still closing", err.getvalue())
+        self.assertIn("still closing", runtime_errors.get("video_close").last_text)
         self.assertFalse(self.v.start_recording("000_b", out_dir=self.out))
         self.assertTrue(self.v._writer_closed.wait(WAIT_S))
         self.assertEqual(len(self.v.closed), 1)
+
+    def test_a_failed_final_write_or_close_is_not_a_clean_stop(self):
+        for failure in ("drain", "close"):
+            with self.subTest(failure):
+                if failure == "drain":
+                    self.v._flush_remaining = lambda *_, skip=False: False
+                else:
+                    self.v._close_outputs = lambda *_: ("", False)
+                opened = len(self.v.opened) + 1
+                self.assertTrue(self.v.start_recording("000_a", out_dir=self.out,
+                                                       session_t0={}))
+                self._wait_open(opened)
+                with self.v.recording_handoff(self.v.current_recording_path()):
+                    pass
+                self.assertFalse(self.v.stop_recording())
+                self.v._run_ui_calls()
+                self.assertIn("incomplete", self.v._conn_status.lower())
+                self.assertNotIn("Saved recording", self.v._conn_status)
+                self.assertTrue(self.v.stop_recording())     # idle again
+
+    def test_a_frame_lost_just_before_stop_is_not_a_clean_stop(self):
+        """D-06 (ADR-0321): the real encode thread and PyAV FFV1 writer. The
+        last frame's write fails before Stop, so the encode thread stops the
+        recording by itself; Stop must still report unclean files, the
+        sidecar and tracking links hold only the saved frame, and a later
+        Stop of an idle camera is clean again."""
+        if CV.av is None:
+            self.skipTest("PyAV not installed")
+        self._shutdown()
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        v = self.v = _make_view(self.out)
+        v._latest_frame = np.zeros((48, 64, 3), dtype=np.uint8)
+        v._format_var = _Var(CV.RECORD_FORMATS[1][0])
+        for method in ("_open_outputs", "_write_frame", "_close_outputs",
+                       "_flush_remaining", "_write_camera_stats"):
+            delattr(v, method)
+        linked, closed_links = [], []
+        v._link_saved = lambda hu, block, idx: linked.append(idx)
+        v._link_closed = lambda params: closed_links.append(params)
+        self.enc = v._encode_thread = threading.Thread(target=v._encode_loop, daemon=True)
+        self.enc.start()
+        self.assertTrue(v.start_recording("000_a", out_dir=self.out, session_t0={},
+                                          segment=1))
+        video = v.current_recording_path()
+        self.assertTrue(video.endswith(".mkv"))
+        with v.recording_handoff(video):
+            pass
+        self._feed(100, n=1)
+        deadline = time.monotonic() + WAIT_S
+        while v._frames_saved < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(v._frames_saved, 1)
+        with mock.patch.object(CV._VideoWriter, "write", side_effect=OSError("disk full")):
+            self._feed(200, n=1)
+            deadline = time.monotonic() + WAIT_S
+            while v._recording.is_set() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(v._recording.is_set())
+        self.assertFalse(v.stop_recording())
+        self.assertIn("frame 1 was not saved", runtime_errors.get("video_file").last_text)
+        self.assertEqual(linked, [0])
+        self.assertEqual(len(closed_links), 1)
+        with open(os.path.splitext(video)[0] + ".csv", newline="") as fh:
+            rows = [r for r in csv.reader(fh) if r and not r[0].startswith("#")]
+        self.assertEqual(len(rows), 2)                  # header + the saved frame
+        self.assertTrue(os.path.getsize(video) > 0)
+        self.assertTrue(v.stop_recording())             # idle, already reported
+
+    def test_after_a_failed_frame_no_link_points_at_the_wrong_frame(self):
+        """D-06 (ADR-0321): four frames told apart by brightness through the
+        real encode thread and FFV1 writer; the second one fails while the
+        rest are queued. Every tracking link must name the frame that is
+        really at that position in the decoded video."""
+        if CV.av is None:
+            self.skipTest("PyAV not installed")
+        self._shutdown()
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        v = self.v = _make_view(self.out)
+        v._latest_frame = np.zeros((48, 64, 3), dtype=np.uint8)
+        v._format_var = _Var(CV.RECORD_FORMATS[1][0])
+        for method in ("_open_outputs", "_write_frame", "_close_outputs",
+                       "_flush_remaining", "_write_camera_stats"):
+            delattr(v, method)
+        linked = {}
+        v._link_saved = lambda hu, block, idx: linked.__setitem__(idx, hu)
+        v._link_closed = lambda params: None
+        self.enc = v._encode_thread = threading.Thread(target=v._encode_loop, daemon=True)
+        self.enc.start()
+        self.assertTrue(v.start_recording("000_a", out_dir=self.out, session_t0={},
+                                          segment=1))
+        video = v.current_recording_path()
+        with v.recording_handoff(video):
+            pass
+
+        def frame(k):
+            return np.full((48, 64, 3), 40 * k, dtype=np.uint8)
+
+        v._enqueue(frame(1), (1.0, "", "", "", (), "", (), ()))
+        deadline = time.monotonic() + WAIT_S
+        while v._frames_saved < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        real_write = CV._VideoWriter.write
+        calls = []
+
+        def write(writer, img):
+            calls.append(1)
+            if len(calls) == 1:            # frame 2: fail once frames 3-4 wait
+                end = time.monotonic() + WAIT_S
+                while v._queue.qsize() < 2 and time.monotonic() < end:
+                    time.sleep(0.01)
+                raise OSError("disk full")
+            return real_write(writer, img)
+
+        with mock.patch.object(CV._VideoWriter, "write", write):
+            for k in (2, 3, 4):
+                v._enqueue(frame(k), (float(k), "", "", "", (), "", (), ()))
+            deadline = time.monotonic() + WAIT_S
+            while v._recording.is_set() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(v.stop_recording())
+        with CV.av.open(video) as container:
+            decoded = [int(round(f.to_ndarray(format="bgr24").mean() / 40))
+                       for f in container.decode(video=0)]
+        for idx, tag in linked.items():
+            self.assertLess(idx, len(decoded), f"link {idx} is past the end")
+            self.assertEqual(decoded[idx], int(tag), f"link {idx}")
+        self.assertEqual(linked, {0: 1.0})
+        with open(os.path.splitext(video)[0] + ".csv", newline="") as fh:
+            rows = [r for r in csv.reader(fh) if r and not r[0].startswith("#")]
+        self.assertEqual(len(rows), 2)                  # header + frame 1
+
+    def test_flushing_stops_at_the_first_failed_frame(self):
+        """D-06 (ADR-0321): frames queued at Stop after a failed one are not
+        written, so none gets a frame number one too high."""
+        v = self.v
+        v._stop.set()
+        self.enc.join(WAIT_S)
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        written = []
+        results = iter([True, False, True, True])
+        v._write_frame = lambda w, c, idx, f, meta: written.append(idx) or next(results)
+        v._frames_saved = 0
+        for i in range(4):
+            v._queue.put_nowait((v._latest_frame, (float(i),) + ("",) * 7))
+        self.assertFalse(CV.CameraView._flush_remaining(v, None, None, 0))
+        self.assertEqual(written, [0, 1])
+        self.assertEqual(v._frames_saved, 1)
+        self.assertTrue(v._queue.empty())
+        self.assertIn("3 frame(s) queued at stop were not saved",
+                      runtime_errors.get("video_file").last_text)
+
+    def test_frames_queued_at_stop_that_fail_are_reported(self):
+        v = self.v
+        v._stop.set()
+        self.enc.join(WAIT_S)
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        results = iter([True, False, False])
+        v._write_frame = lambda *a: next(results)
+        v._frames_saved = 0
+        for i in range(3):
+            v._queue.put_nowait((v._latest_frame, (float(i),) + ("",) * 7))
+        self.assertFalse(CV.CameraView._flush_remaining(v, None, None, 0))
+        self.assertEqual(v._frames_saved, 1)
+        self.assertIn("2 frame(s) queued at stop were not saved",
+                      runtime_errors.get("video_file").last_text)
+        self.assertTrue(CV.CameraView._flush_remaining(v, None, None, 0))
+
+    def test_health_shows_a_blocked_writer_saving_nothing(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def stalled(*args):
+            entered.set()
+            return release.wait(WAIT_S)
+
+        self.v._write_frame = stalled
+        self.assertIsNone(self.v.health()["last_write"])
+        self.assertTrue(self.v.start_recording("000_a", out_dir=self.out))
+        deadline = time.monotonic() + WAIT_S
+        while self.v.health()["last_write"] is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        opened_at = self.v.health()["last_write"]
+        self.assertIsNotNone(opened_at)
+        self._feed(100, n=1)
+        try:
+            self.assertTrue(entered.wait(WAIT_S))
+            time.sleep(0.05)
+            self.assertEqual(self.v.health()["last_write"], opened_at)
+        finally:
+            release.set()
+        while (self.v.health()["last_write"] == opened_at
+               and time.monotonic() < deadline):
+            time.sleep(0.01)
+        self.assertGreater(self.v.health()["last_write"], opened_at)
+        self.v.stop_recording()
+        self.assertIsNone(self.v.health()["last_write"])
 
     def test_start_refused_when_the_encode_thread_is_dead(self):
         self._shutdown()
@@ -393,6 +597,43 @@ class _FakeCamera:
 
     def GetNodeMap(self):
         return object()
+
+
+class RecordButtonSessionLockTest(unittest.TestCase):
+    """ADR-0321: while a session records, the Camera tab's Record button
+    neither starts nor stops a recording; the session's Record video box is
+    the only video control."""
+
+    def _view(self, session):
+        v = _make_view(tempfile.mkdtemp(prefix="test_camera_lock_"))
+        v._session_recording = session
+        self.calls, self.warnings = [], []
+        v.start_recording = lambda *a, **k: self.calls.append("start")
+        v.stop_recording = lambda *a, **k: self.calls.append("stop")
+        v._show_warning = self.warnings.append
+        return v
+
+    def test_locked_while_a_session_records(self):
+        for recording in (False, True):
+            v = self._view(lambda: True)
+            if recording:
+                v._recording.set()
+            v._toggle_record()
+            self.assertEqual(self.calls, [])
+            self.assertIn("Record video", self.warnings[0])
+
+    def test_a_failing_session_check_locks_it(self):
+        v = self._view(lambda: 1 / 0)
+        v._toggle_record()
+        self.assertEqual(self.calls, [])
+
+    def test_free_outside_a_session(self):
+        v = self._view(lambda: False)
+        v._toggle_record()
+        v._recording.set()
+        v._toggle_record()
+        self.assertEqual(self.calls, ["start", "stop"])
+        self.assertEqual(self.warnings, [])
 
 
 class ReloadPfsTest(unittest.TestCase):
@@ -765,7 +1006,7 @@ class VideoFileErrorTest(unittest.TestCase):
         w.container = mock.Mock()
         w.container.close.side_effect = OSError("disk full")
         with mock.patch("sys.stderr", io.StringIO()):
-            w.close()
+            self.assertFalse(w.close())
         err = CV.runtime_errors.get("video_file")
         self.assertEqual(err.kind, CV.runtime_errors.KIND_WRITE)
         self.assertEqual(err.count, 2)
@@ -780,7 +1021,7 @@ class VideoFileErrorTest(unittest.TestCase):
         csv_file.name = "rec.csv"
         csv_file.close.side_effect = OSError("disk full")
         with mock.patch("sys.stderr", io.StringIO()):
-            self.assertEqual(v._close_outputs(writer, csv_file), "rec.csv")
+            self.assertEqual(v._close_outputs(writer, csv_file), ("rec.csv", False))
         self.assertIn("mux failed", CV.runtime_errors.get("video_file").last_text)
         self.assertEqual(CV.runtime_errors.get("video_sidecar").last_text,
                          "CSV close: OSError: disk full")

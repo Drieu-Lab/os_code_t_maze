@@ -308,6 +308,15 @@ a warming-up or tiring animal). The Phase 3 **excursion log** records every trip
 stem and non-stem, as its own timestamped row so both kinds are visible over
 time, not just tallied at the end. See ADR-0109.
 
+### Experimenter profile
+The folders one person's recordings use, in
+`host/experimenter_profiles/<INITIALS>.json`, applied when the rig or the
+Records Manager is launched from that person's shortcut (`--profile
+<INITIALS>`). Under a profile, Start allows only rats whose roster
+`experimenter` is that person, and the Records Manager's daily views show only
+their rats. Always written "experimenter profile", because a plain "profile"
+on this rig is a Rules shaping profile or a tracker profile. See ADR-0319.
+
 ### Fast view vs. debounced view
 Two readings of the rat's position from the same camera stream. The **debounced
 view** is smoothed for a stable display and analysis ([debounce](#debounce)). The

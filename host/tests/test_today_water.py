@@ -7,6 +7,7 @@ must be told: known amounts always, the remaining supplement only when nothing
 is missing, and never a number made from minutes or clock times.
 """
 
+import json
 import os
 import tempfile
 import unittest
@@ -64,6 +65,60 @@ class Dirs:
         return today_water.today(animal, DAY, daily_path=self.daily,
                                  corrections_path=self.corr, target_ml=target,
                                  **kw)
+
+
+def write_daily_rows(path, *rows):
+    """A daily table with the full current header and one line per row."""
+    from tmaze.core.records import daily_log
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(f"# schema_version={daily_log.SCHEMA_VERSION}\n")
+        fh.write(",".join(daily_log.FIELDS) + "\n")
+        for cells in rows:
+            row = {f: "" for f in daily_log.FIELDS}
+            row.update({"date": DAY}, **cells)
+            fh.write(",".join(row[f] for f in daily_log.FIELDS) + "\n")
+
+
+class TestDailyRowAliases(unittest.TestCase):
+    """D-09 (ADR-0321): a Roster rename keeps the old id as an alias and the
+    daily rows keep it, so the day's row is found under any of the rat's
+    names; rows that disagree withhold the estimate. Nothing is rewritten."""
+
+    @staticmethod
+    def normalize(name):
+        return {"600": "600", "Rat600": "600", "601": "601"}.get(str(name).strip())
+
+    def setUp(self):
+        self.d = Dirs(self)
+        make(self.d.root, S1, 1000.0)
+
+    def _today(self):
+        before = open(self.d.daily, "rb").read()
+        out = self.d.today("600", normalize=self.normalize)
+        self.assertEqual(open(self.d.daily, "rb").read(), before)
+        return out
+
+    def test_a_row_under_the_old_name_is_the_rats_row(self):
+        write_daily_rows(self.d.daily, {"animal_id": "Rat600", "supp_water_ml": "2"})
+        out = self._today()
+        self.assertEqual((out.supplemental_ml, out.total_ml, out.supplement_ml),
+                         (2.0, 3.0, 5.0))
+
+    def test_rows_under_two_names_that_agree_count_once(self):
+        write_daily_rows(self.d.daily, {"animal_id": "Rat600", "supp_water_ml": "2"},
+                         {"animal_id": "600", "supp_water_ml": "2"},
+                         {"animal_id": "601", "supp_water_ml": "9"})
+        out = self._today()
+        self.assertEqual((out.total_ml, out.supplement_ml), (3.0, 5.0))
+
+    def test_rows_under_two_names_that_differ_withhold_the_estimate(self):
+        write_daily_rows(self.d.daily, {"animal_id": "Rat600", "supp_water_ml": "2"},
+                         {"animal_id": "600", "bottle_water_ml": "1"})
+        out = self._today()
+        self.assertIsNone(out.supplement_ml)
+        self.assertEqual(out.task_ml, 1.0)              # known water still shown
+        [gap] = [g for g in out.gaps if g.code == "daily_rows_conflict"]
+        self.assertIn("600, Rat600", dw.gap_words(gap))
 
 
 class TestDisplay(unittest.TestCase):
@@ -243,13 +298,16 @@ class TestStopLine(unittest.TestCase):
             _session_bench=bench, _session_dir=folder, _mode="phase3",
             _write_errors={}, _current_registry=lambda mode=None: roster)
 
-    def run_it(self, stub, d):
+    def run_it(self, stub, d, roster_file=()):
         from unittest import mock
         from pathlib import Path
         from tmaze import paths
+        from tmaze.core.records import animals
         from tmaze.ui.session_controller import SessionControlView
         with mock.patch.object(paths, "phase3_recordings_roots",
                                return_value=[Path(d.root)]), \
+                mock.patch.object(animals, "load_records_for_write",
+                                  return_value=list(roster_file)), \
                 mock.patch.object(today_water.daily_log, "default_daily_log_path",
                                   return_value=d.daily), \
                 mock.patch.object(today_water.identity_corrections,
@@ -275,6 +333,18 @@ class TestStopLine(unittest.TestCase):
         stub._current_registry = lambda mode=None: 1 / 0
         self.assertIn("could not be worked out", self.run_it(stub, d))
 
+    def test_the_saved_roster_names_the_daily_row_not_the_preview(self):
+        """NEEDED (ADR-0321): a rename saved during the session makes the old
+        id an alias; the Stop line reads the roster as saved now."""
+        d = Dirs(self)
+        folder = make(d.root, S1, 1000.0)
+        write_daily_rows(d.daily, {"animal_id": "Rat600", "supp_water_ml": "2"})
+        stub = self.stub(d, folder=folder)
+        stub._current_registry = lambda mode=None: self.fail("used the preview roster")
+        saved = [{"id": "600", "aliases": ["Rat600"], "daily_water_ml": 8.0}]
+        self.assertIn("supplement still to give ~5.00 mL",
+                      self.run_it(stub, d, roster_file=saved))
+
 
 class TestRecordsManagerDay(unittest.TestCase):
     """The Dashboard reads the folders like the Stop line, so a registry CSV
@@ -283,12 +353,46 @@ class TestRecordsManagerDay(unittest.TestCase):
     def stub(self, d, stale_rows=()):
         from types import SimpleNamespace
         from tmaze.core.records import daily_log
-        return SimpleNamespace(
+        from tmaze.ui import records_manager
+        stub = SimpleNamespace(
             saved_roster=[{"id": "600", "aliases": ["Rat 600"],
                            "daily_water_ml": 8.0}],
+            animals_path=os.path.join(d.tmp.name, "animals.json"),
             registry_rows=list(stale_rows), daily_path=d.daily,
             daily=daily_log.DailyLog(daily_log.load_rows(d.daily)),
-            _roster_target=lambda aid: 8.0)
+            _owned_now=lambda aid: True)
+        stub._roster_target = lambda aid, roster=None: \
+            records_manager.RecordsManager._roster_target(stub, aid, roster)
+        with open(stub.animals_path, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 7, "animals": stub.saved_roster}, fh)
+        return stub
+
+    def test_the_roster_as_saved_now_names_the_daily_row(self):
+        """NEEDED (ADR-0321): a rename saved in another window after this one
+        loaded makes the old id an alias of the rat; the estimate uses it,
+        and the target, from the file as saved now."""
+        d = Dirs(self)
+        make(d.root, S1, 1000.0)
+        write_daily_rows(d.daily, {"animal_id": "Rat600", "supp_water_ml": "2"})
+        stub = self.stub(d)
+        stub.saved_roster = [{"id": "600", "aliases": [], "daily_water_ml": 8.0}]
+        with open(stub.animals_path, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 7, "animals": [
+                {"id": "600", "aliases": ["Rat600"], "daily_water_ml": 9.0}]}, fh)
+        out = self.run_it(stub, d)
+        self.assertEqual((out.total_ml, out.target_ml, out.supplement_ml), (3.0, 9.0, 6.0))
+
+    def test_an_unreadable_roster_withholds_it(self):
+        d = Dirs(self)
+        make(d.root, S1, 1000.0)
+        stub = self.stub(d)
+        with open(stub.animals_path, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        out = self.run_it(stub, d)
+        self.assertEqual(out.task_ml, 1.0)
+        self.assertIsNone(out.supplement_ml)
+        self.assertIn("roster could not be read",
+                      " ".join(dw.gap_words(g) for g in out.gaps))
 
     def run_it(self, stub, d, roots=None):
         from pathlib import Path
@@ -891,12 +995,17 @@ class TestOneFolderList(unittest.TestCase):
             _manifest=SimpleNamespace(animal="600"), _session_date=DAY,
             _session_bench=False, _session_dir=folder, _mode="phase3",
             _write_errors={}, _current_registry=lambda mode=None: roster)
+        saved = [{"id": "600", "daily_water_ml": 8.0}]
         rm_stub = SimpleNamespace(
-            saved_roster=[{"id": "600", "daily_water_ml": 8.0}],
+            saved_roster=saved, animals_path=None,
             registry_rows=[], daily_path=self.daily,
-            daily=daily_log.DailyLog([]), _roster_target=lambda aid: 8.0)
-        with mock.patch.object(today_water.daily_log, "default_daily_log_path",
-                               return_value=self.daily), \
+            daily=daily_log.DailyLog([]),
+            _roster_target=lambda aid, roster=None: 8.0,
+            _owned_now=lambda aid: True)
+        from tmaze.core.records import animals
+        with mock.patch.object(animals, "load_records_for_write", return_value=saved), \
+                mock.patch.object(today_water.daily_log, "default_daily_log_path",
+                                  return_value=self.daily), \
                 mock.patch.object(today_water.identity_corrections,
                                   "default_path", return_value=self.corr), \
                 mock.patch.object(today_water, "_load_ignored",

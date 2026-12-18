@@ -104,8 +104,11 @@ class _FakeCamera:
         self.animal = animal
         if self.write_files:
             base = os.path.splitext(self._path)[0]
+            # One saved frame at start and one at stop, as a recording that
+            # covers its segment (the audit checks the cover, ADR-0321).
             for name, text in ((self._path, "placeholder video\n"),
-                               (base + ".csv", "frame_idx,host_unix_s\n"),
+                               (base + ".csv",
+                                f"frame_idx,host_unix_s\n0,{time.time():.6f}\n"),
                                (base + "_background.png", "placeholder image\n"),
                                (base + "_dlc_head.csv", "cam_block_id\n")):
                 with open(name, "w", encoding="utf-8") as fh:
@@ -122,10 +125,14 @@ class _FakeCamera:
         return nullcontext()
 
     def stop_recording(self):
+        if not self._recording:
+            return True                  # idle, like CameraView
         self._recording = False
         if self.write_files:
-            with open(os.path.splitext(self._path)[0] + "_camera_stats.json", "w",
-                      encoding="utf-8") as fh:
+            base = os.path.splitext(self._path)[0]
+            with open(base + ".csv", "a", encoding="utf-8") as fh:
+                fh.write(f"1,{time.time():.6f}\n")
+            with open(base + "_camera_stats.json", "w", encoding="utf-8") as fh:
                 fh.write("{}\n")
 
 
@@ -2584,7 +2591,7 @@ class SessionPhase3WiringTest(unittest.TestCase):
         self._start_session()
         sent = []
         self.session._write_errors["deliveries"] = "deliveries.csv"
-        self.assertIn("recording failed", self.session.operator_press(
+        self.assertIn("record stopped saving", self.session.operator_press(
             2, 1, 300, send=self._wire(sent)))
         self.assertEqual(self.session.operator_press(2, 3, 300, send=self._wire(sent)), "")
         self.assertEqual(sent, ["R23,300"])

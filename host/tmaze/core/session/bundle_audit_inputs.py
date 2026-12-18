@@ -198,9 +198,13 @@ def _load_layout(b: BundleInputs, bundle: str) -> None:
             rel = getattr(seg, key)
             if rel and not os.path.isfile(recording_layout.resolve(bundle, rel)):
                 d.missing.append(key)
-        if seg.sidecar:
+        if seg.sidecar and "sidecar" not in d.missing:
+            # A sidecar on disk is either unreadable or holds some number of
+            # frames, possibly none; the audit reports both (ADR-0321).
             text = _text(recording_layout.resolve(bundle, seg.sidecar))
-            if text:
+            if text is None:
+                d.sidecar_unreadable = True
+            else:
                 _header, frames = spans.parse_sidecar_csv(text.splitlines())
                 d.sidecar_rows = len(frames)
                 times = [f.host_unix_s for f in frames if f.host_unix_s is not None]

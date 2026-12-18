@@ -125,6 +125,9 @@ AUTO_RULES_PRE_START = "auto:rules_pre_start"
 # text names the part and the first message. A failed file write uses
 # AUTO_WRITE_FAILED instead.
 AUTO_RIG_ERROR = "auto:rig_error"
+# The operator confirmed Resume without video after requested video was lost
+# and no recovery segment saved a frame (docs/decisions/0321).
+AUTO_RESUME_WITHOUT_VIDEO = "auto:resume_without_video"
 # A Phase 3 session started for a rat that already ran Phase 3 sessions today
 # in this program run (docs/decisions/0285). Information only: it names each
 # earlier session with its trials, task water and probe, because the new

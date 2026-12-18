@@ -29,6 +29,8 @@ What is not known is reported as a *gap*, never as zero:
     method) with no volume written down
 ``identity_disputed`` / ``conflicting_copies``  the session's owner or numbers
     are in doubt
+``correction_session_missing``  an identity correction involves this animal
+    on this date but its session is not among the rows read
 ``no_target`` / ``evidence_incomplete``  nothing to measure against, or the
     caller knows a root was unreachable
 
@@ -160,7 +162,14 @@ _PLAIN = {
     "incomplete_delivery_record":
         "the delivery record of session {d} may be missing deliveries",
     "identity_disputed": "session {d} is disputed between animals",
+    "correction_session_missing":
+        "session {d} was corrected to or from this animal but is not in the "
+        "folders read here (another experimenter's folder? add it to this "
+        "profile's archives)",
     "conflicting_copies": "two copies of session {d} disagree",
+    "daily_rows_conflict":
+        "the daily table has rows for this day under several names of the "
+        "animal ({d}) with different water; fix them in the Records Manager",
     "no_target": "no daily water target is recorded for this animal",
     "evidence_incomplete": "some records could not be read ({d})",
 }
@@ -370,15 +379,29 @@ def _norm(animal: Any) -> str:
     return str(animal or "").strip()
 
 
+def _date_of_session(session_id: str) -> str:
+    """The ISO date in ``<animal>_<YYYYMMDD>_<HHMMSS>``, or ""."""
+    parts = session_id.rsplit("_", 2)
+    if len(parts) == 3 and len(parts[1]) == 8 and parts[1].isdigit():
+        ymd = parts[1]
+        return f"{ymd[0:4]}-{ymd[4:6]}-{ymd[6:8]}"
+    return ""
+
+
 def select_rows(animal: str, date: str,
                 registry_rows: Iterable[Mapping[str, Any]],
                 corrections: Optional[Mapping[str, ic.Correction]] = None,
-                normalize: Optional[Callable[[str], Optional[str]]] = None
+                normalize: Optional[Callable[[str], Optional[str]]] = None,
+                ignored: Iterable[str] = ()
                 ) -> Tuple[List[Mapping[str, Any]], List[Gap]]:
     """The registry rows that belong to ``(animal, date)`` once corrections are
     applied, and the identity gaps. A confirmed correction moves the session to
     its corrected animal; a disputed one counts for neither animal and is a
-    gap for both. ``normalize`` (the roster's canonical id, e.g.
+    gap for both. A correction of that date that would give this animal a
+    session not among the rows (e.g. recorded under another experimenter's
+    profile, whose folders are not read here) is a gap too: its water is not
+    known (ADR-0319). ``ignored`` are session ids excluded on purpose.
+    ``normalize`` (the roster's canonical id, e.g.
     ``AnimalRegistry.normalize``) makes "Rat 601" and "601" the same animal."""
     def who(value: Any) -> str:
         text = _norm(value)
@@ -388,7 +411,9 @@ def select_rows(animal: str, date: str,
     corrections = corrections or {}
     chosen: List[Mapping[str, Any]] = []
     gaps: List[Gap] = []
+    seen = set(_norm(s) for s in ignored or ())
     for r in registry_rows or []:
+        seen.add(_norm(r.get("session_id")))
         if _norm(r.get("date")) != date:
             continue
         sid = _norm(r.get("session_id"))
@@ -403,7 +428,47 @@ def select_rows(animal: str, date: str,
         elif animal in (recorded, who(c.original_animal),
                         who(c.corrected_animal)):
             gaps.append(Gap("identity_disputed", sid))
+    for sid, c in corrections.items():
+        if _norm(sid) in seen or _date_of_session(_norm(sid)) != date:
+            continue
+        if c.status == ic.CONFIRMED:
+            involved = who(c.corrected_animal) == animal
+        else:
+            involved = animal in (who(c.original_animal), who(c.corrected_animal))
+        if involved:
+            gaps.append(Gap("correction_session_missing", sid))
     return chosen, gaps
+
+
+# The daily-row cells _daily_cells reads, plus the legacy supplement text.
+_WATER_CELLS = ("bottle_water_ml", "supp_water_ml", "supp_access_min",
+                "water_method", "water_on", "water_off", "supp_water")
+
+
+def daily_row_for(animal: str, date: str,
+                  daily_rows: Iterable[Mapping[str, Any]],
+                  normalize: Optional[Callable[[str], Optional[str]]] = None
+                  ) -> Tuple[Optional[Mapping[str, Any]], List[Gap]]:
+    """The daily row of ``(animal, date)`` under any of the animal's roster
+    names (a Roster rename keeps the old id as an alias, and older rows keep
+    it). Rows that agree on every water cell are one row; rows that disagree
+    are a gap and no row, so the supplement is withheld rather than guessed
+    (ADR-0321). Nothing is rewritten."""
+    def who(value: Any) -> str:
+        text = _norm(value)
+        return (normalize(text) if normalize else None) or text
+
+    animal, date = who(animal), _norm(date)
+    matches = [r for r in daily_rows or []
+               if _norm(r.get("date")) == date and who(r.get("animal_id")) == animal]
+    if not matches:
+        return None, []
+    cells = {tuple(_norm(r.get(k)) for k in _WATER_CELLS) for r in matches}
+    if len(cells) > 1:
+        ids = ", ".join(sorted({_norm(r.get("animal_id")) for r in matches}))
+        return None, [Gap("daily_rows_conflict", ids)]
+    exact = [r for r in matches if _norm(r.get("animal_id")) == animal]
+    return (exact or matches)[0], []
 
 
 def day_water(animal: str, date: str,
@@ -412,7 +477,9 @@ def day_water(animal: str, date: str,
               target_ml: Any = None,
               corrections: Optional[Mapping[str, ic.Correction]] = None,
               evidence_incomplete: str = "",
-              normalize: Optional[Callable[[str], Optional[str]]] = None
+              normalize: Optional[Callable[[str], Optional[str]]] = None,
+              ignored: Iterable[str] = (),
+              daily_gaps: Iterable[Gap] = ()
               ) -> DayWater:
     """One animal's water for one date, from ALL the registry rows (not
     pre-filtered by animal, so corrections can move a session).
@@ -421,11 +488,13 @@ def day_water(animal: str, date: str,
     unavailable (an archive root that could not be read, or an identity
     corrections file that could not be used, see
     ``identity_corrections.load_checked``); it withholds the supplement
-    estimate, never the known amounts."""
-    rows, gaps = select_rows(animal, date, registry_rows, corrections, normalize)
+    estimate, never the known amounts. ``daily_gaps`` come from
+    :func:`daily_row_for` (daily rows under several names that disagree)."""
+    rows, gaps = select_rows(animal, date, registry_rows, corrections, normalize,
+                             ignored)
     day = _Day.collect(rows)
     bottle, supp, cell_gaps = _daily_cells(daily_row)
-    gaps = gaps + day.gaps + cell_gaps
+    gaps = gaps + day.gaps + list(daily_gaps) + cell_gaps
     target = _num(target_ml)
     if target is None or target <= 0:
         target = None

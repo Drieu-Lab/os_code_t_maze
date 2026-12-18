@@ -15,6 +15,7 @@ import os
 import shutil
 import tempfile
 import unittest
+import unittest.mock as mock
 from contextlib import redirect_stderr, redirect_stdout
 
 from tmaze.core.session import bundle_audit as ba
@@ -152,6 +153,40 @@ class TestAuditDeclared(unittest.TestCase):
         b.segments[0].sidecar_span_s = (T0_S, T0_S + 30)
         self.assertEqual(issues_of(ba.audit_bundle(b), "video"),
                          {"unclosed:1": ba.WARNING, "gap:1:unknown": ba.WARNING})
+
+    def test_files_still_open_at_stop_are_an_error(self):
+        s = dict(seg(1, T0_S, END_S, ended_by="lost"), close_incomplete=True)
+        self.assertEqual(issues_of(ba.audit_bundle(declared([s])), "video"),
+                         {"close_incomplete:1": ba.ERROR})
+
+    def test_a_sidecar_short_of_its_declared_bounds_is_a_warning(self):
+        """D-10 (ADR-0321): the gap check uses the declared bounds, so the
+        saved frames are compared with them too."""
+        b = declared([seg(1, T0_S, END_S)])
+        b.segments[0].sidecar_span_s = (T0_S + 20, END_S - 30)
+        a = ba.audit_bundle(b)
+        self.assertEqual(issues_of(a, "video"), {"short:1": ba.WARNING})
+        (issue,) = [i for i in a.issues if i.check == "video"]
+        self.assertIn("20 s after the segment start", issue.text)
+        self.assertIn("30 s before the segment end", issue.text)
+
+    def test_a_short_end_within_the_slack_is_fine(self):
+        b = declared([seg(1, T0_S, END_S)])
+        b.segments[0].sidecar_span_s = (T0_S + 2, END_S - ba.VIDEO_COVER_SLACK_S)
+        self.assertEqual(issues_of(ba.audit_bundle(b), "video"), {})
+
+    def test_a_segment_with_no_saved_frame_is_an_error(self):
+        b = declared([seg(1, T0_S, END_S)])
+        b.segments[0].sidecar_rows = 0
+        b.segments[0].sidecar_span_s = None
+        b.segments[0].camera_stats = {"counters": {"grabbed": 0, "saved": 0}}
+        self.assertEqual(issues_of(ba.audit_bundle(b), "video"), {"empty:1": ba.ERROR})
+
+    def test_a_missing_sidecar_is_reported_once_with_the_files(self):
+        b = declared([seg(1, T0_S, END_S)])
+        b.segments[0].sidecar_rows = b.segments[0].sidecar_span_s = None
+        b.segments[0].camera_stats = None
+        self.assertEqual(issues_of(ba.audit_bundle(b), "video"), {})
 
     def test_off_and_on_again_is_coverage_not_a_fault(self):
         b = declared([seg(1, T0_S, T0_S + 20, ended_by="operator"),
@@ -322,6 +357,27 @@ class TestLoaderSegments(_Folder):
         self.assertEqual(b.tracking_times, [T0_S, END_S])
         self.assertEqual(b.tracking_header, {"tracking_on_at_start": "yes"})
 
+    def test_an_empty_or_unreadable_later_sidecar_is_an_error(self):
+        """Review D (ADR-0321): only segment 1's sidecar is also a listed
+        stream, so a later one that is empty or cannot be read must be
+        reported by the segment check itself."""
+        from tmaze.core.session import bundle_audit_inputs as BI
+        sid = "600_20261216_091000"
+        folder = self.multi(sid)
+        second = os.path.join(folder, "video", RL.segment_stem(sid, 2) + ".csv")
+        with open(second, "w") as fh:
+            fh.write("")
+        self.assertEqual(load_inputs(folder).segments[1].sidecar_rows, 0)
+        self.assertEqual(issues_of(ba.audit_bundle(load_inputs(folder)), "video")
+                         .get("empty:2"), ba.ERROR)
+        real = BI._text
+        with mock.patch.object(BI, "_text", side_effect=lambda p: None
+                               if os.path.normcase(p) == os.path.normcase(second)
+                               else real(p)):
+            a = ba.audit_bundle(load_inputs(folder))
+        self.assertEqual(issues_of(a, "video").get("unreadable:2"), ba.ERROR)
+        self.assertEqual(a.status, "errors")
+
     def test_older_bundle_loads_no_segment_list(self):
         b = load_inputs(FIXTURE)
         self.assertEqual(b.segments, [])
@@ -348,6 +404,45 @@ class TestOneVideoTools(_Folder):
         off = self.bundle("600_20261216_110000", videos=(), manifest={
             "session_id": "x", "video": {"requested": False, "segments": []}})
         self.assertEqual(RL.single_video_in(off), (None, ""))
+
+    def _tools_refuse(self, folder, words):
+        from tmaze.core import offline_track
+        from tmaze.tools import sync_fit
+        path, why = RL.single_video_in(folder)
+        self.assertIsNone(path)
+        self.assertIn(words, why)
+        sid = os.path.basename(folder)
+        self.assertIsNone(offline_track.find_video(folder, sid))
+        self.assertIn(words, offline_track.video_problem(folder))
+        with self.assertRaises(sync_fit.VideoLayoutUnsupported):
+            sync_fit._video_path(folder, sid)
+
+    def test_a_video_the_manifest_never_confirmed_is_not_read(self):
+        sid = "600_20261216_120000"
+        off = self.bundle(sid, manifest={
+            "session_id": sid, "video": {"requested": False, "segments": []}})
+        self._tools_refuse(off, "not a video segment the manifest confirmed")
+
+    def test_a_damaged_manifest_with_several_files_is_not_read(self):
+        with open(os.path.join(self.many, f"session_{self.sid}.json"), "w") as fh:
+            fh.write("{ broken")
+        self._tools_refuse(self.many, "could not be read")
+
+    def test_later_segment_files_without_a_manifest_are_not_read(self):
+        sid = "600_20261216_130000"
+        folder = self.bundle(sid, videos=(1, 2), manifest=False)
+        self._tools_refuse(folder, "no manifest lists them")
+
+    def test_older_single_file_bundles_still_read(self):
+        from tmaze.core import offline_track
+        from tmaze.tools import sync_fit
+        bare = self.bundle("600_20260901_110000", manifest=False)
+        for folder in (self.one, bare):
+            sid = os.path.basename(folder)
+            want = os.path.join(folder, "video", sid + ".mp4")
+            self.assertEqual(RL.single_video_in(folder), (want, ""))
+            self.assertEqual(offline_track.find_video(folder, sid), want)
+            self.assertEqual(sync_fit._video_path(folder, sid), want)
 
     def test_offline_track_skips_a_segmented_session(self):
         from tmaze.tools import offline_track as tool

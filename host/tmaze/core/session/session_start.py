@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Callable, NamedTuple, Optional, Sequence
 
 from tmaze.core.protocol import sanitize_animal_id
+from tmaze.core.records.animals import experimenter_key
 from tmaze.core.reward import reward_volume
 from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 
@@ -76,6 +77,67 @@ def storage_refusal(session_id: str, folder: str, error: OSError) -> Refusal:
         f"Could not prepare:\n{folder}\n{error}\n\n{warning}"
         "Check Storage, free space and write access "
         "before preparing a new session.")
+
+
+def experimenter_refusal(profile: str, animal: str, owner: str, *,
+                         known: bool, exempt: bool) -> Optional[Refusal]:
+    """Under an experimenter profile, refuse a rat that is not that person's
+    (docs/decisions/0319). Its session would be written to and counted in
+    this profile's folders only, so it would be missing from its owner's
+    records and day water.
+
+    ``profile``: the launched profile's initials ("" = no profile: no check).
+    ``animal``: the id as the operator sees it. ``owner``: the roster's
+    experimenter for that rat ("" = unassigned). ``known``: whether the roster
+    knows the id. ``exempt``: a Bench / Test Run or the dummy animal, which
+    count in no animal's records."""
+    if not experimenter_key(profile) or exempt:
+        return None
+    if not known:
+        return Refusal(
+            f"blocked: {animal or 'no animal'} is not on the roster",
+            "Session - animal not on the roster",
+            f"Animal ID {animal!r} is not on the roster, so it cannot be "
+            f"checked against experimenter profile {profile}.\n\n"
+            "Nothing was recorded. Check the Animal ID, or add the rat in the "
+            "Records Manager's Roster tab with its experimenter, then press "
+            "Start again. See docs/decisions/0319.")
+    if not experimenter_key(owner):
+        return Refusal(
+            f"blocked: {animal} has no experimenter on the roster",
+            "Session - rat has no experimenter",
+            f"Rat {animal} has no experimenter on the roster. This rig was "
+            f"started with experimenter profile {profile}.\n\n"
+            "Nothing was recorded. Assign the rat's experimenter in the "
+            "Records Manager's Roster tab, then press Start again. See "
+            "docs/decisions/0319.")
+    if experimenter_key(owner) != experimenter_key(profile):
+        return Refusal(
+            f"blocked: {animal} belongs to {owner}, not {profile}",
+            "Session - another experimenter's rat",
+            f"Rat {animal} belongs to {owner}. This rig was started with "
+            f"experimenter profile {profile}, so the session would be saved in "
+            f"{profile}'s folders and be missing from {owner}'s records and "
+            "day water.\n\n"
+            f"Nothing was recorded. Quit and start the rig from {owner}'s "
+            "shortcut, or correct the rat's experimenter in the Roster tab. "
+            "See docs/decisions/0319.")
+    return None
+
+
+def no_profile_question(profile: str, animal: str, owner: str, *,
+                        exempt: bool) -> Optional[str]:
+    """Without an experimenter profile, the question to ask before starting a
+    rat that has an experimenter (docs/decisions/0319): its session goes to
+    the shared folders, which that person's profile may not scan. None when
+    there is nothing to ask."""
+    if experimenter_key(profile) or exempt or not experimenter_key(owner):
+        return None
+    return (f"Rat {animal} belongs to {owner}, but this rig was started without "
+            "an experimenter profile. The session will be saved in the shared "
+            f"recordings folder, which {owner}'s Records Manager and day water "
+            "may not include.\n\n"
+            f"Use {owner}'s shortcut instead (No), or start here anyway (Yes)?")
 
 
 def is_free_roam(firmware_mode: Optional[str]) -> bool:

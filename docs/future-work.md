@@ -162,6 +162,7 @@ criteria).
 | [FW-0116](#fw-0116-flag-differing-copies-of-a-session-and-a-disputed-animal) | Flag differing copies of one session ID across recordings roots, and a bundle whose files disagree on the animal, and withhold their numbers from daily totals | `core/session/session_registry.py`, `core/session/bundle_audit.py` | Proposed |
 | [FW-0117](#fw-0117-offline-tools-for-sessions-with-several-video-segments) | Offline tools (clock fit, re-tracking, DLC, frame picking, head-point tools, workbench) for sessions with several video segments; they refuse such sessions today (ADR-0314) | `tools/sync_fit.py`, `core/offline_track.py`, `tools/dlc_offline.py`, `ui/offline_workbench.py` | Proposed |
 | [FW-0118](#fw-0118-record-faults-as-structured-data-in-the-manifest) | Faults and automatic pauses as a structured list in the manifest instead of notes only | `ui/session_controller.py`, `core/session/session_log.py` | Proposed |
+| [FW-0119](#fw-0119-match-daily-rows-under-every-roster-name-in-trends-and-weight-prefill) | Match daily rows under every roster name in the dashboard trends, weight checks and the Start weight prefill | `core/records/dashboard.py`, `ui/records_manager.py`, `ui/session_controller.py` | Proposed |
 
 ## Entries
 
@@ -5020,6 +5021,47 @@ fault each appear once with times that match the notes; old bundles still read.
 **Open questions.** Whether a manifest format number must change.
 
 **ADR needed?** Yes (format change).
+
+### FW-0119: Match daily rows under every roster name in trends and weight prefill
+
+- **Status:** Proposed
+- **Date added:** 2026-12-17
+- **Author / Agent:** Agent (Cursor) on behalf of Céline Drieu
+- **Area / modules:** `host/tmaze/core/records/dashboard.py` (water and
+  weight trends, not-weighed alarm, weight checks), `host/tmaze/ui/records_manager.py`
+  (latest weight / baseline lookups), `host/tmaze/ui/session_controller.py`
+  (`_collect_pre_session_state` weight prefill and baseline),
+  `host/tmaze/core/records/daily_log.py` (`for_date`, `rows_for`, `latest_for`)
+- **Related ADRs:** [ADR-0321](decisions/0321-pause-before-closing-lost-video-and-water-across-aliases.md),
+  [ADR-0313](decisions/0313-daily-water-on-screen-and-per-session-results.md),
+  [ADR-0155](decisions/0155-records-history-tracked-csvs-and-change-log.md)
+
+**Motivation / context.** Deferred from WP-DC14c (Review D round 3, D-09).
+A Roster rename keeps the old id as an alias, and the daily rows written
+before it keep the old id. ADR-0321 made the day's water estimate (Stop and
+Records Manager) find the row under any of the rat's names. The dashboard's
+water and weight trends, its weight checks, the Records Manager's latest
+weight / baseline and the Start weight prefill still match by exact id, so
+after a rename they show a break in the history or ask for a weight that is
+already recorded.
+
+**Sketch of approach.** Give `DailyLog` lookups an optional `normalize`
+(the roster's `AnimalRegistry.normalize`), read from the roster as saved
+now, and reuse `daily_water.daily_row_for`'s rule: rows under several names
+that agree are one row, rows that disagree are shown as a conflict, never
+merged or picked. Never rewrite the records.
+
+**Evaluation / acceptance.** A rat renamed mid-history shows one continuous
+weight and water trend; the Start prefill finds today's weight under the old
+id; two disagreeing rows for one day are flagged, not averaged.
+
+**Effort / risk.** Medium: several readers, welfare displays. Weight
+thresholds themselves are unchanged.
+
+**Open questions.** How the not-weighed alarm should treat a day whose rows
+disagree.
+
+**ADR needed?** Yes, extending ADR-0321.
 
 ## Completed
 

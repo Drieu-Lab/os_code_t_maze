@@ -118,6 +118,8 @@ class AnimalRegistry:
         self._retired: set = set()
         # The rat's cued preset by name (v6, ADR-0274); only non-blank text.
         self._task_preset: Dict[str, str] = {}
+        # The rat's experimenter initials (v7, ADR-0319); only non-blank text.
+        self._experimenter: Dict[str, str] = {}
         for rec in (animals or []):
             aid = str(rec.get("id", "")).strip()
             if not aid or aid in self._ids:
@@ -147,6 +149,9 @@ class AnimalRegistry:
                 text = str(preset).strip()
                 if text:
                     self._task_preset[aid] = text
+            owner = rec.get(EXPERIMENTER_FIELD)
+            if isinstance(owner, str) and owner.strip():
+                self._experimenter[aid] = owner.strip()
             # The canonical id always maps to itself; aliases fill in only if they
             # don't collide with an already-claimed key (first entry wins).
             self._by_key[_key(aid)] = aid
@@ -228,6 +233,12 @@ class AnimalRegistry:
         refused at arm as an unknown preset rather than silently ignored."""
         aid = self.normalize(raw)
         return self._task_preset.get(aid, "") if aid is not None else ""
+
+    def experimenter(self, raw: str) -> str:
+        """The initials of the rat's experimenter (v7, ADR-0319), or "" when
+        unassigned / the id isn't recognised."""
+        aid = self.normalize(raw)
+        return self._experimenter.get(aid, "") if aid is not None else ""
 
     def is_retired(self, raw: str) -> bool:
         """True only for a recognised animal marked ``active: false`` (v5,
@@ -327,9 +338,12 @@ def load_registry(path: Optional[str] = None) -> AnimalRegistry:
 # joins but left out of the daily alarms and dropdowns), and reserves
 # ``implanted`` / ``tracker_profile`` for the ephys block. v6 (ADR-0274): adds
 # ``task_preset``, the name of the rat's cued preset in host/phase3_presets.json
-# ("" = no preset: the rat runs on phase3.json as before). An older file still
-# loads (missing field == its default); a write stamps the current version.
-ANIMALS_SCHEMA_VERSION = 6
+# ("" = no preset: the rat runs on phase3.json as before). v7 (ADR-0319): adds
+# ``experimenter``, the initials of the person the rat belongs to ("" =
+# unassigned); a rig launched with an experimenter profile starts only that
+# person's rats. An older file still loads (missing field == its default); a
+# write stamps the current version.
+ANIMALS_SCHEMA_VERSION = 7
 DOB_FIELD = "date_of_birth"
 # The per-animal cue->side mapping (v3, ADR-0186): True = HIGH tone means LEFT,
 # False = HIGH means RIGHT, None = unset (fall back to phase3.json's value).
@@ -349,10 +363,14 @@ V5_DEFAULTS: Dict[str, object] = {
 # The v6 field (ADR-0274): the rat's cued preset by name, "" = none.
 TASK_PRESET_FIELD = "task_preset"
 V6_DEFAULTS: Dict[str, object] = {TASK_PRESET_FIELD: ""}
+# The v7 field (ADR-0319): the initials of the rat's experimenter, "" = none.
+EXPERIMENTER_FIELD = "experimenter"
+V7_DEFAULTS: Dict[str, object] = {EXPERIMENTER_FIELD: ""}
 # The ordered, human-facing set of optional per-animal fields (for the Roster
 # editor + the writer); ``id`` and ``aliases`` are always present.
 OPTIONAL_FIELDS = (DOB_FIELD, HIGH_TONE_FIELD, DAILY_WATER_FIELD,
-                   REWARD_UL_FIELD) + tuple(V5_DEFAULTS) + tuple(V6_DEFAULTS)
+                   REWARD_UL_FIELD) + tuple(V5_DEFAULTS) + tuple(V6_DEFAULTS) \
+    + tuple(V7_DEFAULTS)
 # Every per-animal key this code understands. Any OTHER key (e.g. a field a newer
 # schema added) is carried through a read -> write untouched, so an older copy of
 # the code saving the Roster never deletes it (see docs/decisions/0242).
@@ -362,7 +380,13 @@ KNOWN_FIELDS = ("id", "aliases") + OPTIONAL_FIELDS
 # ``task_preset`` joined with its Roster column (docs/decisions/0275).
 ROSTER_FORM_FIELDS = ("id", "aliases", DOB_FIELD, HIGH_TONE_FIELD,
                       DAILY_WATER_FIELD, REWARD_UL_FIELD, COHORT_FIELD,
-                      ACTIVE_FIELD, TASK_PRESET_FIELD)
+                      ACTIVE_FIELD, TASK_PRESET_FIELD, EXPERIMENTER_FIELD)
+
+
+def experimenter_key(value: object) -> str:
+    """How experimenter initials compare: trimmed and case-insensitive, so a
+    roster ``gy`` matches the profile ``GY`` (ADR-0319)."""
+    return str(value or "").strip().casefold()
 
 
 def coerce_number(value: object) -> object:
@@ -484,12 +508,8 @@ _V5_NOTE = (
         "truth for animal identity, read by the rig at Session Start and by the "
         "records builders."
 )
-_STOCK_NOTES = (_V1_NOTE, _V4_NOTE, _V5_NOTE)
-
-# Restored if an existing file has no ``_schema`` block (or a stock note from an
-# older version), so a GUI-written file stays self-documenting.
-_DEFAULT_SCHEMA = {
-    "note": (
+# The v6 stock note verbatim, refreshed the same way.
+_V6_NOTE = (
         "Canonical animal identity (ADR-0075, ADR-0161, ADR-0186, ADR-0191, "
         "ADR-0242, ADR-0274). Each entry is {id, aliases, date_of_birth, "
         "high_tone_is_left, daily_water_ml, reward_ul, cohort, active, implanted, "
@@ -513,6 +533,41 @@ _DEFAULT_SCHEMA = {
         "null) are reserved for the ephys block. task_preset names the rat's "
         "cued preset in the code repo's host/phase3_presets.json (\"\" = none: "
         "the rig uses phase3.json alone). This is the single source of "
+        "truth for animal identity, read by the rig at Session Start and by the "
+        "records builders."
+)
+_STOCK_NOTES = (_V1_NOTE, _V4_NOTE, _V5_NOTE, _V6_NOTE)
+
+# Restored if an existing file has no ``_schema`` block (or a stock note from an
+# older version), so a GUI-written file stays self-documenting.
+_DEFAULT_SCHEMA = {
+    "note": (
+        "Canonical animal identity (ADR-0075, ADR-0161, ADR-0186, ADR-0191, "
+        "ADR-0242, ADR-0274, ADR-0319). Each entry is {id, aliases, "
+        "date_of_birth, high_tone_is_left, daily_water_ml, reward_ul, cohort, "
+        "active, implanted, tracker_profile, task_preset, experimenter}; "
+        "the id is the lab's rat number used to key session recordings to "
+        "husbandry records. Aliases match loosely (case-, space- and "
+        "punctuation-insensitive), so 'Rat 600' resolves to '600'. date_of_birth "
+        "is YYYY-MM-DD or \"\" when not yet recorded (the records audit lists "
+        "those). high_tone_is_left is the cue->side mapping: true = HIGH tone "
+        "means LEFT, false = HIGH means RIGHT, null = unset (the rig uses "
+        "phase3.json's value). reward_ul is an explicit per-correct-trial reward "
+        "volume (uL) - when set it is what the rig arms. daily_water_ml is the "
+        "animal's daily water target (mL): when reward_ul is null the rig derives "
+        "the reward from it under the Phase 3 session cap (uL = daily_water_ml*"
+        "1000*water_at_chance_fraction/(max_trials*0.5)), and either way the "
+        "Stop summary reports the water earned against it plus the supplement "
+        "still owed. Both null = the rig uses phase3.json's pulse_ms. cohort is a "
+        "free label (\"\" = unset). active = false marks a retired rat: it stays "
+        "here so old sessions still resolve, but the daily alarms and dropdowns "
+        "leave it out. implanted (default false) and tracker_profile (default "
+        "null) are reserved for the ephys block. task_preset names the rat's "
+        "cued preset in the code repo's host/phase3_presets.json (\"\" = none: "
+        "the rig uses phase3.json alone). experimenter holds the initials of "
+        "the person the rat belongs to (\"\" = unassigned): a rig or Records "
+        "Manager started from that person's shortcut works only with their "
+        "rats. This is the single source of "
         "truth for animal identity, read by the rig at Session Start and by the "
         "records builders."
     )
@@ -627,6 +682,8 @@ def normalize_records(
             entry[key] = coerce_v5(rec.get(key), default)
         for key in V6_DEFAULTS:
             entry[key] = coerce_task_preset(rec.get(key))
+        for key, default in V7_DEFAULTS.items():
+            entry[key] = coerce_v5(rec.get(key), default)
         for key, value in rec.items():
             if key not in KNOWN_FIELDS:
                 entry[key] = value
@@ -641,6 +698,19 @@ def active_ids(records: List[Dict[str, object]],
     return [str(r.get("id", "")) for r in records or []
             if str(r.get("id", "")).strip()
             and (show_retired or not marked_retired(r))]
+
+
+def experimenter_ids(records: List[Dict[str, object]],
+                     experimenter: str) -> Optional[List[str]]:
+    """The ids of the rats assigned to ``experimenter`` (v7, ADR-0319), in file
+    order; None when ``experimenter`` is blank, meaning no filter (a Records
+    Manager started without a profile shows every rat)."""
+    want = experimenter_key(experimenter)
+    if not want:
+        return None
+    return [str(r.get("id", "")) for r in records or []
+            if str(r.get("id", "")).strip()
+            and experimenter_key(r.get(EXPERIMENTER_FIELD)) == want]
 
 
 def carry_hidden_fields(existing: Dict[str, object],
@@ -744,6 +814,8 @@ def validate_records(records: List[Dict[str, object]],
             errors.append(f"'{aid}': tracker_profile must be text or blank")
         if not isinstance(rec.get(TASK_PRESET_FIELD, ""), str):
             errors.append(f"'{aid}': task_preset must be text or blank")
+        if not isinstance(rec.get(EXPERIMENTER_FIELD, ""), str):
+            errors.append(f"'{aid}': experimenter must be initials or blank")
         k = _key(aid)
         if k in id_keys:
             other = id_keys[k]

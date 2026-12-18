@@ -16,7 +16,8 @@ layout for the audit and every offline tool (docs/decisions/0314):
                               "start": {"wall": ..., "iso": ...},
                               "end": {"wall": ..., "iso": ...} or null,
                               "started_by": "start" | "operator" | "recovery",
-                              "ended_by": "stop" | "operator" | "lost" | null}]}
+                              "ended_by": "stop" | "operator" | "lost" | null,
+                              "close_incomplete": true (only when set)}]}
 
   and ``streams.tracking`` names ``tracking/<id>_tracking.csv``. Segment 1
   keeps the single-file names (``<id>.mp4``) so a session filmed throughout
@@ -36,6 +37,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -108,6 +110,9 @@ class Segment:
     end_s: Optional[float] = None
     started_by: str = ""
     ended_by: str = ""
+    # The writer had not closed the files when the session stopped waiting;
+    # they may be incomplete or have changed afterwards.
+    close_incomplete: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,7 +159,8 @@ def _segment(raw: Any, position: int) -> Tuple[Optional[Segment], str]:
     return Segment(n, raw["video"], _text(raw.get("sidecar")),
                    _text(raw.get("camera_stats")), _text(raw.get("dlc_head")),
                    _wall(raw.get("start")), _wall(raw.get("end")),
-                   started_by, ended_by), ""
+                   started_by, ended_by,
+                   raw.get("close_incomplete") is True), ""
 
 
 def from_manifest(manifest: Optional[dict]) -> RecordingLayout:
@@ -254,14 +260,19 @@ def start_not_confirmed_in(bundle: str) -> str:
 
 
 def layout_in(bundle: str) -> RecordingLayout:
-    """The layout of the bundle folder's manifest; a folder without a readable
-    manifest reads as an older single-file bundle."""
+    """The layout of the bundle folder's manifest. A folder without one reads
+    as an older single-file bundle; one whose manifest exists but cannot be
+    read has a problem, since it may list several segments."""
     sid = os.path.basename(os.path.normpath(bundle))
+    name = f"session_{sid}.json"
     try:
-        with open(os.path.join(bundle, f"session_{sid}.json"), encoding="utf-8") as fh:
+        with open(os.path.join(bundle, name), encoding="utf-8") as fh:
             manifest = json.load(fh)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         manifest = None
+    except (OSError, ValueError) as exc:
+        return RecordingLayout(True, None, (), None,
+                               f"{name} could not be read ({type(exc).__name__})")
     return from_manifest(manifest)
 
 
@@ -276,7 +287,10 @@ def legacy_video_in(bundle: str, session_id: str) -> Optional[str]:
 
 def single_video_in(bundle: str) -> Tuple[Optional[str], str]:
     """(the session's one video, "") for a one-video tool, or (None, why not).
-    A folder with no video and no problem gives (None, "")."""
+    A folder with no video and no problem gives (None, ""). This is the only
+    path a one-video tool may read: a file the manifest never confirmed, or
+    the first of several files no manifest lists, is never the session
+    (ADR-0320)."""
     sid = os.path.basename(os.path.normpath(bundle))
     layout = layout_in(bundle)
     why = single_video_problem(layout)
@@ -284,7 +298,26 @@ def single_video_in(bundle: str) -> Tuple[Optional[str], str]:
         return None, why
     if layout.declared:
         if not layout.segments:
+            stray = legacy_video_in(bundle, sid)
+            if stray:
+                return None, (f"{VIDEO_SUBDIR}/{os.path.basename(stray)} is not a "
+                              "video segment the manifest confirmed")
             return None, ""
         path = resolve(bundle, layout.segments[0].video)
         return (path, "") if os.path.isfile(path) else (None, "")
+    if _later_segment_files(bundle, sid):
+        return None, ("later video segment files are present but no manifest "
+                      "lists them")
     return legacy_video_in(bundle, sid), ""
+
+
+def _later_segment_files(bundle: str, session_id: str) -> List[str]:
+    """Video files named as segment 2 or later (``<id>_vNN.<ext>``)."""
+    folder = os.path.join(bundle, VIDEO_SUBDIR)
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    pattern = re.compile(re.escape(session_id) + r"_v\d{2}(\.[A-Za-z0-9]+)$")
+    return sorted(n for n in names
+                  if (m := pattern.match(n)) and m.group(1).lower() in VIDEO_EXTS)

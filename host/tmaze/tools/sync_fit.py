@@ -88,18 +88,18 @@ def bundle_id(bundle: str) -> str:
 
 
 class VideoLayoutUnsupported(RuntimeError):
-    """A failed Start, or a session with several video segments: this tool fits
-    one video as the whole session (docs/decisions/0314)."""
+    """A failed Start, a session with several video segments, or a video the
+    manifest never confirmed: this tool fits one confirmed video as the whole
+    session (docs/decisions/0314)."""
 
 
 def _video_path(bundle: str, sid: str) -> str:
-    why = (recording_layout.start_not_confirmed_in(bundle)
-           or recording_layout.single_video_in(bundle)[1])
+    path, why = recording_layout.single_video_in(bundle)
+    why = recording_layout.start_not_confirmed_in(bundle) or why
     if why:
         raise VideoLayoutUnsupported(why)
-    p = recording_layout.legacy_video_in(bundle, sid)
-    if p:
-        return p
+    if path:
+        return path
     raise FileNotFoundError(f"no video ({sid}.mp4/.mkv) under {os.path.join(bundle, 'video')}")
 
 

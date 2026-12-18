@@ -118,16 +118,23 @@ def today(animal: str, date: str, *, roots: Sequence[str],
         daily_rows = []
         problems.append(f"daily table could not be read: {exc}")
     log = daily_log.DailyLog(daily_rows)
-    daily_row = log.for_date(animal, date)
+    daily_row, daily_gaps = daily_water.daily_row_for(animal, date, daily_rows,
+                                                      normalize)
     corrections, bad = identity_corrections.load_checked(corrections_path)
     if bad:
         problems.append(f"identity corrections not usable: {bad}")
+    if ignore is None:
+        ignore, bad = _load_ignored()
+        if bad:
+            problems.append(f"session exclusion list not usable: {bad}")
+    ignore = list(ignore or ())
     rows, row_problems = rows_and_problems or day_rows(
         date, roots, daily=log, ignore=ignore, include_dirs=include_dirs)
     problems.extend(row_problems)
     return daily_water.day_water(
         animal, date, rows, daily_row, target_ml, corrections,
-        evidence_incomplete="; ".join(problems), normalize=normalize)
+        evidence_incomplete="; ".join(problems), normalize=normalize,
+        ignored=ignore, daily_gaps=daily_gaps)
 
 
 def registry_problem(on_disk_ids: Optional[Iterable[str]],

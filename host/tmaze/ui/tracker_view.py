@@ -183,10 +183,14 @@ class TrackerControlView:
     """Tk module: controls + live readout for the shared RatTracker."""
 
     def __init__(self, parent: tk.Misc, tracker=None, camera=None,
-                 options: Optional[TrackerTabOptions] = None):
+                 options: Optional[TrackerTabOptions] = None,
+                 session_active: Optional[Callable[[], bool]] = None):
         self._parent = parent
         self._tracker = tracker
         self._camera = camera
+        # Whether a session is running, filmed or not: the task's position
+        # source stays fixed for the whole session (ADR-0230, ADR-0321).
+        self._session_active = session_active or (lambda: False)
         self._opts = options or TrackerTabOptions()
         self.frame = ttk.Frame(parent)
         self._animal = ""
@@ -1052,6 +1056,15 @@ class TrackerControlView:
         is_rec = getattr(self._camera, "is_recording", None)
         return bool(is_rec()) if callable(is_rec) else False
 
+    def _task_locked(self) -> bool:
+        """The task's position source can't change: a recording or a
+        session (filmed or not) is running (ADR-0230, ADR-0321)."""
+        try:
+            in_session = bool(self._session_active())
+        except Exception:
+            in_session = True
+        return self._recording() or in_session
+
     def _on_head_toggle(self) -> None:
         want = self._head_var.get()
         if self._recording():
@@ -1125,18 +1138,19 @@ class TrackerControlView:
             threading.Thread(target=client.close, daemon=True).start()
         self._dlc_var.set(False)
         self._dlc_status.set(status)
-        # Mid-recording the head switch stays on, so the rest of the file is
-        # logged as com_fallback; _poll_dlc clears it once recording stops.
-        if not self._recording():
+        # During a recording or session the head switch stays on, so the rest
+        # is logged as com_fallback; _poll_dlc clears it once both end.
+        if not self._task_locked():
             self._set_dlc_task(False)
 
     # ------------------------------------- DLC head as the task's position
     def _on_dlc_task_toggle(self) -> None:
         want = self._dlc_task_var.get()
         client = self._dlc_client
-        if self._recording():
+        if self._task_locked():
             self._dlc_task_var.set(not want)
-            self._dlc_status.set("dlc: can't change the task's position while recording")
+            self._dlc_status.set("dlc: can't change the task's position while a "
+                                 "session or recording is running")
             return
         if want and (client is None or not client.ready):
             self._dlc_task_var.set(False)
@@ -1164,18 +1178,19 @@ class TrackerControlView:
 
     def _poll_dlc(self) -> None:
         recording = self._recording()
+        locked = self._task_locked()
         client = self._dlc_client
         try:
             self._dlc_cb.configure(state=(tk.DISABLED if recording else tk.NORMAL))
-            can_task = not recording and client is not None and client.ready
+            can_task = not locked and client is not None and client.ready
             self._dlc_task_cb.configure(state=(tk.NORMAL if can_task else tk.DISABLED))
         except tk.TclError:
             pass
         if client is None:
             if self._task_on_head():
-                if recording:   # DLC died mid-recording: the task is on the CoM
+                if locked:   # DLC died mid-session: the task is on the CoM
                     self._dlc_status.set("dlc: off - task on CoM fallback until "
-                                         "recording stops")
+                                         "the session and recording stop")
                 else:
                     self._set_dlc_task(False)
             return

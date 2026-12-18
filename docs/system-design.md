@@ -123,6 +123,15 @@ Lock session type and bundle saving at Start. Label saved
 bench runs clearly, retain confirmation for a rostered ID and reset to
 experimental defaults after each test. Select Bench explicitly for another test.
 
+**Experimenter profiles (ADR-0319).** Each person launches from a shortcut that
+names their experimenter profile: their write, scan and archive folders, and
+their own session registry. A profile that can't be used stops the launch; it
+never falls back to shared folders. Session control owns the ownership check:
+under a profile, Start refuses a rat whose roster `experimenter` is blank or
+someone else, so no session is counted outside its owner's records and day
+water. `000` and Bench runs are exempt. Without a profile the shared folders
+apply, the windows say so, and an assigned rat needs confirmation.
+
 ## 5. Experimental configuration and settings ownership
 
 **One preview, no Files / Tab switch.** Use a few standard procedures,
@@ -371,7 +380,8 @@ loss of requested video.
   If waiting risks loss or video fails, pause immediately. Keep recording
   behavior if possible. Flag missing or uncertain footage even after a retry.
 - Verify space and confirm a new segment is being saved before offering
-  Resume, subject to the training limit. If a restart is needed, Stop
+  Resume, subject to the training limit. The operator may instead confirm
+  continuing without video; record that choice. If a restart is needed, Stop
   and begin a new session. Free Recording has no task to pause: warn and
   record the gap.
 
@@ -424,8 +434,8 @@ and rerun the whole workflow after each change.
    trials. A saved bench run stays out of animal reports; an unsaved one
    creates no bundle. Free Recording has an empty task settings list.
 5. **Migration and rollback.** On scratch records, load old rosters, save
-   and reopen. The current writer upgrades directly to v6: test v5 input
-   separately, not as an intermediate GUI save. Compare each animal's cue,
+   and reopen. The current writer upgrades directly to v7: test v5 and v6
+   input separately, not as an intermediate GUI save. Compare each animal's cue,
    reward, probe and limits before and after. Approve intentional changes,
    preserve legacy values for rollback and verify the old reader. No live
    records upgrade before the approved code switch.

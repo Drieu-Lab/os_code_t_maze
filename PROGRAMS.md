@@ -26,7 +26,7 @@ Setting up a new or rebuilt PC (all three Python envs, camera, `Z:`, Arduino):
 [`docs/day0-setup.md`](docs/day0-setup.md).
 
 The `python -m tmaze.<layer>.<name>` commands then run from any directory. The
-`.bat` launchers (`start_rig.bat`, `run_tests.bat`) and the `tools/...` scripts
+`.bat` launchers (`start_rig.bat`, `start_records.bat`, `run_tests.bat`) and the `tools/...` scripts
 are run from `host/`. Every `python -m` tool lists its options with `--help`.
 The library modules behind these programs are mapped in
 [`host/README.md`](host/README.md).
@@ -39,7 +39,8 @@ does this for you. The click-by-click day is in
 
 | Program | Description | Command |
 |---------|-------------|---------|
-| `start_rig.bat` | Launches the broker, Lick Tuner and Experiment Control together (the normal way to start the rig). | `start_rig.bat` (COM3, the Due's Programming port) or `start_rig.bat COM5` |
+| `start_rig.bat` | Launches the broker, Lick Tuner and Experiment Control together (the normal way to start the rig). `--profile` uses that experimenter's folders and allows only their rats (ADR-0319). | `start_rig.bat --profile GY` (COM3, the Due's Programming port), `start_rig.bat --profile GY COM5`, or no `--profile` for the shared folders |
+| `start_records.bat` | Launches the Records Manager, with `--profile` showing that experimenter's rats and folders (ADR-0319). | `start_records.bat --profile GY` or `start_records.bat` |
 | `rig_broker` | Owns the Due's COM port and shares its serial stream on TCP `localhost:5555`; reports a frozen Due as `DUE NOT RESPONDING` (ADR-0062, 0065). | `python -m tmaze.io.rig_broker --port COM3` |
 | `experiment_control` | Main rig GUI: Rig, Setup, Task and Metrics. Start alone enables the selected task after files and video are confirmed (ADR-0297, 0299). | `python -m tmaze.ui.experiment_control` |
 | `lick_tuner` | Real-time lick-edge traces for tuning the lick-detector amplifiers. | `python -m tmaze.ui.lick_tuner` |

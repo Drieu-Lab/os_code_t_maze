@@ -184,6 +184,29 @@ class TestVideo(unittest.TestCase):
                 self.assertEqual(a.kinds(), (fp.VIDEO_LOST,))
                 self.assertIn(source, a.faults[0].text)
 
+    def test_a_writer_saving_nothing_while_frames_arrive_pauses(self):
+        now = T0 + 60.0
+        a = fp.SessionFaults().assess(obs(video_requested=True,
+                                          video_last_write_at=now - 5.0))
+        self.assertEqual(a.kinds(), (fp.VIDEO_LOST,))
+        self.assertEqual(a.action, fp.ACTION_PAUSE_NOW)
+        self.assertIn("no frame saved for 5.0 s", a.faults[0].text)
+        for healthy in (now - 0.5, None):
+            self.assertEqual(fp.SessionFaults().assess(obs(
+                video_requested=True, video_last_write_at=healthy)).faults, ())
+        # A camera that sends nothing is the camera's fault, not the writer's.
+        a = fp.SessionFaults().assess(obs(video_requested=True,
+                                          last_frame_at=now - 5.0,
+                                          video_last_write_at=now - 5.0))
+        self.assertEqual(a.kinds(), (fp.CAMERA_FAILED,))
+
+    def test_a_lost_record_latches_between_assessments(self):
+        faults = fp.SessionFaults()
+        self.assertFalse(faults.latch_record_loss({"video_file"}))
+        self.assertTrue(faults.latch_record_loss({"serial_file"}))
+        self.assertTrue(faults.latch_record_loss(set()))
+        self.assertTrue(faults.assess(obs()).halted)
+
     def test_deliberate_video_off_is_not_a_fault(self):
         a = fp.SessionFaults().assess(obs(video_requested=False, video_saving=False,
                                           failed_sources=frozenset({"video_close"})))

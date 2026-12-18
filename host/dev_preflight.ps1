@@ -52,6 +52,9 @@ $env:TMAZE_RECORDINGS_DIR = $recordings
 $env:TMAZE_RECORDINGS_ARCHIVES = ";"
 $env:TMAZE_DERIVATIVES_DIR = $derivatives
 $env:OS_CODE_T_MAZE = $repo
+# An experimenter profile names its own folders (docs/decisions/0319); the dev
+# shell starts without one. The launchers' --profile sets it for their windows.
+Remove-Item Env:TMAZE_EXPERIMENTER_PROFILE -ErrorAction SilentlyContinue
 if (-not (Test-Path $derivatives)) { New-Item -ItemType Directory -Path $derivatives | Out-Null }
 $python = Join-Path $CondaEnv "python.exe"
 if (-not (Test-Path $python)) { Fail "conda env interpreter not found: $python" }

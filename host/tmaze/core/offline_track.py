@@ -117,7 +117,7 @@ def find_video(bundle: str, session_id: str) -> Optional[str]:
     (:func:`video_problem` says why; docs/decisions/0314)."""
     if video_problem(bundle):
         return None
-    return recording_layout.legacy_video_in(bundle, session_id)
+    return recording_layout.single_video_in(bundle)[0]
 
 
 def video_problem(bundle: str) -> str:

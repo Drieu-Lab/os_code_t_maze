@@ -47,6 +47,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
+from tmaze import paths
 from tmaze.core import protocol
 from tmaze.core import config_problems
 from tmaze.core import runtime_errors
@@ -899,7 +900,10 @@ def main() -> int:
     # stay off the faulty CPU core (docs/decisions/0240).
     pin_off_avoided(label="experiment_control")
     root = tk.Tk()
-    root.title("T-Maze Experiment Control")
+    # Which experimenter's folders and rats this run uses (docs/decisions/0319).
+    profile = paths.active_experimenter_profile_name()
+    root.title("T-Maze Experiment Control - "
+               + (f"experimenter profile {profile}" if profile else "No profile"))
 
     notebook = ttk.Notebook(root)
     notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
@@ -975,7 +979,8 @@ def main() -> int:
     def make_camera(parent):
         # Pass the shared maze pipeline so the Rig view preview can draw zones +
         # the current-zone readout (display-only; the Maze state tab owns editing).
-        cam = CameraView(parent, tracker=tracker, pipeline=pipeline)
+        cam = CameraView(parent, tracker=tracker, pipeline=pipeline,
+                         session_recording=lambda: session_recording(session_ref))
         camera_ref["cam"] = cam
         # Drive the shared pipeline from the camera's off-thread track worker so
         # estimation runs once, at frame rate, off the Tk poll (ADR-0040/0041).
@@ -1096,7 +1101,8 @@ def main() -> int:
     if tracker is not None and TrackerControlView is not None:
         def make_tracking(parent):
             tvw = TrackerControlView(
-                parent, tracker=tracker, camera=camera_ref.get("cam"))
+                parent, tracker=tracker, camera=camera_ref.get("cam"),
+                session_active=lambda: session_recording(session_ref))
             tracker_view_ref["tv"] = tvw
             return tvw
         setup_subtabs.append(("Tracking", make_tracking))

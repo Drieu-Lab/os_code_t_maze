@@ -89,6 +89,7 @@ from tmaze.core.records import (
 )
 from tmaze.core.phase3 import cued_presets
 from tmaze.core.session import session_detail, session_registry
+from tmaze import paths
 from tmaze.paths import (
     archives_env_override,
     host_dir,
@@ -366,13 +367,21 @@ class RecordsManager:
         # registry tool and the past-session reader scan the SAME folders
         # (docs/decisions/0156). Browse/Archives edit that file. The registry CSV
         # is READ from a fixed spot regardless (host/data/phase3_recordings;
-        # docs/decisions/0088).
-        self._migrate_roots_prefs()
+        # docs/decisions/0088). Under an experimenter profile the folders come
+        # from the profile, Browse/Archives are locked and the registry has
+        # its own subfolder (docs/decisions/0319).
+        self.experimenter = paths.active_experimenter_profile_name()
+        if self.experimenter:
+            self.root.title("T-maze Records Manager - experimenter profile "
+                            f"{self.experimenter}")
+        else:
+            self.root.title("T-maze Records Manager - No profile")
+            self._migrate_roots_prefs()
         self.recordings_root = ""
         self.recordings_archives: List[str] = []
         self._load_roots()
         self.registry_path = os.path.join(
-            build_session_registry.REGISTRY_OUTPUT_DIR,
+            str(paths.registry_output_dir()),
             build_session_registry.REGISTRY_FILENAME)
 
         self._busy = False
@@ -443,11 +452,17 @@ class RecordsManager:
         # No rats -> say why in the banner rather than guess a roster
         # (docs/decisions/0258).
         self.roster_problem = animals.roster_problem(self.animals_path)
+        # Under an experimenter profile the daily, water, dashboard and session
+        # views list only that person's rats; the Roster tab still lists every
+        # rat so rats can be assigned (docs/decisions/0319). None = no filter.
+        self.profile_ids = animals.experimenter_ids(self.saved_roster,
+                                                    self.experimenter)
         # Every rat (Sessions filter, trace colours) vs the rats the daily views
         # list (Dashboard, Daily form + filter, span dialog).
-        self.all_animal_ids = [r["id"] for r in self.roster]
-        self.animal_ids = (animals.active_ids(self.roster, self.show_retired)
-                           if self.roster else list(self.all_animal_ids))
+        self.all_animal_ids = self._for_profile([r["id"] for r in self.roster])
+        self.animal_ids = self._for_profile(
+            animals.active_ids(self.roster, self.show_retired)
+            if self.roster else list(self.all_animal_ids))
         self.daily_rows = daily_log.load_rows(self.daily_path)
         self.daily = daily_log.DailyLog(self.daily_rows)
         self.annot_rows = session_annotations.load_rows(self.annot_path)
@@ -465,6 +480,51 @@ class RecordsManager:
         # than empty.
         self.on_disk_sessions: Optional[Set[str]] = self._scan_on_disk()
 
+    def _for_profile(self, ids: List[str]) -> List[str]:
+        """``ids`` narrowed to the profile's rats (all of them without one)."""
+        if self.profile_ids is None:
+            return list(ids)
+        mine = set(self.profile_ids)
+        return [a for a in ids if a in mine]
+
+    def _in_profile(self, animal_id: str) -> bool:
+        """Whether a record for ``animal_id`` (any alias) belongs in this
+        profile's views and may be saved from them. Always True without a
+        profile; an id the saved roster doesn't know is never the profile's."""
+        if self.profile_ids is None:
+            return True
+        canonical = animals.AnimalRegistry(self.saved_roster).normalize(
+            str(animal_id or ""))
+        return canonical in set(self.profile_ids)
+
+    def _owned_now(self, animal_id: str) -> bool:
+        """Like :meth:`_in_profile`, but against the roster file as saved now,
+        not as loaded: a rat reassigned from another window while this one
+        declined to reload is no longer this profile's (docs/decisions/0319).
+        An unreadable roster owns nothing."""
+        if self.profile_ids is None:
+            return True
+        try:
+            roster = animals.load_records(self.animals_path)
+        except Exception:
+            return False
+        canonical = animals.AnimalRegistry(roster).normalize(str(animal_id or ""))
+        return canonical in set(animals.experimenter_ids(roster, self.experimenter) or ())
+
+    def _refuse_outside_profile(self, animal_id: str) -> bool:
+        """Warn and return True when ``animal_id`` is not this profile's rat
+        in the roster as saved now (docs/decisions/0319)."""
+        if self._owned_now(animal_id):
+            return False
+        messagebox.showwarning(
+            "Not this experimenter's rat",
+            f"'{animal_id}' is not assigned to experimenter profile "
+            f"{self.experimenter} in the saved roster, so it can't be saved "
+            "from this window.\n\nIf the roster changed, Reload. Otherwise "
+            "assign the rat in the Roster tab, or use its experimenter's "
+            "Records Manager shortcut.")
+        return True
+
     def _read_registry_meta(self) -> session_registry.BuildMeta:
         """The registry's provenance header (v2, ADR-0157); blank for a v1 file
         or when the registry is absent."""
@@ -476,10 +536,12 @@ class RecordsManager:
             return session_registry.BuildMeta()
 
     def _scan_on_disk(self) -> Optional[Set[str]]:
-        """Bundle folder names under the configured roots; None when none were
-        found at all (unreachable roots). Best-effort: an unreachable root
-        contributes nothing."""
-        roots = [self.recordings_root, *self.recordings_archives]
+        """Bundle folder names under every recordings root, the rig's write
+        folder included (the same set the registry builder scans,
+        ``phase3_recordings_roots``); None when none were found at all
+        (unreachable roots). Best-effort: an unreachable root contributes
+        nothing."""
+        roots = [str(p) for p in phase3_recordings_roots()]
         found = {os.path.basename(os.path.normpath(b))
                  for b in session_registry.scan_roots(r for r in roots if r)}
         return found or None
@@ -563,15 +625,21 @@ class RecordsManager:
         # without editing code; the choice persists (see docs/decisions/0088).
         recbar = ttk.Frame(self.root, padding=(8, 0))
         recbar.pack(side="top", fill="x")
+        ttk.Label(recbar, text=self._profile_label(),
+                  foreground="#333").pack(side="left", padx=(0, 10))
         ttk.Label(recbar, text="Recordings:").pack(side="left")
         self.rec_root_var = tk.StringVar(value=self._recordings_summary())
         ttk.Label(recbar, textvariable=self.rec_root_var,
                   foreground="#555").pack(side="left", padx=(4, 6))
-        ttk.Button(recbar, text="Browse...",
+        # Under an experimenter profile its file owns the folders
+        # (docs/decisions/0319), so the controls that edit the shared config
+        # are disabled.
+        roots_state = "disabled" if self.experimenter else "normal"
+        ttk.Button(recbar, text="Browse...", state=roots_state,
                    command=self._on_pick_recordings).pack(side="left")
         # Manage the read-only archive roots (scanned in addition to the primary;
         # docs/decisions/0113).
-        ttk.Button(recbar, text="Archives...",
+        ttk.Button(recbar, text="Archives...", state=roots_state,
                    command=self._on_manage_archives).pack(side="left", padx=(6, 0))
         # Quick access to the files on disk (QoL): the records folder and the
         # generated daily workbook, opened with the OS default handler.
@@ -982,7 +1050,9 @@ class RecordsManager:
                  "high_tone_is_left": ("" if r.get("high_tone_is_left") is None
                                        else str(bool(r.get("high_tone_is_left"))
                                                 ).lower()),
-                 "task_preset": str(r.get("task_preset", "") or "")}
+                 "task_preset": str(r.get("task_preset", "") or ""),
+                 # The rat's experimenter (v7, docs/decisions/0319).
+                 "experimenter": str(r.get("experimenter", "") or "")}
                 for r in records]
 
     # ---- guarded writes (ADR-0155) ---------------------------------------
@@ -1036,6 +1106,8 @@ class RecordsManager:
                 "Please fix:\n  - " + "\n  - ".join(errors))
             return
         aid, date = raw["animal_id"], raw["date"]
+        if self._refuse_outside_profile(aid):
+            return
         # Soft, warn-but-allow identity check (keeps ADR-0075's policy): an id not
         # on the roster is allowed but confirmed, so a typo doesn't silently mint
         # an off-roster husbandry row. Only when the roster actually loaded.
@@ -1225,6 +1297,8 @@ class RecordsManager:
                                    "Please fix:\n  - " + "\n  - ".join(errors))
             return
         aid = spec["animal"].strip()
+        if self._refuse_outside_profile(aid):
+            return
         start, end = spec["start"], spec["end"]
         set_regime = spec.get("regime", _SPAN_LEAVE) != _SPAN_LEAVE
         set_method = spec.get("method", _SPAN_LEAVE) != _SPAN_LEAVE
@@ -1279,10 +1353,11 @@ class RecordsManager:
         self._daily_missing_by_iid: Dict[str, Dict[str, str]] = {}
         sel = self.d_filter.get().strip()
         rows = [dict(r) for r in self.daily_rows
-                if sel in ("", "All") or r.get("animal_id", "") == sel]
+                if (sel in ("", "All") or r.get("animal_id", "") == sel)
+                and self._in_profile(r.get("animal_id", ""))]
         # Missing-entry gaps only read for a single selected rat (per-rat, over a
         # bounded recent window); interleaved as placeholder rows.
-        if sel not in ("", "All"):
+        if sel not in ("", "All") and self._in_profile(sel):
             have = {r.get("date", "") for r in rows}
             end = _today_iso()
             start = (dt.date.today()
@@ -1509,6 +1584,8 @@ class RecordsManager:
             if sid and sid not in reg_ids and sid not in ignored:
                 rows.append({"session_id": sid, "animal": r.get("animal", ""),
                              "date": r.get("date", "")})
+        if self.profile_ids is not None:
+            rows = [r for r in rows if self._in_profile(r.get("animal", ""))]
         sel = self.s_filter.get().strip()
         if sel not in ("", "All"):
             rows = [r for r in rows if str(r.get("animal", "")).strip() == sel]
@@ -2023,12 +2100,13 @@ class RecordsManager:
         left.pack(side="left", fill="both", expand=True)
         ttk.Label(left, text="Rats (id  |  aliases  |  date of birth  |  cue  |  "
                              "water budget  |  cued preset  |  cohort  |  "
-                             "status)").pack(side="top", anchor="w")
+                             "experimenter  |  status)").pack(side="top",
+                                                              anchor="w")
         rwrap = ttk.Frame(left)
         rwrap.pack(side="top", fill="both", expand=True)
         self.r_tree = ttk.Treeview(
             rwrap, columns=("id", "aliases", "dob", "age", "cue", "water", "reward",
-                            "preset", "cohort", "status"),
+                            "preset", "cohort", "experimenter", "status"),
             show="headings", height=14)
         self.r_tree.heading("id", text="id")
         self.r_tree.heading("aliases", text="aliases (comma-separated)")
@@ -2039,6 +2117,7 @@ class RecordsManager:
         self.r_tree.heading("reward", text="reward (uL)")
         self.r_tree.heading("preset", text="cued preset")
         self.r_tree.heading("cohort", text="cohort")
+        self.r_tree.heading("experimenter", text="experimenter")
         self.r_tree.heading("status", text="status")
         self.r_tree.column("id", width=70, anchor="center")
         self.r_tree.column("aliases", width=200, anchor="w")
@@ -2049,6 +2128,7 @@ class RecordsManager:
         self.r_tree.column("reward", width=80, anchor="center")
         self.r_tree.column("preset", width=110, anchor="center")
         self.r_tree.column("cohort", width=80, anchor="center")
+        self.r_tree.column("experimenter", width=90, anchor="center")
         self.r_tree.column("status", width=70, anchor="center")
         self._grid_tree_with_scrollbars(rwrap, self.r_tree)
         self.r_tree.bind("<<TreeviewSelect>>", self._load_selected_roster)
@@ -2112,29 +2192,37 @@ class RecordsManager:
         self.r_cohort = tk.StringVar()
         ttk.Entry(right, textvariable=self.r_cohort, width=14).grid(
             row=12, column=1, sticky="w")
+        # The rat's experimenter (animals.json v7, docs/decisions/0319): a rig
+        # started from an experimenter's shortcut runs only their rats.
+        ttk.Label(right, text="experimenter").grid(row=13, column=0, sticky="e",
+                                                   pady=3)
+        self.r_experimenter = tk.StringVar(value="")
+        ttk.Combobox(right, textvariable=self.r_experimenter, width=8,
+                     state="readonly", values=[""] + list(self.operators)).grid(
+            row=13, column=1, sticky="w")
         self.r_active = tk.BooleanVar(value=True)
         ttk.Checkbutton(right, text="Active (untick when the rat retires)",
-                        variable=self.r_active).grid(row=13, column=1, sticky="w")
+                        variable=self.r_active).grid(row=14, column=1, sticky="w")
         # The rat loaded into the form: what "Rename selected" renames.
         self._roster_selected_id = ""
         ttk.Button(right, text="Add / update",
-                   command=self._roster_add).grid(row=14, column=0, columnspan=2,
+                   command=self._roster_add).grid(row=15, column=0, columnspan=2,
                                                    sticky="we", pady=(6, 2))
         ttk.Button(right, text="Rename selected to the id above...",
-                   command=self._roster_rename).grid(row=15, column=0,
+                   command=self._roster_rename).grid(row=16, column=0,
                                                      columnspan=2, sticky="we",
                                                      pady=(0, 2))
         ttk.Button(right, text="Remove selected",
-                   command=self._roster_remove).grid(row=16, column=0, columnspan=2,
+                   command=self._roster_remove).grid(row=17, column=0, columnspan=2,
                                                       sticky="we")
-        ttk.Separator(right).grid(row=17, column=0, columnspan=2, sticky="we", pady=8)
+        ttk.Separator(right).grid(row=18, column=0, columnspan=2, sticky="we", pady=8)
         ttk.Button(right, text="Save roster -> animals.json",
-                   command=self._roster_save).grid(row=18, column=0, columnspan=2,
+                   command=self._roster_save).grid(row=19, column=0, columnspan=2,
                                                     sticky="we")
         ttk.Label(right, foreground="#555", wraplength=180,
                   text=("Edits stay in this window until you Save. Save validates "
                         "ids/aliases/dates/numbers before writing.")).grid(
-            row=19, column=0, columnspan=2, sticky="we", pady=(8, 0))
+            row=20, column=0, columnspan=2, sticky="we", pady=(8, 0))
         self._refresh_preset_box()
 
     def _refresh_preset_box(self) -> None:
@@ -2163,6 +2251,7 @@ class RecordsManager:
                 _num_label(rec.get("reward_ul")),
                 str(rec.get("task_preset", "") or ""),
                 str(rec.get("cohort", "") or ""),
+                str(rec.get("experimenter", "") or ""),
                 "retired" if animals.marked_retired(rec) else "active"))
 
     def _load_selected_roster(self, _event=None) -> None:
@@ -2170,7 +2259,7 @@ class RecordsManager:
         if not sel:
             return
         (rid, aliases, dob, _age, cue, water, reward, _preset, cohort,
-         status) = self.r_tree.item(sel[0], "values")
+         experimenter, status) = self.r_tree.item(sel[0], "values")
         # Tk hands number-like cells back as numbers ("007" -> 7), so the
         # preset name comes from the roster record itself.
         rec = next((r for r in self.roster if str(r.get("id")) == str(rid)),
@@ -2185,6 +2274,7 @@ class RecordsManager:
         self.r_reward.set(reward)
         self.r_preset.set(preset)
         self.r_cohort.set(cohort)
+        self.r_experimenter.set(str(experimenter or ""))
         self.r_active.set(status != "retired")
 
     def _roster_form_record(self) -> Optional[dict]:
@@ -2203,7 +2293,8 @@ class RecordsManager:
             "reward_ul": _num_value(self.r_reward.get()),
             "cohort": self.r_cohort.get().strip(),
             "active": bool(self.r_active.get()),
-            "task_preset": self.r_preset.get().strip()}])
+            "task_preset": self.r_preset.get().strip(),
+            "experimenter": self.r_experimenter.get().strip()}])
         # Check the date + numbers here too so a typo is caught at Add rather
         # than at Save, when several staged edits would be refused together.
         errors = animals.validate_records(staged)
@@ -2446,8 +2537,9 @@ class RecordsManager:
         # The To date is the "as of" anchor for each rat's current status.
         # Retired rats never raise the not-logged alarm, even when shown
         # (ADR-0242).
-        on_duty = (animals.active_ids(self.saved_roster) if self.saved_roster
-                   else list(self.animal_ids))
+        on_duty = self._for_profile(
+            animals.active_ids(self.saved_roster) if self.saved_roster
+            else list(self.animal_ids))
         missing = dashboard.not_logged_today(self.daily, on_duty, end)
         for aid in self.animal_ids:
             self._dashboard_status_row(self.dash_strip, aid, end,
@@ -2584,9 +2676,10 @@ class RecordsManager:
             side="left", padx=(6, 0))
         dlg.wait_window()
 
-    def _roster_target(self, aid: str) -> Optional[float]:
-        """The animal's daily water target (mL) from the saved roster, or None."""
-        for rec in self.saved_roster:
+    def _roster_target(self, aid: str, roster: Optional[list] = None) -> Optional[float]:
+        """The animal's daily water target (mL) from ``roster`` (default the
+        roster as loaded), or None."""
+        for rec in self.saved_roster if roster is None else roster:
             if rec.get("id") == aid:
                 try:
                     value = float(rec.get("daily_water_ml"))
@@ -2610,12 +2703,26 @@ class RecordsManager:
                 cache[date] = ([], [f"recordings roots unknown ({exc})"])
             else:
                 cache[date] = today_water.day_rows(date, roots, daily=self.daily)
-        normalizer = animals.AnimalRegistry(self.saved_roster).normalize \
-            if self.saved_roster else None
+        # The roster file as saved now, not as loaded: a rename in another
+        # window adds an alias the daily rows and sessions may use (ADR-0321).
+        problems = []
+        try:
+            roster = animals.load_records_for_write(self.animals_path)
+        except Exception as exc:
+            roster = self.saved_roster
+            problems.append(f"roster could not be read ({exc})")
+        registry = animals.AnimalRegistry(roster) if roster else None
+        normalizer = registry.normalize if registry else None
+        canonical = (normalizer(aid) if normalizer else None) or aid
+        # This profile's folders hold only its own rats' sessions: an estimate
+        # for a rat reassigned since loading would leave out the new owner's.
+        if not self._owned_now(aid):
+            problems.append(f"{aid} is no longer assigned to experimenter profile "
+                            f"{self.experimenter} in the saved roster (Reload)")
         return today_water.today(
             aid, date, roots=(), daily_path=self.daily_path,
-            target_ml=self._roster_target(aid), normalize=normalizer,
-            rows_and_problems=cache[date])
+            target_ml=self._roster_target(canonical, roster), normalize=normalizer,
+            extra_problems=problems, rows_and_problems=cache[date])
 
     def _corrections_state(self) -> tuple:
         """``(corrections, problem)`` in force, re-read when the file changes.
@@ -3032,6 +3139,11 @@ class RecordsManager:
         self._load_roots()
         return True
 
+    def _profile_label(self) -> str:
+        if self.experimenter:
+            return f"Experimenter profile: {self.experimenter}"
+        return "No profile"
+
     def _recordings_summary(self) -> str:
         """The recordings-bar label: the primary root, plus a "(+N archived)"
         suffix when archive roots are configured (and a note when the env var
@@ -3171,9 +3283,9 @@ class RecordsManager:
         lists change; the records on disk are not touched."""
         self.show_retired = bool(self.show_retired_var.get())
         self._save_prefs(show_retired=self.show_retired)
-        self.animal_ids = (animals.active_ids(self.saved_roster,
-                                              self.show_retired)
-                           if self.saved_roster else list(self.all_animal_ids))
+        self.animal_ids = self._for_profile(
+            animals.active_ids(self.saved_roster, self.show_retired)
+            if self.saved_roster else list(self.all_animal_ids))
         self.d_animal["values"] = self.animal_ids
         self._sync_filter_values()
         self._refresh_daily_table()
@@ -3749,8 +3861,11 @@ class RecordsManager:
         if not reg.ok:
             out.halted = True
             return out
+        # The builder's default is the shared registry; under an experimenter
+        # profile the one just built is in its own folder (docs/decisions/0319).
         for name, args in (("build_daily_log.py", ["--rebuild"]),
-                           ("build_session_training_log.py", [])):
+                           ("build_session_training_log.py",
+                            ["--registry", self.registry_path])):
             step = self._run_script(name, args)
             out.steps.append(step)
             if not step.ok:
@@ -3768,7 +3883,8 @@ class RecordsManager:
             "build_daily_log.py", ["--export", "--operator", operator]))
         out.steps.append(self._run_script(
             "build_session_training_log.py",
-            ["--import-annotations", "--operator", operator]))
+            ["--import-annotations", "--operator", operator,
+             "--registry", self.registry_path]))
         return out
 
     def _build_registry_inprocess(self, allow_shrink: bool

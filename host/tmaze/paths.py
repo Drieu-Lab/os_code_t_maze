@@ -100,11 +100,16 @@ def camera_output_dir() -> Path:
     recordings live* - shared by the camera/session UI and the session-registry
     tool so they can't drift (see docs/decisions/0088).
 
-    Precedence: the operator-picked GUI pref (persisted in ``rig_prefs.json`` via
-    the Session panel), then the ``TMAZE_RECORDINGS_DIR`` env var, then the
-    machine default. The GUI pref wins over the env var the same way the Records
-    Manager scan root does (docs/decisions/0151, extends 0088); the env var stays
-    useful for tests/other machines that have no pref file."""
+    Precedence: the active experimenter profile's ``recordings_base``
+    (docs/decisions/0319), then the operator-picked GUI pref (persisted in
+    ``rig_prefs.json`` via the Session panel), then the ``TMAZE_RECORDINGS_DIR``
+    env var, then the machine default. The GUI pref wins over the env var the
+    same way the Records Manager scan root does (docs/decisions/0151, extends
+    0088); the env var stays useful for tests/other machines that have no pref
+    file."""
+    profile = active_experimenter_profile()
+    if profile is not None:
+        return Path(profile.recordings_base)
     pref = recordings_base_pref()
     return Path(pref or os.environ.get(_RECORDINGS_ENV) or _DEFAULT_CAMERA_OUTPUT_DIR)
 
@@ -191,7 +196,13 @@ def scan_primary_root() -> Path:
     """The PRIMARY folder the records tools scan for session bundles: the
     config's ``primary`` when set, else the folder the rig writes to
     (:func:`phase3_recordings_root`). Kept separate from the write location so
-    pointing the scan elsewhere never redirects recording (docs/decisions/0156)."""
+    pointing the scan elsewhere never redirects recording (docs/decisions/0156).
+    Under an experimenter profile the profile's ``scan_primary`` replaces the
+    shared config's (docs/decisions/0319)."""
+    profile = active_experimenter_profile()
+    if profile is not None:
+        return (Path(profile.scan_primary) if profile.scan_primary
+                else phase3_recordings_root())
     prim = read_recordings_roots_config()["primary"]
     return Path(prim) if prim else phase3_recordings_root()
 
@@ -209,11 +220,15 @@ def archives_env_override() -> Optional[list[Path]]:
 def phase3_recordings_archives() -> list[Path]:
     """The read-only ARCHIVE recordings roots, in order: the
     ``TMAZE_RECORDINGS_ARCHIVES`` env override when set, else the tracked
-    config's ``archives`` list. These are scanned in addition to the primary
-    root; the rig never writes to them (docs/decisions/0113, 0156)."""
+    config's ``archives`` list, or the active experimenter profile's list in
+    its place (docs/decisions/0319). These are scanned in addition to the
+    primary root; the rig never writes to them (docs/decisions/0113, 0156)."""
     env = archives_env_override()
     if env is not None:
         return env
+    profile = active_experimenter_profile()
+    if profile is not None:
+        return [Path(a) for a in profile.archives]
     return [Path(a) for a in read_recordings_roots_config()["archives"]]
 
 
@@ -237,6 +252,190 @@ def phase3_recordings_roots() -> list[Path]:
             seen.add(key)
             out.append(p)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Experimenter profiles (host/experimenter_profiles/<INITIALS>.json)
+#
+# See docs/decisions/0319. Each experimenter's desktop shortcut starts the rig or
+# the Records Manager with TMAZE_EXPERIMENTER_PROFILE set to their initials; the
+# profile then names that person's write folder, scan folder and archives in
+# place of rig_prefs.json and recordings_roots.json for the whole run. The
+# variable is set by the launcher before Python starts because some modules
+# read the recordings folder at import time. Unset = no profile, today's
+# behaviour. A named profile that cannot be used is never replaced by the
+# shared folders: the launch is refused and the resolvers raise.
+_PROFILE_ENV = "TMAZE_EXPERIMENTER_PROFILE"
+_PROFILES_DIRNAME = "experimenter_profiles"
+
+
+class ExperimenterProfileError(RuntimeError):
+    """A named experimenter profile that cannot be used, with the reason for
+    the operator."""
+
+
+class ExperimenterProfile:
+    """One experimenter's folders: ``recordings_base`` (the folder holding
+    ``phase3_recordings``, like rig_prefs' ``recordings_base``), an optional
+    ``scan_primary`` (a ``phase3_recordings`` folder; None = the write folder)
+    and read-only ``archives``."""
+
+    def __init__(self, name: str, recordings_base: str,
+                 scan_primary: Optional[str], archives: list[str]) -> None:
+        self.name = name
+        self.recordings_base = recordings_base
+        self.scan_primary = scan_primary
+        self.archives = list(archives)
+
+    def folders(self) -> list[tuple[str, str]]:
+        """Every folder the profile names, as ``(role, path)`` pairs."""
+        out = [("recordings_base", self.recordings_base)]
+        if self.scan_primary:
+            out.append(("scan_primary", self.scan_primary))
+        out += [("archives", a) for a in self.archives]
+        return out
+
+
+def experimenter_profiles_dir() -> Path:
+    """The folder of profile files (``host/experimenter_profiles``)."""
+    return host_dir() / _PROFILES_DIRNAME
+
+
+def active_experimenter_profile_name() -> str:
+    """The profile this process was launched with, or "" for none."""
+    return os.environ.get(_PROFILE_ENV, "").strip()
+
+
+def _profile_folder(raw, role: str, name: str, *, required: bool) -> Optional[str]:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        if required:
+            raise ExperimenterProfileError(
+                f"Experimenter profile {name}: '{role}' is missing.")
+        return None
+    if not isinstance(raw, str) or not os.path.isabs(raw.strip()):
+        raise ExperimenterProfileError(
+            f"Experimenter profile {name}: '{role}' must be a full folder path "
+            f"(got {raw!r}).")
+    return raw.strip()
+
+
+def load_experimenter_profile(name: str,
+                              directory=None) -> ExperimenterProfile:
+    """Read ``<directory>/<name>.json`` (default: :func:`experimenter_profiles_dir`).
+
+    Raises :class:`ExperimenterProfileError` for a name that is not plain
+    letters/digits, a missing or unreadable file, or a folder entry that is
+    not a full path."""
+    name = str(name or "").strip()
+    if not name or not name.isalnum():
+        raise ExperimenterProfileError(
+            f"Experimenter profile {name!r}: the name must be the person's "
+            "initials (letters and digits only).")
+    path = Path(directory or experimenter_profiles_dir()) / f"{name}.json"
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except FileNotFoundError:
+        raise ExperimenterProfileError(
+            f"Experimenter profile {name}: {path} does not exist.") from None
+    except (OSError, ValueError) as exc:
+        raise ExperimenterProfileError(
+            f"Experimenter profile {name}: {path} could not be read "
+            f"({type(exc).__name__}: {exc}).") from None
+    if not isinstance(raw, dict):
+        raise ExperimenterProfileError(
+            f"Experimenter profile {name}: {path} is not a JSON object.")
+    archives = raw.get("archives", [])
+    if archives is None:
+        archives = []
+    if not isinstance(archives, list):
+        raise ExperimenterProfileError(
+            f"Experimenter profile {name}: 'archives' must be a list of folders.")
+    return ExperimenterProfile(
+        name,
+        _profile_folder(raw.get("recordings_base"), "recordings_base", name,
+                        required=True),
+        _profile_folder(raw.get("scan_primary"), "scan_primary", name,
+                        required=False),
+        [_profile_folder(a, "archives", name, required=True) for a in archives])
+
+
+# One load per process, so an edit to a profile file applies at the next
+# launch and a session never sees its folders change mid-run.
+_profile_cache: dict = {}
+
+
+def active_experimenter_profile() -> Optional[ExperimenterProfile]:
+    """The launched profile, or None when no profile is set. Raises
+    :class:`ExperimenterProfileError` when one is named but unusable, so no
+    caller silently falls back to the shared folders."""
+    name = active_experimenter_profile_name()
+    if not name:
+        return None
+    key = (name, str(experimenter_profiles_dir()))
+    if key not in _profile_cache:
+        profile = load_experimenter_profile(name)
+        outside = _dev_scratch_problem(profile)
+        if outside:
+            raise ExperimenterProfileError(outside)
+        _profile_cache[key] = profile
+    return _profile_cache[key]
+
+
+def _dev_scratch_problem(profile: ExperimenterProfile) -> Optional[str]:
+    """In the dev worktree, why ``profile`` may not be used: a folder outside
+    the scratch folder holding the dev records (docs/decisions/0259). None on
+    the live checkout or when every folder is inside it."""
+    if not is_worktree_checkout():
+        return None
+    from tmaze.core.records.animals import RESOURCES_ENV
+    scratch = os.environ.get(RESOURCES_ENV, "").strip()
+    allowed = [os.path.dirname(os.path.normpath(scratch))] if scratch else []
+    outside = paths_outside(profile.folders(), allowed)
+    if not outside:
+        return None
+    shown = "; ".join(f"{role}: {p}" for role, p in outside)
+    return (f"Experimenter profile {profile.name} names folders outside the dev "
+            f"scratch folder, so the dev copy could touch live recordings: "
+            f"{shown}.")
+
+
+def clear_experimenter_profile_cache() -> None:
+    """Forget loaded profiles (tests change the environment between cases)."""
+    _profile_cache.clear()
+
+
+def registry_output_dir() -> Path:
+    """Where the session registry CSVs are written and read:
+    ``host/data/phase3_recordings``, or its ``<profile>`` subfolder under an
+    experimenter profile, because each profile scans different folders and a
+    shared registry would lose the other profiles' sessions on every rebuild
+    (docs/decisions/0319)."""
+    base = host_dir() / "data" / "phase3_recordings"
+    name = active_experimenter_profile_name()
+    return base / name if name else base
+
+
+def experimenter_profile_problem() -> Optional[str]:
+    """Why this process must not start with its experimenter profile, or None
+    (no profile, or a usable one). Checked by the launchers before any window
+    opens: the file must load, the initials must be in ``host/operators.json``
+    when that file is readable, and in the dev worktree every folder must lie
+    in the scratch folder (docs/decisions/0259, 0319)."""
+    name = active_experimenter_profile_name()
+    if not name:
+        return None
+    try:
+        profile = load_experimenter_profile(name)
+    except ExperimenterProfileError as exc:
+        return str(exc)
+    from tmaze.core.records import operators
+    known = operators.load_operators()
+    if known and name.casefold() not in {k.casefold() for k in known}:
+        return (f"Experimenter profile {name}: {name} is not in "
+                f"{operators.default_operators_path()} (known: "
+                f"{', '.join(known)}).")
+    return _dev_scratch_problem(profile)
 
 
 # --------------------------------------------------------------------------- #

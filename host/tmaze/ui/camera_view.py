@@ -45,7 +45,7 @@ import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from tkinter import filedialog, ttk
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from tmaze.ui.gui_deps import (  # noqa: E402
     Image, ImageTk, _AV_ERR, av, cv2, missing_dependency, np, pylon,
@@ -369,19 +369,24 @@ class _VideoWriter:
         for packet in self.stream.encode(vframe):
             self.container.mux(packet)
 
-    def close(self) -> None:
+    def close(self) -> bool:
+        """Flush and close; False (each failure reported) if either failed."""
+        ok = True
         try:
             for packet in self.stream.encode(None):  # flush the encoder
                 self.container.mux(packet)
         except Exception as exc:   # the last frames are lost (ADR-0255)
+            ok = False
             runtime_errors.report("video_file", exc, prefix="encoder flush: ",
                                   kind=runtime_errors.KIND_WRITE)
         finally:
             try:
                 self.container.close()
             except Exception as exc:
+                ok = False
                 runtime_errors.report("video_file", exc, prefix="video close: ",
                                       kind=runtime_errors.KIND_WRITE)
+        return ok
 
 
 class CameraView:
@@ -400,9 +405,13 @@ class CameraView:
     _latest_block_count: Optional[int] = None
     _writing_params: "Optional[_RecParams]" = None   # encode thread: files open for these
 
-    def __init__(self, parent: tk.Misc, tracker=None, pipeline=None):
+    def __init__(self, parent: tk.Misc, tracker=None, pipeline=None,
+                 session_recording: Optional[Callable[[], bool]] = None):
         self._parent = parent
         self.frame = ttk.Frame(parent)
+        # Whether the Session panel is recording; its Record video box is then
+        # the only video control (ADR-0321).
+        self._session_recording = session_recording or (lambda: False)
 
         # Shared maze-state pipeline (display-only here): supplies the zone map for
         # the optional zone overlay and the current zone for the persistent
@@ -504,6 +513,10 @@ class CameraView:
         # Recording needs PyAV; preview does not. Gate the record button on it.
         self._can_record = av is not None
         self._encode_error_posted = False  # surface the first encode error, once
+        # The last recording ended unclean without a stop_recording() to report
+        # it (a frame write failed and the encode thread stopped it); the next
+        # stop_recording() returns False for it (ADR-0321).
+        self._unclaimed_close_failure = False
 
         # session/record mismatch warning bookkeeping (one nag per session)
         self._session_active = False
@@ -683,7 +696,9 @@ class CameraView:
         (newest tracker answer that says something about the rat, or the
         moment tracking was switched on, whichever is later; None if tracking
         is off or nothing yet); ``codec`` (the Format choice); ``head_mode``
-        and ``head_helper_running``. Cheap, no I/O."""
+        and ``head_helper_running``; ``last_write`` (when the writer last saved
+        a frame or opened the recording; None when not recording). Cheap, no
+        I/O."""
         on = self.tracking_enabled()
         usable = None
         if on:
@@ -703,10 +718,16 @@ class CameraView:
                 helper = bool(dlc is not None and dlc.ready)
         except Exception:
             pass
+        writing = (self._recording.is_set()
+                   and getattr(self, "_writing_params", None) is not None)
         return {"camera_open": getattr(self, "_cam_up", False),
                 "last_frame": getattr(self, "_last_frame_mono", None),
                 "tracking_on": on, "last_usable_track": usable, "codec": codec,
-                "head_mode": head_mode, "head_helper_running": helper}
+                "head_mode": head_mode, "head_helper_running": helper,
+                "last_write": (getattr(self, "_last_write_mono", None)
+                               if writing else None),
+                "frames_saved": (getattr(self, "_frames_saved", 0)
+                                 if writing else None)}
 
     def start_tracking_log(self, path: str, header: dict) -> bool:
         """Start the session's tracking file at ``path`` (docs/decisions/0315):
@@ -1253,32 +1274,58 @@ class CameraView:
             params.handoff.release()
 
     def _toggle_record(self) -> None:
-        """Record-button handler: start or stop the recording."""
+        """Record-button handler: start or stop the recording. Locked while a
+        session records: the camera keeps one close result, and the session
+        must know it belongs to its own segment (ADR-0321)."""
+        try:
+            in_session = bool(getattr(self, "_session_recording", lambda: False)())
+        except Exception:
+            in_session = True
+        if in_session:
+            self._show_warning("A session is recording: use its Record video box "
+                               "to turn video on or off.")
+            return
         if self._recording.is_set():
             self.stop_recording()
         else:
             self.start_recording()
 
-    def stop_recording(self) -> None:
+    def stop_recording(self) -> bool:
         """Stop the in-progress recording and wait for its files to be closed.
 
         Public seam so the Session controller can end recording with the session
         (docs/decisions/0048); also the Record button's stop path. No-op if idle.
         Returns once the encode thread has finished the video, sidecar and
         camera_stats, or after WRITER_CLOSE_TIMEOUT_S (docs/decisions/0240).
+        False when the files were still open at the timeout (reported as a
+        ``video_close`` error: they may still change), or when queued frames or
+        the closing of the video or sidecar failed (reported by the writer):
+        either way the files may be incomplete (ADR-0320).
         """
         if not self._recording.is_set():
-            return
+            # Idle, unless the encode thread stopped a failed recording by
+            # itself: then wait for its close and report it (ADR-0321).
+            closing = (getattr(self, "_writing_params", None) is not None
+                       and not self._writer_closed.is_set())
+            if not closing and not getattr(self, "_unclaimed_close_failure", False):
+                return True
         self._recording.clear()
         self._stop_dlc_head_file()
-        if not self._writer_closed.wait(WRITER_CLOSE_TIMEOUT_S):
-            print(f"[camera_view] video still closing after "
-                  f"{WRITER_CLOSE_TIMEOUT_S:.0f} s", file=sys.stderr, flush=True)
+        closed = self._writer_closed.wait(WRITER_CLOSE_TIMEOUT_S)
+        if not closed:
+            runtime_errors.report(
+                "video_close", f"video still closing after "
+                f"{WRITER_CLOSE_TIMEOUT_S:.0f} s; its files may be incomplete",
+                kind=runtime_errors.KIND_WRITE)
+        elif not getattr(self, "_last_close_ok", True):
+            closed = False
+        self._unclaimed_close_failure = False
         try:
             self._record_btn.configure(text="Start recording")
         except (tk.TclError, AttributeError):
             pass
         self._set_format_locked(False)
+        return closed
 
     def start_recording(self, session_id: Optional[str] = None,
                         out_dir: Optional[str] = None,
@@ -1753,6 +1800,7 @@ class CameraView:
         # rows; we force a flush at least once a second (docs/decisions/0174), which
         # bounds a crash's sidecar loss to ~1 s regardless of frame rate.
         last_sidecar_flush = 0.0
+        write_failed = False
         active_params: Optional[_RecParams] = None
         try:
             while not self._stop.is_set():
@@ -1765,6 +1813,11 @@ class CameraView:
                         writer, csv_file, csv_writer = self._open_outputs(params)
                         active_params = params
                         self._writing_params = params
+                        self._last_write_mono = time.monotonic()
+                        self._frames_saved = 0
+                        self._last_close_ok = True
+                        self._unclaimed_close_failure = False
+                        write_failed = False
                         saved_idx = 0
                         # Reset the grab-time span so fps_measured covers only this
                         # recording (S5).
@@ -1799,10 +1852,16 @@ class CameraView:
                             continue  # failed, or cancelled during open
 
                 if not recording and writer is not None:
-                    self._flush_remaining(writer, csv_writer, saved_idx)
-                    path = self._close_outputs(writer, csv_file)
+                    drained = self._flush_remaining(writer, csv_writer, saved_idx,
+                                                    skip=write_failed)
+                    path, closed_ok = self._close_outputs(writer, csv_file)
+                    # A frame that failed before Stop leaves the file short
+                    # even when the close itself went well (ADR-0321).
+                    self._last_close_ok = drained and closed_ok and not write_failed
+                    self._unclaimed_close_failure = not self._last_close_ok
                     self._write_camera_stats(active_params)
-                    if active_params.accepted and not self._encode_error_posted:
+                    if (active_params.accepted and not self._encode_error_posted
+                            and self._last_close_ok):
                         self._post(self._set_conn_status_keep(path))
                     else:
                         self._post(self._set_conn_status, "Recording incomplete: "
@@ -1816,6 +1875,7 @@ class CameraView:
                     with self._rec_state_lock:
                         if not self._recording.is_set():
                             self._link_closed(self._rec_params)
+                            self._last_close_ok = True
                             self._writer_closed.set()
 
                 try:
@@ -1826,6 +1886,14 @@ class CameraView:
                 if writer is not None:
                     with self._frame_handoff(active_params):
                         ok = self._write_frame(writer, csv_writer, saved_idx, frame, meta)
+                        if ok:
+                            self._last_write_mono = time.monotonic()
+                            self._frames_saved = getattr(self, "_frames_saved", 0) + 1
+                        elif not write_failed:
+                            write_failed = True
+                            runtime_errors.report(
+                                "video_file", f"frame {saved_idx} was not saved; "
+                                "recording stopped", kind=runtime_errors.KIND_WRITE)
                         saved_idx += 1
                         # Bound buffered sidecar loss to ~1 second (ADR-0174).
                         now_mono = time.monotonic()
@@ -1855,8 +1923,10 @@ class CameraView:
             else:
                 self._recording.clear()
             if writer is not None:
-                self._flush_remaining(writer, csv_writer, saved_idx)
+                self._flush_remaining(writer, csv_writer, saved_idx, skip=write_failed)
                 self._close_outputs(writer, csv_file)
+                self._last_close_ok = False
+                self._unclaimed_close_failure = True
                 self._write_camera_stats(active_params)
             self._link_closed(active_params or self._rec_params)
             self._writing_params = None
@@ -1927,22 +1997,41 @@ class CameraView:
                 print(f"[camera_view] encode error: {e}", file=sys.stderr, flush=True)
             return False
 
-    def _flush_remaining(self, writer, csv_writer, saved_idx) -> None:
+    def _flush_remaining(self, writer, csv_writer, saved_idx,
+                         skip: bool = False) -> bool:
+        """Write the frames still queued at stop; False if any was not saved
+        (reported as a ``video_file`` error). After a failed frame (or with
+        ``skip``, after one failed before Stop) nothing more is written: the
+        file may or may not hold the failed frame, so a later frame's number
+        could name the wrong frame (ADR-0321)."""
         idx = saved_idx
+        failed = 0
         try:
             while True:
                 frame, meta = self._queue.get_nowait()
-                self._write_frame(writer, csv_writer, idx, frame, meta)
+                if not skip and self._write_frame(writer, csv_writer, idx, frame, meta):
+                    self._frames_saved = getattr(self, "_frames_saved", 0) + 1
+                else:
+                    failed += 1
+                    skip = True
                 idx += 1
         except queue.Empty:
             pass
+        if failed:
+            runtime_errors.report(
+                "video_file", f"{failed} frame(s) queued at stop were not saved",
+                kind=runtime_errors.KIND_WRITE)
+        return not failed
 
-    def _close_outputs(self, writer, csv_file) -> str:
+    def _close_outputs(self, writer, csv_file) -> "tuple[str, bool]":
+        """Close the video and sidecar; ``(sidecar path, both closed cleanly)``."""
         path = ""
+        ok = True
         try:
-            if writer is not None:
-                writer.close()
+            if writer is not None and writer.close() is False:
+                ok = False
         except Exception as exc:   # the end of the video may be lost (ADR-0255)
+            ok = False
             runtime_errors.report("video_file", exc, prefix="video close: ",
                                   kind=runtime_errors.KIND_WRITE)
         try:
@@ -1950,9 +2039,10 @@ class CameraView:
                 path = csv_file.name
                 csv_file.close()
         except Exception as exc:
+            ok = False
             runtime_errors.report("video_sidecar", exc, prefix="CSV close: ",
                                   kind=runtime_errors.KIND_WRITE)
-        return path
+        return path, ok
 
     def _write_camera_stats(self, params: "Optional[_RecParams]") -> None:
         """Write the per-recording camera provenance JSON at close (ADR-0147).

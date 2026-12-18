@@ -2,6 +2,7 @@
 
 Headless: a real Session panel and Phase 3 tab, a stand-in camera whose health
 the test controls, and ``_poll_faults()`` called where the Tk poll would."""
+import json
 import os
 import time
 import unittest
@@ -11,7 +12,7 @@ from tests import test_phase3_presets_wiring as presets
 from tests import test_session_phase3_wiring as wiring
 from tests import test_session_day
 from tmaze.core import disk_space, runtime_errors
-from tmaze.core.session import fault_policy, recording_layout
+from tmaze.core.session import fault_policy, recording_layout, session_notes
 from tmaze.ui import session_controller
 
 
@@ -146,6 +147,28 @@ class SessionFaultsTest(presets._Harness):
         refusal = self.session._manual_refusal(2, 1)
         self.assertIn("NOT SENT", refusal)
 
+    def _lost_before_poll(self, fail):
+        """A record writer fails between two polls: no reward may pass."""
+        self._begin()
+        self._quiet_start()
+        self.assertIsNotNone(self.session.command_permission())
+        self.assertEqual(self.session._manual_refusal(2, 1), "")
+        fail()                                            # no _poll() between
+        self.assertIsNone(self.session.command_permission())
+        self.assertIn("NOT SENT", self.session._manual_refusal(2, 1))
+        self.assertTrue(self.session._faults.halted)
+        self.session._write_errors.clear()
+        runtime_errors.clear()                            # the disk "recovers"
+        self.assertIsNone(self.session.command_permission())
+
+    def test_a_serial_write_failure_closes_rewards_before_the_next_poll(self):
+        self._lost_before_poll(lambda: self.session._write_errors.__setitem__(
+            "serial", "serial.csv"))
+
+    def test_a_tracking_write_failure_closes_rewards_before_the_next_poll(self):
+        self._lost_before_poll(lambda: runtime_errors.report(
+            "tracking_file", OSError("disk full")))
+
     def test_halt_clears_for_the_next_session(self):
         self._begin()
         self._quiet_start()
@@ -175,6 +198,317 @@ class SessionFaultsTest(presets._Harness):
         self.session.toggle_pause(self.phase3)
         self.assertFalse(self.phase3.is_paused())
 
+    def test_a_stalled_writer_needs_a_recovery_segment_that_saves(self):
+        """The writer stalls, then would recover by itself: the segment is
+        lost all the same, and only a new segment that has saved a frame
+        lets Resume through (ADR-0320)."""
+        self._begin()
+        self._quiet_start()
+        extra = {"last_write": time.monotonic() - 5.0}
+        healthy = self.camera.health
+        self.camera.health = lambda: dict(healthy(), **extra)
+        self._poll()
+        self.assertIn(fault_policy.VIDEO_LOST, self.session._fault_kinds)
+        self.assertTrue(self.phase3.is_paused())
+        self.assertEqual(self.session._video_segments()[-1]["ended_by"], "lost")
+        self.assertFalse(self.session._video_open())
+        extra.clear()                                   # the writer is fine again
+        self._poll()
+        self.assertIn("video", self.session.resume_refusal().lower())
+        extra.update(last_write=time.monotonic(), frames_saved=0)
+        self.assertTrue(self.session._start_video_segment())
+        self.assertEqual(self.session._video_segments()[-1]["started_by"], "recovery")
+        self.assertIn("video", self.session.resume_refusal().lower())
+        extra["frames_saved"] = 1
+        self.assertEqual(self.session.resume_refusal(), "")
+        self.session.toggle_pause(self.phase3)
+        self.assertFalse(self.phase3.is_paused())
+
+    def _stall_writer(self):
+        """The writer saves nothing while frames keep arriving; returns the
+        health overrides so the test can let it recover."""
+        extra = {"last_write": time.monotonic() - 5.0}
+        healthy = self.camera.health
+        self.camera.health = lambda: dict(healthy(), **extra)
+        return extra
+
+    def _watch_close(self):
+        """What the task allowed at the moment the lost segment's files were
+        being closed (closing a stalled writer can take
+        WRITER_CLOSE_TIMEOUT_S on the Tk thread)."""
+        seen = []
+        stop = self.camera.stop_recording
+
+        def closing():
+            seen.append((self.phase3.is_paused(), self.session.command_permission()))
+            return stop()
+
+        self.camera.stop_recording = closing
+        return seen
+
+    def test_a_lost_segment_is_closed_only_after_the_task_is_paused(self):
+        """D-07: pause first, so no automatic command can go out while a
+        stalled writer is being closed; and again on a second loss."""
+        self._begin()
+        self._quiet_start()
+        seen = self._watch_close()
+        extra = self._stall_writer()
+        self._poll()
+        self.assertEqual(seen, [(True, None)])
+        self.assertEqual(self.session._video_segments()[-1]["ended_by"], "lost")
+        extra.clear()
+        extra.update(last_write=time.monotonic(), frames_saved=3)
+        self.assertTrue(self.session._start_video_segment())
+        self.session.toggle_pause(self.phase3)
+        self.assertFalse(self.phase3.is_paused())
+        extra["last_write"] = time.monotonic() - 5.0     # a second loss
+        self._poll()
+        self.assertEqual(seen, [(True, None), (True, None)])
+        self.assertTrue(self.phase3.is_paused())
+
+    def test_the_scheduled_poll_pauses_before_it_writes_any_note(self):
+        """D-07 (ADR-0321): the timer callback, not only _poll_faults, takes
+        permission away before a note is saved (a slow write on a failing
+        drive must not hold the pause back)."""
+        self._begin()
+        self._quiet_start()
+        self.assertIsNotNone(self.session.command_permission())    # control
+        seen = []
+        persist = self.session._persist_notes
+
+        def saving():
+            seen.append((self.phase3.is_paused(), self.session.command_permission()))
+            return persist()
+
+        self.session._persist_notes = saving
+        runtime_errors.report("video_sidecar", OSError("disk full"),
+                              kind=runtime_errors.KIND_WRITE)
+        self.session._schedule_cap_poll()
+        self.addCleanup(self.session.frame.after_cancel, self.session._cap_after)
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {(True, None)})
+
+    def _lost_then_video_off(self):
+        """Video is lost, a recovery segment opens but saves nothing, and the
+        operator turns video off again (owner decision D-05)."""
+        self._begin()
+        self._quiet_start()
+        extra = self._stall_writer()
+        self._poll()
+        self.assertTrue(self.phase3.is_paused())
+        extra.clear()
+        extra.update(last_write=time.monotonic(), frames_saved=0)
+        self.assertTrue(self.session._start_video_segment())
+        self.session._video_var.set(False)
+        self.session._on_video_toggle()
+        self.assertFalse(self.session._video_open())
+        return extra
+
+    def _answer(self, answer):
+        asked = []
+        self.session._confirm = lambda title, message: asked.append(message) or answer
+        return asked
+
+    def _resume_without_video_notes(self):
+        return [e for e in self.session._notelog.entries()
+                if e.tag == session_notes.AUTO_RESUME_WITHOUT_VIDEO]
+
+    def test_resume_without_video_after_a_loss_needs_confirmation(self):
+        """Owner decision D-05 (ADR-0321): with tracking still live, Resume
+        after a loss asks first (default No) and notes the choice."""
+        self._lost_then_video_off()
+        asked = self._answer(False)
+        self.session.toggle_pause(self.phase3)
+        self.assertTrue(self.phase3.is_paused())          # No keeps it paused
+        self.assertEqual(len(asked), 1)
+        self.assertIn("without video", asked[0])
+        self.assertEqual(self._resume_without_video_notes(), [])
+        asked = self._answer(True)
+        self.session.toggle_pause(self.phase3)
+        self.assertFalse(self.phase3.is_paused())
+        notes = self._resume_without_video_notes()
+        self.assertEqual(len(notes), 1)
+        self.assertIn("without video", notes[0].text)
+
+    def test_the_dialog_comes_without_ticking_video_again(self):
+        """After a loss the box unticks itself; Resume then asks, with no
+        tick-and-untick needed first."""
+        self._begin()
+        self._quiet_start()
+        extra = self._stall_writer()
+        self._poll()
+        self.assertTrue(self.phase3.is_paused())
+        self.assertFalse(self.session._video_open())
+        extra.clear()
+        asked = self._answer(True)
+        self.session.toggle_pause(self.phase3)
+        self.assertEqual(len(asked), 1)
+        self.assertFalse(self.phase3.is_paused())
+        self.assertEqual(len(self._resume_without_video_notes()), 1)
+
+    def test_a_fault_that_begins_while_asking_still_refuses(self):
+        self._lost_then_video_off()
+
+        def yes_but_the_camera_stalls(title, message):
+            self.health["stale"] = True
+            return True
+
+        self.session._confirm = yes_but_the_camera_stalls
+        self.session.toggle_pause(self.phase3)
+        self.assertTrue(self.phase3.is_paused())
+        self.assertIsNone(self.session.command_permission())
+        self.assertIn("Resume refused", self.session._status_var.get())
+        self.assertEqual(len(self._resume_without_video_notes()), 1)
+
+    def test_another_fault_refuses_before_asking(self):
+        self._lost_then_video_off()
+        self.health["stale"] = True               # the camera sends no frames
+        asked = self._answer(True)
+        self.session.toggle_pause(self.phase3)
+        self.assertEqual(asked, [])
+        self.assertTrue(self.phase3.is_paused())
+        self.assertIn("Resume refused", self.session._status_var.get())
+
+    def test_the_path_poll_pauses_before_it_writes_a_lost_segment(self):
+        """Review D round 4 (ADR-0321): the camera stops by itself and the path
+        poll notices before the fault poll. Nothing is written while the task
+        still has permission."""
+        self._begin()
+        self._quiet_start()
+        self.assertIsNotNone(self.session.command_permission())   # control
+        seen = []
+        for name in ("_write_manifest", "_persist_notes", "_write_deliveries"):
+            real = getattr(self.session, name)
+
+            def watched(*a, _real=real, **k):
+                seen.append((self.phase3.is_paused(), self.session.command_permission()))
+                return _real(*a, **k)
+
+            setattr(self.session, name, watched)
+        self.camera._recording = False            # the encode thread stopped it
+        self.session._resolve_paths(reschedule=True)
+        self.addCleanup(self.session.frame.after_cancel, self.session._resolve_after)
+        self.assertEqual(self.session._video_segments()[-1]["ended_by"], "lost")
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {(True, None)})
+
+    def test_unticking_after_the_camera_stopped_itself_is_a_loss(self):
+        """Review D round 4 (ADR-0321): the fault poll paused, then the
+        operator unticked Record video before the path poll ran. That is
+        still a loss, and Resume asks before going on without video."""
+        self._begin()
+        self._quiet_start()
+        self.camera._recording = False            # the encode thread stopped it
+        self._poll()
+        self.assertTrue(self.phase3.is_paused())
+        self.session._video_var.set(False)
+        self.session._on_video_toggle()
+        self.assertEqual(self.session._video_segments()[-1]["ended_by"], "lost")
+        asked = self._answer(False)
+        self.session.toggle_pause(self.phase3)
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(self.phase3.is_paused())
+        self.assertIsNone(self.session.command_permission())
+
+    def test_resume_after_a_saved_recovery_segment_asks_nothing(self):
+        """Control: once a recovery segment has saved a frame, turning video
+        off later is ordinary deliberate video-off."""
+        self._begin()
+        self._quiet_start()
+        extra = self._stall_writer()
+        self._poll()
+        extra.clear()
+        extra.update(last_write=time.monotonic(), frames_saved=2)
+        self.assertTrue(self.session._start_video_segment())
+        self.assertEqual(self.session.resume_refusal(), "")
+        self.session._video_var.set(False)
+        self.session._on_video_toggle()
+        self.session._confirm = lambda *_: self.fail("asked")
+        self.session.toggle_pause(self.phase3)
+        self.assertFalse(self.phase3.is_paused())
+
+    def test_stop_with_video_files_still_open_is_not_a_clean_end(self):
+        folder = self._begin()
+        self._quiet_start()
+        stop = self.camera.stop_recording
+
+        def timed_out():
+            stop()
+            return False
+
+        self.camera.stop_recording = timed_out
+        self._stop()
+        self.assertIn("VIDEO NOT CLOSED CLEANLY", self.session._status_var.get())
+        sid = os.path.basename(folder)
+        with open(os.path.join(folder, f"session_{sid}.json"), encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        seg = manifest["video"]["segments"][-1]
+        self.assertEqual(seg["ended_by"], "lost")
+        self.assertTrue(seg["close_incomplete"])
+        layout = recording_layout.from_manifest(manifest)
+        self.assertTrue(layout.segments[-1].close_incomplete)
+
+    def test_a_camera_that_stopped_a_failed_segment_itself_is_asked_at_stop(self):
+        """D-06 (ADR-0321): a frame write failed just before Stop and the
+        camera ended the recording by itself; Stop still asks it, so the
+        segment is lost and close_incomplete with a Stop warning."""
+        folder = self._begin()
+        self._quiet_start()
+        stop = self.camera.stop_recording
+        asked = []
+
+        def claimed():
+            asked.append(self.camera._recording)
+            stop()
+            return False
+
+        self.camera._recording = False          # the encode thread stopped it
+        self.camera.stop_recording = claimed
+        self._stop()
+        self.assertEqual(asked, [False])
+        self.assertIn("VIDEO NOT CLOSED CLEANLY", self.session._status_var.get())
+        sid = os.path.basename(folder)
+        with open(os.path.join(folder, f"session_{sid}.json"), encoding="utf-8") as fh:
+            seg = json.load(fh)["video"]["segments"][-1]
+        self.assertEqual(seg["ended_by"], "lost")
+        self.assertTrue(seg["close_incomplete"])
+
+    def test_a_recovery_segment_keeps_the_lost_segments_close_failure(self):
+        """P1 (ADR-0321): the camera stopped segment 1 by itself and its close
+        failed. Starting a recovery segment must not wipe that: segment 1
+        keeps close_incomplete through Stop, with the Stop warning."""
+        folder = self._begin()
+        self._quiet_start()
+        stop = self.camera.stop_recording
+        failure = {"unclaimed": True}
+
+        def claimed():
+            if not self.camera._recording and failure["unclaimed"]:
+                failure["unclaimed"] = False      # what CameraView reports once
+                return False
+            return stop()
+
+        start = self.camera.start_recording
+
+        def opened(*args, **kwargs):
+            failure["unclaimed"] = False          # CameraView forgets it at open
+            return start(*args, **kwargs)
+
+        self.camera.stop_recording = claimed
+        self.camera.start_recording = opened
+        self.camera._recording = False            # the encode thread stopped it
+        self.session._resolve_paths(reschedule=True)
+        self.assertEqual(self.session._video_segments()[-1]["ended_by"], "lost")
+        self.assertTrue(self.session._start_video_segment())
+        self._stop()
+        self.assertIn("VIDEO NOT CLOSED CLEANLY", self.session._status_var.get())
+        sid = os.path.basename(folder)
+        with open(os.path.join(folder, f"session_{sid}.json"), encoding="utf-8") as fh:
+            first, second = json.load(fh)["video"]["segments"]
+        self.assertEqual(first["ended_by"], "lost")
+        self.assertTrue(first.get("close_incomplete"))
+        self.assertFalse(second.get("close_incomplete"))
+
     def test_partial_files_of_a_failed_segment_are_kept(self):
         self._begin()
         folder = self.session._video_dir
@@ -193,6 +527,39 @@ class SessionFaultsTest(presets._Harness):
         self.assertIn(stem + ".mkv.partial2", os.listdir(folder))
         with open(os.path.join(folder, stem + ".mkv.partial1")) as fh:
             self.assertEqual(fh.read(), "partial")
+
+    def test_partial_files_of_a_failed_first_segment_are_kept(self):
+        self._begin()
+        folder = self.session._video_dir
+        sid = self.session._session_id
+        other = recording_layout.segment_stem(sid, 2) + ".mkv"
+        for name in (sid + ".mkv", sid + ".csv", other):
+            with open(os.path.join(folder, name), "w") as fh:
+                fh.write("partial")
+        before = set(os.listdir(folder))
+        self.session._keep_partial_segment_files(1)
+        left = set(os.listdir(folder))
+        self.assertIn(sid + ".mkv.partial1", left)
+        self.assertIn(sid + ".csv.partial1", left)
+        self.assertNotIn(sid + ".mkv", left)
+        self.assertIn(other, left)                        # segment 2's, untouched
+        self.assertEqual(len(left), len(before))
+
+    def test_retrying_video_from_off_keeps_the_failed_first_try(self):
+        self._prepare()
+        self.session._video_var.set(False)
+        self.session._on_choice_changed()
+        self._start_session()
+        self.assertTrue(self.session.is_active(), self.session._status_var.get())
+        folder = self.session._video_dir
+        sid = self.session._session_id
+        with open(os.path.join(folder, sid + ".mkv"), "w") as fh:
+            fh.write("first try")                         # a failed open left it
+        self.session._open_segment(1)
+        names = os.listdir(folder)
+        self.assertIn(sid + ".mkv.partial1", names)
+        with open(os.path.join(folder, sid + ".mkv.partial1")) as fh:
+            self.assertEqual(fh.read(), "first try")
 
     # ---- disk space -----------------------------------------------------
     def test_critical_space_pauses_and_closes_the_video(self):

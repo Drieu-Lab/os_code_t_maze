@@ -1687,6 +1687,138 @@ class SessionRulesWiringTest(unittest.TestCase):
         self.assertEqual(self._summary()["estimated_water"]["pulses"], 1)
         self.assertEqual(contents(first), before)
 
+    def _lost_video_closes_after_pause(self, *, after_limit):
+        """D-07 (ADR-0321): a video writer failure ends the segment as lost,
+        but only after the rules are paused, so no reward or lick top-up can
+        be sent while its files close (up to WRITER_CLOSE_TIMEOUT_S)."""
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active(), self.session._status_var.get())
+        self.session._fault_started_mono -= 3.0
+        self.assertIsNotNone(self.session.command_permission())   # control
+        seen = []
+        stop = self.camera.stop_recording
+
+        def closing():
+            seen.append((self.rules.is_paused(), self.session.command_permission()))
+            return stop()
+
+        self.camera.stop_recording = closing
+        limit = {"reason": "events"} if after_limit else None
+        with mock.patch.object(self.rules, "limit_reached", return_value=limit):
+            runtime_errors.report("video_file", OSError("disk full"),
+                                  kind=runtime_errors.KIND_WRITE)
+            self.session._poll_faults()
+        self.assertEqual(seen, [(True, None)])
+        self.assertEqual(self.session._video_segments()[-1]["ended_by"], "lost")
+        self.camera.stop_recording = stop
+        self.session._stop_session()
+
+    def test_the_scheduled_poll_pauses_the_rules_before_any_note(self):
+        """D-07 (ADR-0321): through the real timer callback, no note is saved
+        while the rules (rewards and lick top-ups) still have permission."""
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active(), self.session._status_var.get())
+        self.session._fault_started_mono -= 3.0
+        self.assertIsNotNone(self.session.command_permission())   # control
+        seen = []
+        persist = self.session._persist_notes
+
+        def saving():
+            seen.append((self.rules.is_paused(), self.session.command_permission()))
+            return persist()
+
+        self.session._persist_notes = saving
+        runtime_errors.report("video_sidecar", OSError("disk full"),
+                              kind=runtime_errors.KIND_WRITE)
+        self.session._schedule_cap_poll()
+        self.addCleanup(self.session.frame.after_cancel, self.session._cap_after)
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {(True, None)})
+        self.session._persist_notes = persist
+        self.session._stop_session()
+
+    def _rules_running(self):
+        runtime_errors.clear()
+        self.addCleanup(runtime_errors.clear)
+        self._ready()
+        self.session._start_session()
+        self.assertTrue(self.session.is_active(), self.session._status_var.get())
+        self.session._fault_started_mono -= 3.0
+        self.assertIsNotNone(self.session.command_permission())   # control
+
+    def test_rules_resume_without_video_after_a_loss_asks_first(self):
+        """Owner decision D-05 (ADR-0321): after lost video, the rules resume
+        without video only after the operator confirms; the choice is noted."""
+        self._rules_running()
+        runtime_errors.report("video_file", OSError("disk full"),
+                              kind=runtime_errors.KIND_WRITE)
+        self.session._poll_faults()
+        self.assertTrue(self.rules.is_paused())
+        runtime_errors.clear()
+        asked = []
+        self.session._confirm = lambda title, message: asked.append(message) or False
+        self.session.toggle_pause(self.rules)
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(self.rules.is_paused())
+        self.assertIsNone(self.session.command_permission())
+        self.session._confirm = lambda title, message: True
+        self.session.toggle_pause(self.rules)
+        self.assertFalse(self.rules.is_paused())
+        self.assertEqual(len([e for e in self.session._notelog.entries()
+                              if e.tag == session_notes.AUTO_RESUME_WITHOUT_VIDEO]), 1)
+        self.session._stop_session()
+
+    def test_the_path_poll_pauses_the_rules_before_writing_a_lost_segment(self):
+        """Review D round 4 (ADR-0321): the camera stops by itself and the path
+        poll notices first; no reward or top-up permission while it writes."""
+        self._rules_running()
+        seen = []
+        for name in ("_write_manifest", "_persist_notes", "_write_deliveries"):
+            real = getattr(self.session, name)
+
+            def watched(*a, _real=real, **k):
+                seen.append((self.rules.is_paused(), self.session.command_permission()))
+                return _real(*a, **k)
+
+            setattr(self.session, name, watched)
+        self.camera._recording = False            # the encode thread stopped it
+        self.session._resolve_paths(reschedule=True)
+        self.addCleanup(self.session.frame.after_cancel, self.session._resolve_after)
+        self.assertEqual(self.session._video_segments()[-1]["ended_by"], "lost")
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {(True, None)})
+        for name in ("_write_manifest", "_persist_notes", "_write_deliveries"):
+            delattr(self.session, name)
+        self.session._stop_session()
+
+    def test_an_untick_after_the_camera_stopped_itself_is_a_loss(self):
+        self._rules_running()
+        self.camera._recording = False            # the encode thread stopped it
+        self.session._poll_faults()
+        self.assertTrue(self.rules.is_paused())
+        self.session._video_var.set(False)
+        self.session._on_video_toggle()
+        self.assertEqual(self.session._video_segments()[-1]["ended_by"], "lost")
+        asked = []
+        self.session._confirm = lambda title, message: asked.append(message) or False
+        self.session.toggle_pause(self.rules)
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(self.rules.is_paused())
+        self.assertIsNone(self.session.command_permission())
+        self.session._stop_session()
+
+    def test_lost_video_pauses_the_rules_before_closing_the_segment(self):
+        self._lost_video_closes_after_pause(after_limit=False)
+
+    def test_lost_video_after_the_limit_still_pauses_top_ups_first(self):
+        self._lost_video_closes_after_pause(after_limit=True)
+
     def test_tracking_off_before_socket_release_cancels_prime_and_topup(self):
         self._pending_prime(refresh=False)
 

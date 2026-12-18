@@ -307,6 +307,50 @@ class TestTrackerTabOptions(unittest.TestCase):
         self.assertFalse(v._head_var.get())
         self.assertIn("boom", v._head_status.get())
 
+    def _dlc_task_in_unfilmed_session(self):
+        """Task on the DLC head, a session running, the camera not recording
+        (video off by choice or lost)."""
+        v, tr = self._view()
+        if v._task_selector() is None:
+            self.skipTest("tracker has no task position selector")
+        session = {"active": True}
+        v._session_active = lambda: session["active"]
+        v._camera = SimpleNamespace(is_recording=lambda: False)
+        v._set_dlc_task(True)
+        self.assertTrue(v._task_on_head())
+        return v, session
+
+    def test_dlc_task_switch_is_locked_for_the_whole_session(self):
+        """D-08 (ADR-0230, ADR-0321): Phase 3's position source can't drift
+        during an unfilmed part of a session."""
+        v, session = self._dlc_task_in_unfilmed_session()
+        v._dlc_client = SimpleNamespace(ready=True, state="ready", cfg=None,
+                                        stats=lambda now: {}, recording=False)
+        v._dlc_task_var.set(False)
+        v._on_dlc_task_toggle()
+        self.assertTrue(v._task_on_head())
+        self.assertTrue(v._dlc_task_var.get())
+        self.assertIn("session", v._dlc_status.get())
+        with mock.patch.object(TV, "dlc_status_text", return_value="dlc: ready"):
+            v._poll_dlc()
+        self.assertEqual(str(v._dlc_task_cb.cget("state")), "disabled")
+
+    def test_a_helper_failure_mid_session_keeps_the_task_on_com_fallback(self):
+        v, session = self._dlc_task_in_unfilmed_session()
+        v._dlc_client = SimpleNamespace(ready=False, state="error",
+                                        error="helper died", close=lambda: None)
+        v._dlc_var.set(True)
+        with mock.patch.object(TV.messagebox, "showwarning") as warn:
+            v._poll_dlc()
+        self.assertIn("com_fallback", warn.call_args[0][1])
+        self.assertTrue(v._task_on_head())             # logged as com_fallback
+        v._poll_dlc()
+        self.assertTrue(v._task_on_head())
+        self.assertIn("CoM fallback", v._dlc_status.get())
+        session["active"] = False                      # Stop
+        v._poll_dlc()
+        self.assertFalse(v._task_on_head())
+
     def test_show_on_preview_drives_the_tracker(self):
         v, tr = self._view()
         v._head_show_var.set(False)

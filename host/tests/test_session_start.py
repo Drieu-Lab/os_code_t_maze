@@ -210,6 +210,57 @@ class TestFreeStart(unittest.TestCase):
         self.assertNotIn("Free Recording", start_refusal(
             "rules", firmware_mode="FULLTASK").message)
 
+class TestExperimenterRefusal(unittest.TestCase):
+    """Under an experimenter profile Start runs only that person's rats
+    (docs/decisions/0319)."""
+
+    def _refusal(self, profile, owner, *, known=True, exempt=False):
+        return session_start.experimenter_refusal(
+            profile, "600", owner, known=known, exempt=exempt)
+
+    def test_own_rat_starts_case_insensitively(self):
+        self.assertIsNone(self._refusal("GY", "GY"))
+        self.assertIsNone(self._refusal("gy", " GY "))
+
+    def test_another_experimenters_rat_is_refused_naming_the_owner(self):
+        r = self._refusal("GY", "RJ")
+        self.assertIn("belongs to RJ", r.status)
+        self.assertIn("RJ's shortcut", r.message)
+        self.assertIn("day water", r.message)
+
+    def test_unassigned_rat_is_refused_with_the_roster_fix(self):
+        r = self._refusal("GY", "")
+        self.assertIn("no experimenter", r.status)
+        self.assertIn("Roster tab", r.message)
+
+    def test_unknown_id_is_refused(self):
+        r = self._refusal("GY", "", known=False)
+        self.assertIn("not on the roster", r.status)
+
+    def test_bench_and_dummy_are_exempt(self):
+        self.assertIsNone(self._refusal("GY", "RJ", exempt=True))
+        self.assertIsNone(self._refusal("GY", "", known=False, exempt=True))
+
+    def test_no_profile_never_refuses(self):
+        self.assertIsNone(self._refusal("", "RJ"))
+        self.assertIsNone(self._refusal("", "", known=False))
+
+
+class TestNoProfileQuestion(unittest.TestCase):
+    def test_asks_for_a_rat_with_an_experimenter(self):
+        q = session_start.no_profile_question("", "600", "GY", exempt=False)
+        self.assertIn("belongs to GY", q)
+        self.assertIn("GY's shortcut", q)
+
+    def test_nothing_to_ask(self):
+        self.assertIsNone(session_start.no_profile_question(
+            "", "600", "", exempt=False))
+        self.assertIsNone(session_start.no_profile_question(
+            "", "600", "GY", exempt=True))
+        self.assertIsNone(session_start.no_profile_question(
+            "GY", "600", "GY", exempt=False))
+
+
 class TestModeLabel(unittest.TestCase):
     def test_labels(self):
         self.assertEqual(session_mode_label("phase3"), "Phase 3 Cued")

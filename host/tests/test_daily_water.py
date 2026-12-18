@@ -211,6 +211,33 @@ class TestIdentity(unittest.TestCase):
         self.assertIsNone(out.supplement_ml)
         self.assertIn("evidence_incomplete", codes(out))
 
+    def test_a_corrected_session_in_folders_not_read_withholds_the_estimate(self):
+        """The reviewer's case: 601's session recorded under another profile is
+        corrected to 600; 600's profile only reads its own 1 mL session."""
+        away = "601_20261217_090000"
+        rows = [row("600_20261217_130000", "1.0")]
+        for status in (ic.CONFIRMED, ic.DISPUTED):
+            c = {away: ic.Correction(away, status, "601", "600")}
+            out = dw.day_water("600", DAY, rows, {"supp_water_ml": "0.5"}, 8, c)
+            self.assertIn("correction_session_missing", codes(out))
+            self.assertIsNone(out.supplement_ml)
+            self.assertEqual(out.task_ml, 1.0)
+            self.assertIn("archives", " ".join(out.reasons()))
+        # Seen, ignored on purpose, another date, or confirmed away from 600:
+        # nothing is missing for 600.
+        c = {away: ic.Correction(away, ic.CONFIRMED, "601", "600")}
+        seen = rows + [row(away, "3.0", animal="601")]
+        self.assertEqual(dw.day_water("600", DAY, seen, None, 8, c).supplement_ml, 4.0)
+        self.assertNotIn("correction_session_missing", codes(
+            dw.day_water("600", DAY, rows, None, 8, c, ignored=[away])))
+        other = "601_20261216_090000"
+        self.assertNotIn("correction_session_missing", codes(dw.day_water(
+            "600", DAY, rows, None, 8,
+            {other: ic.Correction(other, ic.CONFIRMED, "601", "600")})))
+        moved_away = {away: ic.Correction(away, ic.CONFIRMED, "600", "601")}
+        self.assertNotIn("correction_session_missing", codes(
+            dw.day_water("600", DAY, rows, None, 8, moved_away)))
+
     def test_the_input_rows_are_never_changed(self):
         rows = [row("s1", "2.0")]
         before = [dict(r) for r in rows]

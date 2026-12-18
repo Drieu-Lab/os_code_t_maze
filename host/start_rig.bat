@@ -20,13 +20,40 @@ REM
 REM   Override the serial port from the command line if needed, e.g.
 REM       start_rig.bat COM5
 REM
+REM   Start with an experimenter's folders and rats (each person's desktop
+REM   shortcut does this; docs/decisions/0319):
+REM       start_rig.bat --profile GY
+REM       start_rig.bat --profile GY COM5
+REM   Without --profile the rig uses the shared folders and shows "No profile".
+REM
 REM   Launcher + external conda activation rationale: see docs/decisions/0004
 REM ============================================================================
 
 setlocal
 cd /d "%~dp0"
 
+REM A profile only ever comes from this command line, never from the shell.
+set "TMAZE_EXPERIMENTER_PROFILE="
+set "RIG_PORT="
+:parse_args
+if "%~1"=="" goto args_done
+if /i "%~1"=="--profile" (
+    if "%~2"=="" (
+        echo.
+        echo ERROR: --profile needs the experimenter's initials, e.g. --profile GY
+        echo.
+        pause
+        exit /b 1
+    )
+    set "TMAZE_EXPERIMENTER_PROFILE=%~2"
+    shift
+    shift
+    goto parse_args
+)
 set "RIG_PORT=%~1"
+shift
+goto parse_args
+:args_done
 if "%RIG_PORT%"=="" set "RIG_PORT=COM3"
 
 REM ---- Tag every program we launch with one shared session id ----------------
@@ -74,6 +101,15 @@ REM settings, or it would use the live records. Prints nothing on the live
 REM checkout. The windows below close on a crash, so say it here. See
 REM docs/decisions/0260.
 python -c "from tmaze.core.records.animals import dev_isolation_problem as p; m = p(); m and print(m); raise SystemExit(1 if m else 0)"
+if errorlevel 1 (
+    echo.
+    pause
+    exit /b 1
+)
+
+REM A named experimenter profile must load before any window opens: the rig
+REM never falls back to the shared folders for it. See docs/decisions/0319.
+python -c "from tmaze.paths import experimenter_profile_problem as p; m = p(); m and print(m); raise SystemExit(1 if m else 0)"
 if errorlevel 1 (
     echo.
     pause

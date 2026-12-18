@@ -133,7 +133,9 @@ class Observations:
     of the newest tracker result :func:`usable_track_state` accepts (None =
     none since Start, measured from ``started_at``). ``video_requested``:
     video is meant to be on now (False after deliberate video-off);
-    ``video_saving``: its writer confirms it is saving. ``failed_sources``:
+    ``video_saving``: its writer confirms it is saving;
+    ``video_last_write_at``: monotonic time the writer last saved a frame or
+    opened the segment (None = not reported). ``failed_sources``:
     runtime_errors sources currently failing. ``space_level``: a
     ``disk_space.LEVEL_*`` from :func:`disk_space.storage_level`."""
     now: float
@@ -149,6 +151,7 @@ class Observations:
     head_helper_running: bool = True
     failed_sources: FrozenSet[str] = frozenset()
     space_level: str = disk_space.LEVEL_OK
+    video_last_write_at: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -190,13 +193,20 @@ class SessionFaults:
     def halted(self) -> bool:
         return self._halt is not None
 
-    def assess(self, obs: Observations) -> Assessment:
-        found = {}
-
-        lost = sorted(obs.failed_sources & RECORD_SOURCES)
+    def latch_record_loss(self, failed_sources) -> bool:
+        """Latch a lost behavioural record as soon as it is seen, e.g. at the
+        command boundary between two assessments, so no reward waits for the
+        next poll. Returns whether the session is halted (ADR-0320)."""
+        lost = sorted(set(failed_sources) & RECORD_SOURCES)
         if lost and self._halt is None:
             self._halt = Fault(RECORD_LOST, ACTION_HALT,
                                _TEXT[RECORD_LOST].format(detail=", ".join(lost)))
+        return self.halted
+
+    def assess(self, obs: Observations) -> Assessment:
+        found = {}
+
+        self.latch_record_loss(obs.failed_sources)
         if self._halt is not None:
             found[RECORD_LOST] = self._halt
 
@@ -224,9 +234,16 @@ class SessionFaults:
 
         if obs.video_requested:
             failing = sorted(obs.failed_sources & VIDEO_SOURCES)
-            if failing or not obs.video_saving:
+            # Frames keep arriving but the writer saves none: a stalled
+            # encoder or disk, whose open file proves nothing.
+            write_age = (_age(obs.now, obs.video_last_write_at, obs.started_at)
+                         if obs.video_last_write_at is not None else 0.0)
+            stalled = obs.video_saving and camera_ok and write_age > STALL_S
+            if failing or not obs.video_saving or stalled:
                 add(VIDEO_LOST, ACTION_PAUSE_NOW,
-                    ", ".join(failing) or "the writer is not saving")
+                    ", ".join(failing)
+                    or (f"no frame saved for {write_age:.1f} s" if stalled
+                        else "the writer is not saving"))
 
         if obs.space_level == disk_space.LEVEL_IMMEDIATE:
             add(SPACE_IMMEDIATE, ACTION_PAUSE_NOW)

@@ -47,16 +47,19 @@ is the only way to activate a task in dev. There is no Arm step
 
 ### 1. Start the rig
 
-1. Open an **Anaconda Prompt**, then:
+1. Double-click **your own rig shortcut** (see
+   [Experimenter profiles](#experimenter-profiles)). Without a shortcut, open
+   an **Anaconda Prompt**, then:
    ```
    conda activate drieu_t_maze
    cd C:\Users\Celine\Documents\git_repos\os_code_t_maze\host
-   start_rig.bat
+   start_rig.bat --profile <your initials>
    ```
-   (`start_rig.bat COM5` if the Due is on another port; COM3 is the Due's
-   Programming port.)
+   (`start_rig.bat --profile GY COM5` if the Due is on another port; COM3 is
+   the Due's Programming port.)
 2. Three windows open: **Rig Broker**, **Lick Tuner** and **T-Maze Experiment
-   Control**.
+   Control**. Experiment Control's title ends with your experimenter profile
+   (or "No profile"); check it is yours.
    - "Experiment Control - broker not reachable": the broker did not start.
      Close everything and run `start_rig.bat` again.
    - "Experiment Control - settings files": a settings file could not be read.
@@ -76,6 +79,8 @@ is the only way to activate a task in dev. There is no Arm step
    if tracking gets worse, register the rat again. A model you register and
    never save is not copied into the session folder.
 3. Optional: **Track head (DLC-Live)** and **Use head for task (CoM fallback)**.
+   Set **Use head for task** before Start: it is locked until the session
+   stops, even while video is off (ADR-0321).
 4. Leave the camera's **Load .pfs...** alone. It is locked while recording, and
    the rig works with its built-in camera settings.
 
@@ -213,7 +218,11 @@ is the only way to activate a task in dev. There is no Arm step
      when critical, at once when urgent; the video is closed). A rat the tracker
      cannot see does not pause. It never resumes by itself: Resume is refused,
      with the reason, until the fault is gone; after lost video, tick **Record
-     video** to start a new segment first. If a behavioural file stops saving, the
+     video** to start a new segment first. To go on without video instead,
+     leave **Record video** off (it unticks itself after a loss) and press
+     Resume: once nothing else is wrong it asks "Resume without video?" (No
+     keeps it paused); Yes resumes and saves your choice as a session note
+     (ADR-0321). If a behavioural file stops saving, the
      session halts: manual reward presses are refused too, so press Stop and
      start a new session. Stop always works. A failed video start leaves its
      files as `*.partialN` in `video/`; keep them.
@@ -356,7 +365,9 @@ retry. Changing controllers, starting another recording are blocked.
 Check the broker connection, confirm silence and try quitting again. If it
 persists, contact the session lead. Relaunch before training.
 
-Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
+Then open the **Records Manager** from your records shortcut
+(`start_records.bat --profile <your initials>` in `host\`; see
+[Experimenter profiles](#experimenter-profiles)):
 
 1. **Operator:** pick your initials (the list is `host/operators.json`).
 2. **Daily entry** tab, for each rat: **Weight (g)**, **Bottle water (mL)**
@@ -377,6 +388,9 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 
 | You see | What to do |
 |---|---|
+| **Session - another experimenter's rat** | Nothing was recorded. The rig was started with someone else's shortcut. Quit the rig and start it from the rat's owner's shortcut. If the Roster names the wrong experimenter, the owner corrects it first. Never change the experimenter just to get past this. |
+| **Session - rat has no experimenter** / **animal not on the roster** | Nothing was recorded. Check the Animal ID. Otherwise ask the rat's owner to set its experimenter (or add it) in the Records Manager's **Roster** tab, then press Start again. |
+| **Session - no experimenter profile**: "... start here anyway?" | Answer **No** and use the rat's owner's shortcut, so its session and water land in their records. Answer Yes only if the owner agrees and will add the shared folder to their records. |
 | **Session - rig not in Free Roam** | In Rig view click **Free Roam**, wait for `Mode: Free Roam`, recheck the preview and press Start again. |
 | **Session - review changes** | Nothing was recorded. Check the ID, mode, Bench choice, physical liquid, calibration and revised preview. Resolve errors and press Start again. |
 | **Session - shutdown incomplete** | Keep the rat off the maze, confirm cue silence and retry **Quit rig**. Do not start another session. |
@@ -394,6 +408,7 @@ Then open the **Records Manager** (`python -m tmaze.ui.records_manager`):
 | **Session - recording already exists** | Recording did **not** start. Leave the existing folder untouched, even if empty. If the rat was on the maze or activity was possible, follow step 6.3 before retrying. Otherwise keep the rat off the maze, check Animal ID, wait a second, review the preview before Start. If this repeats, check the computer clock. |
 | **Session - cannot create recording folders** | Recording did **not** start. Disarm any task and keep the rat off the maze. If the rat was on the maze or activity was possible, follow step 6.3. Leave partial folders untouched. Check **Storage...**, drive availability, free space and write access before preparing a new session. |
 | **Storage**: "Can't change the recordings folder while a session is running." | Change it between sessions. |
+| **Storage**: folder greyed out, "from experimenter profile ..." | Your folders come from your profile file. Change them there (see [Experimenter profiles](#experimenter-profiles)). |
 | Camera: "The video writer has stopped - not recording." | Stop the session, restart Experiment Control. |
 | Camera: "Stop the recording before loading a .pfs file." | Don't load camera settings while recording. |
 | Status bar: `Broker disconnected, retrying...` | Usually recovers on its own in a few seconds. If not, see "The Due stops responding". |
@@ -532,7 +547,8 @@ Start to run without video, or untick and tick it during a session to stop
 and restart filming. This changes only what is filmed: the session keeps its
 id, plan, clock, trials and water, and the recording lists each stretch of
 video. It goes back on after every Stop. If the Camera tab is recording on
-its own, stop that first.
+its own, stop that first. While a session records, the Camera tab's own
+Record button is locked; use **Record video** (ADR-0321).
 
 **Gate dry runs** test the real save path, so they run with the switch **off**
 and animal `000` (the status line reminds you). Afterwards, add the session id
@@ -564,6 +580,41 @@ Manager *looks*:
 3. Derived data (DeepLabCut output) goes to the folder in
    `host/derivatives_root.json` (`Z:\Ravi\derivatives` today). Change it by
    editing that file and committing it.
+
+Steps 1 and 2 apply only to a launch without a profile. Under an experimenter
+profile both folders come from the profile file and these controls are locked.
+
+## Experimenter profiles
+
+Each experimenter starts the rig and the Records Manager from their own desktop
+shortcuts (`start_rig.bat --profile GY`, `start_records.bat --profile GY`;
+setup in [day0-setup](day0-setup.md#experimenter-profiles)). The profile file
+`host/experimenter_profiles/GY.json` names that person's recordings, scan and
+archive folders ([config reference](config-reference.md#experimenter-profiles),
+[ADR-0319](decisions/0319-experimenter-profiles.md)).
+
+- **Only your rats start.** Each rat's **experimenter** is set in the Records
+  Manager's **Roster** tab. Under a profile, Start refuses a rat that has no
+  experimenter or belongs to someone else. Dummy `000` and Bench runs are
+  exempt. If you keep your own records instead of using the Records Manager,
+  your rats' experimenter in `animals.json` must still be right, because the
+  rig reads it at Start.
+- **Records Manager under a profile** shows only your rats in Daily, the
+  Dashboard and Sessions. The Roster shows every rat so rats can be assigned.
+- **Without a profile** the rig uses the shared folders above, both windows
+  say "No profile", and starting a rat that has an experimenter asks first.
+- **A rat moving to another experimenter:** between sessions, the old owner
+  changes its experimenter in the Roster tab, and the new owner adds the old
+  owner's `phase3_recordings` folder to `archives` in their profile file. Its
+  earlier sessions stay where they were written, and the archive keeps its
+  history and water figures complete. The same applies to a session whose
+  rat was corrected to one of yours after it was recorded under another
+  profile: until you add that folder to `archives`, the daily water view
+  shows the known amounts but no remaining-supplement estimate, and says
+  which session is missing.
+- **Changing your folders:** edit your profile file, then restart the rig and
+  the Records Manager. A broken profile file stops the launcher with a message;
+  the rig never falls back to the shared folders.
 
 ## Rig notes
 
