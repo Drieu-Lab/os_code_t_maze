@@ -319,7 +319,8 @@ is the only way to activate a task in dev. There is no Arm step
    today's water for this rat, counting every session of the day once, bottle
    water and supplements already entered, and the estimated supplement still
    to give. If it says the supplement is **not shown**, something is missing
-   (a root that could not be read, a delivery file that was not saved or may
+   (a root that could not be read, a session folder of that day that could
+   not be opened or has no manifest, a delivery file that was not saved or may
    be missing deliveries, a delivery with no volume estimate, timed access or
    water on/off times with no volume, a value that is not a number, no
    target); the known amount is still shown. Clock times and minutes are

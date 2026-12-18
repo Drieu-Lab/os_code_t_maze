@@ -12,7 +12,9 @@ inputs, so the Stop line and the Records Manager cannot differ (ADR-0313):
   is still one session id;
 * a root that cannot be listed, a daily table (read with its strict header
   check), identity-corrections file or session exclusion list that exists but
-  cannot be used, or a day with no readable evidence at all withholds the
+  cannot be used, a folder of that day named like a session that cannot be
+  opened or has no readable manifest (in no root), or a day with no readable
+  evidence at all withholds the
   supplement estimate (``evidence_incomplete``) instead of reading as "0"; a
   file that is genuinely absent follows its own rule (no daily row, no
   corrections, nothing excluded);
@@ -54,15 +56,17 @@ def day_rows(date: str, roots: Sequence[str], daily: Optional[Any] = None,
     skip = set(ignore or ())
     dirs: List[tuple] = []
     seen: set = set()
+    unreadable: List[tuple] = []
     for root in roots:
         if not os.path.isdir(root):
             problems.append(f"recordings root not reachable: {root}")
             continue
         try:
-            bundles = session_registry.scan_checked(root)
+            bundles, bad = session_registry.scan_with_problems(root)
         except OSError as exc:
             problems.append(f"recordings root could not be listed: {root} ({exc})")
             continue
+        unreadable.extend((root, sid, why) for sid, why in bad)
         for bundle in bundles:
             sid = session_registry._session_id_of(bundle)
             if sid in seen:
@@ -76,6 +80,12 @@ def day_rows(date: str, roots: Sequence[str], daily: Optional[Any] = None,
         if sid not in seen and os.path.isdir(extra):
             seen.add(sid)
             dirs.append((None, extra))
+    # A copy readable in any root (or just closed) counts; an excluded
+    # session never does.
+    for root, sid, why in unreadable:
+        if (sid not in seen and sid not in skip
+                and session_registry._animal_date_from_id(sid)[1] == wanted):
+            problems.append(f"session {sid} in {root} could not be read ({why})")
     rows: List[Dict[str, Any]] = []
     for found_root, bundle in dirs:
         if session_registry._session_id_of(bundle) in skip:

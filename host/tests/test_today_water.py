@@ -194,7 +194,10 @@ class TestReadFromBundles(unittest.TestCase):
         folder = make(d.root, S1, 1000.0)
         os.remove(os.path.join(folder, f"session_{S1}.json"))
         self.assertEqual(d.today().task_ml, 0.0)               # not scanned
-        self.assertEqual(d.today(include_dirs=[folder]).task_ml, 1.0)
+        self.assertIsNone(d.today().supplement_ml)            # but not "none"
+        out = d.today(include_dirs=[folder])
+        self.assertEqual(out.task_ml, 1.0)
+        self.assertEqual(out.supplement_ml, 7.0)
 
     def test_bench_and_ignored_sessions_are_left_out(self):
         d = Dirs(self)
@@ -298,14 +301,14 @@ class TestStopLine(unittest.TestCase):
             _session_bench=bench, _session_dir=folder, _mode="phase3",
             _write_errors={}, _current_registry=lambda mode=None: roster)
 
-    def run_it(self, stub, d, roster_file=()):
+    def run_it(self, stub, d, roster_file=(), roots=None):
         from unittest import mock
         from pathlib import Path
         from tmaze import paths
         from tmaze.core.records import animals
         from tmaze.ui.session_controller import SessionControlView
         with mock.patch.object(paths, "phase3_recordings_roots",
-                               return_value=[Path(d.root)]), \
+                               return_value=[Path(r) for r in (roots or [d.root])]), \
                 mock.patch.object(animals, "load_records_for_write",
                                   return_value=list(roster_file)), \
                 mock.patch.object(today_water.daily_log, "default_daily_log_path",
@@ -908,6 +911,99 @@ class TestReadFailures(unittest.TestCase):
     def test_an_absent_exclusion_list_excludes_nothing(self):
         out = self.today_with_ignore_file(self.ignore_file(None))
         self.assertEqual(out.supplement_ml, 1.7)
+
+
+class TestUnreadableSessionFolder(unittest.TestCase):
+    """Final review FINAL-WATER-SCAN: a session folder of the day that cannot
+    be read withholds the estimate (was 5.40 mL with no gap, expected 1.20)."""
+
+    def setUp(self):
+        self.d = Dirs(self)
+        self.archive = os.path.join(self.d.tmp.name, "archive")
+        os.makedirs(self.archive)
+        self.old = make(self.archive, S1, 4200.0)
+        self.new = make(self.d.root, S2, 2100.0)
+        write_daily(self.d.daily, supp_water_ml="0.5")
+        self.roots = [self.d.root, self.archive]
+
+    def today(self, **kw):
+        return self.d.today(roots=self.roots, **kw)
+
+    def drop_manifest(self, folder, sid):
+        path = os.path.join(folder, f"session_{sid}.json")
+        os.rename(path, path + ".away")
+        return lambda: os.rename(path + ".away", path)
+
+    def test_control_gives_1_20(self):
+        self.assertEqual(self.today().supplement_ml, 1.2)
+
+    def test_a_missing_manifest_withholds_and_names_the_session(self):
+        self.drop_manifest(self.old, S1)
+        out = self.today(include_dirs=[self.new])
+        self.assertEqual(out.task_ml, 2.1)
+        self.assertIsNone(out.supplement_ml)
+        self.assertIn(S1, out.explain())
+        self.assertIn("is missing", out.explain())
+
+    def test_a_folder_that_cannot_be_opened_withholds(self):
+        from unittest import mock
+        from tmaze.core.session import session_registry
+        real_listdir, real_is_bundle = os.listdir, session_registry.is_bundle
+        blocked = os.path.normcase(os.path.abspath(self.old))
+
+        def listdir(path="."):
+            if os.path.normcase(os.path.abspath(path)) == blocked:
+                raise PermissionError("access denied")
+            return real_listdir(path)
+
+        def is_bundle(path):
+            return (os.path.normcase(os.path.abspath(path)) != blocked
+                    and real_is_bundle(path))
+        with mock.patch("os.listdir", listdir), \
+                mock.patch.object(session_registry, "is_bundle", is_bundle):
+            out = self.today()
+        self.assertIsNone(out.supplement_ml)
+        self.assertIn("could not be opened", out.explain())
+
+    def test_recovery_after_relaunch_gives_the_figure_again(self):
+        restore = self.drop_manifest(self.old, S1)
+        self.assertIsNone(self.today().supplement_ml)
+        restore()
+        self.assertEqual(self.today().supplement_ml, 1.2)
+
+    def test_a_failed_start_is_still_left_out_without_a_gap(self):
+        from tmaze.core.session import recording_layout
+        self.drop_manifest(self.old, S1)
+        open(os.path.join(self.old, recording_layout.START_FAILED), "w").close()
+        out = self.today()
+        self.assertEqual((out.task_ml, out.supplement_ml), (2.1, 5.4))
+
+    def test_an_excluded_session_is_left_out_without_a_gap(self):
+        self.drop_manifest(self.old, S1)
+        self.assertEqual(self.today(ignore={S1}).supplement_ml, 5.4)
+
+    def test_a_readable_copy_in_another_root_counts(self):
+        copy = make(self.d.root, S1, 4200.0)
+        self.drop_manifest(self.old, S1)
+        self.assertTrue(os.path.isdir(copy))
+        self.assertEqual(self.today().supplement_ml, 1.2)
+
+    def test_other_days_and_other_folders_are_not_gaps(self):
+        os.makedirs(os.path.join(self.d.root, "600_20261216_090000"))
+        os.makedirs(os.path.join(self.d.root, "_led_fiducial"))
+        open(os.path.join(self.d.root, "600_20261217_140000"), "w").close()
+        self.assertEqual(self.today().supplement_ml, 1.2)
+
+    def test_stop_and_records_manager_both_withhold(self):
+        self.drop_manifest(self.old, S1)
+        stop_case = TestStopLine()
+        stop = stop_case.run_it(stop_case.stub(self.d, folder=self.new), self.d,
+                                roots=self.roots)
+        self.assertNotIn("supplement still to give", stop)
+        self.assertIn("today 2.60 mL known; supplement not shown", stop)
+        rm = TestRecordsManagerDay()
+        dash = rm.run_it(rm.stub(self.d), self.d, roots=self.roots)
+        self.assertIsNone(dash.supplement_ml)
 
 
 class TestBadVolumes(unittest.TestCase):

@@ -84,6 +84,7 @@ import glob
 import io
 import json
 import os
+import stat
 from pathlib import Path
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
@@ -383,9 +384,45 @@ def scan_checked(root: str) -> List[str]:
     """:func:`scan` that raises ``OSError`` when ``root`` cannot be listed, for
     a reader that must not take a failed listing for "no sessions" (the daily
     water account; docs/decisions/0313). Lists the folder once."""
-    entries = sorted(os.listdir(root))
-    return [os.path.join(root, e) for e in entries
-            if is_bundle(os.path.join(root, e))]
+    return scan_with_problems(root)[0]
+
+
+def scan_with_problems(root: str) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """``(bundles, problems)`` under ``root``: :func:`scan_checked`, plus
+    ``(session_id, why)`` for every folder named like a session that could not
+    be read as one (unreachable, or no readable manifest). A failed Start and
+    anything not named like a session are left out without a problem. Raises
+    ``OSError`` when ``root`` cannot be listed (docs/decisions/0313)."""
+    bundles: List[str] = []
+    problems: List[Tuple[str, str]] = []
+    for entry in sorted(os.listdir(root)):
+        path = os.path.join(root, entry)
+        if is_bundle(path):
+            bundles.append(path)
+            continue
+        if _animal_date_from_id(entry)[1] is None:
+            continue
+        why = _unreadable_session(path, entry)
+        if why:
+            problems.append((entry, why))
+    return bundles, problems
+
+
+def _unreadable_session(path: str, session_id: str) -> str:
+    """Why a folder named like a session is not one, or "" when it is
+    deliberately not a session (a stray file, a failed Start)."""
+    try:
+        if not stat.S_ISDIR(os.stat(path).st_mode):
+            return ""
+        names = os.listdir(path)
+    except OSError as exc:
+        return f"folder could not be opened ({type(exc).__name__})"
+    if recording_layout.start_not_confirmed_in(path):
+        return ""
+    manifest = f"session_{session_id}.json"
+    if manifest not in names:
+        return f"{manifest} is missing"
+    return f"{manifest} could not be opened"
 
 
 def scan_roots_with_root(roots: Iterable[str]) -> List[Tuple[str, str]]:
