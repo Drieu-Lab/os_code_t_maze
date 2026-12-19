@@ -4,6 +4,9 @@
 
 - [System design](system-design.md) — approved target behavior and decision
   owners, not the deployment status. Use release-matched operating instructions.
+- [GUI design](design/gui-design.md) — living design brief for Experiment
+  Control and Records Manager: operator observations, interim usability
+  proposals, longer-term redesign and open questions.
 - [Agent workflow](agent-workflow.md) — select context, scope work, verify,
   escalate and hand off a change.
 - [`operator-runbook.md`](operator-runbook.md) - running a training day on the
