@@ -143,14 +143,14 @@ and Tk. Each module's docstring has the details.
 | `session_plan.py` | Prepares the plan for preview, execution and recording from the procedure, animal assignment, port contents, calibration and session differences; checks shared edits separately (ADR-0289, 0293–0294). |
 | `session_preview.py` | Owns temporary edits, usual/proposed values and the upcoming cued schedule for both views; clears the draft on selection change or Stop (ADR-0291). |
 | `plan_record.py` | Packages one preview and its exact inputs for recording; checks a saved v3 plan against its own copies, independently of later trial changes (ADR-0292). |
-| `rig_readouts.py`, `port_counts.py` | The camera layout's header, readout and water text from existing calculations, and the Center licks / Valve pulses counts from serial lines (ADR-0330). |
+| `rig_readouts.py`, `port_counts.py` | The camera layout's header, cue mapping, readout and water text from existing calculations, and the Center licks / Valve pulses counts from serial lines (ADR-0330, 0348). |
 | `session_limit.py` | The task-neutral session-limit check (a count or minutes, either may be blank), the `m:ss` clock text and the countdown token (ADR-0190, 0264). |
 | `task_interface.py`, `task_summary.py` | The one list of what the Session panel asks a task tab, the "no task" stand-in, and each task's summary inputs (ADR-0265). |
 | `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |
 | `manual_pulse_log.py` | The bundle's `task/manual_pulses_<id>.csv`: Solenoid-test presses during the recording, with the valve's liquid, calibration status and credited echo time (ADR-0257, ADR-0307). |
 | `session_summary.py`, `session_notes.py`, `session_timer.py` | Behavioural summary (task water from the delivery ledger, ADR-0309), operator notes log, and session timer (ADR-0071, 0074). |
 | `session_registry.py` | The cross-session index `session_registry.csv`; excludes attempts marked `START_FAILED.txt` (ADRs 0081, 0297). |
-| `session_detail.py` | One session as shown in the Records Manager. |
+| `session_detail.py` | One session as shown in Records Manager, distinguishing session rewards from the daily supplement (ADR-0348). |
 | `bundle_audit.py`, `bundle_audit_inputs.py` | Read-only integrity checks inside each bundle, including video segments, coverage gaps, the tracking file and failed Starts (ADR-0204, 0314). |
 | `recording_layout.py` | The one reader of a bundle's video segments, tracking file and failed-Start markers; tools that handle one video ask it and refuse segmented sessions (ADR-0314). Also builds and ends the manifest's segment entries (ADR-0315). |
 | `recording_choices.py` | The Session panel's three recording controls (Bench / Test Run, Save bundle, Record video): how they combine, when each can change, the labels and the return to experimental defaults after each session (ADR-0316). |
@@ -235,7 +235,7 @@ and Tk. Each module's docstring has the details.
 | `lick_tuner.py`, `maze_gui.py` | Lick tuning; legacy sensor monitor. |
 | `gui_deps.py`, `preview.py`, `still_frame_editor.py`, `zone_overlay.py`, `tooltips.py`, `tooltip_text.py` | Shared helpers: optional imports, previews, still-frame editors, zone drawing, tooltips. |
 | `scroll_panel.py` | Scrollbar-only scrolling column for the Rig view tools and the Records Manager's Daily and roster forms; no mouse-wheel scrolling (ADR-0329). |
-| `rig_camera_layout.py`, `spatial_ribbon_view.py` | Camera-led Rig view (`--layout camera`): header, Center licks / Valve pulses overlays, side readouts, and the spatial trial ribbon (ADR-0330). |
+| `rig_camera_layout.py`, `spatial_ribbon_view.py` | Camera-led Rig view (`--layout camera`): header, Center licks / Valve pulses overlays, side readouts, and the spatial trial ribbon with its cue key and probe markers (ADR-0330, 0348). |
 
 ### `tools/` - runnables
 

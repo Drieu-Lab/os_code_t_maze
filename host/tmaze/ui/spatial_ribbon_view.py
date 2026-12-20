@@ -21,6 +21,7 @@ from typing import Callable, Iterable, List, Optional
 
 from tmaze.core.phase3 import spatial_ribbon as sr
 from tmaze.core.phase3.phase3_log import Phase3StateSnapshot
+from tmaze.core.session.rig_readouts import cue_mapping
 from tmaze.ui.trial_ribbon_view import progress_signature
 
 try:
@@ -47,7 +48,8 @@ _RING_DONE = "#6b7280"
 _RING_PLANNED = "#1f5fbf"
 _CORRECT = "#1a7f37"
 _ERROR = "#b3261e"
-_PROBE = "#138a7e"
+_PROBE = "#075950"
+_DRAW = "#763d00"
 _PROBE_FILL = "#dff3ef"
 _CORRECTIVE = "#8a2be2"
 
@@ -80,6 +82,8 @@ class SpatialRibbonView:
         self._setting_slider = False
 
         self._frame = ttk.Frame(parent)
+        self._mapping = ttk.Label(self._frame, font=("TkDefaultFont", 9, "bold"))
+        self._mapping.pack(side=tk.TOP, fill=tk.X)
         bar = ttk.Frame(self._frame)
         bar.pack(side=tk.TOP, fill=tk.X)
         self._status = ttk.Label(bar, text="", width=18,
@@ -174,16 +178,22 @@ class SpatialRibbonView:
         try:
             state = self._state_getter()
             marks = tuple(sorted(self._marks_getter())) if self._marks_getter else ()
-            sig = (progress_signature(state), marks)
+            mapping = cue_mapping(state)
+            sig = (progress_signature(state), marks, mapping)
             if sig != self._sig:
                 self._sig = sig
                 self._state = state
                 self._marks = set(marks)
+                self._mapping.configure(text=f"Mapping: {mapping}" if mapping else "")
                 self._redraw()
         except tk.TclError:
             self._job = None
             return
         except Exception as exc:  # keep following; report once
+            self._sig = None
+            self._mapping.configure(text="")
+            self._state = None
+            self._redraw()
             key = (type(exc).__name__, str(exc))
             if key != self._last_error:
                 self._last_error = key
@@ -360,8 +370,8 @@ class SpatialRibbonView:
                               dash=() if done else (4, 3))
             if col.probe_tag:
                 c.create_text(xm, y + ROW_H / 2, text=col.probe_tag,
-                              fill=_PROBE if col.probe_band else _MUTED,
-                              font=("TkDefaultFont", 8))
+                              fill=_PROBE if col.probe_band else _DRAW,
+                              font=("TkDefaultFont", 9, "bold"))
         c.create_line(LABEL_W, ROW_H * len(ROWS), w, ROW_H * len(ROWS), fill=_GRID)
         center = first + n // 2
         if self._center is None:

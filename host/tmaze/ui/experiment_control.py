@@ -249,6 +249,18 @@ LAYOUTS = (LAYOUT_CLASSIC, LAYOUT_CAMERA)
 CAMERA_SIDE_MIN_W = 720
 
 
+def _size_camera_window(root: tk.Tk) -> None:
+    # Give Windows a normal size *before* maximizing. Otherwise restoring by
+    # dragging the title bar lets each preview image resize its own window
+    # when the ribbon moves, which resizes the next image (ADR-0348).
+    root.geometry(f"{root.winfo_screenwidth() * 9 // 10}x"
+                  f"{root.winfo_screenheight() * 9 // 10}")
+    try:
+        root.state("zoomed")
+    except tk.TclError:
+        pass
+
+
 def parse_args(argv=None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         prog="python -m tmaze.ui.experiment_control",
@@ -1251,10 +1263,7 @@ def main(argv=None) -> int:
     root = tk.Tk()
     root._tmaze_instance = instance     # keep the lock referenced
     if camera_layout:
-        try:
-            root.state("zoomed")
-        except tk.TclError:
-            pass
+        _size_camera_window(root)
     # Which experimenter's folders and rats this run uses (docs/decisions/0319).
     profile = paths.active_experimenter_profile_name()
     root.title("T-Maze Experiment Control - "
@@ -1620,10 +1629,9 @@ def main(argv=None) -> int:
             module = schematic_factory(diag.inner)
             module.widget().pack(side=tk.TOP, anchor="w", padx=2, pady=2)
             add_module(module)
-            preview_max_w = max(480, root.winfo_screenwidth()
-                                - CAMERA_SIDE_MIN_W - 40)
             module = camera_factory(cam_col, controls_parent=cam["panels"]["camera"],
-                                    preview_max_w=preview_max_w, show_zones=False)
+                                    preview_reserve_w=CAMERA_SIDE_MIN_W + 40,
+                                    show_zones=False)
             module.widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True,
                                  padx=2, pady=2)
             add_module(module)

@@ -68,13 +68,14 @@ def cue_unit(state: Optional[Phase3StateSnapshot]) -> str:
     return "Hz" if stim.is_am else "kHz"
 
 
-def cue_value(state: Phase3StateSnapshot, label: str) -> str:
-    """The cue as heard: tone frequency in kHz, or AM rate in Hz."""
+def cue_value(state: Phase3StateSnapshot, label: str, *, exact: bool = False) -> str:
+    """Tone frequency in kHz or AM rate in Hz. Only narrow cells round tones."""
     stim = getattr(state, "stimulus", None) or CueStimulus()
     if stim.is_am:
         return format_rate(stim.rate_for(label))
     hz = state.high_tone_hz if label == HIGH else state.low_tone_hz
-    return format_rate(round(hz / 1000.0, 1))
+    khz = hz / 1000.0
+    return format_rate(khz if exact else round(khz, 1))
 
 
 def window(total: int, center: int, width: int) -> Tuple[int, int]:

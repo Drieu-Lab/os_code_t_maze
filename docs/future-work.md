@@ -164,6 +164,8 @@ criteria).
 | [FW-0118](#fw-0118-record-faults-as-structured-data-in-the-manifest) | Faults and automatic pauses as a structured list in the manifest instead of notes only | `ui/session_controller.py`, `core/session/session_log.py` | Proposed |
 | [FW-0119](#fw-0119-match-daily-rows-under-every-roster-name-in-trends-and-weight-prefill) | Match daily rows under every roster name in the dashboard trends, weight checks and the Start weight prefill | `core/records/dashboard.py`, `ui/records_manager.py`, `ui/session_controller.py` | Proposed |
 | [FW-0121](#fw-0121-keep-the-saved-background-and-blur-consistent-with-the-reference) | Keep Save background and the Blur setting consistent with the tracker's reference | `vision/tracker.py` (`update_params`) | Proposed |
+| [FW-0122](#fw-0122-withhold-the-supplement-estimate-when-indexed-recordings-are-missing) | Withhold the supplement estimate when an empty folder contradicts the session list | `ui/records_manager.py`, `core/records/today_water.py` | Deferred |
+| [FW-0123](#fw-0123-check-annotation-coverage-before-reporting-orphans) | Avoid reporting another profile's shared session notes as orphaned | `ui/records_manager.py`, `core/records/records_audit.py` | Deferred |
 
 ## Entries
 
@@ -5118,6 +5120,72 @@ a check on a recorded session.
 **Open questions.** Re-derive or drop.
 
 **ADR needed?** Yes (extends ADR-0334).
+
+### FW-0122: Withhold the supplement estimate when indexed recordings are missing
+
+- **Status:** Deferred — Ravi waived the correction for this GUI package, not the finding.
+- **Date added:** 2026-12-20
+- **Author / Agent:** Agent (Cursor) on behalf of Ravi (RJ)
+- **Area / modules:** `host/tmaze/ui/records_manager.py` (`_rescan_on_disk`,
+  `_day_water`), `host/tmaze/core/records/today_water.py`
+- **Related ADRs:** [ADR-0313](decisions/0313-daily-water-on-screen-and-per-session-results.md),
+  [ADR-0340](decisions/0340-records-editor-integrity.md),
+  [ADR-0348](decisions/0348-gui-rehearsal-corrections.md)
+
+**Motivation / context.** D1 review by inspection: today's session is in
+the list but the recording folder is readable and empty. The banner warns,
+yet the direct daily calculation can omit the session and still show a
+remaining supplement. Do not rely on that estimate while the records disagree.
+
+**Sketch of approach.** Pass the known discrepancy to `today_water.today`
+as an evidence gap for affected accounts. Retain known amounts, mark the
+total partial and withhold the estimate. A new empty folder with no indexed
+sessions is not a discrepancy.
+
+**Evaluation / acceptance.** With a synthetic daily record and target,
+index a session, make its folder unavailable under a readable empty root
+and re-read. Check Daily entry and Weight & water for partial evidence and
+no estimate. Restore the bundle and re-read: count it once. Check first use
+and deliberately excluded sessions separately.
+
+**Effort / risk.** Small change, high impact on daily water decisions.
+
+**Open questions.** How narrowly can the affected dates and animals be
+identified when session identities are disputed?
+
+**ADR needed?** Yes.
+
+### FW-0123: Check annotation coverage before reporting orphans
+
+- **Status:** Deferred — Ravi waived the correction for this GUI package, not the finding.
+- **Date added:** 2026-12-20
+- **Author / Agent:** Agent (Cursor) on behalf of Ravi (RJ)
+- **Area / modules:** `host/tmaze/ui/records_manager.py` (`_audit_sections`),
+  `host/tmaze/core/records/records_audit.py` (`ghost_annotations`)
+- **Related ADRs:** [ADR-0159](decisions/0159-audit-restarts-summaries-weights-ghosts.md),
+  [ADR-0319](decisions/0319-experimenter-profiles.md),
+  [ADR-0348](decisions/0348-gui-rehearsal-corrections.md)
+
+**Motivation / context.** D1 review by inspection: annotations are shared
+but recording folders are profile-specific. An empty GY inventory can flag
+a valid RJ annotation as having no recording. A profile-only finding is
+not grounds to remove or exclude a note.
+
+**Sketch of approach.** Keep the successful folder scan for the banner.
+Skip the orphan check with an explanation when the scan cannot cover the
+shared annotations. Do not alter notes, exclusions or recording folders.
+
+**Evaluation / acceptance.** With synthetic RJ and GY profiles and a valid
+RJ note, check that an empty GY scan and a partial scan do not flag the
+note. A complete scan covering the relevant folders must still flag a
+genuinely missing recording.
+
+**Effort / risk.** Small change; a false finding could prompt loss of notes.
+
+**Open questions.** What evidence establishes coverage after a rat changes
+experimenter?
+
+**ADR needed?** Yes.
 
 ## Completed
 

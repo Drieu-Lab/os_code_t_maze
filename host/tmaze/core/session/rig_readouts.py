@@ -69,8 +69,20 @@ def limit_figure(progress: Optional[dict]) -> Figure:
 def cue_label(state, label: str) -> str:
     """``8 kHz \u2192 Left`` for the snapshot's cue mapping."""
     is_left = bool(state.high_tone_is_left) == (label == HIGH)
-    return (f"{cue_value(state, label)} {cue_unit(state)} \u2192 "
+    return (f"{cue_value(state, label, exact=True)} {cue_unit(state)} \u2192 "
             + ("Left" if is_left else "Right"))
+
+
+def cue_mapping(state) -> str:
+    """The plan's key, not a prediction or evidence of cue playback (ADR-0348)."""
+    if state is None or not state.rows:
+        return ""
+    if state.stimulus.is_am:
+        kind, high, low = "AM noise", "FAST", "SLOW"
+    else:
+        kind, high, low = "Pure tones", HIGH, LOW
+    return DOT.join((kind, f"{high} {cue_label(state, HIGH)}",
+                     f"{low} {cue_label(state, LOW)}"))
 
 
 def _cue_line(accuracy: Optional[float], completed: int) -> str:

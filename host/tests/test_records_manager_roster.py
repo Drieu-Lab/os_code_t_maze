@@ -399,6 +399,8 @@ class FakeBannerManager:
     """Just what the top banner reads."""
 
     _refresh_status_banner = RM.RecordsManager._refresh_status_banner
+    _rescan_on_disk = RM.RecordsManager._rescan_on_disk
+    _scan_on_disk = RM.RecordsManager._scan_on_disk
 
     def __init__(self, roster_problem):
         self.roster_problem = roster_problem
@@ -414,6 +416,56 @@ class FakeBannerManager:
 
     def _refresh_git_label(self):
         pass
+
+
+class TestRecordingInventory(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = temp.name
+        self.m = FakeBannerManager("")
+
+    def scan(self, *roots):
+        with mock.patch.object(RM, "phase3_recordings_roots", return_value=roots), \
+                mock.patch.object(RM.session_ignore, "load_ignored_checked",
+                                  return_value=(set(), "")):
+            self.m._rescan_on_disk()
+            self.m._refresh_status_banner()
+        return self.m.banner_var.get()
+
+    def test_empty_is_not_offline_and_rescan_clears_warning(self):
+        missing = os.path.join(self.root, "missing")
+        self.assertIn("recording folder missing", self.scan(missing))
+        self.assertIsNone(self.m.on_disk_sessions)
+        self.assertIn("scan incomplete", self.scan(self.root, missing))
+        self.assertIn("", self.m._scan_problems)
+        self.assertEqual(self.m.banner.foreground, "#9a6700")
+        self.assertNotIn("could not be reached", self.scan(self.root))
+        self.assertEqual(self.m.on_disk_sessions, set())
+        self.assertEqual(self.m._scan_problems, {})
+        self.assertEqual(self.m.banner.foreground, "#555")
+
+    def test_failed_listing_does_not_hide_unindexed_session(self):
+        sid = "812_20261219_111111"
+        bundle = os.path.join(self.root, sid)
+        os.mkdir(bundle)
+        self.assertIn("unreadable session", self.scan(self.root))
+        self.assertEqual(set(self.m._scan_problems), {"2026-12-19"})
+        with open(os.path.join(bundle, f"session_{sid}.json"), "w") as f:
+            json.dump({}, f)
+        scan = RM.session_registry.scan_with_problems
+        with mock.patch.object(RM.session_registry, "scan_with_problems",
+                               side_effect=[scan(self.root), PermissionError("denied")]):
+            banner = self.scan(self.root, "archive")
+        self.assertIn("recording folder inaccessible", banner)
+        self.assertIn("outdated: 1", banner)
+        self.assertEqual(self.m.on_disk_sessions, {sid})
+        self.assertEqual(set(self.m._scan_problems), {""})
+
+    def test_empty_but_already_indexed_stays_incomplete(self):
+        self.m.registry_rows = [{"session_id": "812_20261219_111111"}]
+        self.assertIn("scan incomplete", self.scan(self.root))
+        self.assertIn("", self.m._scan_problems)
 
 
 class TestRosterProblemBanner(unittest.TestCase):

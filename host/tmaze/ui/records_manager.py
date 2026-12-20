@@ -467,6 +467,11 @@ class RecordsManager(DailyEntryMixin):
         self._water_sessions = [
             r for r in self.registry_rows
             if r.get("session_id", "").strip() not in self._water_ignored]
+        # A newly configured empty folder is normal. An empty inventory
+        # against an existing session list is not evidence of zero (ADR-0348).
+        if self.on_disk_sessions == set() and self._water_sessions:
+            self._scan_problems.setdefault(
+                "", "no recordings found for the existing session list")
 
     def _for_profile(self, ids: List[str]) -> List[str]:
         """``ids`` narrowed to the profile's rats (all of them without one)."""
@@ -512,24 +517,32 @@ class RecordsManager(DailyEntryMixin):
     def _scan_on_disk(self, problems: Optional[Dict[str, str]] = None) -> Optional[Set[str]]:
         """Inventory for the list-behind check. Keep failed listings (all
         dates) and unreadable bundles (one date) separate from missing IDs.
+        None means no folder could be listed; an empty set is a real scan.
         As in today_water, a readable copy in any root suffices (ADR-0340)."""
         found: Set[str] = set()
+        listed = False
+        folder_errors = set()
         unreadable = {}
         for root in phase3_recordings_roots():
             try:
                 bundles, bad = session_registry.scan_with_problems(str(root))
-            except OSError as exc:
-                if problems is not None:
-                    problems[""] = f"recordings folder could not be read: {exc}"
+            except FileNotFoundError:
+                folder_errors.add("recording folder missing")
                 continue
+            except OSError:
+                folder_errors.add("recording folder inaccessible")
+                continue
+            listed = True
             found.update(os.path.basename(b) for b in bundles)
             unreadable.update(bad)
         if problems is not None:
+            if folder_errors:
+                problems[""] = "; ".join(sorted(folder_errors))
             for sid in unreadable.keys() - found - self._water_ignored:
                 date = session_registry._animal_date_from_id(sid)[1]
                 if date:
                     problems[date] = f"{sid}: {unreadable[sid]}"
-        return found or None
+        return found if listed else None
 
     # ---------------------------------------------------------------- ui
     def _build_ui(self) -> None:
@@ -1453,7 +1466,9 @@ class RecordsManager(DailyEntryMixin):
         acknowledged = records_audit_ack.load_acked_keys()
         sections = records_audit.build_report(
             triples, self.daily_rows, kept, self.daily, registry, acknowledged,
-            annot_rows=self.annot_rows, on_disk_ids=self.on_disk_sessions,
+            annot_rows=self.annot_rows,
+            # A partial scan cannot establish that an annotation is orphaned.
+            on_disk_ids=None if getattr(self, "_scan_problems", {}) else self.on_disk_sessions,
             ignore=self.ignored_sessions)
         return sections, len(triples)
 
@@ -2895,7 +2910,11 @@ class RecordsManager(DailyEntryMixin):
         reg = (f"Session list: {st.n_indexed} session"
                f"{'' if st.n_indexed == 1 else 's'} "
                f"\u00b7 updated {self._registry_built_str()}")
-        if getattr(self, "on_disk_sessions", None) is None:
+        problems = getattr(self, "_scan_problems", {})
+        if problems:
+            reason = problems.get("", "unreadable session")
+            reg += f" \u00b7 recording scan incomplete: {reason}"
+        elif not st.roots_seen:
             reg += " \u00b7 recording folders could not be reached"
         if st.stale:
             k = len(st.unindexed)
@@ -2906,7 +2925,7 @@ class RecordsManager(DailyEntryMixin):
                  else "Excel: no changes detected")
         self.banner_var.set(reg + "   |   " + excel)
         self.banner.configure(foreground=(
-            "#9a6700" if st.warn or getattr(self, "on_disk_sessions", None) is None
+            "#9a6700" if st.warn or not st.roots_seen or problems
             else "#555"))
         problem = getattr(self, "roster_problem", "")
         if problem:

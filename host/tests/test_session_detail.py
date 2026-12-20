@@ -93,6 +93,15 @@ class TestMetricsLines(unittest.TestCase):
 
 
 class TestSelectableMetrics(unittest.TestCase):
+    def test_supplement_is_daily_even_when_shown_on_two_sessions(self):
+        for amount in ("0.7", "1.4"):
+            row = dict(_FULL_ROW, task_reward_ml=amount, manual_reward_ml="0.07",
+                       supp_water_ml="5.00")
+            [line] = session_detail.metrics_lines(row, selected=["water"])
+            self.assertIn(f"task {amount} mL", line)
+            self.assertIn("manual 0.07 mL", line)
+            self.assertIn("Daily supplement: 5.00 mL", line)
+
     def test_available_and_default_align(self):
         ids = [mid for mid, _label in session_detail.available_metrics()]
         self.assertEqual(ids, session_detail.default_metric_ids())

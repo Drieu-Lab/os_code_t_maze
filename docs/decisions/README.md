@@ -392,3 +392,4 @@ The chain of records is the audit trail.
 | [0345](0345-session-bound-displays-and-tracking.md) | Show cued results for the displayed recording only; stop automatic tracking setup after any recording starts | Proposed | 2026-12-20 |
 | [0346](0346-rig-note-drafts.md) | Keep rig-note drafts on refresh and refuse stale edits to the same note | Proposed | 2026-12-20 |
 | [0347](0347-check-reviewed-inputs.md) | Protect both editable workbooks before regeneration and recheck the full tracking request before launch | Proposed | 2026-12-20 |
+| [0348](0348-gui-rehearsal-corrections.md) | Stabilize restored camera windows, show the cue key and probe markers, distinguish empty scans and label the daily supplement | Proposed | 2026-12-20 |

@@ -409,7 +409,7 @@ class CameraView:
     def __init__(self, parent: tk.Misc, tracker=None, pipeline=None,
                  session_recording: Optional[Callable[[], bool]] = None,
                  controls_parent: Optional[tk.Misc] = None,
-                 preview_max_w: int = PREVIEW_MAX_W,
+                 preview_reserve_w: int = 0,
                  show_zones: bool = True):
         self._parent = parent
         self.frame = ttk.Frame(parent)
@@ -417,7 +417,7 @@ class CameraView:
         # rows into its Camera & tracking panel and lets the preview grow
         # (docs/decisions/0330); the familiar layout keeps them under the image.
         self._controls_parent = controls_parent
-        self._preview_max_w = preview_max_w
+        self._preview_reserve_w = preview_reserve_w
         self._show_zones_default = show_zones
         # Whether the Session panel is recording; its Record video box is then
         # the only video control (ADR-0321).
@@ -534,7 +534,7 @@ class CameraView:
         self._warned_still_recording = False
 
         self._photo = None  # keep a reference so Tk doesn't GC the preview image
-        self._preview_w = min(preview_max_w, PREVIEW_MAX_W)   # grows into room
+        self._preview_w = PREVIEW_MAX_W   # grows into room in the camera layout
 
         # If a hard dependency is missing, show why and stop here (no threads).
         missing = self._missing_dependency()
@@ -1121,7 +1121,12 @@ class CameraView:
             return self._preview_w
         fit = int((shown - (wanted - self._photo.height())) * w / h)
         width = fit if shown < wanted else max(self._preview_w, fit)
-        self._preview_w = max(PREVIEW_MIN_W, min(self._preview_max_w, width))
+        # Reserve the side panel even after a restore or RDP resize. Measure
+        # the outer window, never the width requested by the image (ADR-0348).
+        limit = PREVIEW_MAX_W
+        if self._preview_reserve_w:
+            limit = self.frame.winfo_toplevel().winfo_width() - self._preview_reserve_w
+        self._preview_w = max(PREVIEW_MIN_W, min(limit, width))
         return self._preview_w
 
     def _current_zone_substate(self) -> Tuple[Optional[str], Optional[str]]:

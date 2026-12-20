@@ -424,7 +424,13 @@ is the only way to activate a task in dev. There is no Arm step
    identity corrections file cannot be read; report it. **list behind** means
    that day has recordings not yet in the session list: run **Update session
    list & reports** (Data management) before using that day's total.
-   **folders offline** means the recording folders could not be reached.
+   **folders offline** means no recording folder could be listed. A new
+   readable empty folder is normal. **Recording scan incomplete** means a
+   folder or session could not be read, or the folders are empty despite
+   an existing session list. Check the profile, drives and recording
+   folders, then **Re-read recordings**. Do not assume missing water is zero.
+   **Sessions** shows the same **Daily supplement** on each session for
+   that animal and date. Count it once for the day, not once per session.
    **not re-read** means the recordings have not been read since that day
    ended; the window re-reads them shortly after midnight, or press
    **Re-read recordings**. If a
@@ -571,7 +577,12 @@ where things sit differs. The layout is fixed until the window closes.
   trial CSV. Right is the upper row, left the lower; the ring is the cued side,
   the dot the rat's choice. Dashed or "?" marks are not final yet. Click a
   trial for its details. **Current** returns to the running trial;
-  **Compact** moves the ribbon into the side column for a larger camera.
+  **Compact** moves the ribbon into the side column for a larger camera;
+  **Wide** moves it back. Both show the plan's cue mapping (pure tone
+  frequencies or AM noise rates and sides), even with upcoming trials
+  hidden. This key does not confirm playback. **Draw** marks the planned
+  probe start, **Start** the trigger, and **P1**, **P2**, etc. the
+  follow-ups. A **?** still means provisional.
 - **Bottom bar:** Mark moment, Notes, Rig note, the status line, Manual
   reward, the trial controls with **Pause** last, and **Start session** /
   **Stop session** at the right.

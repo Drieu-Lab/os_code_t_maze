@@ -260,8 +260,8 @@ class RegistryStaleness:
 
     ``n_indexed`` is how many sessions the registry holds; ``unindexed`` lists the
     on-disk bundle ids not yet in it (and not on the ignore-list); ``roots_seen``
-    is False when the disk scan found NOTHING anywhere (an unreachable root, so we
-    can't judge "unindexed"); ``excel_unsynced`` means at least one editable
+    is False when no root could be listed (a readable empty root counts as
+    seen, ADR-0348); ``excel_unsynced`` means at least one editable
     workbook may have unimported edits.
     """
     n_indexed: int

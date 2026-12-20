@@ -167,9 +167,10 @@ _METRICS: List[Tuple[str, str, Any]] = [
      lambda r: f"Side bias: L {_pct(_s(r, 'side_bias_left'))} / "
                f"R {_pct(_s(r, 'side_bias_right'))}   "
                f"stem-compliance {_pct(_s(r, 'stem_compliance'))}"),
-    ("water", "Water (task / manual / supp)",
-     lambda r: f"Water:    task {_g(r, 'task_reward_ml')} mL   "
-               f"manual {_g(r, 'manual_reward_ml')} mL   supp {supp_text(r)}"),
+    ("water", "Water (session rewards / daily supplement)",
+     lambda r: f"Water: task {_g(r, 'task_reward_ml')} mL  "
+               f"manual {_g(r, 'manual_reward_ml')} mL  "
+               f"Daily supplement: {supp_text(r)}"),
     ("procedure", "Procedure / session edits",
      lambda r: f"Procedure: {_s(r, 'procedure') or 'not recorded'}   "
                f"session edits: {_s(r, 'session_edits') or 'not recorded'}"),
