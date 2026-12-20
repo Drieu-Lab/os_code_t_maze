@@ -1551,7 +1551,7 @@ class SessionControlView:
         ttk.Button(notes_box, text="Rig note...", width=10,
                    command=self._open_rig_note_dialog).pack(side="left",
                                                             padx=(4, 0))
-        ttk.Label(notes_box, textvariable=self._mark_var, width=16,
+        ttk.Label(notes_box, textvariable=self._mark_var, width=24,
                   font=("TkDefaultFont", 8)).pack(side="left", padx=(6, 0))
 
         self._status_var = tk.StringVar(value="session: off")
@@ -1826,10 +1826,12 @@ class SessionControlView:
     def _on_quick_stamp(self, _event=None) -> str:
         """Mark moment button / Ctrl+Shift+N: append an immediately-timestamped,
         empty entry (fill in the text later), bump the count and show the
-        stamp's time beside the buttons. Returns "break" so the key isn't also
-        handled elsewhere."""
+        stamp's time (and trial, as in the Notes dialog) beside the buttons.
+        Returns "break" so the key isn't also handled elsewhere."""
         entry = self._add_note("")
-        self._mark_var.set(f"Marked {_hms(entry.iso)}")
+        trial = session_notes.trial_label(entry.trial_index)
+        self._mark_var.set(f"Marked {_hms(entry.iso)}"
+                           + (f" \u00b7 {trial}" if trial else ""))
         if self._notes_win is not None:
             self._refresh_notes_list()
         return "break"
@@ -1992,7 +1994,8 @@ class SessionControlView:
         except tk.TclError:
             return
         for e in self._notelog.entries():
-            trial = "" if e.trial_index is None else str(e.trial_index)
+            n = session_notes.trial_number(e.trial_index)
+            trial = "" if n is None else str(n)
             tag = e.tag or ""
             txt = e.text or ("(stamp)" if not e.tag else "")
             if e.edited_iso:

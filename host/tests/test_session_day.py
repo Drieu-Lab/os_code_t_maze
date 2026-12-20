@@ -29,6 +29,7 @@ from tmaze.core.maze_state import (
     CENTRAL_STEM, HUB, IN_WELL, LEFT_CHOICE, RIGHT_CHOICE, UP_STEM, RatState)
 from tmaze.core.reward.reward_dispatcher import RewardDispatcher
 from tmaze.core.reward import valve_liquids
+from tmaze.core.phase3 import spatial_ribbon
 from tmaze.core.session import (bundle_audit, recording_layout, session_config,
                                 session_registry, task_summary)
 from tmaze.core.session.bundle_audit_inputs import load_inputs
@@ -698,13 +699,14 @@ class SessionDay(presets._Harness):
         self.assertIn("_on_quick_stamp", str(button.cget("command")))
         self.assertIn("_on_quick_stamp", hotkey)
         button.invoke()
+        mark = r"^Marked \d\d:\d\d:\d\d \u00b7 trial 1$"
         self.assertEqual([e.text for e in self.session._notelog.entries()], [""])
-        self.assertRegex(self.session._mark_var.get(), r"^Marked \d\d:\d\d:\d\d$")
+        self.assertRegex(self.session._mark_var.get(), mark)
         self.assertEqual(self.session._on_quick_stamp(), "break")
         stamps = self.session._notelog.entries()
         self.assertEqual([e.text for e in stamps], ["", ""])
         self.assertTrue(all(e.iso for e in stamps))
-        self.assertRegex(self.session._mark_var.get(), r"^Marked \d\d:\d\d:\d\d$")
+        self.assertRegex(self.session._mark_var.get(), mark)
         self.assertEqual(self.session._notes_btn.cget("text"), "Notes (2)...")
         self._stop()
         self.assertEqual([n["text"] for n in self._summary_of(folder)["notes"]
@@ -738,6 +740,42 @@ class SessionDay(presets._Harness):
         hs = self.session.header_state()
         self.assertFalse(hs["active"])
         self.assertIsNotNone(hs["stop_ts"])
+
+    def test_trial_numbers_agree_across_surfaces(self):
+        """ADR-0331: Mark moment, the Notes dialog, the trial ribbon and the
+        text summary all show the 1-based trial number; the saved notes keep
+        the 0-based trial_index."""
+        self._prepare()
+        folder = self._start_session()
+        self._mark_button().invoke()                       # first trial
+        self.assertTrue(self.session._mark_var.get().endswith(" \u00b7 trial 1"))
+        self._run_correct_trial()
+        self._settle()
+        self._mark_button().invoke()                       # an ordinary trial
+        self.assertTrue(self.session._mark_var.get().endswith(" \u00b7 trial 2"))
+        snap = self.phase3.published_state()
+        [current] = [c.trial for c in spatial_ribbon.ribbon_columns(snap)
+                     if c.is_current]
+        self.assertEqual(current, 2)
+        self.assertEqual(spatial_ribbon.marked_trials(
+            self.session.marked_trial_indices()), {1, 2})
+        self.session._open_notes_dialog()
+        tree = self.session._notes_tree
+        self.assertEqual([tree.item(i, "values")[1] for i in tree.get_children()],
+                         ["1", "2"])
+        self.session._notes_win.destroy()
+        self._stop()
+        sid = os.path.basename(folder)
+        notes = self._summary_of(folder)["notes"]
+        self.assertEqual([n["trial_index"] for n in notes if not n["tag"]], [0, 1])
+        text = (Path(folder) / "summary" / f"session_summary_{sid}.txt").read_text(
+            encoding="utf-8")
+        self.assertRegex(text, r"\d\d:\d\d:\d\d  trial 1  \(no text\)")
+        self.assertRegex(text, r"\d\d:\d\d:\d\d  trial 2  \(no text\)")
+        self.assertNotIn("trial 0", text)
+        self.session._on_quick_stamp()                     # no trial context
+        self.assertRegex(self.session._mark_var.get(), r"^Marked \d\d:\d\d:\d\d$")
+        self.assertIsNone(self.session._notelog.entries()[-1].trial_index)
 
     def test_bar_arrangement_keeps_the_same_start_button(self):
         """ADR-0330: the camera layout re-grids the same panel; Start/Stop

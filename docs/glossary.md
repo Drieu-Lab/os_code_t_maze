@@ -969,6 +969,14 @@ trials, and persistence on *post-block* trials. A [probe block](#probe-block)
 trial is tagged as its own **probe** epoch, kept out of all three reinforced sets.
 See ADR-0112, ADR-0115, and ADR-0134.
 
+### Trial number
+The number people see for a Phase 3 trial, counted from 1: the trial CSV's
+`trial` column, the trial ribbon, the Notes dialog, **Mark moment** and the text
+summary all use it. Code and saved notes keep a 0-based `trial_index`, so trial
+number = `trial_index` + 1. Not an attempt number: an [interrupted
+attempt](#interrupted-attempt) re-runs under the same trial number with a higher
+`attempt`. See ADR-0331.
+
 ### USB CDC
 The USB standard that lets a device pretend to be an old-style serial port, so
 `COM3` on the PC is a *virtual* port rather than a wire. The Due has two, and the

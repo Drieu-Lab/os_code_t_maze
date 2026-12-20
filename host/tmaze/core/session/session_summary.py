@@ -86,7 +86,7 @@ from tmaze.core.cue_command import (
 from tmaze.core.reward import progression, reward_volume
 from tmaze.core.reward.reward_calibration import (
     liquid_label, normalize_liquid, normalize_port)
-from tmaze.core.session import session_limit
+from tmaze.core.session import session_limit, session_notes
 from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 
 if TYPE_CHECKING:  # type-only imports - no runtime coupling to the stats cores
@@ -932,9 +932,9 @@ def _notes_lines(notes: List[Dict[str, Any]]) -> list:
 def _note_entry_line(e: Dict[str, Any]) -> str:
     """One timestamped note-entry line for the text summary."""
     parts = [_hms(e.get("iso"))]
-    trial = e.get("trial_index")
-    if trial is not None:
-        parts.append(f"trial {trial}")
+    trial = session_notes.trial_label(e.get("trial_index"))
+    if trial:
+        parts.append(trial)
     tag = e.get("tag")
     if tag:
         parts.append(f"#{tag}")

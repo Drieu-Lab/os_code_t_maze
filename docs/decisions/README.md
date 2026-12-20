@@ -375,3 +375,4 @@ The chain of records is the audit trail.
 | [0328](0328-gui-verification-by-risk.md) | Match GUI development checks to the effect of the change | Accepted | 2026-12-19 |
 | [0329](0329-rig-view-space-priority.md) | Give session controls, faults and camera status first claim on Rig view space; add Mark moment | Accepted | 2026-12-19 |
 | [0330](0330-camera-led-rig-view.md) | Offer a camera-led Rig view, chosen once at launch; one controlling window per PC | Accepted | 2026-12-19 |
+| [0331](0331-one-based-trial-numbers-for-people.md) | Show one-based trial numbers to people; keep zero-based indices in data | Accepted | 2026-12-19 |

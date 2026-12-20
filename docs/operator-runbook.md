@@ -287,7 +287,9 @@ is the only way to activate a task in dev. There is no Arm step
 4. **Notes...** for anything about this rat and session. **Rig note...** for
    things about the rig itself (see "Rig notes" below). To mark a moment
    without stopping to type, click **Mark moment** (same as Ctrl+Shift+N): it
-   saves an empty note with the time, shows `Marked HH:MM:SS` beside the
+   saves an empty note with the time, shows `Marked HH:MM:SS · trial N` (the
+   trial number as on the ribbon and in the trial CSV; no trial outside a
+   cued session) beside the
    buttons, and you add the text later in **Notes...**. A mark made between
    sessions goes into the next session's notes; delete it there if unwanted.
 5. Give hand rewards from **Solenoid test** only after Start. From then until

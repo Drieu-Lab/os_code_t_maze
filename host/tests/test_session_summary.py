@@ -658,13 +658,32 @@ class TestNotes(unittest.TestCase):
             notes=_note_entries())
         text = summ.render_text()
         self.assertIn("Notes", text)
-        # Time-of-day + trial index rendered per entry.
-        self.assertIn("12:00:05  trial 3  dissuaded non-stem", text)
+        # Time-of-day + 1-based trial number (saved trial_index 3) per entry.
+        self.assertIn("12:00:05  trial 4  dissuaded non-stem", text)
         # Edited entry flagged, original stamp preserved.
         self.assertIn("(edited)", text)
         # Tag rendered on its entry + summarised in the tally.
         self.assertIn("#lift-backs", text)
         self.assertIn("Tags: lift-backs x1", text)
+
+    def test_note_trial_numbers_are_one_based(self):
+        """ADR-0331: first trial, an ordinary trial and no trial context."""
+        notes = [
+            {"id": 1, "iso": "2026-07-31T12:00:01.000", "text": "first",
+             "trial_index": 0},
+            {"id": 2, "iso": "2026-07-31T12:00:02.000", "text": "ordinary",
+             "trial_index": 41},
+            {"id": 3, "iso": "2026-07-31T12:00:03.000", "text": "between",
+             "trial_index": None},
+        ]
+        summ = _build(session_id="s", animal="a", t0=_T0, t_end=_T_END,
+                      notes=notes)
+        text = summ.render_text()
+        self.assertIn("12:00:01  trial 1  first", text)
+        self.assertIn("12:00:02  trial 42  ordinary", text)
+        self.assertIn("12:00:03  between", text)
+        data = json.loads(summ.render_json())
+        self.assertEqual([n["trial_index"] for n in data["notes"]], [0, 41, None])
 
     def test_notes_placeholder_when_blank(self):
         summ = _build(

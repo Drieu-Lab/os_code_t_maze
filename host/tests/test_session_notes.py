@@ -21,7 +21,34 @@ from tmaze.core.session.session_notes import (
     NoteLog,
     is_auto_tag,
     parse_jsonl,
+    trial_label,
+    trial_number,
 )
+
+
+class TestTrialNumber(unittest.TestCase):
+    """ADR-0331: people see 1-based trial numbers; notes keep 0-based indices."""
+
+    def test_first_and_ordinary_trials(self):
+        self.assertEqual(trial_number(0), 1)
+        self.assertEqual(trial_number(73), 74)
+        self.assertEqual(trial_label(0), "trial 1")
+        self.assertEqual(trial_label(73), "trial 74")
+
+    def test_missing_or_unreadable_context_shows_no_trial(self):
+        for value in (None, True, "x", 2.5j, -1, 2.5, float("nan"), float("inf")):
+            self.assertIsNone(trial_number(value))
+            self.assertEqual(trial_label(value), "")
+
+    def test_whole_numbers_read_back_from_text_still_count(self):
+        self.assertEqual(trial_number("3"), 4)
+        self.assertEqual(trial_number(3.0), 4)
+
+    def test_saved_entry_keeps_the_zero_based_index(self):
+        log = NoteLog()
+        e = log.add("first trial", iso="i", mono=1.0, trial_index=0)
+        self.assertEqual(e.as_dict()["trial_index"], 0)
+        self.assertEqual(trial_number(e.trial_index), 1)
 
 
 class TestAddAndStamp(unittest.TestCase):

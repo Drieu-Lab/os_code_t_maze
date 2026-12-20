@@ -140,6 +140,29 @@ def is_auto_tag(tag: Optional[str]) -> bool:
     return bool(tag) and tag.startswith(AUTO_TAG_PREFIX)
 
 
+def trial_number(trial_index: Any) -> Optional[int]:
+    """The trial number people see - 1-based, as in the trial CSV's ``trial``
+    column and on the trial ribbon - for a note's 0-based ``trial_index``, or
+    None when the note has no trial (docs/decisions/0331). Saved notes keep the
+    0-based index; only displays add 1. It is a trial, never an attempt number:
+    a repeated attempt of one trial shares its number."""
+    if trial_index is None or isinstance(trial_index, bool):
+        return None
+    try:
+        index = float(trial_index)
+    except (TypeError, ValueError):
+        return None
+    if not index.is_integer() or index < 0:
+        return None
+    return int(index) + 1
+
+
+def trial_label(trial_index: Any) -> str:
+    """``"trial N"`` for :func:`trial_number`, or "" without a trial."""
+    n = trial_number(trial_index)
+    return "" if n is None else f"trial {n}"
+
+
 @dataclass
 class NoteEntry:
     """One stamped operator note on the session timeline.

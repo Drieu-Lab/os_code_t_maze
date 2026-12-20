@@ -27,6 +27,7 @@ from tmaze.core.phase3.phase3_log import Phase3StateSnapshot
 from tmaze.core.phase3.phase3_ribbon import all_ribbon_rows
 from tmaze.core.phase3.phase3_task import ABANDONED, CORRECT, INCORRECT, UNCUED
 from tmaze.core.phase3.trial_sequence import HIGH
+from tmaze.core.session.session_notes import trial_number
 
 WIDE_TRIALS = 21
 COMPACT_TRIALS = 11
@@ -227,4 +228,5 @@ def _fired_text(state: Phase3StateSnapshot, fired: int,
 
 def marked_trials(trial_indices: Iterable[Optional[int]]) -> set:
     """1-based trial numbers from notes' 0-based ``trial_index`` values."""
-    return {int(i) + 1 for i in trial_indices if i is not None}
+    numbers = (trial_number(i) for i in trial_indices)
+    return {n for n in numbers if n is not None}
