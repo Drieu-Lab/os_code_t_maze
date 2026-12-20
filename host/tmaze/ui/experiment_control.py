@@ -113,6 +113,12 @@ try:
     from tmaze.ui.cue_calibration_view import CueCalibrationView
 except Exception:  # pragma: no cover
     CueCalibrationView = None  # type: ignore
+# Valves & cues subtab (Setup): the daily line flush and a speaker check, kept
+# apart from the Solenoid test's reward width. See docs/decisions/0333.
+try:
+    from tmaze.ui.valves_cues_view import ValvesCuesView
+except Exception:  # pragma: no cover
+    ValvesCuesView = None  # type: ignore
 # Phase 3 tab: the host-owned cued task (firmware = actuator). Composes the cue
 # gate + trial FSM over the shared pipeline; drives CUE_ON,<kind>,<hz> / reward.
 # Optional; guarded like the tabs above. See docs/decisions/0046.
@@ -574,6 +580,20 @@ MANUAL_PULSE_MS = 365
 SOLENOID_POLL_MS = 500
 
 
+class LazyClient:
+    """The broker client for a panel built before the client exists: each
+    call looks it up then."""
+
+    def __init__(self, getter):
+        self._getter = getter
+
+    def send(self, cmd, **kwargs):
+        return self._getter().send(cmd, **kwargs)
+
+    def last_send_uncertain(self):
+        return self._getter().last_send_uncertain()
+
+
 def press_solenoid(client, session, port: int, sol: int, ms: int) -> str:
     """One Solenoid-test press; returns the panel's status text ("" = sent).
 
@@ -604,7 +624,9 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient, session=None) -> No
     delivery is checked and recorded (docs/decisions/0084, 0238, 0257, 0307).
     The "Allow uncalibrated reward valves" box is off at every Start and
     Stop; while it is off, an uncalibrated reward valve is greyed out during
-    an experimental recording. Drain and rinse are never greyed out."""
+    an experimental recording. Drain and rinse are never greyed out. The
+    pulse width goes back to one reward (365 ms) at every Start
+    (docs/decisions/0333)."""
     sol_frame = ttk.LabelFrame(
         parent,
         text="Solenoid test  -  fire R<port><sol>, watch the valve and its marker")
@@ -615,6 +637,7 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient, session=None) -> No
     allow_var = tk.BooleanVar(value=False)
     hint_var = tk.StringVar(value="")
     buttons = {}
+    seen_starts = {"n": None}
 
     def owner():
         return session() if callable(session) else None
@@ -627,6 +650,7 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient, session=None) -> No
         return max(1, min(5000, ms))
 
     def send_sol(port: int, sol: int) -> None:
+        refresh()       # a Start since the last poll resets the width first
         ms = pulse_ms()
         pulse_var.set(str(ms))
         send_status_var.set(press_solenoid(client, owner(), port, sol, ms))
@@ -638,11 +662,23 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient, session=None) -> No
             s.set_allow_uncalibrated(allow_var.get())
         refresh()
 
+    def reset_width_at_start(s) -> None:
+        # Back to one reward at every Start, so a priming width left in the
+        # box never becomes a rat's manual reward (docs/decisions/0333).
+        counter = getattr(s, "start_count", None)
+        if counter is None:
+            return
+        key = (id(s), counter())
+        if key != seen_starts["n"] and (seen_starts["n"] is not None or key[1] > 0):
+            pulse_var.set(str(MANUAL_PULSE_MS))
+        seen_starts["n"] = key
+
     def refresh() -> None:
         s = owner()
         if s is None or not hasattr(s, "valve_blocked"):
             return
         try:
+            reset_width_at_start(s)
             allow_var.set(bool(s.allow_uncalibrated()))
             for (port, sol), btn in buttons.items():
                 btn.state(["disabled"] if s.valve_blocked(port, sol) else ["!disabled"])
@@ -1022,6 +1058,7 @@ def finish_camera_layout(cam: dict, *, session, camera, add_module,
         btn.pack(side=tk.LEFT, padx=(0, 4))
         tip(btn, f"rig.panel.{key}")
     show_panel("readouts")
+    cam["show_panel"] = show_panel
 
     def task_mode():
         task = task_getter()
@@ -1282,6 +1319,14 @@ def main(argv=None) -> int:
         modules.append(module)
         router.add_module(module)
 
+    def open_rig_diagnostics() -> None:
+        """Rig view with the full Solenoid and audio cue tests in sight."""
+        for tab_id in notebook.tabs():
+            if notebook.tab(tab_id, "text") == "Rig view":
+                notebook.select(tab_id)
+        if "show_panel" in cam:
+            cam["show_panel"]("diagnostics")
+
     def stop_active_session() -> bool:
         s = session_ref.get("session")
         if s is not None and hasattr(s, "stop_active_session"):
@@ -1375,6 +1420,18 @@ def main(argv=None) -> int:
     if CueCalibrationView is not None:
         setup_subtabs.append(("Cue calibration", lambda parent: CueCalibrationView(
             parent, send=lambda cmd: client.send(cmd))))
+    # Valves & cues: the daily line flush and a speaker check, outside the
+    # Solenoid test's reward width (docs/decisions/0333). The client is
+    # created below, so every press resolves it at click time.
+    if ValvesCuesView is not None:
+        lazy_client = LazyClient(lambda: client)
+        setup_subtabs.append(("Valves & cues", lambda parent: ValvesCuesView(
+            parent,
+            press=lambda port, sol, ms: press_solenoid(
+                lazy_client, session_ref.get("session"), port, sol, ms),
+            build_cues=lambda frame: build_cue_panel(frame, lazy_client),
+            session=lambda: session_ref.get("session"),
+            open_diagnostics=lambda: open_rig_diagnostics())))
     if setup_subtabs:
         labels = [label for label, _ in setup_subtabs]
         factories = [factory for _, factory in setup_subtabs]
@@ -1584,8 +1641,8 @@ def main(argv=None) -> int:
         return bool(s.is_active()) if s is not None and hasattr(s, "is_active") \
             else False
     # The tools scroll under the schematic. Solenoid test comes first because
-    # it is how the lines are primed every day; the speaker test is seldom
-    # used and starts closed (docs/decisions/0329).
+    # it gives the hand rewards; the speaker test is seldom used and starts
+    # closed (docs/decisions/0329).
     if rig_left_col is not None:
         tools = ScrollPanel(rig_left_col)
         tools.widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)

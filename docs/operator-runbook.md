@@ -92,9 +92,16 @@ is the only way to activate a task in dev. There is no Arm step
    **Audio cue test** (click its header to open it). On a short screen the tool
    column under the maze picture scrolls with its scrollbar. The mouse wheel
    does not scroll it, so scrolling the column can't change the pulse width.
-   If you prime at a long width, set **Pulse (ms)** back to the reward width
-   before Start (see step 6.5).
-3. **Start count** / **Reset count** in the live behavior panel under the
+3. **Flush the line** (rat out of the maze): to prime, load 10% sucrose;
+   to clean, load 70% ethanol. Then open **Setup → Valves & cues** and
+   press **Flush line (center R2)**, once per activation (default 5000 ms,
+   at most 5000 ms; this width is separate from Solenoid test's). The
+   status says `commanded`, not delivered: check that liquid came out. The
+   button is locked from Start to Stop, Pause and an incomplete Stop
+   included, and flushes are not recorded anywhere. The same subtab has
+   the speaker test and a link to the full Solenoid and audio cue tests on
+   Rig view ([ADR-0333](decisions/0333-setup-line-flush.md)).
+4. **Start count** / **Reset count** in the live behavior panel under the
    camera run that panel's own counter only. They do not start a session;
    use **Start session**.
 
@@ -313,13 +320,13 @@ is the only way to activate a task in dev. There is no Arm step
    calibrated; the summary lists their presses apart, as "on R1/R3". The
    box clears itself at every Start and Stop. Drain and rinse are never
    blocked and never count as water (ADR-0307).
-   **Check Pulse (ms) before a hand reward.** The box keeps whatever you
-   last typed until Experiment Control is closed; Start does not reset it.
-   After priming or cleaning at a long width (for example 5000 ms), set it
-   back to the reward width (365 ms is the standard 70 µL of sucrose)
-   before Start. The line under the box shows the estimated µL per click.
-   Never prime or flush during a session, even while paused: those presses
-   count as the rat's water ([FW-0120](future-work.md#fw-0120-keep-maintenance-pulse-widths-out-of-in-session-manual-rewards)).
+   **Pulse (ms)** goes back to 365 ms (the standard 70 µL of sucrose) at
+   every Start, so a width typed between sessions is never the first hand
+   reward. A width you type after Start stays until the next Start. The
+   line under the box shows the estimated µL per click. Prime and clean the
+   line from **Setup → Valves & cues** between sessions, not here (step
+   3.3); that button is locked from Start to Stop, Pause included
+   ([ADR-0333](decisions/0333-setup-line-flush.md)).
    Keep **Audio cue test** for the empty maze too: during a session it
    plays to the rat, and its **Stop** can cut off a task cue.
 6. The first enabled limit ends training, not recording. Placement and
@@ -411,7 +418,9 @@ is the only way to activate a task in dev. There is no Arm step
 
 ### 9. End of day
 
-In Experiment Control, click **Quit rig (close all windows)** and confirm. This
+To clean the line, take the last rat out, load 70% ethanol and use **Flush
+line (center R2)** (step 3.3). Then, in Experiment Control, click
+**Quit rig (close all windows)** and confirm. This
 stops any session, requests cue silence, and closes the broker and Lick Tuner.
 The window's X also stops the session, but leaves the other two windows open.
 If either shows **Stop incomplete**, the windows stay open. Keep the rat off

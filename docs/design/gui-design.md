@@ -298,6 +298,14 @@ choice before it locks at Start.
   - A commanded valve opening is not proof that liquid flowed.
   - The complete Solenoid test and audio cue test remain in Rig
     diagnostics.
+  - **Decided by Ravi 2026-12-20** ([ADR-0333](../decisions/0333-setup-line-flush.md)):
+    priming and cleaning are one operation (only the vial changes), for the
+    center R2 valve only for now: one **Flush line (center R2)** button with
+    its own width (default and maximum 5000 ms), one activation per press,
+    locked from Start to Stop. Flushes outside sessions are not logged. The
+    speaker test stays available during sessions, in Setup and in Rig
+    diagnostics. Instead of a long-press confirmation, the Solenoid test
+    width returns to 365 ms at every Start.
 
 **Task: choose a procedure for every session.** In the 2026-12-19 review,
 Ravi preferred a fresh choice because the operator arrives with a plan.

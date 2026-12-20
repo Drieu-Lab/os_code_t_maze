@@ -1947,6 +1947,59 @@ class SessionDay(presets._Harness):
         self.assertEqual(self.session._manifest.t_end, cutoff)
         self.assertEqual(self._summary_of(folder)["cued_task"]["correct"], 0)
 
+    def test_flush_line_only_outside_a_session_and_reward_width_resets(self):
+        """ADR-0333: Setup's flush is its own width, never recorded or sent
+        from Start to Stop (Pause included); the Solenoid test width goes back
+        to one reward at Start."""
+        from tkinter import ttk
+        from tmaze.ui.experiment_control import MANUAL_PULSE_MS, press_solenoid
+        from tmaze.ui.valves_cues_view import ValvesCuesView
+        client = mock.Mock()
+        client.send.return_value = True
+        client.last_send_uncertain.return_value = False
+        view = ValvesCuesView(
+            self.root, press=lambda p, s, ms: press_solenoid(client, self.session, p, s, ms),
+            build_cues=lambda frame: None, session=lambda: self.session)
+        self.addCleanup(view.close)
+        box = tk.Frame(self.root)
+        build_solenoid_panel(box, client, session=lambda: self.session)
+        [width] = [w for w in box.winfo_children()[0].winfo_children()
+                   if isinstance(w, ttk.Spinbox)]
+        width.set("5000")                       # left over from priming by hand
+
+        self.assertTrue(view.flush())
+        self.assertEqual(client.send.call_args[0][0], "R22,5000")
+        self.assertIn("commanded", view._status_var.get())
+        self.assertEqual(width.get(), "5000")   # the flush width is separate
+
+        self._prepare()
+        self._start_session()
+        self.assertEqual(self.session._operator_pulses, [])   # flush not recorded
+        sends = client.send.call_count
+        for paused in (False, True):
+            self.phase3.set_paused(paused)
+            view._refresh()
+            self.assertTrue(view._flush_btn.instate(["disabled"]))
+            self.assertFalse(view.flush())
+            self.assertIn("Locked from Start to Stop", view._status_var.get())
+        self.phase3.set_paused(False)
+        self.assertEqual(client.send.call_count, sends)
+        # The Solenoid test is back at one reward before any press.
+        next(w for w in box.winfo_children()[0].winfo_children()
+             if "text" in w.keys() and w.cget("text") == "R21").invoke()
+        self.assertEqual(width.get(), str(MANUAL_PULSE_MS))
+        self.assertEqual(client.send.call_args[0][0], f"R21,{MANUAL_PULSE_MS}")
+        width.set("500")                        # typed after Start: kept
+        next(w for w in box.winfo_children()[0].winfo_children()
+             if "text" in w.keys() and w.cget("text") == "R21").invoke()
+        self.assertEqual(client.send.call_args[0][0], "R21,500")
+        self._stop()
+        view._refresh()
+        self.assertFalse(view._flush_btn.instate(["disabled"]))
+        self.assertEqual(view._status_var.get(), "")   # the refusal is cleared
+        self.assertTrue(view.flush())
+        self.assertEqual(client.send.call_args[0][0], "R22,5000")
+
     def test_shutdown_failure_still_silences_and_requires_a_retry(self):
         folder = self._start_sounding_cue()
         with mock.patch.object(self.phase3, "on_stop", side_effect=RuntimeError("broken")), \

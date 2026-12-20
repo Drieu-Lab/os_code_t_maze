@@ -163,7 +163,6 @@ criteria).
 | [FW-0117](#fw-0117-offline-tools-for-sessions-with-several-video-segments) | Offline tools (clock fit, re-tracking, DLC, frame picking, head-point tools, workbench) for sessions with several video segments; they refuse such sessions today (ADR-0314) | `tools/sync_fit.py`, `core/offline_track.py`, `tools/dlc_offline.py`, `ui/offline_workbench.py` | Proposed |
 | [FW-0118](#fw-0118-record-faults-as-structured-data-in-the-manifest) | Faults and automatic pauses as a structured list in the manifest instead of notes only | `ui/session_controller.py`, `core/session/session_log.py` | Proposed |
 | [FW-0119](#fw-0119-match-daily-rows-under-every-roster-name-in-trends-and-weight-prefill) | Match daily rows under every roster name in the dashboard trends, weight checks and the Start weight prefill | `core/records/dashboard.py`, `ui/records_manager.py`, `ui/session_controller.py` | Proposed |
-| [FW-0120](#fw-0120-keep-maintenance-pulse-widths-out-of-in-session-manual-rewards) | Keep a priming/cleaning pulse width (up to 5000 ms) from becoming an in-session manual reward; Setup Valves & cues | `ui/experiment_control.py`, `ui/session_controller.py` | Deferred (Checkpoint D) |
 
 ## Entries
 
@@ -5084,58 +5083,6 @@ disagree.
 
 **ADR needed?** Yes, extending ADR-0321.
 
-### FW-0120: Keep maintenance pulse widths out of in-session manual rewards
-
-- **Status:** Deferred (to the redesign's Checkpoint D, Valves & cues)
-- **Date added:** 2026-12-19
-- **Author / Agent:** Agent (Cursor) on behalf of Ravi (RJ)
-- **Area / modules:** `host/tmaze/ui/experiment_control.py`
-  (`build_solenoid_panel`, `build_cue_panel`), `host/tmaze/ui/session_controller.py`
-  (`operator_press`, the Start reset of `set_allow_uncalibrated`), a new Setup
-  Valves & cues section
-- **Related ADRs:** [ADR-0257](decisions/0257-manual-pulse-file-in-the-bundle.md),
-  [ADR-0307](decisions/0307-one-delivery-ledger-and-the-uncalibrated-valve-toggle.md),
-  [ADR-0330](decisions/0330-camera-led-rig-view.md); requirement in
-  [gui-design.md](design/gui-design.md) (Setup, Valves & cues)
-
-**Motivation / context.** Solenoid test has one **Pulse (ms)** box for every
-valve. It starts at 365 ms when Experiment Control opens and is never reset
-afterwards. Ravi primes the sucrose lines before sessions and flushes them
-with 70% ethanol afterwards (three 5000 ms activations). A width left at
-5000 ms becomes the next in-session manual reward: on the center R2 valve
-the hint estimates about 967 µL of 10% sucrose against the standard 70 µL.
-The press is recorded with its real width (ADR-0257, 0307), so the records
-stay honest; the risk is to welfare and procedure. Presses are also allowed
-while paused and count as the rat's water, so a flush during a paused
-session would be recorded as sucrose. Separately, the audio cue test has no
-session check: its buttons can play a tone to the rat mid-session and its
-Stop sends `CUE_OFF`, which can cut a task cue. On 2026-12-19 Ravi chose a
-runbook warning for now and the fix in Checkpoint D.
-
-**Sketch of approach.** A Setup Valves & cues section (Prime, Clean, Test
-cues, a link to the full controls) with its own maintenance width, never
-shared with the Solenoid test's reward width, and disabled from Start to
-Stop including Pause. Reuse `press_solenoid` / `operator_press` and the cue
-panel's command path. Single operator-initiated activations only; no
-automatic flush sequence. Candidate smaller safeguards discussed: reset the
-Solenoid test width to 365 ms at each Start (as the uncalibrated toggle
-already is), and a confirmation for long reward-valve presses during a rat
-recording.
-
-**Evaluation / acceptance.** No maintenance send during an active or paused
-session; using maintenance never changes the reward width; in-session
-manual presses are recorded exactly as before; the full Rig diagnostics
-controls are unchanged.
-
-**Effort / risk.** Small to medium; touches the manual reward path, so the
-full suite and an independent review.
-
-**Open questions.** Whether maintenance presses outside sessions are logged
-(nothing records them today); which valves Clean covers; whether the cue
-test locks during sessions; the threshold for any long-press confirmation.
-
-**ADR needed?** Yes (manual-press behavior).
-
 ## Completed
 
 Implemented items are removed from the active backlog above; their reasoning now
@@ -5144,6 +5091,7 @@ referenced from those ADRs resolve.
 
 | ID | Title | Implemented in |
 |----|-------|----------------|
+| FW-0120 | Keep maintenance pulse widths out of in-session manual rewards - a Setup line flush of center R2 at its own width, refused from Start to Stop; the Solenoid test width resets at Start | [ADR-0333](decisions/0333-setup-line-flush.md) |
 | FW-0044 | Closed-loop scheduler rollback on a manual scored re-run - retired: Repeat and Back removed, nothing re-runs a scored trial | [ADR-0305](decisions/0305-remove-the-phase3-repeat-button.md) |
 | FW-0115 | Back during an unfinished return loses the open attempt - Back removed | [ADR-0304](decisions/0304-remove-back-and-keep-a-started-trial-past-the-limit.md) |
 | FW-0114 | Time limit after a retreat to the hub - decided: a started trial finishes | [ADR-0304](decisions/0304-remove-back-and-keep-a-started-trial-past-the-limit.md) |

@@ -493,6 +493,9 @@ class SessionControlView:
         # Whether the operator may press an uncalibrated reward valve during an
         # experimental recording; off at every Start and Stop (ADR-0307).
         self._allow_uncalibrated = False
+        # Recordings started so far; the Solenoid test puts its width back to
+        # one reward when this changes (docs/decisions/0333).
+        self._start_count = 0
         self._idle_book_key = None
         self._idle_book: Optional[deliveries.ValveBook] = None
         # Operator notes for the current session as timestamped, editable entries
@@ -795,6 +798,10 @@ class SessionControlView:
     def set_allow_uncalibrated(self, allow: bool) -> None:
         """The Solenoid-test toggle; it lasts until the next Start or Stop."""
         self._allow_uncalibrated = bool(allow)
+
+    def start_count(self) -> int:
+        """How many recordings Start has opened in this window."""
+        return self._start_count
 
     def _experimental(self) -> bool:
         """A recording of a rat (any mode but a bench run)."""
@@ -2735,6 +2742,7 @@ class SessionControlView:
         # Every valve command from here on is one ledger row, with the liquid
         # and calibration frozen now (docs/decisions/0307).
         self._allow_uncalibrated = False
+        self._start_count += 1
         self._open_deliveries(task_dir, config_dir, prepared)
         if self._write_errors:
             raise OSError(self._write_warn())

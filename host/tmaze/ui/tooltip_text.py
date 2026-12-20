@@ -66,7 +66,20 @@ TIPS: Dict[str, Entry] = {
     # ---- experiment_control.py: solenoid test ----
     "sol.button": solenoid,           # fmt: port=, sol=
     "sol.pulse": ("Pulse width per valve click, in ms (1-5000). The line below "
-                  "shows what it gives on each calibrated reward valve."),
+                  "shows what it gives on each calibrated reward valve. Goes back "
+                  "to 365 ms (one reward) at every Start; flush lines from Setup, "
+                  "Valves & cues."),
+    # ---- valves_cues_view.py (Setup, Valves & cues; docs/decisions/0333) ----
+    "valves.flush_width": ("How long Flush opens center R2, in ms (1-5000). "
+                           "Separate from the Solenoid test width, so it never "
+                           "becomes a rat's reward."),
+    "valves.flush": ("Open center R2 once for the width beside it. Load 10% "
+                     "sucrose to prime or 70% ethanol to clean; press again for "
+                     "each activation. Locked from Start to Stop, including Pause. "
+                     "Not recorded. The valve was commanded: check that liquid flowed."),
+    "valves.full_controls": ("Go to Rig view for the full Solenoid test (every "
+                             "valve) and audio cue test: the tool column, or the "
+                             "Rig diagnostics panel in the camera layout."),
     "sol.allow_uncalibrated": (
         "During a rat recording, reward valves with no declared liquid or no "
         "measured calibration are greyed out. Tick to use them anyway: each "
