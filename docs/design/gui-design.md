@@ -280,6 +280,24 @@ choice before it locks at Start.
   Loading it does not establish whether the return arms are blocked.
   Keep priming accessible with the maze empty. Distinguish the declared
   liquid and measured calibration from physical checks of contents and flow.
+- **Valves & cues** (requested by Ravi 2026-12-19, for Checkpoint D).
+  Priming and cleaning are routine operations, not diagnostics. Before
+  experiments Ravi primes the sucrose lines with Solenoid test; after the
+  day's sessions he flushes them with 70% ethanol (currently three separate
+  5000 ms activations); he occasionally checks the speakers with the audio
+  cue test. Give Setup a section for **Prime**, **Clean** and **Test cues**
+  (tone and AM noise), with a way to the full detailed controls.
+  - Reuse the existing valve and cue command paths, validation and
+    acknowledgements.
+  - Keep maintenance durations apart from the experimental reward width, so
+    a cleaning pulse cannot become a rat's manual reward.
+  - Offer maintenance actions only outside sessions, including paused ones.
+    In-session manual reward and its accounting stay as they are.
+  - Never run a flushing sequence automatically, and add no new cleaning
+    protocol, without Ravi's agreement.
+  - A commanded valve opening is not proof that liquid flowed.
+  - The complete Solenoid test and audio cue test remain in Rig
+    diagnostics.
 
 **Task: choose a procedure for every session.** In the 2026-12-19 review,
 Ravi preferred a fresh choice because the operator arrives with a plan.

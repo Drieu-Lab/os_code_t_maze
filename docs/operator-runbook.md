@@ -92,6 +92,8 @@ is the only way to activate a task in dev. There is no Arm step
    **Audio cue test** (click its header to open it). On a short screen the tool
    column under the maze picture scrolls with its scrollbar. The mouse wheel
    does not scroll it, so scrolling the column can't change the pulse width.
+   If you prime at a long width, set **Pulse (ms)** back to the reward width
+   before Start (see step 6.5).
 3. **Start count** / **Reset count** in the live behavior panel under the
    camera run that panel's own counter only. They do not start a session;
    use **Start session**.
@@ -300,6 +302,15 @@ is the only way to activate a task in dev. There is no Arm step
    calibrated; the summary lists their presses apart, as "on R1/R3". The
    box clears itself at every Start and Stop. Drain and rinse are never
    blocked and never count as water (ADR-0307).
+   **Check Pulse (ms) before a hand reward.** The box keeps whatever you
+   last typed until Experiment Control is closed; Start does not reset it.
+   After priming or cleaning at a long width (for example 5000 ms), set it
+   back to the reward width (365 ms is the standard 70 µL of sucrose)
+   before Start. The line under the box shows the estimated µL per click.
+   Never prime or flush during a session, even while paused: those presses
+   count as the rat's water ([FW-0120](future-work.md#fw-0120-keep-maintenance-pulse-widths-out-of-in-session-manual-rewards)).
+   Keep **Audio cue test** for the empty maze too: during a session it
+   plays to the rat, and its **Stop** can cut off a task cue.
 6. The first enabled limit ends training, not recording. Placement and
    idle time count from Start; paused time does not. Only the current trial
    or reward visit can finish, including eligible top-ups, unless interrupted.
