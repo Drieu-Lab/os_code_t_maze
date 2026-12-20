@@ -44,6 +44,7 @@ Run from os_code_t_maze/host/:
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import os
 import sys
@@ -70,6 +71,7 @@ from tmaze.core.reward.reward_volume import (reward_volume_ul, format_volume,
 from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID
 from tmaze.core.rig_config import load_rig_config, RigConfig
 from tmaze.io.rig_process import find_rig_pids, rig_session_id, taskkill
+from tmaze.io import single_instance
 from tmaze.core.line_router import LineRouter
 from tmaze.ui.scroll_panel import ScrollPanel
 from tmaze.ui.tooltips import tip
@@ -166,6 +168,19 @@ try:
     from tmaze.ui.trial_control_bar import TrialControlBar
 except Exception:  # pragma: no cover
     TrialControlBar = None  # type: ignore
+# The camera-led Rig view (--layout camera): header, port-signal overlays,
+# readouts and the spatial ribbon. Guarded like the tabs above; without them
+# the familiar layout is used. See docs/decisions/0330.
+try:
+    from tmaze.ui.rig_camera_layout import (PortSignals, RigHeader, RigReadouts,
+                                            report_once)
+    from tmaze.ui.spatial_ribbon_view import SpatialRibbonView
+    from tmaze.core.session.port_counts import PortCounts
+    _CAMERA_LAYOUT_ERR = None
+except Exception as e:  # pragma: no cover
+    PortSignals = RigHeader = RigReadouts = SpatialRibbonView = None  # type: ignore
+    PortCounts = None  # type: ignore
+    _CAMERA_LAYOUT_ERR = f"{type(e).__name__}: {e}"
 # Live session-metric trace panel: stacked matplotlib subplots (rolling ITI /
 # accuracy / strategy / bias) over wall-clock session time, on its own top-level
 # tab. Reads the published Phase 3 snapshot (pull mode). Optional; guarded like
@@ -223,6 +238,29 @@ _RIG_CFG = load_rig_config()
 N_LICK = len(_RIG_CFG.lick_pins) if _RIG_CFG.ok and _RIG_CFG.lick_pins else 3
 
 MODE_LABELS = {"FREEROAM": "Free Roam", "FULLTASK": "Full task"}
+
+# Rig view layouts, chosen once at launch (docs/decisions/0330). Classic is the
+# familiar two-column view; camera puts a full-height preview first.
+LAYOUT_CLASSIC = "classic"
+LAYOUT_CAMERA = "camera"
+LAYOUTS = (LAYOUT_CLASSIC, LAYOUT_CAMERA)
+# The camera layout keeps at least this much width for the readouts beside
+# the preview.
+CAMERA_SIDE_MIN_W = 720
+
+
+def parse_args(argv=None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        prog="python -m tmaze.ui.experiment_control",
+        description="T-maze Experiment Control (normally launched by "
+                    "start_rig.bat, after the serial broker).")
+    ap.add_argument(
+        "--layout", choices=LAYOUTS, default=LAYOUT_CLASSIC,
+        help="Rig view layout, fixed for the life of the window: 'classic' "
+             "(default, the familiar two columns) or 'camera' (full-height "
+             "camera, spatial trial ribbon and readouts; diagnostics on "
+             "demand). See docs/decisions/0330.")
+    return ap.parse_args(argv)
 
 
 class RewardTally:
@@ -935,11 +973,175 @@ def build_error_badge(root: tk.Misc, status_label: tk.Misc) -> tk.Label:
     return badge
 
 
-def main() -> int:
+CAMERA_PANELS = (("readouts", "Readouts"),
+                 ("camera", "Camera & tracking"),
+                 ("diagnostics", "Rig diagnostics"),
+                 ("behavior", "Behavior detail"))
+
+
+def task_controller(task):
+    """The Task tab's controller for the selected mode (locked while a
+    session records), or None for a mode without one."""
+    from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
+    if task is None:
+        return None
+    mode = task.session_mode()
+    if mode == MODE_PHASE3:
+        return getattr(task, "phase3", None)
+    if mode == MODE_RULES:
+        return getattr(task, "rules", None)
+    return None
+
+
+def finish_camera_layout(cam: dict, *, session, camera, add_module,
+                         phase3_state, phase3_ribbon_state, task_getter,
+                         animal_getter, behavior_getter, liquid_getter,
+                         session_active, profile: str, quit_rig) -> None:
+    """Fill the camera layout's frames (docs/decisions/0330). Every part only
+    reads state; session and trial actions go through the same Session panel
+    and trial-control callbacks as the classic layout."""
+    from tmaze.core.phase3.spatial_ribbon import marked_trials
+    from tmaze.core.session.session_meta import MODE_PHASE3
+
+    panels = cam["panels"]
+    panel_var = tk.StringVar(value="readouts")
+
+    def show_panel(key: str) -> None:
+        for frame in panels.values():
+            frame.pack_forget()
+        panels[key].pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        panel_var.set(key)
+
+    for key, label in CAMERA_PANELS:
+        btn = ttk.Radiobutton(cam["side_bar"], text=label, value=key,
+                              variable=panel_var, style="Toolbutton",
+                              command=lambda k=key: show_panel(k))
+        btn.pack(side=tk.LEFT, padx=(0, 4))
+        tip(btn, f"rig.panel.{key}")
+    show_panel("readouts")
+
+    def task_mode():
+        task = task_getter()
+        return task.session_mode() if task is not None else None
+
+    def progress():
+        ctrl = task_controller(task_getter())
+        fn = getattr(ctrl, "training_progress", None)
+        return fn() if fn is not None else None
+
+    def limit_hit():
+        ctrl = task_controller(task_getter())
+        fn = getattr(ctrl, "limit_reached", None)
+        return fn() if fn is not None else None
+
+    header = RigHeader(cam["header"], animal_getter=animal_getter,
+                       session_getter=lambda: session, progress_getter=progress,
+                       limit_getter=limit_hit, camera_getter=lambda: camera,
+                       profile=profile, on_quit=quit_rig)
+    header.widget().pack(side=tk.TOP, fill=tk.X)
+    add_module(header)
+
+    center = (_RIG_CFG.lick_index_by_role.get("center") if _RIG_CFG.ok
+              else None)
+    counts = PortCounts(center, liquid_getter=liquid_getter)
+    readouts = RigReadouts(panels["readouts"], mode_getter=task_mode,
+                           state_getter=phase3_state,
+                           behavior_getter=behavior_getter,
+                           progress_getter=progress, counts=counts,
+                           session_getter=lambda: session)
+    readouts.widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+    add_module(readouts)
+
+    if camera is not None:
+        signals = PortSignals(camera.widget(), counts,
+                              session_active=session_active)
+        add_module(signals)
+        shown = ttk.Checkbutton(
+            panels["camera"], text="Center licks / Valve pulses over the preview",
+            variable=signals.shown_var,
+            command=lambda: signals.set_shown(signals.shown_var.get()))
+        shown.pack(side=tk.TOP, anchor="w", padx=6, pady=(6, 0))
+        tip(shown, "rig.port_signals")
+
+    def marks():
+        fn = getattr(session, "marked_trial_indices", None)
+        return marked_trials(fn()) if fn is not None else ()
+
+    def place_ribbon(wide: bool) -> None:
+        w = ribbon.widget()
+        w.pack_forget()
+        # Tk keeps an emptied frame at its last size; give the room back.
+        for key in ("wide", "compact"):
+            cam[key].configure(width=1, height=1)
+        if task_mode() != MODE_PHASE3:
+            return                      # shaping keeps the full-height frame
+        w.pack(in_=cam["wide" if wide else "compact"], side=tk.TOP, fill=tk.X)
+        w.lift()
+
+    ribbon = SpatialRibbonView(cam["body"], state_getter=phase3_ribbon_state,
+                               marks_getter=marks, on_width=place_ribbon,
+                               wide=True)
+    add_module(ribbon)
+    shown_mode = {"mode": object()}
+
+    def follow_mode() -> None:
+        try:
+            mode = task_mode()
+            if mode != shown_mode["mode"]:
+                shown_mode["mode"] = mode
+                place_ribbon(ribbon.wide)
+        except tk.TclError:
+            return
+        except Exception as exc:
+            report_once("ribbon placement", exc)
+        try:
+            cam["body"].after(500, follow_mode)
+        except tk.TclError:
+            pass
+    follow_mode()
+
+    slot = getattr(session, "action_slot", None)
+    if slot is not None:
+        manual = ttk.Button(slot, text="Manual reward",
+                            command=lambda: show_panel("diagnostics"))
+        manual.pack(side=tk.LEFT, padx=(0, 10))
+        tip(manual, "rig.manual_reward")
+        make_bar = cam.get("make_ctrl_bar")
+        if make_bar is not None:
+            make_bar(slot, horizontal=True).widget().pack(side=tk.LEFT)
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    # One controlling window per PC, checked before anything is built
+    # (docs/decisions/0330). Held until the process ends.
+    instance = single_instance.acquire()
+    if instance is None:
+        refuse = tk.Tk()
+        refuse.withdraw()
+        messagebox.showerror(
+            "Experiment Control already running",
+            "Another Experiment Control window is open on this PC. Use that "
+            "window, or close it before starting a new one.", parent=refuse)
+        refuse.destroy()
+        return 1
+    layout = args.layout
+    if layout == LAYOUT_CAMERA and _CAMERA_LAYOUT_ERR is not None:
+        print("[experiment_control] camera layout unavailable "
+              f"({_CAMERA_LAYOUT_ERR}); using the classic layout",
+              file=sys.stderr)
+        layout = LAYOUT_CLASSIC
+    camera_layout = layout == LAYOUT_CAMERA
     # Before any thread starts, so the camera, tracker and encoder threads all
     # stay off the faulty CPU core (docs/decisions/0240).
     pin_off_avoided(label="experiment_control")
     root = tk.Tk()
+    root._tmaze_instance = instance     # keep the lock referenced
+    if camera_layout:
+        try:
+            root.state("zoomed")
+        except tk.TclError:
+            pass
     # Which experimenter's folders and rats this run uses (docs/decisions/0319).
     profile = paths.active_experimenter_profile_name()
     root.title("T-Maze Experiment Control - "
@@ -1024,11 +1226,12 @@ def main() -> int:
                 zone_map = ZoneMap()
         pipeline = MazeStatePipeline(zone_map, MazeStateParams())
 
-    def make_camera(parent):
+    def make_camera(parent, **layout_options):
         # Pass the shared maze pipeline so the Rig view preview can draw zones +
         # the current-zone readout (display-only; the Maze state tab owns editing).
         cam = CameraView(parent, tracker=tracker, pipeline=pipeline,
-                         session_recording=lambda: session_recording(session_ref))
+                         session_recording=lambda: session_recording(session_ref),
+                         **layout_options)
         camera_ref["cam"] = cam
         # Drive the shared pipeline from the camera's off-thread track worker so
         # estimation runs once, at frame rate, off the Tk poll (ADR-0040/0041).
@@ -1216,6 +1419,11 @@ def main() -> int:
     rig_controls_left = root     # tools column; a ScrollPanel in rig_left_col
     rig_controls_right = None    # readouts + Session panel under the camera
     session_slot = None          # bottom of rig_controls_right, reserved first
+    # The camera layout's frames (docs/decisions/0330): header line, action
+    # bar, the camera column, the side column whose panel buttons switch
+    # between readouts, camera controls, rig diagnostics and the behavior
+    # panel, and the two places the spatial ribbon can sit.
+    cam = {}
     for entry in tabs:
         title, factories = entry[0], entry[1]
         # A third element (parallel sub-tab labels) marks a NESTED group: the
@@ -1234,6 +1442,49 @@ def main() -> int:
                 module.widget().pack(side=tk.LEFT, fill=tk.BOTH, expand=True,
                                      padx=2, pady=2)
                 add_module(module)
+            continue
+        if title == "Rig view" and camera_layout:
+            # Packed in priority order: header and action bar keep their rows,
+            # then the wide ribbon, and the camera takes what is left.
+            cam["header"] = ttk.Frame(tab)
+            cam["header"].pack(side=tk.TOP, fill=tk.X, padx=4, pady=(2, 2))
+            ttk.Separator(tab).pack(side=tk.TOP, fill=tk.X)
+            session_slot = ttk.Frame(tab)
+            session_slot.pack(side=tk.BOTTOM, fill=tk.X)
+            ttk.Separator(tab).pack(side=tk.BOTTOM, fill=tk.X)
+            body = ttk.Frame(tab)
+            body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+            cam["body"] = body
+            cam["wide"] = ttk.Frame(body)
+            cam["wide"].pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(2, 2))
+            upper = ttk.Frame(body)
+            upper.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+            cam_col = ttk.Frame(upper)
+            cam_col.pack(side=tk.LEFT, fill=tk.Y)
+            side = ttk.Frame(upper)
+            side.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 4))
+            cam["side_bar"] = ttk.Frame(side)
+            cam["side_bar"].pack(side=tk.TOP, fill=tk.X, pady=(2, 0))
+            cam["compact"] = ttk.Frame(side)
+            cam["compact"].pack(side=tk.BOTTOM, fill=tk.X, pady=(2, 2))
+            area = ttk.Frame(side)
+            area.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+            cam["panels"] = {k: ttk.Frame(area) for k in (
+                "readouts", "camera", "diagnostics", "behavior")}
+            diag = ScrollPanel(cam["panels"]["diagnostics"])
+            diag.widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+            rig_controls_left = diag.inner
+            schematic_factory, camera_factory = factories
+            module = schematic_factory(diag.inner)
+            module.widget().pack(side=tk.TOP, anchor="w", padx=2, pady=2)
+            add_module(module)
+            preview_max_w = max(480, root.winfo_screenwidth()
+                                - CAMERA_SIDE_MIN_W - 40)
+            module = camera_factory(cam_col, controls_parent=cam["panels"]["camera"],
+                                    preview_max_w=preview_max_w, show_zones=False)
+            module.widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True,
+                                 padx=2, pady=2)
+            add_module(module)
             continue
         if title == "Rig view":
             toolbar = ttk.Frame(tab)
@@ -1353,7 +1604,7 @@ def main() -> int:
     # read-only consumer of the shared tracker + camera; registered as a module
     # so it gets each serial line (to reset on a MODE switch) and close().
     if (tracker is not None and BehaviorView is not None
-            and rig_controls_right is not None):
+            and (rig_controls_right is not None or camera_layout)):
         # ``phase3_state`` (the published-snapshot getter) is defined at the top
         # of main() so the Metrics tab can share it (docs/decisions/0050/0114).
         # The Phase 3 session line is driven by the Session panel's Start/Stop
@@ -1367,17 +1618,23 @@ def main() -> int:
         # (docs/decisions/0058): ribbon + behavior stack in a LEFT sub-column, the
         # button bar sits in a RIGHT sub-column of the same height. The Session
         # panel stays pinned to the bottom of the column (built after this block).
-        upper = ttk.Frame(rig_controls_right)
-        upper.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        left_col = ttk.Frame(upper)
-        left_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        # The camera layout keeps the full panel (and its accumulation, which
+        # the summary reads) behind its own side-panel button.
+        if camera_layout:
+            upper = None
+            left_col = cam["panels"]["behavior"]
+        else:
+            upper = ttk.Frame(rig_controls_right)
+            upper.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+            left_col = ttk.Frame(upper)
+            left_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         # Trial ribbon at the TOP of the left sub-column (above the behavior
         # readout): the same strip as the Phase 3 tab, so the current/upcoming
         # trials are visible on the default Rig view during a run (docs/decisions/
         # 0057). It self-polls the preview or live table (pull mode) since the Rig view
         # has no Phase 3 poll; registered as a module so its self-poll is cancelled
         # on exit.
-        if TrialRibbonView is not None:
+        if TrialRibbonView is not None and not camera_layout:
             # Scrollable on the Rig view so the operator can scroll back/forward
             # through the whole plan during a run (auto-follows the current trial
             # until scrolled away). The Phase 3 tab keeps the fixed window next to
@@ -1454,12 +1711,21 @@ def main() -> int:
                 # docs/decisions/0137). See probe_blocks.py.
                 "probe": _p3_call("toggle_probe_armed"),
             }
-            ctrl_bar = TrialControlBar(
-                upper, callbacks=controls, state_getter=phase3_state,
-                paused_getter=_paused, pause_available=_rules_pausable,
-                probe_override_allowed=_p3_call("probe_override_allowed"))
-            ctrl_bar.widget().pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 4), pady=4)
-            add_module(ctrl_bar)
+            def make_ctrl_bar(parent, horizontal=False):
+                bar = TrialControlBar(
+                    parent, callbacks=controls, state_getter=phase3_state,
+                    paused_getter=_paused, pause_available=_rules_pausable,
+                    probe_override_allowed=_p3_call("probe_override_allowed"),
+                    horizontal=horizontal)
+                add_module(bar)
+                return bar
+            if camera_layout:
+                # Built into the Session action bar once it exists.
+                cam["make_ctrl_bar"] = make_ctrl_bar
+            else:
+                ctrl_bar = make_ctrl_bar(upper)
+                ctrl_bar.widget().pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 4),
+                                       pady=4)
 
     # Session start/stop panel: in the slot reserved at the bottom of the right
     # column, under the behavior readout, so it keeps its rows whatever the
@@ -1497,7 +1763,7 @@ def main() -> int:
             behavior_summary=behavior_summary, config_inputs=config_inputs,
             finish_behavior=getattr(behavior_ref.get("behavior"), "finish_phase3", None),
             drain_serial=client.drain_through,
-            dispatcher=dispatcher_ref.get("disp"),
+            dispatcher=dispatcher_ref.get("disp"), bar=camera_layout,
             **session_task_wiring(task_ref.get("task")))
         rules = getattr(task_ref.get("task"), "rules", None)
         if rules is not None:
@@ -1509,6 +1775,19 @@ def main() -> int:
         add_module(session)
         # Expose the session clock to the behavior panel's Phase 3 line (ADR-0060).
         session_ref["session"] = session
+
+    if camera_layout:
+        finish_camera_layout(
+            cam, session=session_ref.get("session"),
+            camera=camera_ref.get("cam"), add_module=add_module,
+            phase3_state=phase3_state, phase3_ribbon_state=phase3_ribbon_state,
+            task_getter=lambda: task_ref.get("task"),
+            animal_getter=task_animal_id,
+            behavior_getter=lambda: (
+                behavior_ref["behavior"].behavior_summary()
+                if behavior_ref.get("behavior") is not None else None),
+            liquid_getter=active_liquid, session_active=session_active,
+            profile=profile or "", quit_rig=quit_rig)
 
     root.protocol("WM_DELETE_WINDOW", on_close)
 

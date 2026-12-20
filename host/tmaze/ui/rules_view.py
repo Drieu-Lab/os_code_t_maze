@@ -659,6 +659,24 @@ class RulesControlView(VisionActuator):
                 return None
             return dict(self._limit.reached)
 
+    def training_progress(self) -> Optional[dict]:
+        """Read-only progress toward the recording's limit for the Rig view
+        header (docs/decisions/0330): counted rewards, training and paused
+        seconds and the limits; None while no recording runs."""
+        with self._log_lock:
+            if not self._session_id or self._limit.clock is None:
+                return None
+            cutoff = self._stop_at
+            now = cutoff["mono"] if cutoff else time.monotonic()
+            cfg = self._limit.cfg
+            return {"unit": "events", "count": int(self._limit.rewards),
+                    "max_count": None if cfg is None else cfg.max_rewards,
+                    "training_s": self._limit.elapsed_s(now),
+                    "paused_s": self._limit.paused_s(now),
+                    "max_minutes": None if cfg is None else cfg.max_minutes,
+                    "benchmark": (dict(self._session_benchmark)
+                                  if self._session_benchmark else None)}
+
     def summary_inputs(self, ctx) -> dict:
         with self._log_lock:
             first = self._session_first_pulses

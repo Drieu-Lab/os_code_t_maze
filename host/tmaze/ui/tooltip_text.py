@@ -951,6 +951,64 @@ TIPS: Dict[str, Entry] = {
     "tracker.cluster_hist_min": "When merging fragments, the fraction of a blob's "
                                 "pixels that must be colours the model has seen for "
                                 "it to join the cluster (0 = spatial-only merge).",
+
+    # Camera-led Rig view (--layout camera; docs/decisions/0330).
+    "rig.clock": "Training time since Start against the session's time limit. "
+                 "Paused time is not counted and is shown separately.",
+    "rig.center_licks": "Detections by the center lick sensor since this "
+                        "session's Start. Not a measure of intake.",
+    "rig.valve_pulses": "Pulses the board reported for the center reward valve "
+                        "(R2) since this session's Start, each counted once. "
+                        "This does not confirm liquid delivery.",
+    "rig.port_signals": "Show or hide the Center licks and Valve pulses "
+                        "counters over the camera preview. Display only.",
+    "rig.panel.readouts": "Choice performance (cued) or reward acquisition "
+                          "(shaping) for the current session.",
+    "rig.panel.camera": "Camera status, video format and output folder, zones, "
+                        "landmarks and undistortion.",
+    "rig.panel.diagnostics": "The rig schematic, solenoid test, reward and "
+                             "lick counts, training mode and the speaker test.",
+    "rig.panel.behavior": "The full behavior panel, including the Phase 2a "
+                          "count and the intervention lines.",
+    "rig.manual_reward": "Open Rig diagnostics, where the solenoid test "
+                         "delivers a manual reward. Nothing is sent by this "
+                         "button.",
+    "rig.fig.completed": "Scored trials this session, probe trials included.",
+    "rig.fig.overall": "Correct over normal scored trials (not probe or "
+                       "corrective-block trials) since Start.",
+    "rig.fig.recent": "Correct over the most recent normal scored trials.",
+    "rig.fig.limit": "Normal scored trials toward the session cap. Probe "
+                     "trials run on top and are not counted.",
+    "rig.bycue": "Accuracy per cue over normal scored trials: percent, then "
+                 "correct / scored.",
+    "rig.exc.stem": "Outbound trips this session that went out via the "
+                    "central stem, counted once per trip over all excursions, "
+                    "so it can exceed the scored-trial count.",
+    "rig.exc.nonstem": "Outbound trips that reached a choice arm without "
+                       "using the stem (credit denied).",
+    "rig.exc.through": "Stem-compliance: the share of outbound trips that went "
+                       "via the stem.",
+    "rig.exc.run": "Current run of choices to the same side, and the longest "
+                   "this session.",
+    "rig.exc.rate": "Stem-gated trips per minute of active time.",
+    "rig.exc.distance": "Distance run this session from the smoothed centroid "
+                        "and the rig scale; untracked stretches not counted. "
+                        "A dash means no scale.",
+    "rig.water": "Estimated from the board's reward reports and the reward "
+                 "calibration, since this session's Start. Not measured "
+                 "intake.",
+    "rig.probe": "The probe's draw window, the drawn trial, the trial that "
+                 "started it (reward withheld) and the follow-up trials.",
+    "ribbon.width": "Switch between 21 trials under the camera and 11 trials "
+                    "in the side column. The trial you selected stays in view.",
+    "ribbon.current": "Return to following the trial in progress.",
+    "ribbon.probe": "Jump to the probe: its start if it has fired, else its "
+                    "drawn trial.",
+    "ribbon.reveal": "Untick to hide the cue and target of the current and "
+                     "upcoming trials while you watch.",
+    "ribbon.grid": "Ring: cued side. Dot: chosen side. Tick or cross: the "
+                   "score. Dashed rings and '?' are provisional. Click a "
+                   "column for its details.",
 }
 
 

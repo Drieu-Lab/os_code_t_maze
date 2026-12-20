@@ -26,6 +26,11 @@ REM       start_rig.bat --profile GY
 REM       start_rig.bat --profile GY COM5
 REM   Without --profile the rig uses the shared folders and shows "No profile".
 REM
+REM   Choose the Rig view layout for this run (docs/decisions/0330); the
+REM   default is the familiar "classic" layout:
+REM       start_rig.bat --layout camera
+REM       start_rig.bat --profile GY --layout camera COM5
+REM
 REM   Launcher + external conda activation rationale: see docs/decisions/0004
 REM ============================================================================
 
@@ -35,8 +40,23 @@ cd /d "%~dp0"
 REM A profile only ever comes from this command line, never from the shell.
 set "TMAZE_EXPERIMENTER_PROFILE="
 set "RIG_PORT="
+set "RIG_LAYOUT=classic"
 :parse_args
 if "%~1"=="" goto args_done
+if /i "%~1"=="--layout" (
+    if /i not "%~2"=="classic" if /i not "%~2"=="camera" (
+        echo.
+        echo ERROR: --layout must be classic or camera, e.g. --layout camera
+        echo.
+        pause
+        exit /b 1
+    )
+    set "RIG_LAYOUT=classic"
+    if /i "%~2"=="camera" set "RIG_LAYOUT=camera"
+    shift
+    shift
+    goto parse_args
+)
 if /i "%~1"=="--profile" (
     if "%~2"=="" (
         echo.
@@ -125,6 +145,6 @@ timeout /t 2 /nobreak >nul
 
 REM start "Maze GUI"   python -m tmaze.ui.maze_gui
 start "Lick Tuner" python -X rigsid=%RIG_SID% -m tmaze.ui.lick_tuner
-start "Experiment Control" python -X rigsid=%RIG_SID% -m tmaze.ui.experiment_control
+start "Experiment Control" python -X rigsid=%RIG_SID% -m tmaze.ui.experiment_control --layout %RIG_LAYOUT%
 
 endlocal

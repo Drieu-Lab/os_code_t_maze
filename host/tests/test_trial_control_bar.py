@@ -99,6 +99,23 @@ class TestTrialControlBarEnable(unittest.TestCase):
         self.assertEqual(self._btn_state("skip"), "disabled")
         self.assertEqual(self._btn_state("extend"), "disabled")
 
+    def test_horizontal_bar_has_the_same_buttons_pause_last(self):
+        """ADR-0330: the camera layout's action bar uses the same buttons and
+        enable rules in one row, Pause last beside Stop."""
+        row = TrialControlBar(
+            self.root, callbacks={k: (lambda: None) for k in self.bar._buttons},
+            state_getter=lambda: self._snap, paused_getter=lambda: True,
+            poll_ms=10_000_000, horizontal=True)
+        self.addCleanup(row.close)
+        self.assertEqual(set(row._buttons), set(self.bar._buttons))
+        columns = {k: int(b.grid_info()["column"]) for k, b in row._buttons.items()}
+        self.assertEqual(max(columns, key=columns.get), "pause")
+        self.assertEqual({int(b.grid_info()["row"]) for b in row._buttons.values()},
+                         {0})
+        row._refresh()
+        self.assertEqual(str(row._buttons["skip"].cget("state")), "normal")
+        self.assertEqual(row._buttons["pause"].cget("text"), "Resume")
+
 
 if __name__ == "__main__":
     unittest.main()

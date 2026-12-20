@@ -3604,6 +3604,23 @@ class Phase3ControlView(VisionActuator):
     def limit_reached(self) -> Optional[dict]:
         return self.cap_reached()
 
+    def training_progress(self) -> Optional[dict]:
+        """Read-only progress toward the session cap for the Rig view header
+        (docs/decisions/0330): normal scored trials (probe trials run on top,
+        ADR-0205), training and paused seconds, and the armed limits; None
+        until a session's clock runs."""
+        st = self._clock_status()
+        if st is None:
+            return None
+        try:
+            cap = self.resolved_session_cap()
+        except Exception:
+            cap = {"enabled": False, "max_trials": 0, "max_minutes": 0.0}
+        return {"unit": "trials", "count": int(self._cap_scored),
+                "max_count": cap["max_trials"] if cap["enabled"] else None,
+                "training_s": st.training_s, "paused_s": st.paused_s,
+                "max_minutes": cap["max_minutes"] if cap["enabled"] else None}
+
     def _session_cap_block(self) -> dict:
         """The summary's ``session_cap`` block: the armed cap plus the limit
         that fired, or None when the operator stopped first (ADR-0190)."""

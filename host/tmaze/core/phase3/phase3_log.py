@@ -369,6 +369,8 @@ class Phase3StateSnapshot:
     # (0 = not yet), for the Task tab's probe-start line (docs/decisions/0233).
     probe_start_trials: Tuple[int, ...] = ()
     probe_fired_trials: Tuple[int, ...] = ()
+    # Each window's configured 1-based (start, end) draw range, for display.
+    probe_windows: Tuple[Tuple[int, int], ...] = ()
     # Whether the return-arm cue is played this run (CueParams.return_enabled). The
     # planned return-cue columns are always generated/recorded, so panels use this
     # to suppress the return-cue readout when it is off (nothing is actually cued).
@@ -1085,6 +1087,7 @@ class Phase3Log:
             probe_armed=seq.probe_armed,
             probe_start_trials=seq.probe_start_trials,
             probe_fired_trials=seq.probe_fired_trials,
+            probe_windows=seq.probe_windows,
             return_enabled=self.return_enabled,
             intervention_next=seq.intervention_will_continue(),
             probe_upcoming=seq.probe_upcoming(),

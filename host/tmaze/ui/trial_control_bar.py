@@ -72,7 +72,8 @@ class TrialControlBar:
                  pause_available: Optional[Callable[[], bool]] = None,
                  probe_override_allowed: Optional[Callable[[], bool]] = None,
                  poll_ms: int = POLL_INTERVAL_MS,
-                 text: str = "Trial controls"):
+                 text: str = "Trial controls",
+                 horizontal: bool = False):
         self._callbacks = callbacks
         self._state_getter = state_getter
         self._paused_getter = paused_getter
@@ -84,17 +85,31 @@ class TrialControlBar:
         self._closed = False
         self._job: Optional[str] = None
 
-        self._frame = ttk.LabelFrame(parent, text=text)
+        # The camera-led Rig view lays the same buttons out in a row in its
+        # action bar, Pause last beside Stop (docs/decisions/0330).
+        if horizontal:
+            self._frame = ttk.Frame(parent)
+        else:
+            self._frame = ttk.LabelFrame(parent, text=text)
         tip(self._frame, "phase3.controls")
         self._buttons: Dict[str, ttk.Button] = {}
-        for row, (key, label, tkey) in enumerate(_BUTTONS):
+        order = sorted(_BUTTONS, key=lambda b: b[0] == "pause") if horizontal \
+            else _BUTTONS
+        for row, (key, label, tkey) in enumerate(order):
             b = ttk.Button(self._frame, text=label, width=12,
                            command=self._make_handler(key))
-            b.grid(row=row, column=0, sticky="ew", padx=6,
-                   pady=(6 if row == 0 else 3, 3))
+            if horizontal:
+                b.configure(width=len("Start debias block") if key in (
+                    "debias", "alt") else len("Disable probes") if key == "probe"
+                    else 10)
+                b.grid(row=0, column=row, padx=2)
+            else:
+                b.grid(row=row, column=0, sticky="ew", padx=6,
+                       pady=(6 if row == 0 else 3, 3))
             tip(b, tkey)
             self._buttons[key] = b
-        self._frame.columnconfigure(0, weight=1)
+        if not horizontal:
+            self._frame.columnconfigure(0, weight=1)
 
         self._schedule_poll()
 

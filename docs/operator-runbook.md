@@ -422,6 +422,42 @@ Then open the **Records Manager** from your records shortcut
    ```
 7. Optional, overnight: **Run DLC**. It refuses to run while the rig GUI is open.
 
+## Camera layout (optional)
+
+`start_rig.bat --profile <initials> --layout camera` opens the same Experiment
+Control with a camera-led Rig view ([ADR-0330](decisions/0330-camera-led-rig-view.md)).
+The tasks, sessions, records and Quit rig are the same as the usual layout; only
+where things sit differs. The layout is fixed until the window closes.
+
+- **Top line:** the rat, mode and stage, your profile, trainer and Start time,
+  the session state in the middle (red for a fault or a reached limit),
+  behavior and video saving, and training time against the limit.
+- **Camera:** the whole field. **Center licks** and **Valve pulses** in its
+  bottom corners count licks on the center port and center valve pulses from
+  Start to Stop (they keep the last session's numbers until the next Start);
+  they are signal checks, not water intake. Untick them under
+  **Camera & tracking**. Hand rewards or valve tests between sessions are not
+  counted.
+- **Session limit:** the red "Limit reached" in the top line replaces the
+  blinking banner of the usual layout's maze schematic.
+- **Side buttons:** **Readouts** (the figures), **Camera & tracking** (camera
+  status, recording format, zones, calibration), **Rig diagnostics** (the maze
+  schematic, **Solenoid test**, reward and lick counts, **Training mode**,
+  audio cue test) and **Behavior detail** (the full behavior panel). The
+  checklist steps that say "Rig view" for these tools are under
+  **Rig diagnostics**. **Manual reward** in the bottom bar opens it; it sends
+  nothing by itself.
+- **Trial ribbon** (cued sessions): one column per trial, numbered as in the
+  trial CSV. Right is the upper row, left the lower; the ring is the cued side,
+  the dot the rat's choice. Dashed or "?" marks are not final yet. Click a
+  trial for its details. **Current** returns to the running trial;
+  **Compact** moves the ribbon into the side column for a larger camera.
+- **Bottom bar:** Mark moment, Notes, Rig note, the status line, Manual
+  reward, the trial controls with **Pause** last, and **Start session** /
+  **Stop session** at the right.
+
+Only one Experiment Control can run on a PC; a second one refuses to open.
+
 ## Warnings and refusals
 
 | You see | What to do |

@@ -535,6 +535,12 @@ class TrialSequence:
         return self._probe.start_trials if self._probe is not None else ()
 
     @property
+    def probe_windows(self) -> Tuple[Tuple[int, int], ...]:
+        """The configured 1-based ``(start, end)`` draw window of each probe;
+        empty when probe blocks were not built this run."""
+        return tuple(self._probe.cfg.windows) if self._probe is not None else ()
+
+    @property
     def probe_fired_trials(self) -> Tuple[int, ...]:
         """Per window, the 1-based trial its probe fired on (0 = not fired);
         empty when probe blocks were not built this run."""

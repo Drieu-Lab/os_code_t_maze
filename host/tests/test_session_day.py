@@ -712,6 +712,49 @@ class SessionDay(presets._Harness):
         self.assertEqual(self.session._mark_var.get(), "")
         self.assertEqual(self.session._notes_btn.cget("text"), "Notes...")
 
+    def test_camera_layout_reads_the_running_session(self):
+        """ADR-0330: the header, ribbon marks and trial-limit figure read the
+        same session and Phase 3 controller the classic layout drives."""
+        self._prepare()
+        self.assertIsNone(self.phase3.training_progress())
+        self.assertFalse(self.session.header_state()["active"])
+        self._start_session()
+        hs = self.session.header_state()
+        self.assertTrue(hs["active"])
+        self.assertIsNotNone(hs["start_ts"])
+        self.assertEqual((hs["paused"], hs["faults"]), (False, []))
+        cap = self.phase3.resolved_session_cap()
+        progress = self.phase3.training_progress()
+        self.assertEqual((progress["unit"], progress["count"]), ("trials", 0))
+        self.assertEqual(progress["max_count"],
+                         cap["max_trials"] if cap["enabled"] else None)
+        self._run_correct_trial()
+        self._settle()
+        self.assertEqual(self.phase3.training_progress()["count"], 1)
+        self._mark_button().invoke()
+        self.assertEqual(self.session.marked_trial_indices(),
+                         [self.phase3.current_trial_index()])
+        self._stop()
+        hs = self.session.header_state()
+        self.assertFalse(hs["active"])
+        self.assertIsNotNone(hs["stop_ts"])
+
+    def test_bar_arrangement_keeps_the_same_start_button(self):
+        """ADR-0330: the camera layout re-grids the same panel; Start/Stop
+        stays one button with the same command, at the bar's right end."""
+        bar = session_controller.SessionControlView(
+            self.root, camera=self.camera, phase3=self.phase3,
+            send=lambda _cmd: None, recordings_root=self.recordings,
+            animal_id=lambda: "600", ask_weight=lambda _animal: None,
+            confirm=lambda _title, _message: True, bar=True)
+        self.addCleanup(bar.close)
+        self.assertIsNone(self.session.action_slot)
+        self.assertIsNotNone(bar.action_slot)
+        info = bar._start_btn.grid_info()
+        self.assertEqual((int(info["row"]), int(info["column"])), (0, 3))
+        self.assertIn("_on_toggle", str(bar._start_btn.cget("command")))
+        self.assertEqual(int(bar.action_slot.grid_info()["column"]), 2)
+
     def test_replay_movement_after_stop(self):
         self._prepare()
         folder = self._start_session()

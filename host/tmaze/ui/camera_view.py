@@ -407,9 +407,18 @@ class CameraView:
     _writing_params: "Optional[_RecParams]" = None   # encode thread: files open for these
 
     def __init__(self, parent: tk.Misc, tracker=None, pipeline=None,
-                 session_recording: Optional[Callable[[], bool]] = None):
+                 session_recording: Optional[Callable[[], bool]] = None,
+                 controls_parent: Optional[tk.Misc] = None,
+                 preview_max_w: int = PREVIEW_MAX_W,
+                 show_zones: bool = True):
         self._parent = parent
         self.frame = ttk.Frame(parent)
+        # The camera-led Rig view builds the status, recording and calibration
+        # rows into its Camera & tracking panel and lets the preview grow
+        # (docs/decisions/0330); the familiar layout keeps them under the image.
+        self._controls_parent = controls_parent
+        self._preview_max_w = preview_max_w
+        self._show_zones_default = show_zones
         # Whether the Session panel is recording; its Record video box is then
         # the only video control (ADR-0321).
         self._session_recording = session_recording or (lambda: False)
@@ -525,7 +534,7 @@ class CameraView:
         self._warned_still_recording = False
 
         self._photo = None  # keep a reference so Tk doesn't GC the preview image
-        self._preview_w = PREVIEW_MAX_W
+        self._preview_w = min(preview_max_w, PREVIEW_MAX_W)   # grows into room
 
         # If a hard dependency is missing, show why and stop here (no threads).
         missing = self._missing_dependency()
@@ -820,8 +829,12 @@ class CameraView:
         # cutting off the status line and recording controls
         # (docs/decisions/0329).
         self._preview = ttk.Label(self.frame, anchor="center")
-        footer = ttk.Frame(self.frame)
-        footer.pack(side=tk.BOTTOM, fill=tk.X)
+        if self._controls_parent is not None:
+            footer = ttk.Frame(self._controls_parent)
+            footer.pack(side=tk.TOP, fill=tk.X)
+        else:
+            footer = ttk.Frame(self.frame)
+            footer.pack(side=tk.BOTTOM, fill=tk.X)
         self._preview.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=4, pady=4)
 
         # Status line (connection + counters).
@@ -895,7 +908,7 @@ class CameraView:
         # pipeline; landmarks need the tracker. Zones default ON (the request),
         # landmarks default OFF. The persistent "Zone: <name>" readout is separate
         # (always shown while tracking is on, regardless of the Zones checkbox).
-        self._show_zones_var = tk.BooleanVar(value=True)
+        self._show_zones_var = tk.BooleanVar(value=self._show_zones_default)
         self._show_landmarks_var = tk.BooleanVar(value=False)
         if self._pipeline is not None:
             zones_cb = ttk.Checkbutton(calib_row, text="Zones",
@@ -1108,7 +1121,7 @@ class CameraView:
             return self._preview_w
         fit = int((shown - (wanted - self._photo.height())) * w / h)
         width = fit if shown < wanted else max(self._preview_w, fit)
-        self._preview_w = max(PREVIEW_MIN_W, min(PREVIEW_MAX_W, width))
+        self._preview_w = max(PREVIEW_MIN_W, min(self._preview_max_w, width))
         return self._preview_w
 
     def _current_zone_substate(self) -> Tuple[Optional[str], Optional[str]]:

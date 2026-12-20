@@ -329,8 +329,13 @@ class SessionControlView:
                  session_mode: Optional[Callable[[], str]] = None,
                  drain_serial: Optional[Callable[[float], None]] = None,
                  finish_behavior: Optional[Callable[[float], None]] = None,
-                 confirm: Optional[Callable[[str, str], bool]] = None):
+                 confirm: Optional[Callable[[str, str], bool]] = None,
+                 bar: bool = False):
         self._parent = parent
+        # The camera-led Rig view arranges this panel as its bottom action bar
+        # (docs/decisions/0330); same widgets and callbacks, other grid cells.
+        self._bar = bar
+        self.action_slot: Optional[ttk.Frame] = None
         self._camera = camera
         self._phase3 = phase3
         # Rules Shaping sessions (docs/decisions/0245). ``rules`` is the Rules
@@ -395,10 +400,10 @@ class SessionControlView:
         # A titled panel matching the other Rig-view bottom-strip controls
         # (Training mode / Solenoid test / ...), placed in the right column under
         # the behavior readout; see docs/decisions/0048.
-        self.frame = ttk.LabelFrame(
+        self.frame = (ttk.Frame(parent) if bar else ttk.LabelFrame(
             parent,
             text=("Session  -  start/stop recording everything "
-                  "(camera + task) under one id"))
+                  "(camera + task) under one id")))
         self._closed = False
 
         self._active = False
@@ -606,6 +611,39 @@ class SessionControlView:
         """Whether a session is recording (the mode bar locks Free Roam while
         it is; docs/decisions/0239)."""
         return self._active
+
+    def marked_trial_indices(self) -> list:
+        """0-based trial indices of the operator's notes (not automatic
+        events) in the note log, for the ribbon's mark dots
+        (docs/decisions/0330)."""
+        return [e.trial_index for e in self._notelog.entries()
+                if not e.is_auto() and e.trial_index is not None]
+
+    def header_state(self) -> dict:
+        """Read-only facts for the camera-led Rig view header
+        (docs/decisions/0330): what is recording or would be, who and what
+        stage, the Start/Stop wall times, pause and current fault kinds. Tk
+        thread; reports nothing and changes nothing."""
+        choices = self._display_choices()
+        paused = False
+        if self._active:
+            try:
+                paused = bool(self._session_task().is_paused())
+            except Exception:
+                paused = False
+        try:
+            trainer = self._trainer_var.get().strip()
+            stage = self._stage_var.get().strip()
+        except tk.TclError:
+            trainer, stage = "", ""
+        timing = self.session_timing()
+        return {"active": self._active, "stopping": self.is_stopping(),
+                "session_id": self._session_id, "mode": self._display_mode(),
+                "trainer": trainer, "stage": stage, "bench": choices.bench,
+                "save": choices.save, "video": choices.video,
+                "start_ts": timing.start_ts, "stop_ts": timing.stop_ts,
+                "paused": paused,
+                "faults": sorted(self._fault_kinds) if self._active else []}
 
     def command_permission(self):
         """Check the selected run at the socket, without touching widgets."""
@@ -1221,7 +1259,7 @@ class SessionControlView:
                     text, colour = self._reset_notice, _NOTICE_BG
                 if text:
                     self._bench_banner.configure(text=text, bg=colour)
-                    self._bench_banner.grid(row=4, column=0, columnspan=3,
+                    self._bench_banner.grid(row=4, column=0, columnspan=4,
                                             sticky="we", padx=6, pady=(0, 4))
                 else:
                     self._bench_banner.grid_remove()
@@ -1489,9 +1527,9 @@ class SessionControlView:
                                      style=SESSION_BUTTON_STYLE,
                                      command=self._on_toggle)
         self._start_btn.grid(row=0, column=0, sticky="w", padx=6, pady=4)
-        ttk.Label(root, text="(animal id from the Task tab)",
-                  font=("TkDefaultFont", 8)).grid(
-            row=0, column=1, sticky="w", padx=(4, 6), pady=4)
+        id_hint = ttk.Label(root, text="(animal id from the Task tab)",
+                            font=("TkDefaultFont", 8))
+        id_hint.grid(row=0, column=1, sticky="w", padx=(4, 6), pady=4)
         # A popup for operator notes rather than an inline box: the Rig view is
         # already at the monitor's full height, so the notes UI must add no rows
         # (docs/decisions/0073/0074). Notes are timestamped entries folded into
@@ -1517,8 +1555,9 @@ class SessionControlView:
                   font=("TkDefaultFont", 8)).pack(side="left", padx=(6, 0))
 
         self._status_var = tk.StringVar(value="session: off")
-        ttk.Label(root, textvariable=self._status_var, anchor="w",
-                  wraplength=360, justify="left").grid(
+        status_lbl = ttk.Label(root, textvariable=self._status_var, anchor="w",
+                               wraplength=360, justify="left")
+        status_lbl.grid(
             row=1, column=0, columnspan=3, sticky="w", padx=6, pady=(0, 4))
 
         # Sticky metadata row (trainer + auto-derived stage with an optional
@@ -1581,6 +1620,25 @@ class SessionControlView:
         self._bench_banner = tk.Label(
             root, bg=_BENCH_BG, font=("TkDefaultFont", 9, "bold"),
             anchor="w", justify="left", wraplength=360, text="")
+        if self._bar:
+            # Action bar: notes on the left, the status in the stretch, then
+            # the owner's slot (manual reward, trial controls) and Start/Stop at
+            # the right edge; the sticky settings fill the row below. The
+            # header shows the animal, so the id hint is dropped.
+            id_hint.grid_remove()
+            notes_box.grid(row=0, column=0, sticky="w", padx=6, pady=4)
+            status_lbl.configure(wraplength=560)
+            status_lbl.grid(row=0, column=1, columnspan=1, sticky="w",
+                            padx=6, pady=4)
+            self.action_slot = ttk.Frame(root)
+            self.action_slot.grid(row=0, column=2, sticky="e", padx=4, pady=4)
+            self._start_btn.grid(row=0, column=3, sticky="e", padx=6, pady=4)
+            meta.grid(row=1, column=0, columnspan=1, sticky="w", padx=6,
+                      pady=(0, 4))
+            storage.grid(row=1, column=1, columnspan=3, sticky="w", padx=6,
+                         pady=(0, 4))
+            self._bench_banner.configure(wraplength=1200)
+            root.columnconfigure(1, weight=1)
         self._refresh_bench_banner()
         self._refresh_mode_readout()
         self._update_disk_free()

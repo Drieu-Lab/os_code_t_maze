@@ -4099,6 +4099,23 @@ class SessionRulesWiringTest(unittest.TestCase):
         self._assert_clean_audit()
         self.assertIsNone(self.rules.limit_reached())   # no recording now
 
+    def test_training_progress_counts_limit_events(self):
+        """ADR-0330: the camera layout's limit figure reads the same count
+        the limit uses; top-ups are not events, and nothing shows between
+        recordings."""
+        self._use_limit(max_rewards=3, max_minutes=45)
+        self._ready()
+        self.assertIsNone(self.rules.training_progress())
+        self.session._start_session()
+        self._rule_reward()
+        self._rule_reward(reason="topup")
+        p = self.rules.training_progress()
+        self.assertEqual((p["unit"], p["count"], p["max_count"], p["max_minutes"]),
+                         ("events", 1, 3, 45))
+        self.assertGreaterEqual(p["training_s"], 0.0)
+        self.session._stop_session()
+        self.assertIsNone(self.rules.training_progress())
+
     def test_topups_and_rewards_before_start_do_not_count(self):
         self._use_limit(max_rewards=2)
         self._ready()

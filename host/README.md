@@ -122,6 +122,7 @@ and Tk. Each module's docstring has the details.
 | `debias.py`, `alternation.py`, `probe_blocks.py`, `intervention_stack.py` | Closed-loop side-bias and alternation corrections, unrewarded probe blocks, and how they combine (ADR-0115, 0134). |
 | `session_cap.py` | The session cap and the daily-water reward rule (ADR-0190, 0191); the limit check itself is the shared `core/session/session_limit.py`. |
 | `phase3_stats.py`, `phase3_traces.py`, `phase3_ribbon.py`, `trace_viewport.py` | Live stats, Metrics-tab traces, the trial ribbon, and the zoomable time window (ADR-0051, 0052, 0114, 0116). |
+| `spatial_ribbon.py` | The camera layout's spatial ribbon: trial columns, the visible window, probe status and marked trials, as plain data (ADR-0330). |
 | `bundle_format.py` | The bundle's self-describing data contract, `config/format.json`. |
 
 | `core/session/` | What it is for |
@@ -134,6 +135,7 @@ and Tk. Each module's docstring has the details.
 | `session_plan.py` | Prepares the plan for preview, execution and recording from the procedure, animal assignment, port contents, calibration and session differences; checks shared edits separately (ADR-0289, 0293–0294). |
 | `session_preview.py` | Owns temporary edits, usual/proposed values and the upcoming cued schedule for both views; clears the draft on selection change or Stop (ADR-0291). |
 | `plan_record.py` | Packages one preview and its exact inputs for recording; checks a saved v3 plan against its own copies, independently of later trial changes (ADR-0292). |
+| `rig_readouts.py`, `port_counts.py` | The camera layout's header, readout and water text from existing calculations, and the Center licks / Valve pulses counts from serial lines (ADR-0330). |
 | `session_limit.py` | The task-neutral session-limit check (a count or minutes, either may be blank), the `m:ss` clock text and the countdown token (ADR-0190, 0264). |
 | `task_interface.py`, `task_summary.py` | The one list of what the Session panel asks a task tab, the "no task" stand-in, and each task's summary inputs (ADR-0265). |
 | `session_serial.py` | Naming of the per-session serial capture (ADR-0178). |
@@ -186,6 +188,7 @@ and Tk. Each module's docstring has the details.
 | `rig_logger.py` | Optional standalone full-stream backup log. |
 | `rig_process.py` | Quit rig: finds and closes what `start_rig.bat` opened (ADR-0016). |
 | `cpu_affinity.py` | Pins a rig process off the faulty CPU core at start-up (ADR-0240). |
+| `single_instance.py` | Refuses a second Experiment Control on the same PC (named Windows mutex; ADR-0330). |
 | `vision_actuator.py` | Shared worker, gate transitions and recording-only command permission (ADR-0043, 0287, 0297, 0299). |
 | `dlc_head_client.py` | Match DLC-Live answers to the frame and grab time of the submitted crop (ADR-0224, 0299). |
 | `derivatives_io.py` | Reads and writes the derived-data folder (ADR-0226). |
@@ -218,6 +221,7 @@ and Tk. Each module's docstring has the details.
 | `lick_tuner.py`, `maze_gui.py` | Lick tuning; legacy sensor monitor. |
 | `gui_deps.py`, `preview.py`, `still_frame_editor.py`, `zone_overlay.py`, `tooltips.py`, `tooltip_text.py` | Shared helpers: optional imports, previews, still-frame editors, zone drawing, tooltips. |
 | `scroll_panel.py` | Scrollbar-only scrolling column for the Rig view tools; no mouse-wheel scrolling (ADR-0329). |
+| `rig_camera_layout.py`, `spatial_ribbon_view.py` | Camera-led Rig view (`--layout camera`): header, Center licks / Valve pulses overlays, side readouts, and the spatial trial ribbon (ADR-0330). |
 
 ### `tools/` - runnables
 
