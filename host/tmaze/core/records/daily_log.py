@@ -237,6 +237,11 @@ class DailyLog:
     def __len__(self) -> int:
         return len(self._rows)
 
+    @property
+    def rows(self) -> List[Dict[str, str]]:
+        """Every row, in file order (copies)."""
+        return [dict(r) for r in self._rows]
+
     def rows_for(self, animal_id: str) -> List[Dict[str, str]]:
         """Every row for an animal, oldest first (ISO dates sort chronologically).
 

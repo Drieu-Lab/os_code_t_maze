@@ -116,6 +116,82 @@ class TestSpanEdits(unittest.TestCase):
         self.assertTrue(all(e["water_method"] == "task_earned" for e in edits))
 
 
+class TestSpanReplacements(unittest.TestCase):
+    def test_only_saved_values_set_to_something_else_are_listed(self):
+        daily = DailyLog([
+            {"animal_id": "600", "date": "2026-07-01", "water_method": "measured_bottle"},
+            {"animal_id": "600", "date": "2026-07-02", "water_method": "task_earned",
+             "water_regime": "restriction"}])
+        spec = {"animal": "600", "start": "2026-07-01", "end": "2026-07-03",
+                "regime": "", "method": "task_earned"}
+        self.assertEqual(records_edits.span_replacements(daily, spec), [
+            {"day": "2026-07-01", "field": "water_method",
+             "old": "measured_bottle", "new": "task_earned"}])
+
+
+class TestSpanAliases(unittest.TestCase):
+    @staticmethod
+    def _normalize(name):
+        return "600" if name in ("600", "Rat 600") else None
+
+    def test_a_day_saved_under_an_alias_keeps_its_name(self):
+        daily = DailyLog([{"animal_id": "Rat 600", "date": "2026-07-01",
+                           "weight_g": "300", "water_method": "measured_bottle"}])
+        spec = {"animal": "600", "start": "2026-07-01", "end": "2026-07-01",
+                "regime": "", "method": "task_earned"}
+        edits = records_edits.span_edits(daily, spec, self._normalize)
+        self.assertEqual((edits[0]["animal_id"], edits[0]["weight_g"]),
+                         ("Rat 600", "300"))
+        self.assertEqual(
+            records_edits.span_replacements(daily, spec, self._normalize),
+            [{"day": "2026-07-01", "field": "water_method",
+              "old": "measured_bottle", "new": "task_earned"}])
+
+    def test_a_day_saved_under_two_names_is_refused(self):
+        daily = DailyLog([{"animal_id": "Rat 600", "date": "2026-07-01"},
+                          {"animal_id": "600", "date": "2026-07-01"}])
+        spec = {"animal": "600", "start": "2026-07-01", "end": "2026-07-01",
+                "regime": "ad_lib", "method": records_edits.SPAN_LEAVE}
+        with self.assertRaises(ValueError):
+            records_edits.span_edits(daily, spec, self._normalize)
+
+
+class TestSpanConflicts(unittest.TestCase):
+    """A span applied to a file another editor changed must not overwrite the
+    cells it sets (docs/decisions/0337)."""
+
+    SPEC = {"animal": "600", "start": "2026-07-01", "end": "2026-07-02",
+            "regime": "ad_lib", "method": records_edits.SPAN_LEAVE,
+            "start_t": "17:00"}
+
+    def _log(self, **day2):
+        return DailyLog([
+            {"animal_id": "600", "date": "2026-07-01", "water_on": ""},
+            dict({"animal_id": "600", "date": "2026-07-02",
+                  "water_regime": "", "water_method": "", "notes": ""},
+                 **day2)])
+
+    def test_a_cell_the_span_sets_changed_by_another_editor(self):
+        clash = records_edits.span_conflicts(
+            self._log(), self._log(water_regime="ad_lib"), self.SPEC)
+        self.assertEqual(clash, ["2026-07-02 water_regime"])
+
+    def test_cells_the_span_leaves_are_not_conflicts(self):
+        self.assertEqual(records_edits.span_conflicts(
+            self._log(), self._log(water_method="timed_access",
+                                   notes="other editor"), self.SPEC), [])
+
+    def test_blank_and_restriction_are_the_same_schedule(self):
+        self.assertEqual(records_edits.span_conflicts(
+            self._log(), self._log(water_regime="restriction"), self.SPEC), [])
+
+    def test_a_day_added_by_another_editor_with_a_boundary_time(self):
+        now = DailyLog([{"animal_id": "600", "date": "2026-07-01",
+                         "water_on": "16:00"}])
+        self.assertEqual(records_edits.span_conflicts(
+            DailyLog([]), now, self.SPEC), ["2026-07-01 water_on"])
+
+
 class TestGenerateResult(unittest.TestCase):
     def test_ok_when_all_steps_ok(self):
         r = records_edits.GenerateResult(steps=[

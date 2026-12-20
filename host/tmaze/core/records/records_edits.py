@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import datetime as _dt
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
-from tmaze.core.records import daily_log
+from tmaze.core.records import daily_entry, daily_log
 from tmaze.core.session import session_registry
 
 # The sentinel a span dialog uses for "don't touch this field". Kept here (not in
@@ -94,14 +94,30 @@ def _sets_method(spec: Dict[str, str]) -> bool:
     return spec.get("method", SPAN_LEAVE) != SPAN_LEAVE
 
 
-def span_edits(daily: "daily_log.DailyLog", spec: Dict[str, str]
-               ) -> List[Dict[str, str]]:
+Normalize = Optional[Callable[[str], Optional[str]]]
+
+
+def _span_day_row(daily: "daily_log.DailyLog", aid: str, day: str,
+                  normalize: Normalize) -> Optional[Dict[str, str]]:
+    """The saved row of ``aid`` on ``day`` under any of its roster names
+    (``daily_entry.find_saved``); ValueError when rows exist under several
+    names, so a span never adds a second row for the same rat and day."""
+    found = daily_entry.find_saved(daily.rows, aid, day, normalize)
+    if found.conflict:
+        raise ValueError(found.conflict)
+    return found.row
+
+
+def span_edits(daily: "daily_log.DailyLog", spec: Dict[str, str],
+               normalize: Normalize = None) -> List[Dict[str, str]]:
     """Expand a validated span request into one edit row per day in the range.
 
     Each day starts from that (animal, date)'s CURRENT row in ``daily`` (so a
     span only overwrites the regime/method/boundary-time cells it targets and
     every other cell - weight, notes - is preserved), or a fresh keyed row when
-    the day has no entry yet. Assumes :func:`validate_span` already passed.
+    the day has no entry yet. With ``normalize`` (the roster's alias lookup)
+    a row stored under another of the rat's names is found and keeps that
+    name. Assumes :func:`validate_span` already passed.
 
     - regime / method are set only when the spec chooses them (not SPAN_LEAVE),
       and are canonicalised the same way a single save is.
@@ -120,8 +136,8 @@ def span_edits(daily: "daily_log.DailyLog", spec: Dict[str, str]
     edits: List[Dict[str, str]] = []
     for i in range(n):
         day = (d0 + _dt.timedelta(days=i)).isoformat()
-        row = dict(daily.for_date(aid, day) or {"animal_id": aid, "date": day})
-        row["animal_id"], row["date"] = aid, day
+        row = dict(_span_day_row(daily, aid, day, normalize)
+                   or {"animal_id": aid, "date": day})
         if set_regime:
             row["water_regime"] = regime_val
         if set_method:
@@ -132,6 +148,67 @@ def span_edits(daily: "daily_log.DailyLog", spec: Dict[str, str]
             row["water_off"] = spec["end_t"]
         edits.append(row)
     return edits
+
+
+def _span_cells(spec: Dict[str, str]):
+    """``(day, [fields the span sets on that day])`` for each day."""
+    d0 = _dt.date.fromisoformat(str(spec["start"]).strip())
+    d1 = _dt.date.fromisoformat(str(spec["end"]).strip())
+    n = (d1 - d0).days + 1
+    for i in range(n):
+        fields = []
+        if _sets_regime(spec):
+            fields.append("water_regime")
+        if _sets_method(spec):
+            fields.append("water_method")
+        if i == 0 and spec.get("start_t"):
+            fields.append("water_on")
+        if i == n - 1 and spec.get("end_t"):
+            fields.append("water_off")
+        yield (d0 + _dt.timedelta(days=i)).isoformat(), fields
+
+
+def _span_fold(field_name: str, value) -> str:
+    return daily_entry.comparable(field_name, value)
+
+
+def span_replacements(daily: "daily_log.DailyLog", spec: Dict[str, str],
+                      normalize: Normalize = None) -> List[Dict[str, str]]:
+    """The saved values a span would replace (``day``, ``field``, ``old``,
+    ``new``): non-blank cells it sets to something different. Shown to the
+    operator before writing, as a single Daily save does
+    (docs/decisions/0337). A blank saved schedule is restricted, so setting
+    restricted over it replaces nothing."""
+    aid = str(spec["animal"]).strip()
+    edits = {e["date"]: e for e in span_edits(daily, spec, normalize)}
+    out: List[Dict[str, str]] = []
+    for day, fields in _span_cells(spec):
+        saved = _span_day_row(daily, aid, day, normalize) or {}
+        for f in fields:
+            old = str(saved.get(f, "") or "").strip()
+            new = str(edits[day].get(f, "") or "").strip()
+            if old and _span_fold(f, old) != _span_fold(f, new):
+                out.append({"day": day, "field": f, "old": old, "new": new})
+    return out
+
+
+def span_conflicts(loaded: "daily_log.DailyLog", current: "daily_log.DailyLog",
+                   spec: Dict[str, str], normalize: Normalize = None
+                   ) -> List[str]:
+    """The cells a span would set that differ between ``loaded`` (what the
+    editor saw) and ``current`` (the file now), as ``"<date> <field>"``.
+    Non-empty means another editor changed them meanwhile, so applying the
+    span to the current file would overwrite their values
+    (docs/decisions/0337). Assumes :func:`validate_span` already passed."""
+    aid = str(spec["animal"]).strip()
+    out: List[str] = []
+    for day, fields in _span_cells(spec):
+        before = _span_day_row(loaded, aid, day, normalize) or {}
+        now = _span_day_row(current, aid, day, normalize) or {}
+        for f in fields:
+            if _span_fold(f, before.get(f, "")) != _span_fold(f, now.get(f, "")):
+                out.append(f"{day} {f}")
+    return out
 
 
 # --------------------------------------------------------------------------- #

@@ -393,9 +393,20 @@ def weight_delta(log: daily_log.DailyLog, animal_id: str,
 
     None when this day has no weight or there's no earlier weighed day;
     intervening unweighed days are skipped (compares to the last real weight)."""
-    d = _iso(date)
     this = _num((log.for_date(animal_id, str(date).strip()) or {}).get("weight_g"))
-    if d is None or this is None:
+    prior = previous_weighing(log, animal_id, date)
+    if this is None or prior is None:
+        return None
+    return round(this - prior[1], 1)
+
+
+def previous_weighing(log: daily_log.DailyLog, animal_id: str,
+                      date: str) -> Optional[Tuple[str, float]]:
+    """``(date, weight_g)`` of the animal's most recent weighed day before
+    ``date``, skipping days with no numeric weight; None when there is none or
+    ``date`` is not ISO."""
+    d = _iso(date)
+    if d is None:
         return None
     prior: Optional[float] = None
     prior_d: Optional[dt.date] = None
@@ -405,7 +416,7 @@ def weight_delta(log: daily_log.DailyLog, animal_id: str,
             continue
         if prior_d is None or rd > prior_d:
             prior_d, prior = rd, w
-    return None if prior is None else round(this - prior, 1)
+    return None if prior_d is None else (prior_d.isoformat(), prior)
 
 
 def missing_days(log: daily_log.DailyLog, animal_id: str, start_date: str,

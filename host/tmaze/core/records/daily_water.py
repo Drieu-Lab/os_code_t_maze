@@ -89,6 +89,17 @@ class DayWater:
     def complete(self) -> bool:
         return not self.gaps
 
+    @property
+    def partial_gaps(self) -> Tuple[Gap, ...]:
+        """The gaps that leave an amount out of the total: all but a missing
+        daily target, which affects the supplement only (docs/decisions/0337)."""
+        return tuple(g for g in self.gaps if g.code != "no_target")
+
+    @property
+    def partial(self) -> bool:
+        """Whether the total is known amounts only."""
+        return bool(self.partial_gaps)
+
     def sources(self) -> Dict[str, float]:
         """The four channels :func:`dashboard.collect_water` has always shown."""
         return {"task": self.task_ml, "manual": self.manual_ml,
