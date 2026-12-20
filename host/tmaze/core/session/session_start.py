@@ -170,10 +170,11 @@ def start_refusal(mode: str, *, firmware_mode: Optional[str]) -> Optional[Refusa
                "session file counts.")
         adr = "0245" if mode == MODE_RULES else "0284"
         return Refusal(
-            "blocked: switch the rig to Free Roam first (Rig view)",
+            "blocked: switch the rig to Free Roam first (Training mode bar)",
             "Session - rig not in Free Roam",
             f"{why}\n\n"
-            f"{state} Click Free Roam in the Training mode bar (Rig view), "
+            f"{state} Click Free Roam in the Training mode bar (Rig view; "
+            f"under Rig diagnostics in the camera layout), "
             f"then press Start again. See docs/decisions/{adr}.")
     return None
 

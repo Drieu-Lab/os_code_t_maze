@@ -45,8 +45,8 @@ def lick_marker(index: int) -> str:
 
 
 def lick_count(index: int) -> str:
-    return (f"{_lick_label(index)}: licks (rising edges) counted this session; "
-            "resets on a mode switch.")
+    return (f"{_lick_label(index)}: licks (rising edges) counted this session, "
+            "from Start to Stop; resets at the next Start or a mode switch.")
 
 
 def sensor_marker(index: int) -> str:
@@ -149,7 +149,9 @@ TIPS: Dict[str, Entry] = {
 
     # ---- experiment_control.py: reward dispensed ----
     "reward.total": "Total reward volume dispensed this session (and pulse count), "
-                    "from the host reward-volume calibration.",
+                    "from the host reward-volume calibration. Counts from Start "
+                    "to Stop, so flushes and tests between sessions are left out; "
+                    "the last session's total stays until the next Start.",
     "reward.detail": "Split of the total into automatic (task) vs manual (button) "
                      "reward.",
     "reward.reset": "Reset the reward tally to zero.",

@@ -102,7 +102,8 @@ is the only way to activate a task in dev. There is no Arm step
    read `Mode: Free Roam`.
 2. Optional checks with no rat: fire a valve in **Solenoid test**, play a cue in
    **Audio cue test** (click its header to open it). On a short screen the tool
-   column under the maze picture scrolls with its scrollbar. The mouse wheel
+   column under the maze picture (camera layout: **Rig diagnostics**) scrolls
+   with its scrollbar. The mouse wheel
    does not scroll it, so scrolling the column can't change the pulse width.
 3. **Flush the line** (rat out of the maze): to prime, load 10% sucrose;
    to clean, load 70% ethanol. Then open **Setup → Valves & cues** and
@@ -110,11 +111,15 @@ is the only way to activate a task in dev. There is no Arm step
    at most 5000 ms; this width is separate from Solenoid test's). The
    status says `commanded`, not delivered: check that liquid came out. The
    button is locked from Start to Stop, Pause and an incomplete Stop
-   included, and flushes are not recorded anywhere. The same subtab has
+   included, and flushes are not recorded anywhere. Rig view's reward and
+   lick totals count from Start to Stop only, so a flush is not added to
+   them ([ADR-0336](decisions/0336-classic-totals-start-to-stop.md)). The
+   same subtab has
    the speaker test and a link to the full Solenoid and audio cue tests on
    Rig view ([ADR-0333](decisions/0333-setup-line-flush.md)).
 4. **Start count** / **Reset count** in the live behavior panel under the
-   camera run that panel's own counter only. They do not start a session;
+   camera (camera layout: **Behavior detail**) run that panel's own counter
+   only. They do not start a session;
    use **Start session**.
 
 ### 4. Task setup (Task tab)

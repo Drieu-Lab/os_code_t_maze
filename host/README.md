@@ -216,7 +216,7 @@ and Tk. Each module's docstring has the details.
 | `session_controller.py`, `rig_note_dialog.py` | Session owns task activation after confirming files and video, failed Start cleanup and bundle closure (ADR-0297, 0299); Rig note... popup. |
 | `tracker_view.py`, `maze_state_view.py`, `cue_calibration_view.py` | Setup sub-tabs. |
 | `valves_cues_view.py` | Setup → Valves & cues: the center-R2 line flush at its own width, locked from Start to Stop, plus the speaker test (ADR-0333). |
-| `task_view.py`, `rules_view.py`, `phase3_controller.py`, `trial_ribbon_view.py` | Task tab: the controller selector, the Rules and Phase 3 controllers, the trial ribbon. |
+| `task_view.py`, `rules_view.py`, `phase3_controller.py`, `trial_ribbon_view.py` | Task tab: the Procedure list (ADR-0332), the Rules and Phase 3 controllers, the trial ribbon. |
 | `valve_liquids_view.py` | Task tab: the **Liquids...** dialog, the task-valve readout line and the grid shared by Session and both controllers, locked from Start to Stop (ADR-0306). |
 | `session_preview_view.py` | Shared usual/proposed comparison, session edit actions, shaping setup guidance and cued schedule summary (ADR-0293–0294). |
 | `phase3_traces_view.py`, `phase3_choice_raster_view.py`, `metrics_style.py` | Metrics tab. |

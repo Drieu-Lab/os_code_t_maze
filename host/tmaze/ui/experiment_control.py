@@ -909,10 +909,35 @@ def build_cue_panel(parent: tk.Misc, client: RigClient) -> None:
         row=3, column=2, sticky="w", pady=(2, 4))
 
 
+class SessionTallyGate:
+    """Session-only counting for the classic Reward dispensed and Lick counts
+    panels (docs/decisions/0336): the tallies reset when Start opens a
+    recording and count only until Stop, so a Setup flush or a test pulse
+    between sessions is not added. The last session's totals stay up after
+    Stop."""
+
+    def __init__(self, session_getter: Callable[[], object], tallies) -> None:
+        self._session = session_getter
+        self._tallies = tuple(tallies)
+        self._seen = None
+
+    def counting(self) -> bool:
+        s = self._session()
+        if s is None:
+            return False
+        counter = getattr(s, "start_count", None)
+        key = (id(s), counter() if counter is not None else 0)
+        if self._seen is not None and key != self._seen:
+            for tally in self._tallies:
+                tally.reset()
+        self._seen = key
+        return bool(getattr(s, "is_active", lambda: False)())
+
+
 def build_reward_panel(parent: tk.Misc, tally: RewardTally) -> None:
     reward_frame = ttk.LabelFrame(
         parent,
-        text="Reward dispensed  -  running total this session (resets on a mode switch)")
+        text="Reward dispensed  -  this session, Start to Stop")
     reward_frame.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
     ttk.Label(reward_frame, text="Total:").grid(
         row=0, column=0, sticky="e", padx=(6, 4), pady=4)
@@ -932,7 +957,7 @@ def build_reward_panel(parent: tk.Misc, tally: RewardTally) -> None:
 def build_lick_panel(parent: tk.Misc, tally: LickTally) -> None:
     lick_frame = ttk.LabelFrame(
         parent,
-        text="Lick counts  -  rising edges this session (resets on a mode switch)")
+        text="Lick counts  -  rising edges this session, Start to Stop")
     lick_frame.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
     for i in range(tally._n):
         lick_lbl = ttk.Label(lick_frame, textvariable=tally.vars[i],
@@ -1041,13 +1066,14 @@ CAMERA_PANELS = (("readouts", "Readouts"),
                  ("behavior", "Behavior detail"))
 
 
-def task_controller(task):
-    """The Task tab's controller for the selected mode (locked while a
-    session records), or None for a mode without one."""
+def task_controller(task, mode: Optional[str] = None):
+    """The Task tab's controller for ``mode`` (default the selected mode,
+    locked while a session records), or None for a mode without one."""
     from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
     if task is None:
         return None
-    mode = task.session_mode()
+    if mode is None:
+        mode = task.session_mode()
     if mode == MODE_PHASE3:
         return getattr(task, "phase3", None)
     if mode == MODE_RULES:
@@ -1083,17 +1109,28 @@ def finish_camera_layout(cam: dict, *, session, camera, add_module,
     show_panel("readouts")
     cam["show_panel"] = show_panel
 
+    last_mode = {"mode": None}
+
     def task_mode():
+        # After Stop the procedure is cleared (ADR-0332); keep showing the
+        # last chosen procedure's readouts until a new one is chosen.
         task = task_getter()
-        return task.session_mode() if task is not None else None
+        if task is None:
+            return None
+        mode = task.session_mode()
+        choice = getattr(task, "choice", None)
+        if choice is None or choice() is not None:
+            last_mode["mode"] = mode
+            return mode
+        return last_mode["mode"] or mode
 
     def progress():
-        ctrl = task_controller(task_getter())
+        ctrl = task_controller(task_getter(), task_mode())
         fn = getattr(ctrl, "training_progress", None)
         return fn() if fn is not None else None
 
     def limit_hit():
-        ctrl = task_controller(task_getter())
+        ctrl = task_controller(task_getter(), task_mode())
         fn = getattr(ctrl, "limit_reached", None)
         return fn() if fn is not None else None
 
@@ -1174,6 +1211,16 @@ def finish_camera_layout(cam: dict, *, session, camera, add_module,
             make_bar(slot, horizontal=True).widget().pack(side=tk.LEFT)
 
 
+def layout_fallback_text(layout: str, camera_error) -> str:
+    """Why the requested camera layout is replaced by the classic one, for
+    the operator, or "" when it is not."""
+    if layout != LAYOUT_CAMERA or camera_error is None:
+        return ""
+    return (f"The camera layout could not be loaded ({camera_error}), so "
+            "this window uses the classic layout. Follow the classic steps "
+            "in the runbook, and report the error.")
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     # One controlling window per PC, checked before anything is built
@@ -1189,10 +1236,9 @@ def main(argv=None) -> int:
         refuse.destroy()
         return 1
     layout = args.layout
-    if layout == LAYOUT_CAMERA and _CAMERA_LAYOUT_ERR is not None:
-        print("[experiment_control] camera layout unavailable "
-              f"({_CAMERA_LAYOUT_ERR}); using the classic layout",
-              file=sys.stderr)
+    layout_fallback = layout_fallback_text(layout, _CAMERA_LAYOUT_ERR)
+    if layout_fallback:
+        print(f"[experiment_control] {layout_fallback}", file=sys.stderr)
         layout = LAYOUT_CLASSIC
     camera_layout = layout == LAYOUT_CAMERA
     # Before any thread starts, so the camera, tracker and encoder threads all
@@ -1613,6 +1659,8 @@ def main(argv=None) -> int:
         return disp.active_liquid if disp is not None else None
     reward_tally = RewardTally(liquid_getter=active_liquid)
     lick_tally = LickTally(N_LICK, _RIG_CFG)
+    tally_gate = SessionTallyGate(lambda: session_ref.get("session"),
+                                  (reward_tally, lick_tally))
 
     # Connect to the broker (must exist before wiring callbacks).
     client = RigClient(root, host=BROKER_HOST, port=BROKER_PORT)
@@ -1637,9 +1685,9 @@ def main(argv=None) -> int:
             info, recv_wall=recv_wall, recv_mono=recv_mono)
         if info.lick is not None:
             index, rising = info.lick
-            if rising:
+            if rising and tally_gate.counting():
                 lick_tally.add(index)
-        elif info.reward is not None:
+        elif info.reward is not None and tally_gate.counting():
             manual, dur = info.reward
             reward_tally.add(
                 dur if dur is not None else DEFAULT_REWARD_PULSE_MS, manual,
@@ -1888,7 +1936,16 @@ def main(argv=None) -> int:
         if text:
             messagebox.showwarning(
                 "Experiment Control - settings files", text, parent=root)
+        if layout_fallback:
+            messagebox.showwarning("Experiment Control - layout", layout_fallback,
+                                   parent=root)
     root.after(500, warn_config_problems)
+
+    def poll_tallies() -> None:
+        # Clears the classic totals at Start even before a pulse or lick arrives.
+        tally_gate.counting()
+        root.after(500, poll_tallies)
+    root.after(500, poll_tallies)
 
     # The experimenter's optional tracking startup (docs/decisions/0335): run
     # once the window is up; outcomes show on Setup -> Tracking.

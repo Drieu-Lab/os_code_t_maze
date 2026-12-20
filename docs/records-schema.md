@@ -389,8 +389,8 @@ No version number changes.
 
 ### A Rules Shaping bundle (`session_mode: "rules"`; ADR-0245)
 
-Recorded when the Task tab's Controller selector is on `Rules Shaping` at
-Session Start. It differs from a Phase 3 bundle in these places:
+Recorded when the procedure chosen in the Task tab's Procedure list is a
+`Shaping: …` one at Session Start (ADR-0332). It differs from a Phase 3 bundle in these places:
 
 - `session_meta.json` `stage` — the front part of the active Rules profile's
   label in `rules.json`, up to the first " - " (`Phase 1`, `Phase 2a`,
@@ -498,8 +498,8 @@ started (from ADR-0313; earlier it could be when the row was opened).
 
 ### A Free Recording bundle (`session_mode: "free"`; ADR-0284)
 
-Recorded when the Task tab's Controller selector is on `Free Recording` at
-Session Start: camera, serial and settings, no rules engine and no Phase 3,
+Recorded when the procedure chosen in the Task tab's Procedure list is
+`Free recording` at Session Start (ADR-0332): camera, serial and settings, no rules engine and no Phase 3,
 water given only by hand. It differs from a Phase 3 bundle in these places:
 
 - `session_meta.json` `stage` — `Free`, unless the operator typed an override.

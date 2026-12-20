@@ -430,6 +430,54 @@ defining failure handling and recording priority. A shared drive (`Z:`) is
 not by itself a version history or proof of backup. No storage policy or
 automatic commit, push or transfer has been chosen here.
 
+## Candidate status (2026-12-20)
+
+Experiment Control checkpoints A–D are implemented on the dev branch
+`handover/implementation` (agent, for Ravi). This is a candidate, not a
+release: nothing is deployed, and the live checkout is unchanged.
+
+| Checkpoint | Commit | Decision |
+| --- | --- | --- |
+| A: fit at 1080p, Mark moment | `833319a` | [ADR-0329](../decisions/0329-rig-view-space-priority.md) |
+| B: camera layout (`--layout camera`) | `1270528`, `200fde1` | [ADR-0330](../decisions/0330-camera-led-rig-view.md) |
+| B: one-based trial numbers | `3908b00` | [ADR-0331](../decisions/0331-one-based-trial-numbers-for-people.md) |
+| C: fresh procedure choice | `10ff0fd` | [ADR-0332](../decisions/0332-fresh-procedure-choice.md) |
+| D: Valves & cues line flush | `9d7f41b` | [ADR-0333](../decisions/0333-setup-line-flush.md) |
+| D: background check beside the camera | `a8fddef` | [ADR-0334](../decisions/0334-background-check-beside-the-camera.md) (proposed) |
+| D: tracking startup per experimenter | `f78fe19` | [ADR-0335](../decisions/0335-tracking-startup-per-experimenter.md) (proposed) |
+| Integration fixes | this change | [ADR-0336](../decisions/0336-classic-totals-start-to-stop.md) |
+
+**Integration review (2026-12-20).** An independent review of the whole
+package found nothing blocking. Its fixes: the camera layout keeps the last
+procedure's readouts after Stop; the classic reward and lick totals count
+from Start to Stop (owner's choice, ADR-0336); a camera layout that cannot
+load says so in a dialog; a test now builds the camera layout's wiring; and
+wording that still named the old Controller selector, or a location that
+only fits the classic layout, was corrected.
+
+**Verified (dev, no hardware).** The full host suite passes on the final
+commit, including the session day run in both layouts. Each checkpoint had
+an independent review, and its fixes are in the commit.
+An isolated harness (stub broker client, a looped bench recording, no
+camera or serial port) shows every workspace in both layouts at 1920 × 1032
+and 1366 × 768, with the tracking startup applied and a fake DLC-Live
+helper.
+
+**Not yet verified.** Nothing has run on the rig camera, over Remote
+Desktop, or with live programs closed and dummy `000`. Ravi's profile can't
+be used in dev (its folders lie outside the scratch folder), so the tracking
+startup has only run against fakes. Known limits: on a 768-pixel-high
+window the classic layout's camera preview is small and the bottom of the
+Setup → Tracking controls column is cut off; at 1280 px wide the camera
+Output/Browse row is cut.
+
+**For Ravi to check before any gate.** ADR-0334's layout choices and
+ADR-0335 on the rig, both still proposed: the box wording, the Session
+panel's **Task position** line, his model loading and the DLC-Live start.
+Then the usual candidate acceptance
+([system design](../system-design.md#candidate-acceptance)). Checkpoint E
+(Metrics) has not started.
+
 ## Next design review
 
 Ravi's screenshots showed a stopped cued session with clipped camera

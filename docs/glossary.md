@@ -90,6 +90,14 @@ A function you hand to another piece of code to be called *later*, when somethin
 happens — e.g. "call this function every time a new camera frame is ready." The
 [fast view](#fast-view-vs-debounced-view) delivers frames by calling a callback.
 
+### Camera layout
+The Rig view arrangement chosen with `start_rig.bat --layout camera`: a large
+camera picture with a side column (Readouts, Camera & tracking,
+[Rig diagnostics](#rig-diagnostics), Behavior detail) and the session bar at
+the bottom. The default "classic" layout keeps the maze schematic and tool
+column. Both run the same session controls; the layout is chosen once at
+launch. See ADR-0330.
+
 ### Change log (records)
 An **append-only** file that records each edit to a data file as its own line
 - who (operator), when, which file and row, which field, old value, new value -
@@ -348,6 +356,13 @@ The program running *on the microcontroller* (the Arduino/Due in the rig), as
 opposed to the "host" software running on the PC. It reads sensors and drives
 valves/tones in real time. See [`firmware/README.md`](../firmware/README.md).
 
+### Flush line
+The **Setup → Valves & cues** button that opens the center R2 valve once, for
+its own width (at most 5000 ms), to prime the line with sucrose or clean it
+with ethanol. Only outside sessions; nothing records it, and it is not
+counted in the reward totals. "Commanded" does not mean liquid flowed. See
+ADR-0333.
+
 ### Forward-compatible
 Older code that safely handles data written by newer code: it keeps fields it
 does not understand instead of deleting them. The `animals.json` roster writer
@@ -494,6 +509,12 @@ A small settings file that git ignores, so it stays on one PC. It holds what
 differs between machines: where a Python environment is installed, and which
 CPU cores to avoid. Settings that change what a session records are never put
 there. See [`day0-setup.md`](day0-setup.md) and ADR-0258.
+
+### Mark moment
+The Session panel button (same as Ctrl+Shift+N) that saves an empty,
+timestamped [stamped note](#stamped-note-entry) at once, with the trial in
+progress during a cued session. Describe it later in **Notes...**; editing
+keeps the original time. See ADR-0329.
 
 ### Medial axis / skeleton (spine)
 The centre line of a shape: the points that sit exactly midway between two
@@ -719,6 +740,12 @@ general observations. Kept in `records/rig/rig_log.jsonl` in the resources repo.
 Each note has a category, an open/resolved status, and the period it applies to
 (start, optional end); a note is linked to every session that overlaps that
 period, whenever it was typed (ADR-0235).
+
+### Rig diagnostics
+In the [camera layout](#camera-layout), the side panel holding the classic
+layout's tool column: maze schematic, **Solenoid test** (hand rewards),
+reward and lick totals, **Training mode** (Free Roam) and the audio cue test.
+See ADR-0330.
 
 ### Ridge regression
 A straight-line (linear) fit from several inputs to several outputs, with a
