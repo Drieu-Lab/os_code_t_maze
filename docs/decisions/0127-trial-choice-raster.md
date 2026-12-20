@@ -7,7 +7,10 @@
   `TraceResult`), `host/tmaze/ui/phase3_choice_raster_view.py` (new panel),
   `host/tmaze/ui/experiment_control.py` (Metrics-tab wiring),
   `host/tmaze/ui/tooltip_text.py`, `host/tests/test_phase3_traces.py`
-- **Supersedes / Superseded by:** —
+- **Supersedes / Superseded by:** Partly superseded by
+  [ADR-0338](0338-metrics-shared-trial-axis-and-session-strip.md): on the
+  Metrics tab the raster sits under the traces and shares their viewport,
+  window and probe switch
 
 ## Context
 

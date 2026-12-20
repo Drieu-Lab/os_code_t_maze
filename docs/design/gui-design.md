@@ -432,7 +432,7 @@ automatic commit, push or transfer has been chosen here.
 
 ## Candidate status (2026-12-20)
 
-Experiment Control checkpoints A–D are implemented on the dev branch
+Experiment Control checkpoints A–E are implemented on the dev branch
 `handover/implementation` (agent, for Ravi). This is a candidate, not a
 release: nothing is deployed, and the live checkout is unchanged.
 
@@ -445,7 +445,8 @@ release: nothing is deployed, and the live checkout is unchanged.
 | D: Valves & cues line flush | `9d7f41b` | [ADR-0333](../decisions/0333-setup-line-flush.md) |
 | D: background check beside the camera | `a8fddef` | [ADR-0334](../decisions/0334-background-check-beside-the-camera.md) (proposed) |
 | D: tracking startup per experimenter | `f78fe19` | [ADR-0335](../decisions/0335-tracking-startup-per-experimenter.md) (proposed) |
-| Integration fixes | this change | [ADR-0336](../decisions/0336-classic-totals-start-to-stop.md) |
+| Integration fixes | `5c1f779` | [ADR-0336](../decisions/0336-classic-totals-start-to-stop.md) |
+| E: Metrics on one trial axis, session strip | this change | [ADR-0338](../decisions/0338-metrics-shared-trial-axis-and-session-strip.md) |
 
 **Integration review (2026-12-20).** An independent review of the whole
 package found nothing blocking. Its fixes: the camera layout keeps the last
@@ -475,8 +476,20 @@ Output/Browse row is cut.
 ADR-0335 on the rig, both still proposed: the box wording, the Session
 panel's **Task position** line, his model loading and the DLC-Live start.
 Then the usual candidate acceptance
-([system design](../system-design.md#candidate-acceptance)). Checkpoint E
-(Metrics) has not started.
+([system design](../system-design.md#candidate-acceptance)).
+
+**Checkpoint E (Metrics).** The traces sit above the choice raster on one
+trial axis: one Width, scroll, Latest, window and Probe switch, and the
+same horizontal margins, so a trial lines up in both. A click inspects one
+trial in every plot, with a facts-only line of what was recorded at it;
+without a cursor that line names the rolling windows. **Hide plot options**
+folds away the Show grid and Reference row. A session strip on top shows the
+state by the camera header's rules and offers Mark moment, Pause/Resume,
+Stop session (never Start) and Back to Rig view, with the Session panel's
+status line below. The owner chose the full strip, the stacked plots and
+options that start shown. Checked in the harness at 1920 × 1032 and
+1366 × 768 in both layouts; at 768 px the six trace subplots need the
+options hidden to be readable.
 
 ## Next design review
 

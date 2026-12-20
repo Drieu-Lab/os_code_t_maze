@@ -659,21 +659,36 @@ TIPS: Dict[str, Entry] = {
                          "above which the rat is treated as disengaged. View-only "
                          "reference line; doesn't change the task.",
     "phase3.traces.window": "Rolling-window size (most-recent completed trials) for "
-                            "the rate traces (accuracy, strategy, bias). Larger = "
-                            "smoother but slower to react.",
+                            "the rate traces (accuracy, strategy, alternation, "
+                            "bias) and the raster's accuracy line. Larger = "
+                            "smoother but slower to react. The line under the "
+                            "plots and the raster's accuracy label name the "
+                            "window in use.",
     "phase3.traces.iti_window": "Separate rolling-window size for the ITI engagement "
                                 "trace, so it can be smoothed over a SHORTER span "
                                 "than the rate traces and react to a rat going quiet "
                                 "within a few trials. Blank = follow the main window.",
-    "phase3.traces.width": "Width of the visible window in trials (the zoom). "
+    "phase3.traces.width": "Width of the visible window in trials (the zoom), for "
+                           "the traces and the choice raster together. "
                            "Blank or 0 = show the whole session (fully zoomed out). "
                            "A smaller value zooms in; scroll with the bar below, or "
                            "hit Latest to jump back to the newest trials. View-only.",
-    "phase3.traces.scroll": "Scroll the visible window across the session (pan). "
-                            "Dragging it stops the plot from auto-following the "
-                            "newest trials; press Latest to resume following.",
+    "phase3.traces.scroll": "Scroll the visible window across the session (pan); "
+                            "the choice raster moves with it. Dragging it stops the "
+                            "plots from auto-following the newest trials; press "
+                            "Latest to resume following.",
     "phase3.traces.latest": "Jump back to the newest trials and resume auto-following "
                             "the live edge of the session (undoes a manual scroll).",
+    "phase3.traces.options": "Show or hide the Show grid and the Reference row to "
+                             "give the plots more height. Hiding them changes "
+                             "nothing that is drawn.",
+    "phase3.traces.cursor": "Click any trace or the choice raster to inspect one "
+                            "trial: a dashed line marks it in every plot and this "
+                            "line lists what was recorded at it. Click the same "
+                            "trial again, or Clear, to remove it. Changes that "
+                            "happen together are shown side by side; they do not "
+                            "show that one caused the other.",
+    "phase3.traces.cursor_clear": "Remove the inspected-trial line from every plot.",
     "phase3.traces.reference": "Overlay a PAST session of the same rat as a faded, "
                                "dashed reference line behind the live traces, to "
                                "compare this run against an earlier one. Lists the "
@@ -705,6 +720,17 @@ TIPS: Dict[str, Entry] = {
                                 "at 2 min); wider = more trips. Trips since the "
                                 "last trial keep darkening until the next one "
                                 "starts. Same rules as the progress dashboard.",
+
+    # ---- metrics_tab.py: Metrics tab session strip (docs/decisions/0338) ----
+    "metrics.status": "The session state, by the same rules as the Rig view: red "
+                      "for a fault or the session limit, amber while paused or "
+                      "stopping. The line below repeats the Session panel's "
+                      "status, including why a Resume was refused.",
+    "metrics.stop": "Stop the recording session, exactly like the Stop button on "
+                    "the Session panel (summary, video close, data files). A new "
+                    "session is started from the Rig view.",
+    "metrics.rig_view": "Go to the Rig view. The Metrics plots keep their zoom, "
+                        "scroll position and inspected trial for when you return.",
 
     # ---- phase3_choice_raster_view.py: Metrics tab (trial-by-trial raster) ----
     "phase3.raster": "Trial-by-trial choice raster of the current Phase 3 session: "

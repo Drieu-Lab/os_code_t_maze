@@ -36,7 +36,10 @@ Arduino Due  <--USB serial (protocol v11)-->  tmaze.io.rig_broker  <--TCP localh
     Cue calibration.
   - **Task**: the Rules engine (shaping phases) or the host-owned Phase 3 cued
     task, one at a time (ADR-0046, 0053).
-  - **Metrics**: live within-session trace plots and the choice raster.
+  - **Metrics**: a session strip (state, Mark moment, Pause/Resume, Stop,
+    Back to Rig view), then the live trace plots above the choice raster on
+    one trial axis, with a click inspecting one trial in every plot
+    (ADR-0338).
 - `tmaze.ui.lick_tuner` shows real-time traces for tuning the lick-detector
   amplifiers.
 - `tmaze.ui.records_manager` is the animal and session records GUI. It writes to
@@ -125,6 +128,7 @@ and Tk. Each module's docstring has the details.
 | `debias.py`, `alternation.py`, `probe_blocks.py`, `intervention_stack.py` | Closed-loop side-bias and alternation corrections, unrewarded probe blocks, and how they combine (ADR-0115, 0134). |
 | `session_cap.py` | The session cap and the daily-water reward rule (ADR-0190, 0191); the limit check itself is the shared `core/session/session_limit.py`. |
 | `phase3_stats.py`, `phase3_traces.py`, `phase3_ribbon.py`, `trace_viewport.py` | Live stats, Metrics-tab traces, the trial ribbon, and the zoomable time window (ADR-0051, 0052, 0114, 0116). |
+| `trial_axis.py` | The Metrics tab's one trial axis (viewport, window, probe switch, inspected trial) and the inspected trial's facts-only readout (ADR-0338). |
 | `spatial_ribbon.py` | The camera layout's spatial ribbon: trial columns, the visible window, probe status and marked trials, as plain data (ADR-0330). |
 | `bundle_format.py` | The bundle's self-describing data contract, `config/format.json`. |
 
@@ -219,7 +223,7 @@ and Tk. Each module's docstring has the details.
 | `task_view.py`, `rules_view.py`, `phase3_controller.py`, `trial_ribbon_view.py` | Task tab: the Procedure list (ADR-0332), the Rules and Phase 3 controllers, the trial ribbon. |
 | `valve_liquids_view.py` | Task tab: the **Liquids...** dialog, the task-valve readout line and the grid shared by Session and both controllers, locked from Start to Stop (ADR-0306). |
 | `session_preview_view.py` | Shared usual/proposed comparison, session edit actions, shaping setup guidance and cued schedule summary (ADR-0293–0294). |
-| `phase3_traces_view.py`, `phase3_choice_raster_view.py`, `metrics_style.py` | Metrics tab. |
+| `metrics_tab.py`, `phase3_traces_view.py`, `phase3_choice_raster_view.py`, `metrics_style.py` | Metrics tab: the session strip, then the traces above the choice raster on one trial axis (ADR-0338). |
 | `records_manager.py`, `rig_log_tab.py` | Records Manager and its Rig log tab. |
 | `offline_workbench.py` | Offline tracker workbench window. |
 | `lick_tuner.py`, `maze_gui.py` | Lick tuning; legacy sensor monitor. |

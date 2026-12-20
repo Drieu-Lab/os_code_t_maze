@@ -440,6 +440,15 @@ every bundle each run, so re-running it after another session (or twice by
 mistake) never double-counts. Contrast an "append" step, whose output depends on
 how many times it ran. See ADR-0081.
 
+### Inspected trial (Metrics cursor)
+The trial picked by clicking any plot on the Metrics tab. A dashed line marks
+it in the traces and the choice raster at once, and the line under the traces
+lists what was recorded at it (cue, choice, outcome, the rolling rates and
+their window, non-stem trips before it). Clicking it again, or **Clear**,
+removes it. The plots share one trial axis, so the line is at the same place
+in each. Changes that line up are shown side by side, not as cause and effect.
+See ADR-0338.
+
 ### Inter-trial interval (ITI)
 The gap between one trial ending and the next beginning — here the *dead time*
 from the rat closing a trial's loop back at the hub (`trial_end`) to it next
@@ -514,7 +523,8 @@ there. See [`day0-setup.md`](day0-setup.md) and ADR-0258.
 The Session panel button (same as Ctrl+Shift+N) that saves an empty,
 timestamped [stamped note](#stamped-note-entry) at once, with the trial in
 progress during a cued session. Describe it later in **Notes...**; editing
-keeps the original time. See ADR-0329.
+keeps the original time. The Metrics tab's session strip has the same button.
+See ADR-0329, 0338.
 
 ### Medial axis / skeleton (spine)
 The centre line of a shape: the points that sit exactly midway between two

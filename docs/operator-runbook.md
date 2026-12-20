@@ -351,6 +351,17 @@ is the only way to activate a task in dev. There is no Arm step
    or reward visit can finish, including eligible top-ups, unless interrupted.
    Never extend a session to finish a probe block. At `CAP REACHED` use
    **STOP SESSION - cap reached** as below. **Solenoid test** still works.
+7. To follow the session's measures, open the **Metrics** tab. Its top line
+   shows the same session state as the Rig view (red for a fault or the
+   limit, amber when paused), the clock and video, with **Mark moment**,
+   **Pause/Resume**, **Stop session** and **Back to Rig view**. The line
+   under it repeats the Session panel's status, including why a Resume was
+   refused. Stop here is the Session panel's Stop; start sessions only from
+   the Rig view. Click any plot to inspect one trial in every plot; the line
+   under the traces lists what was recorded at it and **Clear** removes it.
+   **Hide plot options** gives the plots more height without changing them.
+   The plots keep their zoom and inspected trial while you are on the Rig
+   view ([ADR-0338](decisions/0338-metrics-shared-trial-axis-and-session-strip.md)).
 
 ### 7. Stop
 

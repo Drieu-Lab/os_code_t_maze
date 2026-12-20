@@ -7,7 +7,9 @@
   `host/tests/test_trace_viewport.py`, `host/tmaze/ui/phase3_traces_view.py`
   (viewport controls replace the "last N min" clamp), `host/tmaze/ui/tooltip_text.py`,
   `PROGRAMS.md`
-- **Supersedes / Superseded by:** refines ADR-0114 (the "last N min" x-window)
+- **Supersedes / Superseded by:** refines ADR-0114 (the "last N min" x-window).
+  Refined by [ADR-0338](0338-metrics-shared-trial-axis-and-session-strip.md):
+  one viewport (`TrialAxis`) drives the traces and the choice raster
 
 ## Context
 

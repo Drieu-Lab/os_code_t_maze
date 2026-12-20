@@ -187,22 +187,18 @@ except Exception as e:  # pragma: no cover
     PortSignals = RigHeader = RigReadouts = SpatialRibbonView = None  # type: ignore
     PortCounts = None  # type: ignore
     _CAMERA_LAYOUT_ERR = f"{type(e).__name__}: {e}"
-# Live session-metric trace panel: stacked matplotlib subplots (rolling ITI /
-# accuracy / strategy / bias) over wall-clock session time, on its own top-level
-# tab. Reads the published Phase 3 snapshot (pull mode). Optional; guarded like
-# the tabs above (matplotlib is guarded inside the view itself). See ADR-0114.
+# Metrics tab: a live session strip above the session traces (ADR-0114) and the
+# trial-by-trial choice raster (ADR-0127), both on one trial axis (ADR-0338).
+# Reads the published Phase 3 snapshot (pull mode). Optional; guarded like the
+# tabs above (matplotlib is guarded inside the plot views). It shares helpers
+# with the camera layout, so a failure there is reported rather than silently
+# dropping the plots.
 try:
-    from tmaze.ui.phase3_traces_view import Phase3TracesView
-except Exception:  # pragma: no cover
-    Phase3TracesView = None  # type: ignore
-# Trial-by-trial choice raster: a companion panel beside the trace plots on the
-# Metrics tab (one bar per completed trial, side/outcome encoded, rolling accuracy
-# overlaid). Reads the same published snapshot; guarded like the traces view
-# (matplotlib is guarded inside it). See ADR-0127.
-try:
-    from tmaze.ui.phase3_choice_raster_view import Phase3ChoiceRasterView
-except Exception:  # pragma: no cover
-    Phase3ChoiceRasterView = None  # type: ignore
+    from tmaze.ui.metrics_tab import MetricsSessionStrip, MetricsTab
+except Exception as e:  # pragma: no cover
+    MetricsTab = MetricsSessionStrip = None  # type: ignore
+    print(f"[experiment_control] Metrics tab unavailable: "
+          f"{type(e).__name__}: {e}", file=sys.stderr)
 # One shared maze-state pipeline (pure stdlib): a single estimator driven on the
 # camera tracking worker that fans a RatState stream out to the three tabs above,
 # replacing their per-tab estimators. Optional; guarded like the tabs above.
@@ -1081,6 +1077,37 @@ def task_controller(task, mode: Optional[str] = None):
     return None
 
 
+def task_readers(task_getter):
+    """``(task_mode, progress, limit_hit)`` getters for the chosen procedure,
+    shared by the camera-led header and the Metrics strip."""
+    last_mode = {"mode": None}
+
+    def task_mode():
+        # After Stop the procedure is cleared (ADR-0332); keep showing the
+        # last chosen procedure's readouts until a new one is chosen.
+        task = task_getter()
+        if task is None:
+            return None
+        mode = task.session_mode()
+        choice = getattr(task, "choice", None)
+        if choice is None or choice() is not None:
+            last_mode["mode"] = mode
+            return mode
+        return last_mode["mode"] or mode
+
+    def progress():
+        ctrl = task_controller(task_getter(), task_mode())
+        fn = getattr(ctrl, "training_progress", None)
+        return fn() if fn is not None else None
+
+    def limit_hit():
+        ctrl = task_controller(task_getter(), task_mode())
+        fn = getattr(ctrl, "limit_reached", None)
+        return fn() if fn is not None else None
+
+    return task_mode, progress, limit_hit
+
+
 def finish_camera_layout(cam: dict, *, session, camera, add_module,
                          phase3_state, phase3_ribbon_state, task_getter,
                          animal_getter, behavior_getter, liquid_getter,
@@ -1109,30 +1136,7 @@ def finish_camera_layout(cam: dict, *, session, camera, add_module,
     show_panel("readouts")
     cam["show_panel"] = show_panel
 
-    last_mode = {"mode": None}
-
-    def task_mode():
-        # After Stop the procedure is cleared (ADR-0332); keep showing the
-        # last chosen procedure's readouts until a new one is chosen.
-        task = task_getter()
-        if task is None:
-            return None
-        mode = task.session_mode()
-        choice = getattr(task, "choice", None)
-        if choice is None or choice() is not None:
-            last_mode["mode"] = mode
-            return mode
-        return last_mode["mode"] or mode
-
-    def progress():
-        ctrl = task_controller(task_getter(), task_mode())
-        fn = getattr(ctrl, "training_progress", None)
-        return fn() if fn is not None else None
-
-    def limit_hit():
-        ctrl = task_controller(task_getter(), task_mode())
-        fn = getattr(ctrl, "limit_reached", None)
-        return fn() if fn is not None else None
+    task_mode, progress, limit_hit = task_readers(task_getter)
 
     header = RigHeader(cam["header"], animal_getter=animal_getter,
                        session_getter=lambda: session, progress_getter=progress,
@@ -1209,6 +1213,31 @@ def finish_camera_layout(cam: dict, *, session, camera, add_module,
         make_bar = cam.get("make_ctrl_bar")
         if make_bar is not None:
             make_bar(slot, horizontal=True).widget().pack(side=tk.LEFT)
+
+
+def select_tab(notebook, title: str) -> None:
+    """Bring the top-level tab named ``title`` to the front."""
+    for tab_id in notebook.tabs():
+        if notebook.tab(tab_id, "text") == title:
+            notebook.select(tab_id)
+
+
+def finish_metrics_tab(metrics, *, session, camera, task_getter, make_ctrl_bar,
+                       on_rig_view) -> None:
+    """Add the session strip to the Metrics tab (docs/decisions/0338). Its
+    Stop, Mark moment and Pause go through the Session panel and the same
+    trial-control callbacks as the Rig view."""
+    _mode, progress, limit_hit = task_readers(task_getter)
+    make_pause = None
+    if make_ctrl_bar is not None:
+        def make_pause(parent):
+            return make_ctrl_bar(parent, horizontal=True, keys=("pause",))
+    strip = MetricsSessionStrip(
+        metrics.strip_slot, session_getter=lambda: session,
+        progress_getter=progress, limit_getter=limit_hit,
+        camera_getter=lambda: camera, on_rig_view=on_rig_view,
+        make_pause=make_pause)
+    metrics.add_strip(strip)
 
 
 def layout_fallback_text(layout: str, camera_error) -> str:
@@ -1390,9 +1419,7 @@ def main(argv=None) -> int:
 
     def open_rig_diagnostics() -> None:
         """Rig view with the full Solenoid and audio cue tests in sight."""
-        for tab_id in notebook.tabs():
-            if notebook.tab(tab_id, "text") == "Rig view":
-                notebook.select(tab_id)
+        select_tab(notebook, "Rig view")
         if "show_panel" in cam:
             cam["show_panel"]("diagnostics")
 
@@ -1517,20 +1544,21 @@ def main(argv=None) -> int:
             Phase3ControlView is not None or RulesControlView is not None):
         tabs.append(("Task", [make_task]))
     # Metrics tab (ADR-0114): live within-session trace plots read from the
-    # published Phase 3 snapshot (pull mode, like the Rig-view ribbon). Its own
-    # top-level tab since the stacked subplots need vertical room the crowded
-    # Rig view doesn't have. Present whenever the view imported
-    # (matplotlib is guarded inside it); shows "Not armed." until a run starts.
-    # A trial-by-trial choice raster (ADR-0127) rides alongside it as a SECOND
-    # module: packed left-to-right, so - being not the first - it expands to fill
-    # the tab space the fixed-width traces panel leaves empty on its right.
-    if Phase3TracesView is not None:
-        metrics_factories = [lambda parent: Phase3TracesView(
-            parent, state_getter=phase3_state, animal_getter=task_animal_id)]
-        if Phase3ChoiceRasterView is not None:
-            metrics_factories.append(lambda parent: Phase3ChoiceRasterView(
-                parent, state_getter=phase3_state))
-        tabs.append(("Metrics", metrics_factories))
+    # published Phase 3 snapshot (pull mode, like the Rig-view ribbon), with
+    # the trial-by-trial choice raster (ADR-0127) stacked under them on one
+    # trial axis and a session strip on top (ADR-0338). Its own top-level tab
+    # since the plots need vertical room the Rig view doesn't have; shows
+    # "Not armed." until a run starts. The strip is added once the Session
+    # panel exists.
+    metrics_ref = {}
+    ctrl_ref = {}                # make_ctrl_bar, once the trial controls exist
+    if MetricsTab is not None:
+        def make_metrics(parent):
+            metrics = MetricsTab(parent, state_getter=phase3_state,
+                                 animal_getter=task_animal_id)
+            metrics_ref["tab"] = metrics
+            return metrics
+        tabs.append(("Metrics", [make_metrics]))
     # NOTE: the Session control is NOT a tab - it lives at the bottom of the Rig
     # view's right column, under the live behavior readout. It is built after
     # the tab loop (so camera_ref/phase3_ref are populated) and after the broker
@@ -1644,8 +1672,10 @@ def main(argv=None) -> int:
         for i, factory in enumerate(factories):
             module = factory(tab)
             # The first module keeps its natural size; the rest expand to fill.
+            # The Metrics tab fills the whole tab (docs/decisions/0338).
             module.widget().pack(side=tk.LEFT, fill=tk.BOTH,
-                                 expand=(i > 0), padx=2, pady=2)
+                                 expand=(i > 0 or title == "Metrics"),
+                                 padx=2, pady=2)
             add_module(module)
 
     build_error_badge(root, status_label)
@@ -1842,14 +1872,16 @@ def main(argv=None) -> int:
                 # docs/decisions/0137). See probe_blocks.py.
                 "probe": _p3_call("toggle_probe_armed"),
             }
-            def make_ctrl_bar(parent, horizontal=False):
+            def make_ctrl_bar(parent, horizontal=False, keys=None):
                 bar = TrialControlBar(
                     parent, callbacks=controls, state_getter=phase3_state,
                     paused_getter=_paused, pause_available=_rules_pausable,
                     probe_override_allowed=_p3_call("probe_override_allowed"),
-                    horizontal=horizontal)
+                    horizontal=horizontal, keys=keys)
                 add_module(bar)
                 return bar
+            # The Metrics strip's Pause/Resume (docs/decisions/0338).
+            ctrl_ref["make"] = make_ctrl_bar
             if camera_layout:
                 # Built into the Session action bar once it exists.
                 cam["make_ctrl_bar"] = make_ctrl_bar
@@ -1924,6 +1956,14 @@ def main(argv=None) -> int:
                 if behavior_ref.get("behavior") is not None else None),
             liquid_getter=active_liquid, session_active=session_active,
             profile=profile or "", quit_rig=quit_rig)
+
+    if "tab" in metrics_ref and session_ref.get("session") is not None:
+        finish_metrics_tab(
+            metrics_ref["tab"], session=session_ref["session"],
+            camera=camera_ref.get("cam"),
+            task_getter=lambda: task_ref.get("task"),
+            make_ctrl_bar=ctrl_ref.get("make"),
+            on_rig_view=lambda: select_tab(notebook, "Rig view"))
 
     root.protocol("WM_DELETE_WINDOW", on_close)
 

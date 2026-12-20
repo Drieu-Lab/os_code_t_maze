@@ -61,6 +61,14 @@ Controls (the configurable aspects):
     return-cue, probe) between the reference and the current session. The
     reference is read from disk ONCE on selection (off the poll hot path) and its
     traces are cached, rebuilt only when the window sizes change.
+  - shared trial axis (docs/decisions/0338): the viewport, rolling window and
+    probe switch live in a ``TrialAxis`` that the Metrics tab also hands to the
+    choice raster, so a trial sits at the same x in both. Clicking a plot
+    inspects that trial: a cursor line through every plot and a line of facts
+    under them (clicking it again, or Clear, removes it). Until then that line
+    names the rolling windows.
+  - Plot options: shows or hides the Show grid and the Reference row together;
+    hiding them changes nothing that is drawn.
 
 Module contract (so the Rig view / a tab can register it like any other module):
     widget() -> the Tk widget to place
@@ -80,7 +88,7 @@ from tmaze.core.phase3.phase3_log import Phase3StateSnapshot
 from tmaze.core.phase3.phase3_traces import (
     DEFAULT_DISENGAGED_GAP_S, DEFAULT_MIN_DEN, TraceResult, build_traces)
 from tmaze.core.phase3.phase3_stats import DEFAULT_WINDOW
-from tmaze.core.phase3.trace_viewport import compute_viewport
+from tmaze.core.phase3.trial_axis import TrialAxis, trial_readout, window_text
 from tmaze.core.phase3.phase3_log_reader import (
     SessionConfig, SessionRef, describe_config_mismatch, discover_sessions,
     session_config_from_snapshot, snapshot_from_csv)
@@ -182,7 +190,9 @@ class Phase3TracesView:
                  animal_getter: Optional[Callable[[], str]] = None,
                  poll_ms: int = POLL_INTERVAL_MS,
                  text: str = "Session metric traces",
-                 now_fn: Callable[[], datetime] = datetime.now):
+                 now_fn: Callable[[], datetime] = datetime.now,
+                 axis: Optional[TrialAxis] = None,
+                 canvas_height: Optional[int] = None):
         self._state_getter = state_getter
         # Wall clock for an open non-stem gap's darkness (injectable for tests).
         self._now_fn = now_fn
@@ -209,15 +219,14 @@ class Phase3TracesView:
         self._ref_traces: Optional[TraceResult] = None
         self._ref_cache_key: Optional[Tuple[int, Optional[int]]] = None
 
-        # Interactive viewport (docs/decisions/0116), in TRIALS since the x-axis
-        # became the trial number (docs/decisions/0237): width (zoom) + start
-        # (pan) + follow-latest flag. ``_total_x`` is the data's full x-extent,
-        # refreshed each redraw so a scrollbar drag can map its fraction back to
-        # trials. Follow-unless-zoomed starts ON.
-        self._view_start = 0.0
-        self._follow_latest = True
-        self._total_x = 0.0
+        # Interactive viewport (docs/decisions/0116) in trials, plus the rolling
+        # window, probe switch and cursor, held by a TrialAxis that the Metrics
+        # tab shares with the choice raster (docs/decisions/0338).
+        self._axis = axis if axis is not None else TrialAxis()
+        self._axis.subscribe(self._mark_dirty, key="traces")
+        self._last_trial = 0
         self._scrollbar: Optional[ttk.Scrollbar] = None
+        self._readout_var = tk.StringVar(master=parent, value="")
 
         self._frame = ttk.LabelFrame(parent, text=text)
         tip(self._frame, "phase3.traces")
@@ -234,8 +243,12 @@ class Phase3TracesView:
             return
 
         self._build_controls(self._frame)
-        self._build_toggle_grid(self._frame)
-        self._build_reference_bar(self._frame)
+        # The Show grid and Reference row, shown or hidden together by the
+        # Plot options toggle (docs/decisions/0338).
+        self._options = ttk.Frame(self._frame)
+        self._options.pack(side=tk.TOP, fill=tk.X)
+        self._build_toggle_grid(self._options)
+        self._build_reference_bar(self._options)
 
         # Horizontal scrollbar + Latest button (the viewport's pan controls),
         # pinned under the canvas. Packed BEFORE the canvas so the expanding
@@ -252,10 +265,32 @@ class Phase3TracesView:
         self._scrollbar.set(0.0, 1.0)
         tip(self._scrollbar, "phase3.traces.scroll")
 
+        # The inspected trial's facts, above the scrollbar; a hint until a
+        # plot is clicked, so the row never appears or vanishes.
+        readout = ttk.Frame(self._frame)
+        readout.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=(0, 2))
+        self._clear_btn = ttk.Button(readout, text="Clear", width=6,
+                                     command=lambda: self._axis.set_cursor(None))
+        self._clear_btn.pack(side=tk.RIGHT, padx=(4, 0))
+        self._clear_btn.state(["disabled"])
+        tip(self._clear_btn, "phase3.traces.cursor_clear")
+        self._readout_lbl = ttk.Label(readout, textvariable=self._readout_var,
+                                      font=("TkDefaultFont", 8), anchor="w",
+                                      justify="left", wraplength=1200)
+        self._readout_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tip(self._readout_lbl, "phase3.traces.cursor")
+        readout.bind("<Configure>", lambda e: self._readout_lbl.configure(
+            wraplength=max(200, e.width - 80)))
+
         self._fig = Figure(figsize=(6.6, 6.0), dpi=100)
         self._canvas = FigureCanvasTkAgg(self._fig, master=self._frame)
-        self._canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True,
-                                          padx=4, pady=(0, 4))
+        widget = self._canvas.get_tk_widget()
+        if canvas_height is not None:
+            widget.configure(height=canvas_height)
+        widget.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=4, pady=(0, 4))
+        self._canvas.mpl_connect("button_press_event", self._on_click)
+        # The margins are pixel-based, so a new canvas size needs a redraw.
+        self._canvas.mpl_connect("resize_event", self._mark_dirty)
         self._schedule_poll()
 
     # ------------------------------------------------------- module contract
@@ -283,6 +318,7 @@ class Phase3TracesView:
     def _build_controls(self, parent: tk.Misc) -> None:
         bar = ttk.Frame(parent)
         bar.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
+        self._bar = bar
 
         ttk.Label(bar, text="Disengaged (s):").pack(side=tk.LEFT, padx=(0, 2))
         self._gap_var = tk.StringVar(value=str(int(DEFAULT_DISENGAGED_GAP_S)))
@@ -293,11 +329,12 @@ class Phase3TracesView:
         tip(gap, "phase3.traces.gap")
 
         ttk.Label(bar, text="Window:").pack(side=tk.LEFT, padx=(0, 2))
-        self._win_var = tk.StringVar(value=str(DEFAULT_WINDOW))
+        self._win_var = tk.StringVar(value=str(self._axis.window_n))
         win = ttk.Spinbox(bar, from_=2, to=200, increment=1, width=5,
-                          textvariable=self._win_var, command=self._mark_dirty)
+                          textvariable=self._win_var)
         win.pack(side=tk.LEFT, padx=(0, 10))
-        self._win_var.trace_add("write", self._mark_dirty)
+        self._win_var.trace_add("write", lambda *_a: self._axis.set_window(
+            self._int_var(self._win_var, DEFAULT_WINDOW)))
         tip(win, "phase3.traces.window")
 
         # A separate, usually shorter window for the ITI engagement trace; blank
@@ -317,11 +354,31 @@ class Phase3TracesView:
         ttk.Label(bar, text="Width (trials):").pack(side=tk.LEFT, padx=(0, 2))
         self._width_var = tk.StringVar(value="")   # blank = whole session
         width = ttk.Spinbox(bar, from_=0, to=1000, increment=10, width=5,
-                            textvariable=self._width_var,
-                            command=self._mark_dirty)
+                            textvariable=self._width_var)
         width.pack(side=tk.LEFT, padx=(0, 10))
-        self._width_var.trace_add("write", self._mark_dirty)
+        self._width_var.trace_add("write", lambda *_a: self._axis.set_width(
+            self._parse_width()))
         tip(width, "phase3.traces.width")
+
+        self._options_shown = tk.BooleanVar(value=True)
+        self._options_btn = ttk.Button(bar, text="Hide plot options",
+                                       command=self._on_options_button)
+        self._options_btn.pack(side=tk.RIGHT, padx=(10, 0))
+        tip(self._options_btn, "phase3.traces.options")
+
+    def _on_options_button(self) -> None:
+        self._options_shown.set(not self._options_shown.get())
+        self._toggle_options()
+
+    def _toggle_options(self) -> None:
+        """Show or hide the Show grid and Reference row; what is drawn is
+        unchanged either way."""
+        if self._options_shown.get():
+            self._options.pack(side=tk.TOP, fill=tk.X, after=self._bar)
+            self._options_btn.configure(text="Hide plot options")
+        else:
+            self._options.pack_forget()
+            self._options_btn.configure(text="Show plot options")
 
     def _build_toggle_grid(self, parent: tk.Misc) -> None:
         """Two-level show/hide matrix, one row per subplot: the first column is the
@@ -355,9 +412,10 @@ class Phase3TracesView:
         # Probe overlay toggle (not a subplot of its own): shades the unrewarded
         # probe spans across every subplot and overlays each block's probe accuracy
         # on the Accuracy subplot. See probe_blocks.py / docs/decisions/0115-probe.
-        self._show_probe = tk.BooleanVar(value=True)
-        pcb = ttk.Checkbutton(grid, text="Probe", width=9,
-                              variable=self._show_probe, command=self._mark_dirty)
+        self._show_probe = tk.BooleanVar(value=self._axis.show_probe)
+        pcb = self._probe_cb = ttk.Checkbutton(
+            grid, text="Probe", width=9, variable=self._show_probe,
+            command=lambda: self._axis.set_show_probe(self._show_probe.get()))
         pcb.grid(row=len(_GROUPS) + 1, column=0, sticky="w", padx=(0, 8),
                  pady=(1, 0))
         tip(pcb, "phase3.traces.toggle", group="Probe")
@@ -553,7 +611,7 @@ class Phase3TracesView:
     def _redraw(self, state: Optional[Phase3StateSnapshot]) -> None:
         if self._canvas is None:
             return
-        window_n = max(2, self._int_var(self._win_var, DEFAULT_WINDOW))
+        window_n = self._axis.window_n
         gap_s = float(max(1, self._int_var(self._gap_var, int(DEFAULT_DISENGAGED_GAP_S))))
         # Blank ITI-window entry means "follow the main window" (None); a value
         # gives the ITI median its own, usually shorter, span.
@@ -571,12 +629,14 @@ class Phase3TracesView:
         gaps = res.nonstem_gaps if show_ns else []
         self._open_gap = any(g.open for g in res.nonstem_gaps)
 
+        self._last_trial = res.trial[-1] if res.trial else 0
+        self._update_readout(res)
         self._fig.clear()
         visible = [key for key, _ in _GROUPS if self._show[key].get()]
         have_current = len(res) > 0
         have_ghost = ghost is not None and len(ghost) > 0
         if not visible or (not have_current and not have_ghost and not gaps):
-            self._total_x = 0.0
+            self._axis.report_extent("traces", 0.0)
             if self._scrollbar is not None:
                 self._scrollbar.set(0.0, 1.0)
             self._fig.text(0.5, 0.5,
@@ -592,8 +652,8 @@ class Phase3TracesView:
         ghost_xs = [float(t) for t in ghost.trial] if have_ghost else []
         # Viewport extent spans both sessions (so the full ghost arc can scroll
         # in) and any open non-stem gap past the last completed trial.
-        self._total_x = max([0.0] + xs + ghost_xs
-                            + [g.trial - 0.5 for g in gaps]) + 0.5
+        self._axis.report_extent("traces", max(
+            [0.0] + xs + ghost_xs + [g.trial - 0.5 for g in gaps]) + 0.5)
 
         axes = self._fig.subplots(len(visible), 1, sharex=True, squeeze=False)
         axes = [row[0] for row in axes]
@@ -616,14 +676,45 @@ class Phase3TracesView:
                 if show_inblock:
                     self._draw_inblock(ax, key, res)
             self._decorate(ax, key, gap_s, state, res, have_current)
+            if self._axis.cursor is not None:
+                ax.axvline(self._axis.cursor, color=ms.CURSOR_COLOR, lw=1.0,
+                           ls="--", zorder=4)
         axes[-1].set_xlabel("trial")
         self._draw_block_key(axes[0], res if have_current else None,
                              ghost if have_ghost else None, gaps)
 
         self._apply_viewport(axes)
-        self._fig.subplots_adjust(left=0.10, right=0.90, top=0.96, bottom=0.08,
-                                  hspace=0.25)
+        bottom, top = ms.vertical_margins(self._fig)
+        self._fig.subplots_adjust(left=ms.PLOT_LEFT, right=ms.PLOT_RIGHT,
+                                  top=top, bottom=bottom, hspace=0.25)
         self._canvas.draw_idle()
+
+    def _update_readout(self, res: TraceResult) -> None:
+        """The cursor's line of facts, or the rolling windows and a hint while
+        none is inspected. A cursor past the last trial (a new session started)
+        is cleared."""
+        cursor = self._axis.cursor
+        if cursor is not None and cursor > max(self._last_trial, 0):
+            self._axis.set_cursor(None, skip="traces")
+            cursor = None
+        if cursor is None:
+            text = window_text(res) + " Click any plot to inspect one trial in every plot."
+        else:
+            text = (trial_readout(res, cursor)
+                    or f"Trial {cursor}: not a completed trial.")
+        self._readout_var.set(text)
+        try:
+            self._clear_btn.state(["!disabled" if cursor is not None
+                                   else "disabled"])
+        except tk.TclError:
+            pass
+
+    def _on_click(self, event) -> None:
+        """Left click in a plot: inspect the nearest trial in every plot, or
+        clear the cursor when that trial is already inspected."""
+        if getattr(event, "button", None) != 1 or event.inaxes is None:
+            return
+        self._axis.click_trial(event.xdata, self._last_trial)
 
     def _line(self, ax, x_in: List[Optional[float]],
               ys: List[Optional[float]], **kw) -> None:
@@ -678,7 +769,8 @@ class Phase3TracesView:
                   state: Optional[Phase3StateSnapshot], res: TraceResult,
                   has_current: bool) -> None:
         """Per-subplot threshold lines, y-limits, legend, and probe markers. The
-        legend + probe markers are live-only (skipped when only a ghost is shown)."""
+        legend + probe markers are live-only (skipped when only a ghost is shown).
+        The rolling windows are named in the line under the plots."""
         if key == "iti":
             ax.axhline(gap_s, color="#b3261e", lw=1.0, ls="--", alpha=0.8)
             ax.set_ylabel("ITI med (s)", fontsize=8)
@@ -746,7 +838,7 @@ class Phase3TracesView:
             ax.axvspan(x0, x1, facecolor="none", edgecolor=color, hatch="////",
                        alpha=0.5, lw=0, zorder=0)
         else:
-            ax.axvspan(x0, x1, color=color, alpha=0.13, lw=0, zorder=0)
+            ax.axvspan(x0, x1, color=color, alpha=ms.SPAN_ALPHA, lw=0, zorder=0)
 
     def _shade_blocks(self, ax, res: TraceResult, *, ghost: bool = False) -> None:
         """Shade each intervention block span, coloured by its kind."""
@@ -757,7 +849,7 @@ class Phase3TracesView:
 
     def _shade_probes(self, ax, res: TraceResult, *, ghost: bool = False) -> None:
         """Shade the unrewarded probe spans (green), gated on the Probe toggle."""
-        if not self._show_probe.get():
+        if not self._axis.show_probe:
             return
         for span in res.probe_blocks:
             self._shade_span(ax, span.start_trial - 0.5, span.end_trial + 0.5,
@@ -807,7 +899,7 @@ class Phase3TracesView:
                    for k in kinds]
         has_probe = ((res is not None and res.probe_blocks)
                      or (ghost is not None and ghost.probe_blocks))
-        if self._show_probe.get() and has_probe:
+        if self._axis.show_probe and has_probe:
             handles.append(Patch(facecolor=_PROBE_SHADE, alpha=0.4, label="probe"))
         for side, label in (("LEFT", "non-stem L"), ("RIGHT", "non-stem R"),
                             ("BOTH", "non-stem L+R")):
@@ -826,7 +918,7 @@ class Phase3TracesView:
         """Overlay each probe block's accuracy as a diamond at the span midpoint on
         the Accuracy subplot - the latent-knowledge read-out against the reinforced
         line. Gated on the Probe toggle. See docs/decisions/0115-probe."""
-        if not self._show_probe.get():
+        if not self._axis.show_probe:
             return
         xs: List[float] = []
         ys: List[float] = []
@@ -853,16 +945,10 @@ class Phase3TracesView:
         return v if v > 0.0 else None
 
     def _apply_viewport(self, axes) -> None:
-        """Drive the shared x-axis (all subplots share x) from the viewport state
+        """Drive the shared x-axis (all subplots share x) from the trial axis
         and size the scrollbar thumb to match. Never re-autoscales x, so a manual
-        zoom/pan survives the live redraws. See trace_viewport.compute_viewport."""
-        xlo, xhi, lo, hi = compute_viewport(
-            self._total_x, self._parse_width(), self._view_start,
-            self._follow_latest)
-        # When following, remember the resolved left edge so turning follow off
-        # (a scrollbar drag) resumes from where the eye already is.
-        if self._follow_latest:
-            self._view_start = xlo
+        zoom/pan survives the live redraws. See trial_axis.TrialAxis.limits."""
+        xlo, xhi, lo, hi = self._axis.limits()
         axes[0].set_xlim(xlo, xhi)
         if self._scrollbar is not None:
             try:
@@ -871,36 +957,11 @@ class Phase3TracesView:
                 pass
 
     def _on_scroll(self, *args) -> None:
-        """ttk.Scrollbar command: pan the viewport (a ``moveto`` fraction or a
-        ``scroll`` step). Panning is a manual take-over, so it turns follow off
-        (follow-unless-zoomed); Latest turns it back on."""
-        width = self._parse_width()
-        total = self._total_x
-        if width is None or total <= 0.0:
-            return                          # whole session shown; nothing to pan
-        if not args:
-            return
-        how = args[0]
-        if how == "moveto" and len(args) >= 2:
-            try:
-                frac = float(args[1])
-            except (TypeError, ValueError):
-                return
-            self._view_start = frac * total
-        elif how == "scroll" and len(args) >= 3:
-            try:
-                number = float(args[1])
-            except (TypeError, ValueError):
-                return
-            step = width if args[2] == "pages" else max(1.0, width * 0.1)
-            self._view_start = self._view_start + number * step
-        else:
-            return
-        self._follow_latest = False
-        self._dirty = True
+        """ttk.Scrollbar command: pan the shared viewport. Panning turns follow
+        off (follow-unless-zoomed); Latest turns it back on."""
+        self._axis.scroll(*args)
 
     def _snap_latest(self) -> None:
         """Latest button: re-pin the viewport to the live edge and resume
         auto-following the newest trials."""
-        self._follow_latest = True
-        self._dirty = True
+        self._axis.snap_latest()

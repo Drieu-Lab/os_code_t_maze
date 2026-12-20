@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 from tmaze.core.phase3.phase3_log import Phase3StateSnapshot
 
@@ -73,7 +73,8 @@ class TrialControlBar:
                  probe_override_allowed: Optional[Callable[[], bool]] = None,
                  poll_ms: int = POLL_INTERVAL_MS,
                  text: str = "Trial controls",
-                 horizontal: bool = False):
+                 horizontal: bool = False,
+                 keys: Optional[Tuple[str, ...]] = None):
         self._callbacks = callbacks
         self._state_getter = state_getter
         self._paused_getter = paused_getter
@@ -95,6 +96,10 @@ class TrialControlBar:
         self._buttons: Dict[str, ttk.Button] = {}
         order = sorted(_BUTTONS, key=lambda b: b[0] == "pause") if horizontal \
             else _BUTTONS
+        # A subset, e.g. Pause alone on the Metrics tab (docs/decisions/0338),
+        # with the same enable rules as the full bar.
+        if keys is not None:
+            order = [b for b in order if b[0] in keys]
         for row, (key, label, tkey) in enumerate(order):
             b = ttk.Button(self._frame, text=label, width=12,
                            command=self._make_handler(key))
@@ -194,7 +199,7 @@ class TrialControlBar:
         }
         for key, b in self._buttons.items():
             b.configure(state=("normal" if enabled.get(key) else "disabled"))
-        if self._paused_getter is not None:
+        if self._paused_getter is not None and "pause" in self._buttons:
             try:
                 paused = bool(self._paused_getter())
             except Exception:

@@ -27,13 +27,16 @@ alike (docs/decisions/0237, replacing the ADR-0127 colours):
     right axis (0-1, with a dashed 0.5 reference), reusing ``build_traces``'
     windowed accuracy - a twin axis (rather than mapping accuracy onto the signed
     bar scale) so the 0-1 accuracy reads honestly and doesn't masquerade as a
-    signed measure.
+    signed measure. Its label names the rolling window.
 
 Long sessions get a trial-window VIEWPORT (a "Width (trials)" zoom + a horizontal
-scrollbar + a "Latest" button), reusing the unit-agnostic
-``trace_viewport.compute_viewport`` (in trials instead of minutes) so hundreds of
-trials don't collapse into unreadably thin bars. Follow-unless-panned, mirroring
-the traces panel (docs/decisions/0116).
+scrollbar + a "Latest" button), follow-unless-panned like the traces panel
+(docs/decisions/0116). The viewport, rolling window, probe shading switch and
+inspected trial live in a ``TrialAxis`` (docs/decisions/0338). On the Metrics tab
+the traces panel owns those controls and hands its axis here with
+``axis_controls=False``, so the raster lines up trial for trial under the traces,
+uses the same window and probe shading, and a click in either plot inspects the
+same trial in both. Built alone it keeps its own controls.
 
 Pull-mode only: pass a ``state_getter`` and the widget self-polls, redrawing when
 the published table changes OR when one of its own controls changes.
@@ -57,7 +60,7 @@ from tmaze.core.phase3.phase3_traces import (
     DEFAULT_MIN_DEN, TraceResult, build_traces)
 from tmaze.core.phase3.phase3_stats import (
     DEFAULT_WINDOW, LEFT_LABEL, RIGHT_LABEL)
-from tmaze.core.phase3.trace_viewport import compute_viewport
+from tmaze.core.phase3.trial_axis import TrialAxis
 from tmaze.ui import metrics_style as ms
 from tmaze.ui.trial_ribbon_view import progress_signature
 
@@ -93,7 +96,6 @@ _BAR_W = 0.8
 _CUE_Y = 1.35                   # cue-lane triangles sit just past the bar tips
 _CUE_KNOWN = "#444444"
 _CUE_UNKNOWN = "#bbbbbb"
-_SHADE_ALPHA = 0.12
 
 _UNSET = object()
 
@@ -105,7 +107,10 @@ class Phase3ChoiceRasterView:
                  state_getter: Callable[[], Optional[Phase3StateSnapshot]],
                  poll_ms: int = POLL_INTERVAL_MS,
                  text: str = "Trial-by-trial choices",
-                 now_fn: Callable[[], datetime] = datetime.now):
+                 now_fn: Callable[[], datetime] = datetime.now,
+                 axis: Optional[TrialAxis] = None,
+                 axis_controls: bool = True,
+                 canvas_height: Optional[int] = None):
         self._state_getter = state_getter
         # Wall clock for an open non-stem gap's darkness (injectable for tests).
         self._now_fn = now_fn
@@ -118,13 +123,13 @@ class Phase3ChoiceRasterView:
         self._dirty = True                 # force the first draw
         self._last_state: Optional[Phase3StateSnapshot] = None
 
-        # Trial-window viewport (docs/decisions/0116, reused in trial units): the
-        # visible window is width (zoom) + start (pan) + follow-latest flag.
-        # ``_total`` is the data's full x-extent (max trial number), refreshed each
-        # redraw so a scrollbar drag can map its fraction back to a trial.
-        self._view_start = 0.0
-        self._follow_latest = True
-        self._total = 0.0
+        # Trial-window viewport (docs/decisions/0116), rolling window, probe
+        # switch and cursor: shared with the traces panel on the Metrics tab
+        # (docs/decisions/0338), or private when built alone.
+        self._axis = axis if axis is not None else TrialAxis()
+        self._axis.subscribe(self._mark_dirty, key="raster")
+        self._axis_controls = axis_controls
+        self._last_trial = 0
         self._scrollbar: Optional[ttk.Scrollbar] = None
 
         self._frame = ttk.LabelFrame(parent, text=text)
@@ -143,24 +148,30 @@ class Phase3ChoiceRasterView:
 
         self._build_controls(self._frame)
 
-        # Horizontal scrollbar + Latest button (the viewport's pan controls),
-        # pinned under the canvas (packed BEFORE the canvas so it fills above).
-        navbar = ttk.Frame(self._frame)
-        navbar.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=(0, 4))
-        latest = ttk.Button(navbar, text="Latest", width=7,
-                            command=self._snap_latest)
-        latest.pack(side=tk.RIGHT, padx=(4, 0))
-        tip(latest, "phase3.raster.latest")
-        self._scrollbar = ttk.Scrollbar(navbar, orient=tk.HORIZONTAL,
-                                        command=self._on_scroll)
-        self._scrollbar.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._scrollbar.set(0.0, 1.0)
-        tip(self._scrollbar, "phase3.raster.scroll")
+        if axis_controls:
+            # Horizontal scrollbar + Latest button (the viewport's pan controls),
+            # pinned under the canvas (packed BEFORE the canvas so it fills above).
+            navbar = ttk.Frame(self._frame)
+            navbar.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=(0, 4))
+            latest = ttk.Button(navbar, text="Latest", width=7,
+                                command=self._snap_latest)
+            latest.pack(side=tk.RIGHT, padx=(4, 0))
+            tip(latest, "phase3.raster.latest")
+            self._scrollbar = ttk.Scrollbar(navbar, orient=tk.HORIZONTAL,
+                                            command=self._on_scroll)
+            self._scrollbar.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            self._scrollbar.set(0.0, 1.0)
+            tip(self._scrollbar, "phase3.raster.scroll")
 
         self._fig = Figure(figsize=(5.2, 6.0), dpi=100)
         self._canvas = FigureCanvasTkAgg(self._fig, master=self._frame)
-        self._canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True,
-                                          padx=4, pady=(0, 4))
+        widget = self._canvas.get_tk_widget()
+        if canvas_height is not None:
+            widget.configure(height=canvas_height)
+        widget.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=4, pady=(0, 4))
+        self._canvas.mpl_connect("button_press_event", self._on_click)
+        # The margins are pixel-based, so a new canvas size needs a redraw.
+        self._canvas.mpl_connect("resize_event", self._mark_dirty)
         self._schedule_poll()
 
     # ------------------------------------------------------- module contract
@@ -189,23 +200,25 @@ class Phase3ChoiceRasterView:
         bar = ttk.Frame(parent)
         bar.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
 
-        ttk.Label(bar, text="Window:").pack(side=tk.LEFT, padx=(0, 2))
-        self._win_var = tk.StringVar(value=str(DEFAULT_WINDOW))
-        win = ttk.Spinbox(bar, from_=2, to=200, increment=1, width=5,
-                          textvariable=self._win_var, command=self._mark_dirty)
-        win.pack(side=tk.LEFT, padx=(0, 10))
-        self._win_var.trace_add("write", self._mark_dirty)
-        tip(win, "phase3.raster.window")
+        if self._axis_controls:
+            ttk.Label(bar, text="Window:").pack(side=tk.LEFT, padx=(0, 2))
+            self._win_var = tk.StringVar(value=str(self._axis.window_n))
+            win = ttk.Spinbox(bar, from_=2, to=200, increment=1, width=5,
+                              textvariable=self._win_var)
+            win.pack(side=tk.LEFT, padx=(0, 10))
+            self._win_var.trace_add("write", lambda *_a: self._axis.set_window(
+                self._int_var(self._win_var, DEFAULT_WINDOW)))
+            tip(win, "phase3.raster.window")
 
-        # Viewport WIDTH (zoom) in TRIALS: blank/0 = whole session.
-        ttk.Label(bar, text="Width (trials):").pack(side=tk.LEFT, padx=(0, 2))
-        self._width_var = tk.StringVar(value="")   # blank = whole session
-        width = ttk.Spinbox(bar, from_=0, to=2000, increment=10, width=6,
-                            textvariable=self._width_var,
-                            command=self._mark_dirty)
-        width.pack(side=tk.LEFT, padx=(0, 10))
-        self._width_var.trace_add("write", self._mark_dirty)
-        tip(width, "phase3.raster.width")
+            # Viewport WIDTH (zoom) in TRIALS: blank/0 = whole session.
+            ttk.Label(bar, text="Width (trials):").pack(side=tk.LEFT, padx=(0, 2))
+            self._width_var = tk.StringVar(value="")   # blank = whole session
+            width = ttk.Spinbox(bar, from_=0, to=2000, increment=10, width=6,
+                                textvariable=self._width_var)
+            width.pack(side=tk.LEFT, padx=(0, 10))
+            self._width_var.trace_add("write", lambda *_a: self._axis.set_width(
+                self._parse_width()))
+            tip(width, "phase3.raster.width")
 
         self._show_acc = tk.BooleanVar(value=True)
         acc = ttk.Checkbutton(bar, text="Rolling accuracy",
@@ -261,14 +274,15 @@ class Phase3ChoiceRasterView:
     def _redraw(self, state: Optional[Phase3StateSnapshot]) -> None:
         if self._canvas is None:
             return
-        window_n = max(2, self._int_var(self._win_var, DEFAULT_WINDOW))
-        res = build_traces(state, window_n=window_n, min_den=DEFAULT_MIN_DEN)
+        res = build_traces(state, window_n=self._axis.window_n,
+                           min_den=DEFAULT_MIN_DEN)
         gaps = res.nonstem_gaps if self._show_ns.get() else []
         self._open_gap = any(g.open for g in res.nonstem_gaps)
+        self._last_trial = res.trial[-1] if res.trial else 0
 
         self._fig.clear()
         if len(res) == 0 and not gaps:
-            self._total = 0.0
+            self._axis.report_extent("raster", 0.0)
             if self._scrollbar is not None:
                 self._scrollbar.set(0.0, 1.0)
             self._fig.text(0.5, 0.5,
@@ -279,9 +293,11 @@ class Phase3ChoiceRasterView:
             return
 
         ax = self._fig.subplots(1, 1)
-        # Extent covers an open non-stem gap past the last completed trial.
-        self._total = max([0.0] + [float(t) for t in res.trial[-1:]]
-                          + [g.trial - 0.5 for g in gaps])
+        # Extent covers an open non-stem gap past the last completed trial; the
+        # same convention as the traces (last trial + 0.5).
+        self._axis.report_extent("raster", max(
+            [0.0] + [float(t) for t in res.trial[-1:]]
+            + [g.trial - 0.5 for g in gaps]) + 0.5)
 
         self._shade(ax, res)
         now = self._now_fn()
@@ -292,23 +308,31 @@ class Phase3ChoiceRasterView:
         if self._show_cue.get():
             self._draw_cue_lane(ax, res)
         self._decorate(ax)
+        if self._axis.cursor is not None:
+            ax.axvline(self._axis.cursor, color=ms.CURSOR_COLOR, lw=1.0,
+                       ls="--", zorder=4)
         if self._show_acc.get():
             self._draw_accuracy(ax, res)
 
         self._apply_viewport(ax)
-        self._fig.subplots_adjust(left=0.12, right=0.88, top=0.96, bottom=0.08)
+        bottom, top = ms.vertical_margins(self._fig)
+        self._fig.subplots_adjust(left=ms.PLOT_LEFT, right=ms.PLOT_RIGHT,
+                                  top=top, bottom=bottom)
         self._canvas.draw_idle()
 
     def _shade(self, ax, res: TraceResult) -> None:
         """Shade intervention blocks (by kind) and probe runs behind the bars, as
-        the dashboard's trial-sequence panel does."""
+        the dashboard's trial-sequence panel does; probe runs follow the shared
+        Probe switch (docs/decisions/0338)."""
         for span in res.blocks:
             r, g, b = ms.BLOCK_KIND_RGB.get(span.kind, ms.BLOCK_KIND_RGB[""])
             ax.axvspan(span.start_trial - 0.5, span.end_trial + 0.5,
-                       color=ms.rgb(r, g, b, _SHADE_ALPHA), lw=0, zorder=0)
+                       color=ms.rgb(r, g, b, ms.SPAN_ALPHA), lw=0, zorder=0)
+        if not self._axis.show_probe:
+            return
         for span in res.probe_blocks:
             ax.axvspan(span.start_trial - 0.5, span.end_trial + 0.5,
-                       color=ms.rgb(*ms.PROBE_RGB, _SHADE_ALPHA), lw=0, zorder=0)
+                       color=ms.rgb(*ms.PROBE_RGB, ms.SPAN_ALPHA), lw=0, zorder=0)
 
     def _draw_bars(self, ax, res: TraceResult) -> None:
         """One vertical bar per completed trial: up = RIGHT, down = LEFT, green =
@@ -355,7 +379,7 @@ class Phase3ChoiceRasterView:
         ax.set_ylim(-1.6, 1.6)
         ax.set_yticks([-1.0, 1.0])
         ax.set_yticklabels(["LEFT", "RIGHT"], fontsize=7)
-        ax.set_ylabel("choice (green correct / red incorrect)", fontsize=8)
+        ax.set_ylabel("choice", fontsize=8)
         ax.set_xlabel("trial", fontsize=8)
         ax.tick_params(axis="both", labelsize=7)
         ax.grid(True, axis="y", alpha=0.15)
@@ -377,7 +401,8 @@ class Phase3ChoiceRasterView:
         if xs:
             ax2.plot(xs, ys, color=_ACC_COLOR, lw=1.6, label="rolling accuracy",
                      zorder=3)
-        ax2.set_ylabel("rolling accuracy", fontsize=8, color=_ACC_COLOR)
+        ax2.set_ylabel(f"rolling accuracy\nlast {res.window_n} trials",
+                       fontsize=8, color=_ACC_COLOR)
         ax2.tick_params(axis="y", labelsize=7, labelcolor=_ACC_COLOR)
         # The twin shares x with the base axis, so the viewport (set on ``ax``)
         # governs both.
@@ -396,16 +421,11 @@ class Phase3ChoiceRasterView:
         return v if v > 0.0 else None
 
     def _apply_viewport(self, ax) -> None:
-        """Drive the x-axis from the viewport state and size the scrollbar thumb.
-        Never re-autoscales x, so a manual zoom/pan survives the live redraws. The
-        +/-0.5 pads centre the integer-trial bars in the window. See
-        trace_viewport.compute_viewport (reused in trial units)."""
-        xlo, xhi, lo, hi = compute_viewport(
-            self._total, self._parse_width(), self._view_start,
-            self._follow_latest)
-        if self._follow_latest:
-            self._view_start = xlo
-        ax.set_xlim(xlo + 0.5, xhi + 0.5)
+        """Drive the x-axis from the trial axis and size the scrollbar thumb.
+        Never re-autoscales x, so a manual zoom/pan survives the live redraws.
+        The limits are the traces panel's, so the two line up trial for trial."""
+        xlo, xhi, lo, hi = self._axis.limits()
+        ax.set_xlim(xlo, xhi)
         if self._scrollbar is not None:
             try:
                 self._scrollbar.set(lo, hi)
@@ -413,36 +433,18 @@ class Phase3ChoiceRasterView:
                 pass
 
     def _on_scroll(self, *args) -> None:
-        """ttk.Scrollbar command: pan the viewport (a ``moveto`` fraction or a
-        ``scroll`` step). Panning is a manual take-over, so it turns follow off
-        (follow-unless-zoomed); Latest turns it back on."""
-        width = self._parse_width()
-        total = self._total
-        if width is None or total <= 0.0:
-            return                          # whole session shown; nothing to pan
-        if not args:
-            return
-        how = args[0]
-        if how == "moveto" and len(args) >= 2:
-            try:
-                frac = float(args[1])
-            except (TypeError, ValueError):
-                return
-            self._view_start = frac * total
-        elif how == "scroll" and len(args) >= 3:
-            try:
-                number = float(args[1])
-            except (TypeError, ValueError):
-                return
-            step = width if args[2] == "pages" else max(1.0, width * 0.1)
-            self._view_start = self._view_start + number * step
-        else:
-            return
-        self._follow_latest = False
-        self._dirty = True
+        """ttk.Scrollbar command: pan the viewport. Panning turns follow off
+        (follow-unless-panned); Latest turns it back on."""
+        self._axis.scroll(*args)
 
     def _snap_latest(self) -> None:
         """Latest button: re-pin the viewport to the live edge and resume
         auto-following the newest trials."""
-        self._follow_latest = True
-        self._dirty = True
+        self._axis.snap_latest()
+
+    def _on_click(self, event) -> None:
+        """Left click on the raster: inspect the nearest trial in every Metrics
+        plot, or clear the cursor when that trial is already inspected."""
+        if getattr(event, "button", None) != 1 or event.inaxes is None:
+            return
+        self._axis.click_trial(event.xdata, self._last_trial)

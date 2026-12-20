@@ -696,6 +696,32 @@ class SessionControlView:
             self._stop_session()
         return not self._active and self._finish_failed_start()
 
+    # The Metrics tab's session strip (docs/decisions/0338) acts through these,
+    # so its Stop and Mark moment are the Session panel's own.
+    def request_stop(self) -> None:
+        """Stop the recording session exactly as the Stop button does. Never
+        starts one: Start stays on the Session panel."""
+        if self._active:
+            self._stop_session()
+
+    def mark_moment(self) -> None:
+        """The Mark moment button."""
+        self._on_quick_stamp()
+
+    def status_text(self) -> str:
+        """The panel's status line, including refusals and fault messages."""
+        try:
+            return self._status_var.get()
+        except tk.TclError:
+            return ""
+
+    def mark_text(self) -> str:
+        """The last Mark moment confirmation shown beside the notes buttons."""
+        try:
+            return self._mark_var.get()
+        except tk.TclError:
+            return ""
+
     def apply(self, info) -> None:
         """Two jobs per serial line: (1) record handshake provenance - the last
         animal id seen on the ``ANIMAL`` handshake as a fallback (the Task tab's

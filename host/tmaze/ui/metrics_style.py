@@ -38,6 +38,27 @@ BLOCK_KIND_RGB = {
     "": (229, 115, 115),
 }
 PROBE_RGB = (46, 160, 44)
+# One opacity for block and probe spans in every Metrics plot, so a probe run
+# reads the same in the traces and the raster (docs/decisions/0338).
+SPAN_ALPHA = 0.13
+# Shared horizontal margins (figure fractions): the stacked plots are the same
+# width, so equal margins put each trial at the same x (docs/decisions/0338).
+PLOT_LEFT = 0.08
+PLOT_RIGHT = 0.92
+# The inspected-trial cursor drawn through every plot.
+CURSOR_COLOR = "#1f2328"
+# Room under the bottom axis for the trial numbers and above the top one, in
+# pixels, so a short canvas does not clip them.
+BOTTOM_PX = 34
+TOP_PX = 8
+
+
+def vertical_margins(fig) -> Tuple[float, float]:
+    """``(bottom, top)`` figure fractions leaving ``BOTTOM_PX`` / ``TOP_PX``."""
+    height = max(1.0, fig.get_figheight() * fig.dpi)
+    bottom = min(0.35, BOTTOM_PX / height)
+    top = max(bottom + 0.1, 1.0 - TOP_PX / height)
+    return bottom, top
 
 # Trace line colours (the dashboard's COLORS table).
 LINE_COLORS = {
