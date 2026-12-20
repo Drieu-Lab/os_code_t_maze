@@ -59,12 +59,16 @@ appropriate selection. A model change does not confer approval.
   difference since the verified review, the original failure and regressions.
   Unverifiable scope requires a fresh review. Cumulative reviews always use
   the complete design, agreed range, unresolved findings and integrated day.
-- Run the required full suite on final contents before commit approval.
-  Reuse only a verified passing result for identical files (including new
-  ones), tests, inputs, dependencies and environment. Record the command,
-  revision, results, skips and whether reused. Changed or uncertain evidence
-  needs fresh verification. Never reuse a pass in place of a required fresh
-  release check. Simulation does not establish hardware readiness.
+- Before commit approval, apply [verification by effect](../CONTRIBUTING.md#verification-before-commit)
+  to the final contents. Explain why the chosen checks cover the change.
+  Only documentation, standalone mockups and strictly visual GUI changes
+  qualify for lighter checks. Mixed or uncertain effects and major GUI
+  integration milestones require the full suite.
+- Record the revision, commands, results, skips and whether a result was
+  reused. Reuse only a verified pass for identical files (including new
+  ones), tests, inputs, dependencies and environment. Changed or uncertain
+  evidence needs fresh verification. Never reuse a pass for a required
+  fresh release check. Simulation does not establish hardware readiness.
 
 ## Handoff
 

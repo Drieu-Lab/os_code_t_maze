@@ -53,8 +53,8 @@ The fastest way for the next person to understand a module is to read its tests.
 Every change to a pure core ships with a test, and tests are named as the
 behavior they pin down (e.g. `test_reward_rearms_after_cooldown`) so the test
 file reads as a spec. A passing, human-readable test is also proof that *you*
-understood the behavior you asked for. Run the suite before you commit (see
-[`PROGRAMS.md`](PROGRAMS.md) and [`host/run_tests.bat`](host/run_tests.bat)).
+understood the behavior you asked for. Before you commit, use the
+[verification rules](#verification-before-commit) below.
 
 ### 4. Comments explain intent and invariants, not mechanics
 Follow the essay-style docstrings in the newer cores: say what a function's
@@ -176,6 +176,40 @@ not maintained or tested (ADR-0256).
 
 ## Running the tests
 
+### Verification before commit
+
+Check the **final change by effect**, not by folder or number of lines
+([ADR-0328](docs/decisions/0328-gui-verification-by-risk.md)). Record which
+case applies, why, what you checked and any omissions. Use the highest
+applicable level. If unsure, run the full suite.
+
+- **Documentation or standalone mockups only:** check the diff, lint or
+  type-check as applicable, and verify affected links, examples and
+  consistency with the governing rules. No host suite for this alone.
+  This does not include files read by the rig or the test runner.
+- **Presentation-only GUI changes:** for spacing, styling or wording that
+  leaves meaning, controls and behavior unchanged, run the affected tests,
+  launch the affected view in isolation and visually inspect changed states
+  at the target and a smaller window size. Check that actions and warnings
+  remain readable and reachable. No full suite needed if these checks pass.
+  If you cannot inspect the view, report the missing check; a passing
+  suite cannot replace it.
+- **Everything else:** run focused checks and the full host suite. This
+  includes callbacks, shortcuts, defaults, enabled states, timing, live
+  updates, tracking, session control, identity, scoring, rewards, welfare,
+  recording, saved data and changes to tests. Moving Stop or changing
+  which faults are visible is not cosmetic.
+
+Run the full suite at **major GUI integration milestones** (e.g. the
+first combined Setup → Task → Rig view flow), even if the individual
+changes qualified for focused checks. Before deployment, run a **fresh**
+full suite on the actual candidate and complete the required independent
+reviews, isolated `000` hardware rehearsal and human release checks.
+No level waives [dev isolation](AGENTS.md), review requirements or stricter
+[release checks](docs/system-design.md#candidate-acceptance).
+
+### Full host suite
+
 From `host/`, in the `drieu_t_maze` env (dev preflight or installed package):
 
 ```
@@ -213,7 +247,8 @@ self-explanatory. Different repo, different need.)
   record of *when and why it changed*. Don't let a tweaked parameter file sit
   uncommitted across sessions — a later reader can't tell a deliberate change
   from an accident.
-- Run the tests; add one for any pure-core change.
+- Complete [verification before commit](#verification-before-commit);
+  add a test for any pure-core change.
 - Update `PROGRAMS.md` if you added/changed a runnable, and add an ADR for any
   non-obvious decision (both per `AGENTS.md`).
 - Optionally run the formatter/linter (`ruff format . && ruff check .` from the
