@@ -1284,6 +1284,14 @@ class CameraView:
         """True while a recording is in progress. Public seam (docs/decisions/0048)."""
         return self._recording.is_set()
 
+    def recording_started(self) -> bool:
+        """Has video ever started in this window, even outside Session?
+
+        The camera keeps its last recording parameters after Stop. Tracking
+        startup must notice even a recording between polls (ADR-0345).
+        """
+        return self._rec_params is not None
+
     def current_recording_path(self) -> Optional[str]:
         """The in-progress recording's video path, or None if not recording.
 

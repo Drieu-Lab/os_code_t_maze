@@ -39,7 +39,7 @@ class _Task:
         self._choice = None
         self.phase3 = SimpleNamespace(training_progress=lambda: None,
                                       limit_reached=lambda: None)
-        self.rules = SimpleNamespace(training_progress=lambda: "rules progress",
+        self.rules = SimpleNamespace(training_progress=lambda: {"unit": "events", "count": 1},
                                      limit_reached=lambda: None)
 
     def choice(self):
@@ -83,7 +83,7 @@ class CameraLayoutWiringTest(unittest.TestCase):
             add_module=self.modules.append, phase3_state=lambda: None,
             phase3_ribbon_state=lambda: None, task_getter=lambda: self.task,
             animal_getter=lambda: "600", behavior_getter=lambda: None,
-            liquid_getter=lambda: None, session_active=lambda: False,
+            session_active=lambda: False,
             profile="RJ", quit_rig=lambda: None)
 
     def _close_modules(self):
@@ -116,10 +116,13 @@ class CameraLayoutWiringTest(unittest.TestCase):
         readouts = self._module(RigReadouts)
         self.task._choice = (MODE_RULES, "guided")
         self.assertEqual(readouts._mode_getter(), MODE_RULES)
-        self.assertEqual(readouts._progress_getter(), "rules progress")
+        self.assertEqual(readouts._progress_getter(), {"unit": "events", "count": 1})
         self.task._choice = None                       # Stop clears the choice
+        self.hs = {"mode": MODE_RULES, "active": False, "stop_ts": 1}
         self.assertEqual(readouts._mode_getter(), MODE_RULES)
-        self.assertEqual(readouts._progress_getter(), "rules progress")
+        self.assertEqual(readouts._progress_getter(), {"unit": "events", "count": 1})
+        self.hs = {"mode": "", "active": False}       # different animal
+        self.assertIsNone(readouts._progress_getter())
         self.task._choice = (MODE_PHASE3, "cued")      # a new choice wins
         self.assertEqual(readouts._mode_getter(), MODE_PHASE3)
 

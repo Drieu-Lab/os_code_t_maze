@@ -57,8 +57,7 @@ class ManualPulseDefaultTest(unittest.TestCase):
 
 
 class RewardTallyTest(unittest.TestCase):
-    """The Rig-view tally converts each REWARD echo on its own port's curve for
-    the liquid currently in the line. Needs a Tk root for its StringVars."""
+    """Diagnostic pulses and the session's water have different sources."""
 
     def setUp(self):
         import tkinter as tk
@@ -69,19 +68,25 @@ class RewardTallyTest(unittest.TestCase):
         self.root.withdraw()
         self.addCleanup(self.root.destroy)
 
-    def test_each_pulse_uses_its_port_and_the_active_liquid(self):
-        from tmaze.core.reward import reward_volume as rv
+    def test_echo_and_diagnostic_reset_cannot_change_water(self):
+        from tmaze.core.reward.reward_accounting import RewardAccount
         from tmaze.ui.experiment_control import RewardTally
-        liquid = {"now": "10% sucrose"}
-        tally = RewardTally(liquid_getter=lambda: liquid["now"])
-        tally.add(300, manual=False, port="2")
-        liquid["now"] = "water"
-        tally.add(300, manual=True, port="0")
-        expected = (rv.reward_volume_ul(300, port=2, liquid="10% sucrose")
-                    + rv.reward_volume_ul(300, port=0, liquid="water"))
-        self.assertAlmostEqual(tally._totals["ul"], expected)
-        self.assertEqual(tally._totals["auto_pulses"], 1)
-        self.assertEqual(tally._totals["man_pulses"], 1)
+        tally = RewardTally()
+        tally.add()
+        self.assertEqual(tally.pulses.get(), 1)
+        self.assertEqual(tally.total_var.get(), "Unavailable")
+        session = unittest.mock.Mock()
+        account = RewardAccount()
+        account.task.supported = 1
+        account.task.supported_ul = 70
+        session.reward_readout.return_value = account, ""
+        tally.refresh(session)
+        tally.reset()
+        self.assertEqual(tally.pulses.get(), 0)
+        self.assertEqual(tally.total_var.get(), "0.07 mL")
+        self.assertIn("Automatic 0.07 mL", tally.detail_var.get())
+        tally.refresh(None)
+        self.assertEqual(tally.total_var.get(), "Unavailable")
 
 
 if __name__ == "__main__":

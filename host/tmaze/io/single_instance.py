@@ -8,8 +8,9 @@ window is built: Windows releases it when the process ends, even after a
 crash, so a stale lock never blocks the next start. On other systems the
 guard always succeeds (the rig PC is Windows).
 
-The name is per Windows session (``Local\\``): the rig PC runs one logged-in
-operator, and Remote Desktop into that same session shares the name.
+The rig is shared even across Windows logins and Remote Desktop sessions.
+Use a machine-wide name and refuse control if the guard is unavailable
+(docs/decisions/0343).
 """
 
 from __future__ import annotations
@@ -17,8 +18,8 @@ from __future__ import annotations
 import sys
 from typing import Optional
 
-MUTEX_NAME = "Local\\TMazeExperimentControl"
-_ERROR_ACCESS_DENIED = 5        # held by an elevated copy of the program
+MUTEX_NAME = "Global\\TMazeExperimentControl"
+_ERROR_FILE_NOT_FOUND = 2
 _ERROR_ALREADY_EXISTS = 183
 
 
@@ -29,6 +30,8 @@ def _kernel32():
     kernel32.CreateMutexW.restype = wintypes.HANDLE
     kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL,
                                       wintypes.LPCWSTR)
+    kernel32.OpenMutexW.restype = wintypes.HANDLE
+    kernel32.OpenMutexW.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
     kernel32.CloseHandle.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     return kernel32
@@ -46,19 +49,30 @@ class InstanceLock:
         self._handle = None
 
 
+def unavailable(name: str = MUTEX_NAME) -> bool:
+    """Launcher pre-check only. Never create a mutex that could deny a real Start."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    kernel32 = _kernel32()
+    handle = kernel32.OpenMutexW(0x00100000, False, name)  # SYNCHRONIZE
+    if not handle:
+        return ctypes.get_last_error() != _ERROR_FILE_NOT_FOUND
+    kernel32.CloseHandle(handle)
+    return True
+
+
 def acquire(name: str = MUTEX_NAME) -> Optional[InstanceLock]:
-    """The lock, or None when another process already holds ``name``."""
+    """The lock, or None if exclusive control cannot be established."""
     if sys.platform != "win32":
         return InstanceLock(None)
     import ctypes
     kernel32 = _kernel32()
+    ctypes.set_last_error(0)
     handle = kernel32.CreateMutexW(None, False, name)
     error = ctypes.get_last_error()
     if not handle:
-        if error == _ERROR_ACCESS_DENIED:
-            return None
-        # The mutex could not be created at all; do not block the rig on it.
-        return InstanceLock(None)
+        return None
     if error == _ERROR_ALREADY_EXISTS:
         kernel32.CloseHandle(handle)
         return None

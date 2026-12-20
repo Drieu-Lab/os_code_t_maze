@@ -148,13 +148,12 @@ TIPS: Dict[str, Entry] = {
     "mode.label": "Current training mode, reflected from the firmware.",
 
     # ---- experiment_control.py: reward dispensed ----
-    "reward.total": "Total reward volume dispensed this session (and pulse count), "
-                    "from the host reward-volume calibration. Counts from Start "
-                    "to Stop, so flushes and tests between sessions are left out; "
-                    "the last session's total stays until the next Start.",
-    "reward.detail": "Split of the total into automatic (task) vs manual (button) "
-                     "reward.",
-    "reward.reset": "Reset the reward tally to zero.",
+    "reward.total": "Estimated water from the session's recorded commands and "
+                    "calibration, not measured intake. Check any uncertainty at "
+                    "Stop. The last estimate stays until the next Start.",
+    "reward.detail": "Automatic (task) and manual (button) estimates come from "
+                     "the delivery record. Valve echoes alone cannot tell them apart.",
+    "reward.reset": "Reset the diagnostic pulse count only. Session water is unchanged.",
 
     # ---- experiment_control.py: lick counts ----
     "lick.count": lick_count,         # fmt: index=
@@ -418,11 +417,10 @@ TIPS: Dict[str, Entry] = {
                            "inaccurate across the frame - consider a homography).",
 
     # ---- task_view.py: Task tab (controller selector + shared animal id) ----
-    "task.animal": "Animal ID for this session - the SINGLE host-side source "
-                   "(docs/decisions/0053). It names the session manifest + folder "
-                   "(<animal>_<timestamp>) and the Phase 3 data file, and is "
-                   "auto-filled from the firmware ANIMAL handshake if you leave it "
-                   "blank; blank falls back to 'unknown'.",
+    "task.animal": "Choose the animal for this recording. Under a profile, opening "
+                   "the list reads that owner's active animals from the saved roster. "
+                   "000 is for tests only. Without a profile, type the ID or alias; "
+                   "the firmware can fill an empty field.",
     "task.controller": "Choose the procedure for this session: a shaping "
                        "phase, a cued procedure or Free recording (no task, "
                        "water by hand only). Nothing is chosen for you, not "
@@ -1054,9 +1052,9 @@ TIPS: Dict[str, Entry] = {
     "rig.exc.distance": "Distance run this session from the smoothed centroid "
                         "and the rig scale; untracked stretches not counted. "
                         "A dash means no scale.",
-    "rig.water": "Estimated from the board's reward reports and the reward "
-                 "calibration, since this session's Start. Not measured "
-                 "intake.",
+    "rig.water": "Estimated from recorded reward commands and session calibration, "
+                 "not measured intake. After Stop this belongs to the labelled "
+                 "animal until the next Start.",
     "rig.probe": "The probe's draw window, the drawn trial, the trial that "
                  "started it (reward withheld) and the follow-up trials.",
     "ribbon.width": "Switch between 21 trials under the camera and 11 trials "

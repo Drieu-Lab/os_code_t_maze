@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from tmaze.core.reward.reward_calibration import normalize_liquid
+from tmaze.core.reward.reward_calibration import TASK_SOL, normalize_liquid
 from tmaze.core.reward.reward_volume import DEFAULT_REWARD_LIQUID, reward_volume_ul
 
 # Default global minimum interval (ms) between two accepted reward fires,
@@ -58,15 +58,15 @@ class RewardCancelled(Exception):
 # the status-line counter.
 def send_failed_note_text(reason: str, port: int, ms: int) -> str:
     return (f"Reward {reason} send failed (not on the wire) - "
-            f"R{port}1,{ms} not delivered, no water counted")
+            f"R{port}{TASK_SOL},{ms} not delivered, no water counted")
 
 
 def send_failed_badge_text(reason: str, port: int, ms: int, *,
                            uncertain: bool = False) -> str:
     if uncertain:
-        return (f"R{port}1,{ms} ({reason}) write failed part-way - valve may have "
+        return (f"R{port}{TASK_SOL},{ms} ({reason}) write failed part-way - valve may have "
                 "opened, not retried, no water counted")
-    return f"R{port}1,{ms} ({reason}) not sent - no water counted"
+    return f"R{port}{TASK_SOL},{ms} ({reason}) not sent - no water counted"
 
 
 def send_fail_count_text(count: int) -> str:
@@ -110,7 +110,7 @@ SEND_UNCERTAIN = "send_uncertain"
 
 def send_uncertain_note_text(reason: str, port: int, ms: int) -> str:
     return (f"Reward {reason} send uncertain (write failed part-way) - "
-            f"R{port}1,{ms} may have opened the valve; not retried, no water counted")
+            f"R{port}{TASK_SOL},{ms} may have opened the valve; not retried, no water counted")
 
 
 class RewardDispatcher:
@@ -250,7 +250,7 @@ class RewardDispatcher:
 
             def held(outcome, why):
                 row = (ledger.held(source=dl.SOURCE_TASK, reason=reason,
-                                   rule_id=rule_id, port=port, sol=1, ms=ms,
+                                   rule_id=rule_id, port=port, sol=TASK_SOL, ms=ms,
                                    outcome=outcome)
                        if ledger is not None else None)
                 return RewardRecord(
@@ -266,12 +266,12 @@ class RewardDispatcher:
             if may_send is not None and not may_send():
                 return held(dl.STOPPED, "stopped")
             row = (ledger.open(source=dl.SOURCE_TASK, reason=reason, rule_id=rule_id,
-                               port=port, sol=1, ms=ms, on_ack=on_ack)
+                               port=port, sol=TASK_SOL, ms=ms, on_ack=on_ack)
                    if ledger is not None else None)
             delivery = row.delivery if row is not None else None
             # Send BEFORE advancing the timer so a failed send neither counts as
             # a delivered reward nor blocks the next attempt (ADR-0122).
-            failure = self._send_failure(f"R{port}1,{ms}")
+            failure = self._send_failure(f"R{port}{TASK_SOL},{ms}")
             sent_wall = self._stamp(self._send_stamp)
             sent_mono = self._stamp(self._send_mono_stamp)
             if failure:

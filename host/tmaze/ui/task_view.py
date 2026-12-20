@@ -14,8 +14,8 @@ Why this exists:
     the Session panel) with two copies of the same slug helper, which could even
     disagree. This tab collapses them: its Animal ID field is the one host-side
     id source, read by Phase 3 (its data-file name + log header) and by the
-    Session panel (the session_id + manifest), and auto-filled from the firmware
-    `ANIMAL` handshake.
+    Session panel (the session_id + manifest). Only an unprofiled launch
+    accepts the firmware `ANIMAL` handshake as a default (ADR-0343).
   - Only the selected controller is shown. Session Start can enable
     only that controller, after recording is confirmed (ADR-0299).
   - The Procedure list also sets the SESSION MODE (docs/decisions/0245): a
@@ -56,8 +56,9 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, List, Optional, Tuple
 
+from tmaze import paths
 from tmaze.core import runtime_errors
-from tmaze.core.records import animals
+from tmaze.core.records import RecordsFileError, animals
 from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 from tmaze.core.session.session_start import session_mode_label
 from tmaze.core.session.task_interface import shutdown_pending
@@ -148,9 +149,15 @@ class TaskControlView:
 
         ttk.Label(header, text="Animal ID:").pack(side=tk.LEFT)
         self._animal_var = tk.StringVar(value="")
-        animal = ttk.Entry(header, width=12, textvariable=self._animal_var)
-        animal.pack(side=tk.LEFT, padx=(4, 12))
-        tip(animal, "task.animal")
+        self._profile = paths.active_experimenter_profile_name()
+        if self._profile:
+            self._animal_box = ttk.Combobox(
+                header, width=12, state="readonly", textvariable=self._animal_var,
+                postcommand=self._fill_animals)
+        else:
+            self._animal_box = ttk.Entry(header, width=12, textvariable=self._animal_var)
+        self._animal_box.pack(side=tk.LEFT, padx=(4, 12))
+        tip(self._animal_box, "task.animal")
         # The reward-valve liquids row, filled by bind_liquids (ADR-0306).
         self._liquids_row = ttk.Frame(self.frame)
         self._liquids_row.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(0, 2))
@@ -208,6 +215,10 @@ class TaskControlView:
         self._selector.pack(side=tk.LEFT, padx=4)
         self._selector.bind("<<ComboboxSelected>>", self._on_select)
         tip(self._selector, "task.controller")
+        if self._profile:
+            self._roster_status = ttk.Label(header, foreground="#9C0006", wraplength=320)
+            self._roster_status.pack(side=tk.LEFT, padx=6)
+            self._fill_animals()
         self._fill_choices()
         self._animal_var.trace_add("write", self._animal_changed)
         self._show_panel(None)
@@ -221,7 +232,7 @@ class TaskControlView:
         the field is empty (the field wins once the user types), then fan the
         pre-parsed line (docs/decisions/0056) out to both controllers so each
         keeps its own firmware-mode / lick state regardless of which is shown."""
-        if info.animal:
+        if info.animal and not self._profile:
             try:
                 if not self._animal_var.get().strip():
                     self._animal_var.set(info.animal)
@@ -278,6 +289,27 @@ class TaskControlView:
                     pass
 
     # ------------------------------------------------------ shared animal id
+    def _fill_animals(self) -> None:
+        """Read the saved roster on opening, never pick a rat or change a run.
+
+        This list is a convenience, not authorization. Session Start checks
+        the current owner again, including after dialogs (ADR-0319, 0343).
+        """
+        if self._session_is_active():
+            self._animal_box.configure(values=())
+            return
+        try:
+            records = animals.load_records_for_write(self._roster_path)
+            owned = set(animals.experimenter_ids(records, self._profile) or ())
+            ids = [a for a in animals.active_ids(records) if a in owned and a != "000"]
+            message = "" if ids else f"No active animals for {self._profile}. Check Animal roster."
+        except (RecordsFileError, OSError, ValueError) as exc:
+            ids = []
+            message = "Roster unreadable. Check Animal roster."
+            runtime_errors.report("animal_list", exc)
+        self._animal_box.configure(values=[*ids, "000"])
+        self._roster_status.configure(text=message)
+
     def animal_id(self) -> str:
         """Current shared Animal ID text (unslugged; callers apply
         protocol.sanitize_animal_id). Empty string if the tab is unavailable."""
@@ -363,6 +395,8 @@ class TaskControlView:
         a reload without that phase) clears the list too."""
         if self._choice is None:
             return NO_PROCEDURE
+        if self._profile and not self.animal_id().strip():
+            return "Choose an Animal ID on the Task tab."
         if not self._child_has_choice() or self._animal_now() != self._choice_animal:
             self.clear_procedure()
             return NO_PROCEDURE

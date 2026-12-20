@@ -66,9 +66,7 @@ from tmaze.ui.rig_view import RigView
 from tmaze.ui.cue_calibration_view import phase3_am_rates
 from tmaze.ui.camera_view import (CameraView, DEFAULT_OUTPUT_DIR, ORIENTATION,
                          UNDISTORT_ALPHA, CALIBRATION_PATH)
-from tmaze.core.reward.reward_volume import (reward_volume_ul, format_volume,
-                           DEFAULT_REWARD_PULSE_MS)
-from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID
+from tmaze.core.session.rig_readouts import water_lines
 from tmaze.core.rig_config import load_rig_config, RigConfig
 from tmaze.io.rig_process import find_rig_pids, rig_session_id, taskkill
 from tmaze.io import single_instance
@@ -266,53 +264,30 @@ def parse_args(argv=None) -> argparse.Namespace:
 
 
 class RewardTally:
-    """Running reward-volume total for the current session (see ADR-0019).
+    """Classic ledger readout and separate diagnostic echo count (ADR-0339)."""
 
-    Counts the firmware's REWARD echoes, so a command that never reached the
-    Due adds nothing. Each pulse is converted on the curve for its port and the
-    liquid currently in the line (``liquid_getter``, normally the shared
-    dispatcher's active liquid; docs/decisions/0238)."""
-
-    def __init__(self, liquid_getter=None) -> None:
-        self._liquid_getter = liquid_getter
-        self._totals = {"pulses": 0, "ul": 0.0,
-                        "auto_pulses": 0, "auto_ul": 0.0,
-                        "man_pulses": 0, "man_ul": 0.0}
+    def __init__(self) -> None:
         self.total_var = tk.StringVar()
         self.detail_var = tk.StringVar()
-        self.reset()
+        self.pulses = tk.IntVar()
+        self.refresh(None)
+
+    def refresh(self, session) -> None:
+        try:
+            readout = session.reward_readout() if session is not None else (None, "")
+        except Exception as exc:
+            runtime_errors.report("reward_readout", exc)
+            readout = None, ""
+        total, detail = water_lines(*readout)
+        self.total_var.set(total)
+        self.detail_var.set(detail)
+
+    def add(self) -> None:
+        self.pulses.set(self.pulses.get() + 1)
 
     def reset(self) -> None:
-        for k in self._totals:
-            self._totals[k] = 0 if k.endswith("pulses") else 0.0
-        self._render()
-
-    def _liquid(self) -> str:
-        if self._liquid_getter is None:
-            return DEFAULT_REWARD_LIQUID
-        try:
-            return self._liquid_getter() or DEFAULT_REWARD_LIQUID
-        except Exception:
-            return DEFAULT_REWARD_LIQUID
-
-    def add(self, dur_ms: int, manual: bool, port) -> None:
-        vol = reward_volume_ul(dur_ms, port=port, liquid=self._liquid())
-        self._totals["pulses"] += 1
-        self._totals["ul"] += vol
-        prefix = "man" if manual else "auto"
-        self._totals[f"{prefix}_pulses"] += 1
-        self._totals[f"{prefix}_ul"] += vol
-        self._render()
-
-    def _render(self) -> None:
-        self.total_var.set(
-            f"{format_volume(self._totals['ul'])}  "
-            f"({self._totals['pulses']} pulses)")
-        self.detail_var.set(
-            f"auto {format_volume(self._totals['auto_ul'])} "
-            f"({self._totals['auto_pulses']})  /  "
-            f"manual {format_volume(self._totals['man_ul'])} "
-            f"({self._totals['man_pulses']})")
+        # A diagnostic reset or mode switch must never erase session water.
+        self.pulses.set(0)
 
 
 class LickTally:
@@ -906,7 +881,7 @@ def build_cue_panel(parent: tk.Misc, client: RigClient) -> None:
 
 
 class SessionTallyGate:
-    """Session-only counting for the classic Reward dispensed and Lick counts
+    """Session-only counting for the classic pulse and lick diagnostics
     panels (docs/decisions/0336): the tallies reset when Start opens a
     recording and count only until Stop, so a Setup flush or a test pulse
     between sessions is not added. The last session's totals stay up after
@@ -933,7 +908,7 @@ class SessionTallyGate:
 def build_reward_panel(parent: tk.Misc, tally: RewardTally) -> None:
     reward_frame = ttk.LabelFrame(
         parent,
-        text="Reward dispensed  -  this session, Start to Stop")
+        text="Estimated session water  -  Start to Stop")
     reward_frame.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
     ttk.Label(reward_frame, text="Total:").grid(
         row=0, column=0, sticky="e", padx=(6, 4), pady=4)
@@ -942,11 +917,13 @@ def build_reward_panel(parent: tk.Misc, tally: RewardTally) -> None:
     reward_total_lbl.grid(row=0, column=1, sticky="w", padx=(0, 16), pady=4)
     tip(reward_total_lbl, "reward.total")
     reward_detail_lbl = ttk.Label(reward_frame, textvariable=tally.detail_var,
-                                  font=("TkDefaultFont", 8))
-    reward_detail_lbl.grid(row=0, column=2, sticky="w", padx=(0, 16), pady=4)
+                                  font=("TkDefaultFont", 9), justify="left")
+    reward_detail_lbl.grid(row=1, column=0, columnspan=5, sticky="w", padx=6, pady=4)
     tip(reward_detail_lbl, "reward.detail")
-    reward_reset_btn = ttk.Button(reward_frame, text="Reset", command=tally.reset)
-    reward_reset_btn.grid(row=0, column=3, sticky="e", padx=4, pady=4)
+    ttk.Label(reward_frame, text="Pulse echoes:").grid(row=0, column=2)
+    ttk.Label(reward_frame, textvariable=tally.pulses).grid(row=0, column=3, padx=4)
+    reward_reset_btn = ttk.Button(reward_frame, text="Reset pulses", command=tally.reset)
+    reward_reset_btn.grid(row=0, column=4, sticky="e", padx=4, pady=4)
     tip(reward_reset_btn, "reward.reset")
 
 
@@ -1077,23 +1054,19 @@ def task_controller(task, mode: Optional[str] = None):
     return None
 
 
-def task_readers(task_getter):
+def task_readers(task_getter, session):
     """``(task_mode, progress, limit_hit)`` getters for the chosen procedure,
     shared by the camera-led header and the Metrics strip."""
-    last_mode = {"mode": None}
-
     def task_mode():
-        # After Stop the procedure is cleared (ADR-0332); keep showing the
-        # last chosen procedure's readouts until a new one is chosen.
         task = task_getter()
         if task is None:
             return None
-        mode = task.session_mode()
         choice = getattr(task, "choice", None)
-        if choice is None or choice() is not None:
-            last_mode["mode"] = mode
-            return mode
-        return last_mode["mode"] or mode
+        if session is not None and choice is not None and choice() is None:
+            # Stop clears the choice. Session, not the last screen refresh,
+            # knows whether there is still a result to show (ADR-0345).
+            return session.header_state().get("mode") or task.session_mode()
+        return task.session_mode()
 
     def progress():
         ctrl = task_controller(task_getter(), task_mode())
@@ -1110,7 +1083,7 @@ def task_readers(task_getter):
 
 def finish_camera_layout(cam: dict, *, session, camera, add_module,
                          phase3_state, phase3_ribbon_state, task_getter,
-                         animal_getter, behavior_getter, liquid_getter,
+                         animal_getter, behavior_getter,
                          session_active, profile: str, quit_rig) -> None:
     """Fill the camera layout's frames (docs/decisions/0330). Every part only
     reads state; session and trial actions go through the same Session panel
@@ -1136,7 +1109,7 @@ def finish_camera_layout(cam: dict, *, session, camera, add_module,
     show_panel("readouts")
     cam["show_panel"] = show_panel
 
-    task_mode, progress, limit_hit = task_readers(task_getter)
+    task_mode, progress, limit_hit = task_readers(task_getter, session)
 
     header = RigHeader(cam["header"], animal_getter=animal_getter,
                        session_getter=lambda: session, progress_getter=progress,
@@ -1145,19 +1118,18 @@ def finish_camera_layout(cam: dict, *, session, camera, add_module,
     header.widget().pack(side=tk.TOP, fill=tk.X)
     add_module(header)
 
-    center = (_RIG_CFG.lick_index_by_role.get("center") if _RIG_CFG.ok
-              else None)
-    counts = PortCounts(center, liquid_getter=liquid_getter)
     readouts = RigReadouts(panels["readouts"], mode_getter=task_mode,
                            state_getter=phase3_state,
                            behavior_getter=behavior_getter,
-                           progress_getter=progress, counts=counts,
+                           progress_getter=progress,
                            session_getter=lambda: session)
     readouts.widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
     add_module(readouts)
 
     if camera is not None:
-        signals = PortSignals(camera.widget(), counts,
+        center = (_RIG_CFG.lick_index_by_role.get("center") if _RIG_CFG.ok
+                  else None)
+        signals = PortSignals(camera.widget(), PortCounts(center),
                               session_active=session_active)
         add_module(signals)
         shown = ttk.Checkbutton(
@@ -1168,6 +1140,8 @@ def finish_camera_layout(cam: dict, *, session, camera, add_module,
         tip(shown, "rig.port_signals")
 
     def marks():
+        if phase3_state() is None:  # never put the last recording's marks on a preview
+            return ()
         fn = getattr(session, "marked_trial_indices", None)
         return marked_trials(fn()) if fn is not None else ()
 
@@ -1227,7 +1201,7 @@ def finish_metrics_tab(metrics, *, session, camera, task_getter, make_ctrl_bar,
     """Add the session strip to the Metrics tab (docs/decisions/0338). Its
     Stop, Mark moment and Pause go through the Session panel and the same
     trial-control callbacks as the Rig view."""
-    _mode, progress, limit_hit = task_readers(task_getter)
+    _mode, progress, limit_hit = task_readers(task_getter, session)
     make_pause = None
     if make_ctrl_bar is not None:
         def make_pause(parent):
@@ -1259,9 +1233,10 @@ def main(argv=None) -> int:
         refuse = tk.Tk()
         refuse.withdraw()
         messagebox.showerror(
-            "Experiment Control already running",
-            "Another Experiment Control window is open on this PC. Use that "
-            "window, or close it before starting a new one.", parent=refuse)
+            "Experiment Control unavailable",
+            "Another window is open on this PC or exclusive control could not "
+            "be verified. Check the rig PC and Remote Desktop sessions before "
+            "trying again.", parent=refuse)
         refuse.destroy()
         return 1
     layout = args.layout
@@ -1323,13 +1298,16 @@ def main(argv=None) -> int:
     # locomotor/compliance snapshot for the end-of-session summary (ADR-0071).
     behavior_ref = {}
 
-    # Cross-tab seam (docs/decisions/0050): the live Phase 3 controller's
-    # immutable published snapshot, resolved through the shared holder (populated
-    # when the Task tab is built). Behavior, Metrics and trial controls must
-    # never treat an upcoming plan as a real run (ADR-0114, ADR-0291).
-    def phase3_state():
+    # Trial controls and movement collection follow the actual controller.
+    # It retains its table after Stop; only Session knows whether that table
+    # still belongs on screen (ADRs 0342, 0345).
+    def published_phase3():
         p3 = phase3_ref.get("p3")
         return p3.published_state() if p3 is not None else None
+
+    def phase3_state():
+        session = session_ref.get("session")
+        return session.metrics_state() if session is not None else None
 
     def phase3_ribbon_state():
         # An invalid preview deliberately returns None; don't substitute the
@@ -1497,7 +1475,9 @@ def main(argv=None) -> int:
         def make_tracking(parent):
             tvw = TrackerControlView(
                 parent, tracker=tracker, camera=camera_ref.get("cam"),
-                session_active=lambda: session_recording(session_ref))
+                session_active=lambda: session_recording(session_ref),
+                session_start_count=lambda: (session_ref["session"].start_count()
+                                             if "session" in session_ref else 0))
             tracker_view_ref["tv"] = tvw
             return tvw
         setup_subtabs.append(("Tracking", make_tracking))
@@ -1553,9 +1533,14 @@ def main(argv=None) -> int:
     metrics_ref = {}
     ctrl_ref = {}                # make_ctrl_bar, once the trial controls exist
     if MetricsTab is not None:
+        def metrics_animal():
+            session = session_ref.get("session")
+            hs = session.header_state() if session is not None else {}
+            return hs.get("animal") or task_animal_id()
+
         def make_metrics(parent):
             metrics = MetricsTab(parent, state_getter=phase3_state,
-                                 animal_getter=task_animal_id)
+                                 animal_getter=metrics_animal)
             metrics_ref["tab"] = metrics
             return metrics
         tabs.append(("Metrics", [make_metrics]))
@@ -1682,12 +1667,7 @@ def main(argv=None) -> int:
 
     # Current training mode, reflected from the firmware's 0,MODE,<name> lines.
     mode_var = tk.StringVar(value="Mode: (unknown)")
-    # The tally scores each echoed pulse on the liquid the Session panel
-    # pushed into the shared dispatcher (docs/decisions/0238, 0306).
-    def active_liquid():
-        disp = dispatcher_ref.get("disp")
-        return disp.active_liquid if disp is not None else None
-    reward_tally = RewardTally(liquid_getter=active_liquid)
+    reward_tally = RewardTally()
     lick_tally = LickTally(N_LICK, _RIG_CFG)
     tally_gate = SessionTallyGate(lambda: session_ref.get("session"),
                                   (reward_tally, lick_tally))
@@ -1718,10 +1698,7 @@ def main(argv=None) -> int:
             if rising and tally_gate.counting():
                 lick_tally.add(index)
         elif info.reward is not None and tally_gate.counting():
-            manual, dur = info.reward
-            reward_tally.add(
-                dur if dur is not None else DEFAULT_REWARD_PULSE_MS, manual,
-                port=protocol.reward_port_from(info.parsed))
+            reward_tally.add()  # diagnostic only: MANUAL also echoes task sends
         router.dispatch(info)
 
     client.on_line_stamped(on_line)
@@ -1766,8 +1743,6 @@ def main(argv=None) -> int:
     # so it gets each serial line (to reset on a MODE switch) and close().
     if (tracker is not None and BehaviorView is not None
             and (rig_controls_right is not None or camera_layout)):
-        # ``phase3_state`` (the published-snapshot getter) is defined at the top
-        # of main() so the Metrics tab can share it (docs/decisions/0050/0114).
         # The Phase 3 session line is driven by the Session panel's Start/Stop
         # button (ADR-0060); resolve it through the shared holder (the Session
         # panel is built just below), so the behavior panel needn't reach across.
@@ -1807,6 +1782,7 @@ def main(argv=None) -> int:
         behavior = BehaviorView(left_col, tracker=tracker,
                                 camera=camera_ref.get("cam"), pipeline=pipeline,
                                 phase3_state=phase3_state,
+                                phase3_measure=published_phase3,
                                 session_timing=session_timing)
         behavior.widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         add_module(behavior)
@@ -1874,7 +1850,7 @@ def main(argv=None) -> int:
             }
             def make_ctrl_bar(parent, horizontal=False, keys=None):
                 bar = TrialControlBar(
-                    parent, callbacks=controls, state_getter=phase3_state,
+                    parent, callbacks=controls, state_getter=published_phase3,
                     paused_getter=_paused, pause_available=_rules_pausable,
                     probe_override_allowed=_p3_call("probe_override_allowed"),
                     horizontal=horizontal, keys=keys)
@@ -1951,10 +1927,8 @@ def main(argv=None) -> int:
             phase3_state=phase3_state, phase3_ribbon_state=phase3_ribbon_state,
             task_getter=lambda: task_ref.get("task"),
             animal_getter=task_animal_id,
-            behavior_getter=lambda: (
-                behavior_ref["behavior"].behavior_summary()
-                if behavior_ref.get("behavior") is not None else None),
-            liquid_getter=active_liquid, session_active=session_active,
+            behavior_getter=getattr(behavior_ref.get("behavior"), "display_summary", None),
+            session_active=session_active,
             profile=profile or "", quit_rig=quit_rig)
 
     if "tab" in metrics_ref and session_ref.get("session") is not None:
@@ -1982,8 +1956,9 @@ def main(argv=None) -> int:
     root.after(500, warn_config_problems)
 
     def poll_tallies() -> None:
-        # Clears the classic totals at Start even before a pulse or lick arrives.
+        # Poll independently of echoes: a sent command may have no echo.
         tally_gate.counting()
+        reward_tally.refresh(session_ref.get("session"))
         root.after(500, poll_tallies)
     root.after(500, poll_tallies)
 

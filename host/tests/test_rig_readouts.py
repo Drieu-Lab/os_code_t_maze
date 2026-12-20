@@ -169,7 +169,7 @@ class HeaderTest(unittest.TestCase):
 
 class PortCountsTest(unittest.TestCase):
     def setUp(self):
-        self.counts = PortCounts(2, liquid_getter=lambda: "10% sucrose")
+        self.counts = PortCounts(2)
 
     def add(self, line):
         return self.counts.add(protocol.classify(line))
@@ -186,17 +186,12 @@ class PortCountsTest(unittest.TestCase):
         self.assertEqual(self.add("14000,REWARD,2,MANUAL,365"), "pulse")
         self.assertEqual(self.add("15000,REWARD,0,MANUAL,100"), "")
         self.assertEqual(self.counts.pulses, 2)
-        self.assertGreater(self.counts.auto_ul, 0)
-        self.assertGreater(self.counts.manual_ul, 0)
-        ml, split = rr.water_lines(self.counts)
-        self.assertTrue(ml.endswith(" mL"))
-        self.assertTrue(split.startswith("Automatic "))
 
     def test_reset_and_unknown_center(self):
         self.add("100,L,2,1")
+        self.add("110,REWARD,2,MANUAL,365")
         self.counts.reset()
-        self.assertEqual((self.counts.licks, self.counts.pulses,
-                          self.counts.total_ul), (0, 0, 0.0))
+        self.assertEqual((self.counts.licks, self.counts.pulses), (0, 0))
         blind = PortCounts(None)
         self.assertEqual(blind.add(protocol.classify("100,L,2,1")), "")
 

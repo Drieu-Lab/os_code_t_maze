@@ -24,6 +24,7 @@ from typing import Dict, Optional, Tuple
 
 from tmaze.core.phase3.spatial_ribbon import cue_unit, cue_value
 from tmaze.core.phase3.trial_sequence import HIGH, LOW
+from tmaze.core.session import fault_policy
 from tmaze.core.session.session_limit import mmss
 from tmaze.core.session.session_meta import MODE_FREE
 
@@ -155,15 +156,20 @@ def shaping_figures(progress: Optional[dict]) -> Dict[str, Figure]:
 
 # Header severities: the view colours the status by these.
 OK, ATTENTION, ALERT = "ok", "attention", "alert"
-# A recording whose writer has not saved a frame for this long is called
-# stalled in the header; the session's own fault check decides what happens.
-VIDEO_STALL_S = 3.0
 
 
 def header_status(hs: dict, limit_hit: bool) -> Tuple[str, str]:
     """The header's one-word session state and its severity."""
+    if hs.get("unavailable"):
+        return "Session state unavailable", ALERT
     if hs.get("stopping"):
+        if hs.get("active") and hs.get("stop_ts"):
+            return "Stop incomplete · retry Stop", ALERT
         return "Stopping\u2026", ATTENTION
+    if fault_policy.RECORD_LOST in hs.get("faults", ()):
+        return ("Record lost · Stop" if hs.get("active") else "Session incomplete"), ALERT
+    if hs.get("save_error"):
+        return "Save error · check files", ALERT
     if hs.get("active"):
         if hs.get("faults"):
             return "Fault \u00b7 see the status line", ALERT
@@ -171,14 +177,26 @@ def header_status(hs: dict, limit_hit: bool) -> Tuple[str, str]:
             return "Limit reached \u00b7 remove rat, Stop session", ALERT
         if hs.get("paused"):
             return "Training paused", ATTENTION
+        if hs.get("bench") and not hs.get("save"):
+            return "Bench · not saving", ATTENTION
         return ("Recording" if hs.get("mode") == MODE_FREE
                 else "Training active"), OK
     if hs.get("stop_ts"):
+        if hs.get("bench") and not hs.get("save"):
+            return "Bench ended · not saved", ATTENTION
         return "Session closed", OK
     return "Not recording", OK
 
 
 def behavior_text(hs: dict) -> str:
+    if hs.get("unavailable"):
+        return "Behavior unknown"
+    if fault_policy.RECORD_LOST in hs.get("faults", ()):
+        return "Behavior incomplete"
+    if hs.get("save_error"):
+        return "Check saved files"
+    if hs.get("stopping") and hs.get("active") and hs.get("save"):
+        return "Behavior closing"
     if hs.get("active"):
         return "Behavior saving" if hs.get("save") else "Behavior not saved"
     if hs.get("stop_ts"):
@@ -187,26 +205,62 @@ def behavior_text(hs: dict) -> str:
 
 
 def video_text(hs: dict, health: Optional[dict], now_mono: float) -> Tuple[str, str]:
-    """Whether video is saving, from the camera's ``health()``."""
+    """Show the current writer separately from earlier losses (ADR-0342)."""
+    if hs.get("unavailable"):
+        return "Video unknown", ATTENTION
     health = health or {}
-    if not hs.get("active"):
+    gap = hs.get("video_gap")
+    if not hs.get("active") or hs.get("files_closed"):
         if hs.get("stop_ts"):
+            if gap:
+                return "Video incomplete", ALERT
             return ("Video closed" if hs.get("video") else "No video"), OK
         return ("Camera live" if health.get("camera_open")
                 else "Camera closed"), (OK if health.get("camera_open")
                                         else ATTENTION)
     if not hs.get("video"):
-        return "Video off", ATTENTION
+        return ("Video off · gap" if gap else "Video off"), ATTENTION
+    if fault_policy.VIDEO_LOST in hs.get("faults", ()):
+        return "Video lost", ALERT
     last = health.get("last_write")
     if last is None:
         return "Video not saving", ALERT
-    if now_mono - float(last) > VIDEO_STALL_S:
+    if now_mono - float(last) > fault_policy.STALL_S:
         return "Video stalled", ALERT
-    return "Video saving", OK
+    if health.get("frames_saved") == 0:
+        return ("Video starting · gap" if gap else "Video starting"), ATTENTION
+    return ("Video saving · gap", ATTENTION) if gap else ("Video saving", OK)
 
 
-def water_lines(counts) -> Tuple[str, str]:
-    """``("0.84 mL", "Automatic 0.84 mL · Manual 0.00 mL")``."""
-    return (f"{counts.total_ul / 1000.0:.2f} mL",
-            f"Automatic {counts.auto_ul / 1000.0:.2f} mL{DOT}"
-            f"Manual {counts.manual_ul / 1000.0:.2f} mL")
+def water_lines(account, last_animal: str = "") -> Tuple[str, str]:
+    """Estimated volume from the same RewardAccount as Stop (ADR-0339).
+
+    An incomplete total is only the known part. A firmware echo cannot
+    tell us who requested a pulse or fill in an unmeasured volume.
+    """
+    if account is None:
+        return "Unavailable", "No delivery data"
+
+    def volume(source, incomplete):
+        if incomplete and not source.supported:
+            return "unknown"
+        ml = source.supported_ul / 1000.0
+        text = f"{ml:.2f} mL"
+        if ml > 0 and text == "0.00 mL":
+            text = "<0.01 mL"
+        return text + (" known" if incomplete else "")
+
+    split, warnings = [], []
+    for label, source in (("Automatic", account.task), ("Manual", account.manual)):
+        issues = [f"{n} {what}" for n, what in (
+            (source.uncertain, "uncertain"), (source.unknown_volume, "unknown volume"),
+            (source.in_progress, "pending")) if n]
+        split.append(f"{label} {volume(source, bool(issues or account.unreadable))}")
+        if issues:
+            warnings.append(f"{label}: " + ", ".join(issues))
+    if account.unreadable:
+        warnings.append(f"{account.unreadable} unreadable")
+    lines = [DOT.join(split), *warnings]
+    if last_animal:
+        lines.insert(0, f"Last session: {last_animal}")
+    return volume(account.combined, bool(warnings)), "\n".join(lines)

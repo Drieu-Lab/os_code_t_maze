@@ -1,6 +1,9 @@
 # ADR 0333: Flush the center R2 line from Setup, outside sessions, at its own width
 
-- **Status:** Accepted (Ravi, 2026-12-20)
+- **Status:** Partly superseded by [ADR-0339](0339-reward-valve-and-readouts.md).
+  **Do not use the historical command examples below.** Center R2 is `R21`,
+  not `R22` (solenoid indices start at zero). The intended valve, separate
+  width and interlock remain as accepted by Ravi on 2026-12-20.
 - **Date:** 2026-12-20
 - **Author / Agent:** Agent (Cursor) on behalf of Ravi; decisions by Ravi
 - **Affects:** new `host/tmaze/ui/valves_cues_view.py` (Setup → Valves & cues);

@@ -21,9 +21,11 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Optional
 
+from tmaze.core.reward.deliveries import PORT_NAMES
+from tmaze.core.reward.reward_calibration import TASK_SOL
 from tmaze.ui.tooltips import tip
 
-FLUSH_PORT, FLUSH_SOL = 2, 2           # center port, valve R2 (the task reward)
+FLUSH_PORT, FLUSH_SOL = PORT_NAMES.index("center"), TASK_SOL  # ADR-0339
 FLUSH_DEFAULT_MS = 5000
 FLUSH_MAX_MS = 5000
 POLL_MS = 500

@@ -119,6 +119,16 @@ class _Polling:
         raise NotImplementedError
 
 
+def session_header_state(session) -> dict:
+    """An unreadable session is neither idle nor safe to relabel (ADR-0342)."""
+    hs = _safe(getattr(session, "header_state", None), {}) or {}
+    if session is not None and "active" not in hs:
+        # Preserve the Metrics Stop button whenever Session says it is active.
+        return {"unavailable": True,
+                "active": bool(_safe(getattr(session, "is_active", None)))}
+    return hs
+
+
 class RigHeader(_Polling):
     """The Rig view's top line (see the module docstring)."""
 
@@ -157,9 +167,22 @@ class RigHeader(_Polling):
 
     def refresh(self) -> None:
         session = self._session_getter()
-        hs = _safe(getattr(session, "header_state", None), {}) or {}
-        animal = (_safe(self._animal_getter, "") or "").strip()
-        self._animal.configure(text=animal or "No animal")
+        hs = session_header_state(session)
+        if hs.get("unavailable"):
+            self._animal.configure(text="ID unknown")
+            self._meta.configure(text="")
+            self._stage.configure(text="")
+            self._clock.configure(text="")
+            self._paint(self._status, *rr.header_status(hs, False))
+            self._behavior.configure(text=rr.behavior_text(hs))
+            self._paint(self._video, *rr.video_text(hs, None, time.monotonic()))
+            return
+        # The Task field can change while a recording still belongs to the
+        # animal accepted at Start. Only use that field for setup (ADR-0342).
+        animal = (hs.get("animal") if hs.get("active") or hs.get("stop_ts")
+                  else _safe(self._animal_getter, ""))
+        last = "Last: " if hs.get("stop_ts") and not hs.get("active") else ""
+        self._animal.configure(text=last + ((animal or "").strip() or "No animal"))
         mode_label = (session_mode_label(hs["mode"]) if hs.get("mode")
                       else "No procedure chosen" if hs else "")
         stage = hs.get("stage", "")
@@ -339,14 +362,12 @@ class RigReadouts(_Polling):
     """The stage's large figures beside the camera (see the module docstring)."""
 
     def __init__(self, parent: tk.Misc, *, mode_getter, state_getter,
-                 behavior_getter, progress_getter, counts: PortCounts,
-                 session_getter):
+                 behavior_getter, progress_getter, session_getter):
         super().__init__(ttk.Frame(parent, padding=(8, 4)))
         self._mode_getter = mode_getter
         self._state_getter = state_getter
         self._behavior_getter = behavior_getter
         self._progress_getter = progress_getter
-        self._counts = counts
         self._session_getter = session_getter
         self._sig = object()
         self._stats = phase3_stats.compute(None)
@@ -390,17 +411,18 @@ class RigReadouts(_Polling):
         water = ttk.Frame(f)
         water.grid(row=7, column=0, sticky="ew", pady=(6, 2))
         water.columnconfigure(0, weight=1)
-        wt = ttk.Label(water, text="Estimated water \u00b7 this session",
+        wt = ttk.Label(water, text="Estimated session water",
                        font=TITLE_FONT)
         wt.grid(row=0, column=0, sticky="w")
         tip(wt, "rig.water")
         self._water = ttk.Label(water, font=TITLE_FONT)
         self._water.grid(row=0, column=1, sticky="e")
-        self._water_split = ttk.Label(water, foreground=MUTED, font=SMALL_FONT)
-        self._water_split.grid(row=1, column=0, sticky="w")
+        self._water_split = ttk.Label(water, foreground=MUTED, font=SMALL_FONT,
+                                      justify="left")
+        self._water_split.grid(row=1, column=0, sticky="nw")
         ttk.Label(water, text="Estimate, not measured intake",
                   foreground=MUTED, font=SMALL_FONT).grid(row=1, column=1,
-                                                          sticky="e")
+                                                          sticky="ne")
         self._probe = ttk.Label(f, font=VALUE_FONT, wraplength=700,
                                 justify="left")
         self._probe.grid(row=8, column=0, sticky="w", pady=(6, 0))
@@ -409,28 +431,32 @@ class RigReadouts(_Polling):
 
     def refresh(self) -> None:
         mode = _safe(self._mode_getter, MODE_PHASE3)
-        progress = _safe(self._progress_getter)
-        # The Behavior panel accumulates excursions for cued sessions only;
-        # anything else would show the last cued session's counts.
-        behavior = (_safe(self._behavior_getter) if mode == MODE_PHASE3
-                    else None)
+        # A cued choice alone is not a recording. Qualify the whole set of
+        # figures together; water has its own last-animal label (ADR-0345).
+        state = _safe(self._state_getter) if mode == MODE_PHASE3 else None
+        progress = (_safe(self._progress_getter)
+                    if state is not None or mode == MODE_RULES else None)
+        behavior = _safe(self._behavior_getter) if state is not None else None
         exc = rr.excursion_lines(behavior)
         for row, (name, key) in zip(self._left, (
                 ("Stem-gated", "stem"), ("Non-stem", "nonstem"),
                 ("Through stem", "through"), ("Same-side run", "run"),
                 ("Stem trips / min", "rate"), ("Distance", "distance"))):
             row.set(name, exc[key])
-        ml, split = rr.water_lines(self._counts)
+        # Read the task/manual split even when the camera or an echo is
+        # missing. The diagnostic port counters cannot supply it (ADR-0339).
+        session = _safe(self._session_getter)
+        readout = _safe(getattr(session, "reward_readout", None), (None, ""))
+        ml, split = rr.water_lines(*readout)
         self._water.configure(text=ml)
         self._water_split.configure(text=split)
         if mode == MODE_PHASE3:
-            self._refresh_cued(progress)
+            self._refresh_cued(state, progress)
         else:
             self._refresh_shaping(mode, progress)
 
-    def _refresh_cued(self, progress) -> None:
-        state = _safe(self._state_getter)
-        sig = progress_signature(state)
+    def _refresh_cued(self, state, progress) -> None:
+        sig = (state.arm_mono, progress_signature(state)) if state is not None else None
         if sig != self._sig:
             self._sig = sig
             self._stats = phase3_stats.compute(state)
@@ -454,14 +480,14 @@ class RigReadouts(_Polling):
                 ("Win-stay", f["win_stay"]), ("Lose-shift", f["lose_shift"]),
                 ("Alternation (cue-aware)", f["alternation"]), ("", ""), ("", ""))):
             row.set(name, value)
-        self._probe.configure(text=probe_status(state))
+        self._probe.configure(text=probe_status(state) if state is not None else "")
 
     def _refresh_shaping(self, mode, progress) -> None:
         self._title.configure(text=("Reward acquisition" if mode == MODE_RULES
                                     else session_mode_label(mode or MODE_FREE)))
         f = rr.shaping_figures(progress if mode == MODE_RULES else None)
         for fig, (name, key) in zip(self._figures, (
-                ("Earned events", "earned"), ("Event limit", "limit"),
+                ("Reward events", "earned"), ("Event limit", "limit"),
                 ("Benchmark", "benchmark"))):
             fig.frame.grid()
             fig.set(name, f[key])

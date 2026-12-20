@@ -72,17 +72,17 @@ class BehaviorView:
     """Tk module: live Phase 2a training-readout panel (widget/apply/close)."""
 
     def __init__(self, parent: tk.Misc, tracker=None, camera=None, pipeline=None,
-                 phase3_state=None, session_timing=None):
+                 phase3_state=None, session_timing=None, phase3_measure=None):
         self._tracker = tracker
         self._camera = camera
         # Shared maze-state pipeline (ADR-0041): consume its RatState stream
         # instead of running a private estimator. Draining every bundle keeps the
         # one-frame choice/loop edges (folded into TaskEvents/BehaviorStats).
         self._pipeline = pipeline
-        # Cross-tab Phase 3 provider: a zero-arg callable returning the latest
-        # phase3_log.Phase3StateSnapshot (or None), so this panel can go phase-aware
-        # (docs/decisions/0050). Stored here; consumed by later work.
+        # Session qualifies the display. Movement collection, including the
+        # final drain at Stop, stays on the controller's own run (ADR-0345).
         self._phase3_state = phase3_state
+        self._phase3_measure = phase3_measure or phase3_state
         # Cross-panel session-clock provider (docs/decisions/0060): a zero-arg
         # callable returning the Session panel's session_timer.SessionTimerSnapshot
         # (or None). Drives the Phase 3 sub-panel's session line off the Session
@@ -167,6 +167,13 @@ class BehaviorView:
         so no locking is needed."""
         p3 = getattr(self, "_p3_stats", None)
         return p3.snapshot() if p3 is not None else None
+
+    def display_summary(self):
+        """Hide the preceding run's counts until this panel catches up with Start."""
+        state = self._phase3_state() if self._phase3_state else None
+        if state is None or state.arm_mono != self._p3_arm:
+            return None
+        return self.behavior_summary()
 
     def finish_phase3(self, cutoff: float) -> None:
         """Count queued movement through Stop, before video close (ADR-0287)."""
@@ -432,10 +439,11 @@ class BehaviorView:
 
     def _phase3_snapshot(self, *, display=False, keep_run=False):
         """Keep final results on screen without measuring more movement."""
-        if self._phase3_state is None:
+        getter = self._phase3_measure if keep_run else self._phase3_state
+        if getter is None:
             return None
         try:
-            snap = self._phase3_state()
+            snap = getter()
         except Exception:
             return None
         if snap is not None and (snap.armed or (display and snap.finished)
@@ -520,6 +528,10 @@ class BehaviorView:
         # during the Phase 3 session (denied non-stem trips included), from the
         # session-scoped accumulator (docs/decisions/0071). Same formatting as
         # the Phase 2a panel, via the shared helpers below.
+        if snap3.arm_mono != self._p3_arm:
+            for key in ("compliance", "nonstem", "run", "throughput", "distance"):
+                self._p3_vars[key].set("-")
+            return
         loco = self._p3_stats.snapshot()
         n_loco = self._window_n()
         self._p3_vars["compliance"].set(self._compliance_text(loco, n_loco))

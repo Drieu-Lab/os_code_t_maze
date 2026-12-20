@@ -41,8 +41,8 @@ class ValvesCuesViewTest(unittest.TestCase):
 
     def test_one_press_is_one_activation_of_center_r2(self):
         self.assertTrue(self.view.flush())
-        self.assertEqual(self.presses, [(2, 2, FLUSH_DEFAULT_MS)])
-        self.assertIn("R22 commanded for 5000 ms", self.view._status_var.get())
+        self.assertEqual(self.presses, [(2, 1, FLUSH_DEFAULT_MS)])
+        self.assertIn("R21 commanded for 5000 ms", self.view._status_var.get())
         self.assertIn("Check that liquid flowed", self.view._status_var.get())
         self.assertEqual(len(self.cues), 1)       # the speaker test is built once
 
@@ -50,7 +50,7 @@ class ValvesCuesViewTest(unittest.TestCase):
         for typed, ms in (("9000", 5000), ("0", 1), ("abc", FLUSH_DEFAULT_MS), ("1200", 1200)):
             self.view._width_var.set(typed)
             self.view.flush()
-            self.assertEqual(self.presses[-1], (2, 2, ms))
+            self.assertEqual(self.presses[-1], (2, 1, ms))
             self.assertEqual(self.view._width_var.get(), str(ms))
 
     def test_refused_while_recording_or_stopping(self):
@@ -71,10 +71,10 @@ class ValvesCuesViewTest(unittest.TestCase):
         self.assertEqual(self.presses, [])
 
     def test_press_path_answers(self):
-        self.answer = "R22 sent - uncalibrated valve: liquid and volume unknown"
+        self.answer = "R21 sent - uncalibrated valve: liquid and volume unknown"
         self.assertTrue(self.view.flush())
         self.assertIn("commanded", self.view._status_var.get())
-        self.answer = "R22 NOT SENT (broker link down) - no pulse, no water counted"
+        self.answer = "R21 NOT SENT (broker link down) - no pulse, no water counted"
         self.assertFalse(self.view.flush())
         self.assertEqual(self.view._status_var.get(), self.answer)
 
@@ -92,8 +92,8 @@ class LazyClientTest(unittest.TestCase):
         holder = {"client": None}
         lazy = LazyClient(lambda: holder["client"])
         holder["client"] = first = mock.Mock()
-        lazy.send("R22,5000", may_send=None)
-        first.send.assert_called_once_with("R22,5000", may_send=None)
+        lazy.send("R21,5000", may_send=None)
+        first.send.assert_called_once_with("R21,5000", may_send=None)
         holder["client"] = second = mock.Mock()
         second.last_send_uncertain.return_value = True
         self.assertTrue(lazy.last_send_uncertain())

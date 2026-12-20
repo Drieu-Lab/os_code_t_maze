@@ -43,6 +43,8 @@ SCHEMA_VERSION = 2
 # (REWARD_SOLENOID_INDEX in rig_config.h); only R2 curves size rewards.
 VALVES: Tuple[str, ...] = ("R1", "R2", "R3")
 TASK_VALVE = "R2"
+# Both the task and Setup flush use this zero-based wire column (ADR-0339).
+TASK_SOL = VALVES.index(TASK_VALVE)
 
 # The reward liquid assumed when a caller doesn't name one - the current reward
 # liquid on the rig (see docs/decisions/0091). Lives here (the low-level data

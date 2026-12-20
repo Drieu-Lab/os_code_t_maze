@@ -40,7 +40,8 @@ from tmaze.core.session import rig_readouts as rr
 from tmaze.ui.phase3_choice_raster_view import Phase3ChoiceRasterView
 from tmaze.ui.phase3_traces_view import Phase3TracesView
 from tmaze.ui.rig_camera_layout import (
-    MUTED, SMALL_FONT, VALUE_FONT, _SEVERITY_BG, _SEVERITY_FG, _Polling, _safe)
+    MUTED, SMALL_FONT, VALUE_FONT, _SEVERITY_BG, _SEVERITY_FG, _Polling, _safe,
+    session_header_state)
 
 try:
     from tmaze.ui.tooltips import tip
@@ -113,18 +114,12 @@ class MetricsSessionStrip(_Polling):
 
     def refresh(self) -> None:
         session = self._session_getter()
-        hs = _safe(getattr(session, "header_state", None), {}) or {}
-        if session is not None and "active" not in hs:
-            # The state could not be read: never show that as "Not recording",
-            # and keep Stop while the Session panel says a session is running.
-            hs = {"active": bool(_safe(getattr(session, "is_active", None)))}
-            self._paint(self._status, "Session state unavailable \u00b7 see Rig view",
-                        rr.ATTENTION)
-        else:
-            text, sev = rr.header_status(hs, bool(_safe(self._limit_getter)))
-            self._paint(self._status, text, sev)
+        hs = session_header_state(session)
+        text, sev = rr.header_status(hs, bool(_safe(self._limit_getter)))
+        self._paint(self._status, text, sev)
         progress = (_safe(self._progress_getter)
-                    if hs.get("active") or hs.get("stop_ts") else None)
+                    if not hs.get("unavailable") and (hs.get("active") or hs.get("stop_ts"))
+                    else None)
         self._clock.configure(text=rr.clock_text(progress))
         camera = _safe(self._camera_getter)
         health = _safe(getattr(camera, "health", None), {}) if camera else {}
@@ -133,7 +128,15 @@ class MetricsSessionStrip(_Polling):
         # Stop retries a Stop that did not finish, as the Session panel does.
         self.stop_btn.state(["!disabled" if hs.get("active") else "disabled"])
         self.mark_btn.state(["!disabled" if session is not None else "disabled"])
-        lines = [t for t in (_safe(getattr(session, "status_text", None), ""),
+        # Keep the controls' row available for Stop even at small widths.
+        # The wrapping line names the recording that owns the plots (ADR-0342).
+        identity = ""
+        if hs.get("animal"):
+            prefix = "Last: " if not hs.get("active") else ""
+            kind = "Bench" if hs.get("bench") else "Experimental"
+            identity = f"{prefix}{hs['animal']} · {kind}"
+        lines = [t for t in (identity, rr.behavior_text(hs),
+                             _safe(getattr(session, "status_text", None), ""),
                              _safe(getattr(session, "mark_text", None), ""))
                  if t]
         line = " \u00b7 ".join(lines)

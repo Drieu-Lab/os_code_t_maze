@@ -248,13 +248,15 @@ class TrackerControlView:
 
     def __init__(self, parent: tk.Misc, tracker=None, camera=None,
                  options: Optional[TrackerTabOptions] = None,
-                 session_active: Optional[Callable[[], bool]] = None):
+                 session_active: Optional[Callable[[], bool]] = None,
+                 session_start_count: Optional[Callable[[], int]] = None):
         self._parent = parent
         self._tracker = tracker
         self._camera = camera
         # Whether a session is running, filmed or not: the task's position
         # source stays fixed for the whole session (ADR-0230, ADR-0321).
         self._session_active = session_active or (lambda: False)
+        self._session_start_count = session_start_count or (lambda: 0)
         self._opts = options or TrackerTabOptions()
         self.frame = ttk.Frame(parent)
         self._animal = ""
@@ -362,7 +364,6 @@ class TrackerControlView:
         self._startup_notes: dict = {}    # item -> outcome text
         self._startup_dlc = None          # the DLC client the startup started
         self._startup_task_pending = False
-        self._startup_saw_lock = False
         # Neither picture expands, so a label is its image plus a thin border
         # and the pair stays centred together.
         images = ttk.Frame(viewcol)
@@ -1345,6 +1346,17 @@ class TrackerControlView:
         self._poll_startup()
 
     # ------------------------------------------------- tracking startup
+    def _startup_block(self, before: str) -> str:
+        """Launch-only guard, not a lock on manual choices after Stop (ADR-0345)."""
+        try:
+            video_started = getattr(self._camera, "recording_started", None)
+            if (self._session_start_count() or self._task_locked()
+                    or (video_started and video_started())):
+                return f"a session or recording started before {before}"
+        except Exception as exc:
+            return f"could not check recording history: {exc}"
+        return ""
+
     def apply_startup(self, startup, profile: str) -> None:
         """Do what the experimenter profile's ``tracking_startup`` asks
         (docs/decisions/0335): turn tracking on, load the named model, start
@@ -1353,6 +1365,11 @@ class TrackerControlView:
         failure is never replaced by another model or method, and nothing
         captures a background or starts a session."""
         from tmaze.core import tracking_startup as ts
+        blocked = self._startup_block("tracking startup")
+        if blocked:
+            self.show_startup_error(
+                profile, f"{blocked}; set up tracking manually. Requested: {startup.requested_text()}")
+            return
         self._startup, self._startup_profile = startup, profile
         notes = self._startup_notes = {}
         self._startup_box.pack(side=tk.TOP, fill=tk.X, padx=4, pady=2,
@@ -1394,15 +1411,13 @@ class TrackerControlView:
             else:
                 self._startup_dlc = self._dlc_client
         self._startup_task_pending = startup.task_position == ts.TASK_HEAD
-        self._startup_saw_lock = False
         if self._startup_task_pending and "dlc" in notes:
             self._startup_task_pending = False
             notes["task"] = "not applied: DLC-Live did not start"
         self._poll_startup()
 
     def show_startup_error(self, profile: str, message: str) -> None:
-        """The profile's ``tracking_startup`` block could not be read: say so,
-        and set nothing up."""
+        """Show why the profile's tracking startup could not be applied."""
         self._startup_profile = profile
         self._startup_var.set(f"{profile}: not applied - {message}")
         try:
@@ -1425,16 +1440,13 @@ class TrackerControlView:
             elif client is not self._dlc_client:
                 notes["dlc"] = "switched off by the operator"
         if self._startup_task_pending:
-            # A session or recording seen at any time since launch keeps the
-            # centre of mass: the head must be ready before the first one.
-            self._startup_saw_lock = self._startup_saw_lock or self._task_locked()
+            blocked = self._startup_block("DLC-Live was ready")
             if "dlc" in notes:
                 self._startup_task_pending = False
                 notes["task"] = "not applied: DLC-Live is off; the task uses the centre of mass"
-            elif self._startup_saw_lock:
+            elif blocked:
                 self._startup_task_pending = False
-                notes["task"] = ("not applied: a session or recording started before "
-                                 "DLC-Live was ready; tick Use head for task yourself")
+                notes["task"] = f"not applied: {blocked}; tick Use head for task yourself"
             elif client is not None and client.ready:
                 self._startup_task_pending = False
                 try:

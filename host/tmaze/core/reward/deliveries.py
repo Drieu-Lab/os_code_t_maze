@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import threading
 import time
+from copy import copy
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -328,6 +329,20 @@ class DeliveryLedger:
     def rows(self) -> List[Delivery]:
         with self._lock:
             return list(self._rows)
+
+    def try_snapshot(self) -> Optional[List[Delivery]]:
+        """Detached rows for live readouts, or None while busy (ADR-0339).
+
+        ``rows()`` shares mutable rows with the writer. Take a consistent
+        copy, then let reporting classify it outside the lock. Never wait
+        on the dispatcher or a write from a screen refresh.
+        """
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            return [copy(row) for row in self._rows]
+        finally:
+            self._lock.release()
 
     @property
     def unmatched_echoes(self) -> int:

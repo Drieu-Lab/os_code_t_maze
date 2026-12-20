@@ -9,6 +9,7 @@ import unittest
 from tmaze.core.reward import deliveries as dl
 from tmaze.core.reward import reward_accounting as ra
 from tmaze.core.reward.valve_liquids import ValveLiquids
+from tmaze.core.session.rig_readouts import water_lines
 
 CAL = (b"# schema_version=2\n"
        b"port,valve,liquid,pulse_ms,volume_ul,n_pulses,measured_ul,date,operator,notes\n"
@@ -57,6 +58,45 @@ class LedgerCase(unittest.TestCase):
     def account(self):
         self.ledger.finish()
         return ra.account(self.ledger.rows())
+
+
+class LiveWaterTest(LedgerCase):
+    def test_snapshot_does_not_wait_for_a_writer_or_follow_later_changes(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            with self.ledger._lock:
+                self.assertIsNone(workers.submit(self.ledger.try_snapshot).result(timeout=1))
+        row = self.ledger.open(source=dl.SOURCE_TASK, reason="prime", rule_id="r",
+                               port=CENTER, sol=R2, ms=300)
+        before = self.ledger.try_snapshot()
+        self.ledger.close(row, dl.SENT)
+        self.assertIn("Automatic: 1 pending", water_lines(ra.account(before))[1])
+        # No echo: a sent command still contributes its frozen estimate.
+        self.assertEqual(water_lines(ra.account(self.ledger.try_snapshot()))[0], "0.07 mL")
+
+    def test_uncertainty_and_unmeasured_volume_are_not_estimates(self):
+        self.assertEqual(water_lines(None)[0], "Unavailable")
+        self.send("manual", source=dl.SOURCE_MANUAL, sol=R1)
+        self.send("prime", outcome=dl.UNCERTAIN)
+        total, detail = water_lines(ra.account(self.ledger.try_snapshot()))
+        self.assertEqual(total, "unknown")
+        self.assertNotIn("mL", detail)
+        self.assertIn("Automatic: 1 uncertain", detail)
+        self.assertIn("Manual: 1 unknown volume", detail)
+        self.send("prime")
+        self.send("manual", source=dl.SOURCE_MANUAL, port=LEFT)
+        self.send("prime", outcome=dl.FAILED)
+        total, detail = water_lines(ra.account(self.ledger.try_snapshot()))
+        self.assertEqual(total, "0.15 mL known")
+        self.assertIn("Automatic 0.07 mL known", detail)
+        self.assertIn("Manual 0.08 mL known", detail)
+
+    def test_small_manual_press_does_not_display_as_zero(self):
+        row = self.send("manual", source=dl.SOURCE_MANUAL, ms=80)
+        self.assertAlmostEqual(row.ul, 4.0)  # synthetic center curve above
+        total, detail = water_lines(self.account())
+        self.assertEqual(total, "<0.01 mL")
+        self.assertIn("Manual <0.01 mL", detail)
 
 
 class EventsTest(LedgerCase):

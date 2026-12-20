@@ -385,6 +385,10 @@ class SessionControlView:
         # (docs/decisions/0316), and the temporary folder of an unsaved one.
         self._session_bench = False
         self._session_choices = recording_choices.DEFAULTS
+        # ADR-0342: Stop resets the controls, not the result they describe.
+        self._closed_header: Optional[dict] = None
+        self._session_animal_input = ""
+        self._session_trainer = ""
         self._unsaved_root: Optional[str] = None
         # The Phase 3 sessions recorded since the program opened, as their Stop
         # left them, and the current session's date and built summary: a later
@@ -562,14 +566,13 @@ class SessionControlView:
                 self._ask(tab, tab.set_intervention_sink, None,
                           self._on_intervention_event)
 
-        # Sticky per-session metadata: trainer + reward type are set-and-forget,
-        # remembered in rig_prefs.json over the committed host/session_meta.json
-        # (ADR-0243); the stage is auto-derived from the active phase with an
-        # optional override (ADR-0079).
+        # A profile supplies the initial Trainer, not an ownership constraint
+        # on attribution. Shared launches retain the sticky default (ADR-0342).
         meta_defaults = session_meta.resolve_defaults(
             paths.read_prefs(),
             session_meta.load_defaults(SESSION_META_DEFAULTS_PATH))
-        self._trainer_var = tk.StringVar(value=meta_defaults.trainer)
+        self._trainer_var = tk.StringVar(
+            value=paths.active_experimenter_profile_name() or meta_defaults.trainer)
         # Which liquid is in each reward valve (ADR-0306). Center R2 starts
         # from the remembered Reward choice until a grid has been saved.
         self._liquids = LiquidDeclarations(valve_liquids.from_prefs(
@@ -636,32 +639,87 @@ class SessionControlView:
         return [e.trial_index for e in self._notelog.entries()
                 if not e.is_auto() and e.trial_index is not None]
 
+    def _show_last_session(self) -> bool:
+        """Leave results up after Stop, never under a new animal or procedure."""
+        if self._active or self._closed_header is None:
+            return False
+        if (self._animal_text() or self._learned_animal).strip() != self._session_animal_input:
+            return False
+        # Standalone panels have a mode getter but no procedure selector.
+        return (self._unchosen() if self._procedure_problem is not None
+                else self._selected_mode() == self._mode)
+
+    def metrics_state(self):
+        """Only this session's published cued results, never a preview (ADR-0342).
+
+        A snapshot carries the task's activation instant, not the bundle ID.
+        Activation follows the recording's t0, even before the first trial.
+        """
+        if (self._mode != session_meta.MODE_PHASE3 or self._manifest is None
+                or not (self._active or self._show_last_session())):
+            return None
+        state = self._phase3.published_state()
+        if (state is None or state.arm_mono is None
+                or state.arm_mono < self._manifest.t0["mono"]):
+            return None
+        if self._active and not self.is_stopping() and state.finished:
+            return None
+        if not self._active and (
+                not state.finished or state.arm_mono > self._manifest.t_end["mono"]):
+            return None
+        return state
+
     def header_state(self) -> dict:
-        """Read-only facts for the camera-led Rig view header
-        (docs/decisions/0330): what is recording or would be, who and what
-        stage, the Start/Stop wall times, pause and current fault kinds. Tk
-        thread; reports nothing and changes nothing."""
-        choices = self._display_choices()
-        paused = False
+        """Tk-thread readout only. Never latch a fault or change permission."""
         if self._active:
+            if self._closed_header is not None:
+                # Files closed, but after_stop still needs a retry. Stop stays
+                # enabled; a badge dismissal cannot erase a writer failure.
+                return dict(self._closed_header, active=True, stopping=True, files_closed=True)
+            return self._recording_header(closed=False)
+        if self._show_last_session():
+            return dict(self._closed_header)
+        choices = self._selected_choices()
+        return {"active": False, "stopping": self.is_stopping(),
+                "session_id": "", "mode": "" if self._unchosen() else self._selected_mode(),
+                "trainer": self._trainer_var.get().strip(), "stage": self._stage_var.get(),
+                "bench": choices.bench, "save": choices.save, "video": choices.video,
+                "start_ts": None, "stop_ts": None, "paused": False, "faults": []}
+
+    def _recording_header(self, *, closed: bool) -> dict:
+        """Frozen identity, current writers and coverage history (ADR-0342)."""
+        paused = False
+        if not closed:
             try:
                 paused = bool(self._session_task().is_paused())
             except Exception:
                 paused = False
-        try:
-            trainer = self._trainer_var.get().strip()
-            stage = self._stage_var.get().strip()
-        except tk.TclError:
-            trainer, stage = "", ""
+        failing = self._failing_sources()
+        faults = set() if closed else set(self._fault_kinds)
+        if ((self._faults and self._faults.halted)
+                or failing & fault_policy.RECORD_SOURCES):
+            faults.add(fault_policy.RECORD_LOST)
+        segments = self._video_segments()
+        video = bool(segments) if closed else self._video_wanted
+        writer_error = bool(segments and failing & fault_policy.VIDEO_SOURCES)
+        video_gap = writer_error or any(
+            seg.get("ended_by") == "lost" or seg.get("close_incomplete") for seg in segments)
+        stopping = not closed and self.is_stopping()
+        if not closed:
+            if video and (not self._video_open() or not self._owned_video() or writer_error):
+                faults.add(fault_policy.VIDEO_LOST)
+            else:
+                # A retry can open a new segment before the next fault poll.
+                faults.discard(fault_policy.VIDEO_LOST)
         timing = self.session_timing()
-        mode = "" if self._unchosen() else self._display_mode()
-        return {"active": self._active, "stopping": self.is_stopping(),
-                "session_id": self._session_id, "mode": mode,
-                "trainer": trainer, "stage": stage, "bench": choices.bench,
-                "save": choices.save, "video": choices.video,
+        return {"active": not closed, "stopping": stopping,
+                "session_id": self._session_id, "mode": self._mode,
+                "animal": self._manifest.animal, "trainer": self._session_trainer,
+                "stage": self._session_stage, "bench": self._session_choices.bench,
+                "save": self._session_choices.save, "save_error": bool(self._write_errors),
+                "video": video, "video_gap": video_gap,
                 "start_ts": timing.start_ts, "stop_ts": timing.stop_ts,
-                "paused": paused,
-                "faults": sorted(self._fault_kinds) if self._active else []}
+                "paused": paused, "faults": sorted(faults)}
 
     def command_permission(self):
         """Check the selected run at the socket, without touching widgets."""
@@ -895,6 +953,28 @@ class SessionControlView:
             return (f"{name} NOT SENT - recording failed ({', '.join(failed)}); "
                     "no manual reward until it is fixed")
         return ""
+
+    def reward_readout(self) -> tuple[Optional[reward_accounting.RewardAccount], str]:
+        """Tk view of the ledger and, after Stop, its animal (ADR-0339).
+
+        Keep the final estimate until Start, identified by the recording,
+        even when the operator is already preparing another animal.
+        """
+        ledger = self._ledger
+        if ledger is None:
+            if self._active or self._manifest is None:
+                return None, ""
+            return self._closed_account, self._manifest.animal
+        # Both layouts poll. Reclassify only when the ledger changes, and
+        # never carry totals across Start even if the row counts match.
+        key = self._start_count, ledger.version
+        if getattr(self, "_readout_key", None) != key:
+            rows = ledger.try_snapshot()
+            if rows is None:
+                return None, ""
+            self._readout_account = reward_accounting.account(rows)
+            self._readout_key = key
+        return self._readout_account, ""
 
     def operator_press(self, port: int, sol: int, ms: int, *,
                        send: Callable[..., bool],
@@ -2296,7 +2376,15 @@ class SessionControlView:
         only when today's row has a weight; ``weight`` is the typed value or None
         (skip). ``ask`` False never prompts: a bench run weighs no rat
         (docs/decisions/0254)."""
-        table = daily_log.load()          # best-effort; empty if resources absent
+        # Use the same roster that resolved the Start animal. Keep this
+        # snapshot for the weight, prior baseline and water-off time (ADR-0344).
+        table = daily_log.load(normalize=self._current_registry().normalize)
+        conflict = table.conflict(animal, date)
+        if conflict and ask:
+            self._show_refusal(session_start.Refusal(
+                "Start blocked: check daily records", "Check daily records",
+                f"{conflict}\n\nStart was not recorded. Check the records and try again."))
+            return STALE_START
         row = table.for_date(animal, date)
         # Only prefill from the daily table when today's row actually has a
         # weight; a present-but-weightless row falls through to the Start weight
@@ -2329,7 +2417,7 @@ class SessionControlView:
             # session start is ~now, at Start). ADR-0101 / FW-0029.
             session_start = datetime.now()
             last_off = animal_state.resolve_last_water_off(
-                table.rows_for(animal), session_start)
+                table.history_through(animal, date), session_start)
             state = animal_state.from_daily_row(
                 self._session_id, animal, date, row,
                 session_start=session_start, last_water_off=last_off)
@@ -2416,12 +2504,11 @@ class SessionControlView:
         """Write the sticky per-session metadata into config/session_meta.json and
         register it as its own manifest stream (docs/decisions/0079).
 
-        Trainer + reward type come from the Session-panel fields (and are
-        remembered across sessions in the git-ignored host/rig_prefs.json,
-        never in the tracked host/session_meta.json; ADR-0243); the stage is
+        Trainer and reward type come from the operator fields; the stage is
         auto-derived from the active phase unless the operator picked an override."""
         meta = self._session_metadata(self._session_id, self._session_tags, self._prepared_liquid)
         self._session_stage = meta.stage
+        self._session_trainer = meta.trainer
         path = os.path.join(config_dir, SESSION_META_FILENAME)
         self._atomic_write(path, meta.render())
         self._set_stream_path(SESSION_META_STREAM_KEY, path)
@@ -2602,6 +2689,8 @@ class SessionControlView:
         # the operator's pre-Start notes separate from this attempt's notices.
         pending_notes = self._notelog
         self._notelog = copy.deepcopy(pending_notes)
+        self._closed_header = None
+        self._session_animal_input = raw_animal
         self._write_errors.clear()
         try:
             if not task.hold_for_start():
@@ -2640,8 +2729,9 @@ class SessionControlView:
         self._resolve_paths()
         extra = f"  [{'; '.join(notes)}]" if notes else ""
         self._set_status(f"ACTIVE  {self._session_id}{extra}")
-        # A failed attempt must not change tomorrow's defaults (ADR-0243).
-        paths.write_prefs(trainer=self._trainer_var.get().strip())
+        # Only a successful shared launch updates the shared default (ADR-0342).
+        if not profile:
+            paths.write_prefs(trainer=self._session_trainer)
 
     def _open_recording(self, task, prepared, session_id, folder, animal, session_date,
                         pre_state, choices, id_warning, task_errors_before):
@@ -2957,6 +3047,7 @@ class SessionControlView:
             self._write_manifest()
             self._remember_earlier_session()
             self._today_water_text = self._work_out_today_water()
+            self._closed_header = self._recording_header(closed=True)
         self._notes_path = None
         self._release_stopped_task(task)
 

@@ -1968,13 +1968,20 @@ class SessionDay(presets._Harness):
         width.set("5000")                       # left over from priming by hand
 
         self.assertTrue(view.flush())
-        self.assertEqual(client.send.call_args[0][0], "R22,5000")
+        flush = client.send.call_args[0][0]
+        self.assertEqual(flush, "R21,5000")
         self.assertIn("commanded", view._status_var.get())
         self.assertEqual(width.get(), "5000")   # the flush width is separate
 
         self._prepare()
         self._start_session()
         self.assertEqual(self.session._operator_pulses, [])   # flush not recorded
+        self.assertEqual(self.session._ledger.rows(), [])
+        self._run_correct_trial()
+        [task] = [cmd for cmd in self.commands if cmd.startswith("R")]
+        self.assertEqual(task, "R21,365")
+        self.assertEqual(flush.partition(",")[0], task.partition(",")[0])
+        self._echo("10000,REWARD,2,MANUAL,365")
         sends = client.send.call_count
         for paused in (False, True):
             self.phase3.set_paused(paused)
@@ -1993,12 +2000,17 @@ class SessionDay(presets._Harness):
         next(w for w in box.winfo_children()[0].winfo_children()
              if "text" in w.keys() and w.cget("text") == "R21").invoke()
         self.assertEqual(client.send.call_args[0][0], "R21,500")
+        with mock.patch.object(self.phase3, "finish_pending", return_value=False):
+            self.session._stop_session()
+        self.assertTrue(self.session.is_stopping())
+        self.assertFalse(view.flush())
+        self.assertEqual(client.send.call_count, sends + 2)
         self._stop()
         view._refresh()
         self.assertFalse(view._flush_btn.instate(["disabled"]))
         self.assertEqual(view._status_var.get(), "")   # the refusal is cleared
         self.assertTrue(view.flush())
-        self.assertEqual(client.send.call_args[0][0], "R22,5000")
+        self.assertEqual(client.send.call_args[0][0], "R21,5000")
 
     def test_shutdown_failure_still_silences_and_requires_a_retry(self):
         folder = self._start_sounding_cue()
@@ -2667,6 +2679,62 @@ class SessionDay(presets._Harness):
         self.phase3.apply(info)
         self.session.apply(info)
         self._settle()
+
+    def test_both_live_water_displays_follow_ledger_through_pause_stop_and_restart(self):
+        from tmaze.ui.experiment_control import RewardTally
+        from tmaze.ui.rig_camera_layout import RigReadouts
+        classic = RewardTally()
+        camera = RigReadouts(
+            self.root, mode_getter=lambda: MODE_PHASE3, state_getter=lambda: None,
+            behavior_getter=lambda: None, progress_getter=lambda: None,
+            session_getter=lambda: self.session)
+        self.addCleanup(camera.close)
+
+        def check(total, *details):
+            classic.refresh(self.session)
+            camera.refresh()
+            self.assertEqual(classic.total_var.get(), total)
+            self.assertEqual(camera._water.cget("text"), total)
+            split = classic.detail_var.get()
+            self.assertEqual(camera._water_split.cget("text"), split)
+            for text in details:
+                self.assertIn(text, split)
+
+        check("Unavailable")
+        self._prepare()
+        folder = self._start_at(0)
+        check("0.00 mL")
+        self._run_correct_trial()
+        self._echo("10000,REWARD,2,MANUAL,365")
+        classic.add()
+        check("0.07 mL", "Automatic 0.07 mL", "Manual 0.00 mL")
+        self.phase3.set_paused(True)
+        self.assertEqual(self.session.operator_press(
+            2, 1, 365, send=lambda cmd, may_send=None: may_send()), "")
+        check("0.14 mL", "Automatic 0.07 mL", "Manual 0.07 mL")
+        self._echo("12000,SOL,2,1,365")
+        self._echo("12000,REWARD,2,MANUAL,365")
+        self._stop()
+        classic.reset()
+        check("0.14 mL", "Last session: 600", "Automatic 0.07 mL", "Manual 0.07 mL")
+        summary = self._summary_of(folder)
+        self.assertEqual(summary["estimated_water"]["ul"], 70)
+        self.assertEqual(summary["manual_water"]["ul"], 70)
+
+        self.box = "601"
+        check("0.14 mL", "Last session: 600")
+        self.box = "600"
+        self._prepare()
+        self._start_at(1)
+        check("0.00 mL")
+        self.assertNotIn("Last session", classic.detail_var.get())
+        self.session.operator_press(2, 1, 365, send=lambda *a, **kw: False,
+                                    uncertain=lambda: True)
+        check("unknown", "Manual: 1 uncertain")
+        self.session.set_allow_uncalibrated(True)
+        self.session.operator_press(2, 0, 365, send=lambda cmd, may_send=None: may_send())
+        self._stop()
+        check("unknown", "1 uncertain", "1 unknown volume")
 
     def test_manual_and_task_water_with_archive_copy(self):
         self._prepare()

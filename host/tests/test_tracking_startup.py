@@ -166,11 +166,12 @@ class ApplyStartupTest(unittest.TestCase):
         self.camera.tracking_enabled = lambda: self.camera.tracking
         self.camera.get_latest_frame = lambda: None
         self.camera.get_output_dir = lambda: self.models
-        self.session = {"active": False}
+        self.session = {"active": False, "starts": 0}
         opts = TV.TrackerTabOptions(load_host_files=False, model_dir=self.models)
         self.view = TV.TrackerControlView(self.root, tracker=self.tracker, camera=self.camera,
                                           options=opts,
-                                          session_active=lambda: self.session["active"])
+                                          session_active=lambda: self.session["active"],
+                                          session_start_count=lambda: self.session["starts"])
         self.addCleanup(self.view.close)
         self.view.widget().pack()
         self.client = _Client()
@@ -253,6 +254,42 @@ class ApplyStartupTest(unittest.TestCase):
         text, pos = self._poll()
         self.assertIn("not applied: a session or recording started before DLC-Live", text)
         self.assertEqual(pos, "Task position: centre of mass")
+
+    def test_session_entirely_between_polls_leaves_the_switch_to_the_operator(self):
+        self._apply(model="")
+        self.session.update(active=True, starts=1)
+        self.session["active"] = False
+        self.client.state, self.client.ready = "ready", True
+        text, pos = self._poll()
+        self.assertIn("not applied: a session or recording started", text)
+        self.assertEqual(pos, "Task position: centre of mass")
+        self.assertFalse(self.view._task_on_head())
+        self.view._dlc_task_cb.invoke()
+        self.assertTrue(self.view._task_on_head())
+        self.assertIn("now head", self._poll()[0])
+
+    def test_session_finished_before_delayed_startup_skips_all_automatic_steps(self):
+        self.session["starts"] = 1
+        self._model()
+        with mock.patch.object(self.view, "_apply_model") as load:
+            text = self._apply()
+        self.assertIn("not applied", text)
+        self.assertIn("session or recording", text)
+        load.assert_not_called()
+        self.assertFalse(self.camera.tracking)
+        self.assertIsNone(self.view._dlc_client)
+        self.assertFalse(self.view._task_on_head())
+
+    def test_standalone_video_stopped_between_polls_also_blocks_the_switch(self):
+        from tmaze.ui.camera_view import CameraView
+        self.camera._rec_params = None
+        self.camera.recording_started = lambda: CameraView.recording_started(self.camera)
+        self._apply(model="")
+        self.camera._rec_params = object()  # retained after the video closed
+        self.client.state, self.client.ready = "ready", True
+        text, _ = self._poll()
+        self.assertIn("not applied: a session or recording started", text)
+        self.assertFalse(self.view._task_on_head())
 
     def test_dlc_dying_mid_session_is_not_shown_as_head(self):
         self._apply(model="")
