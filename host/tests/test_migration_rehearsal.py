@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.assigned_choice import assigned
 from tmaze.core import rules_defaults
 from tmaze.core.records import animals
 from tmaze.core.session.session_plan import Selection, prepare
@@ -68,7 +69,8 @@ class RosterMigration(unittest.TestCase):
                 continue
             for sel in [Selection(rec["id"], "phase3")] + [
                     Selection(rec["id"], "rules", p) for p in self.shaping]:
-                plan = prepare(sel, host=self.host, roster=self.roster, loaded=LOADED)
+                plan = prepare(assigned(sel, self.roster), host=self.host,
+                               roster=self.roster, loaded=LOADED)
                 out[sel] = (plan.procedure, plan.values())
         return out
 

@@ -390,13 +390,14 @@ TIPS: Dict[str, Entry] = {
                    "(<animal>_<timestamp>) and the Phase 3 data file, and is "
                    "auto-filled from the firmware ANIMAL handshake if you leave it "
                    "blank; blank falls back to 'unknown'.",
-    "task.controller": "Start session enables only the selected task after "
-                       "the recording is ready. Check the preview first "
-                       "(Phase 3 Cued = the host-owned cued task; Rules Shaping = "
-                       "the position-based reward-shaping engine; Free Recording = "
-                       "no task, water by hand only). It is also the "
-                       "kind of session Start records, and is locked while a "
-                       "session is recording.",
+    "task.controller": "Choose the procedure for this session: a shaping "
+                       "phase, a cued procedure or Free recording (no task, "
+                       "water by hand only). Nothing is chosen for you, not "
+                       "even the roster's assignment; the choice clears when "
+                       "the animal changes and when a session stops. Start "
+                       "session stays disabled until you choose, then enables "
+                       "only that task once the recording is ready. Locked "
+                       "while a session is recording.",
     "task.liquids": "Which liquid is in each reward valve (R1-R3 of the left, "
                     "right and center ports); empty means nothing loaded. The "
                     "task always rewards from R2. Saved on this PC, recorded in "

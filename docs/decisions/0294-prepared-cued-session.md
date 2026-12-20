@@ -4,7 +4,7 @@
 - **Date:** 2026-12-15
 - **Author / Agent:** Agent on behalf of Céline Drieu
 - **Affects:** WP-DC05d; Phase 3 controls, trial displays, commands, recording and audit
-- **Supersedes / Superseded by:** Replaces ADR-0279's Files / Tab controls and sizing for new runs; retains historical readers
+- **Supersedes / Superseded by:** Replaces ADR-0279's Files / Tab controls and sizing for new runs; retains historical readers. Partly superseded by [ADR-0332](0332-fresh-procedure-choice.md): blank no longer follows the roster and no choice is kept for a repeat
 
 ## Context
 

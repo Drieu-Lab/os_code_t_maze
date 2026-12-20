@@ -42,7 +42,11 @@ The same boundaries apply to Rules Shaping and Phase 3 Cued.
 
 ### Prepare and preview
 
-Select animal, task and phase. **No Arm step.** Show the protocol, effective
+Select animal, task and phase. **No Arm step.** **Choose the procedure
+afresh for every session** ([ADR-0332](decisions/0332-fresh-procedure-choice.md)):
+nothing is preselected, Free recording is an explicit choice, and a change
+of animal or Stop clears the choice. The Task tab neither selects nor shows
+the roster's assignment; the operator works from their own plan. Show the protocol, effective
 reward, limits and session edits. For Phase 3 show the cue mapping, trial
 ribbon in Rig and task views, scrollable Planned trials, [probe](glossary.md#probe-block)
 windows and drawn starts. Mark adaptive trials provisional. Preview never
@@ -178,7 +182,9 @@ The ordinary session needs no edits. **Edit this session** changes only
 selected values. Show usual and proposed values side by side, recalculate
 consequences, and allow undo or reset. Save the differences and sources
 with the session, never as defaults. Clear edits on Stop or a change of
-animal, task or procedure, before Start can accept a new plan.
+animal, task or procedure, before Start can accept a new plan. Stop and a
+change of animal also clear the procedure choice itself, even for a repeat
+with the same animal ([ADR-0332](decisions/0332-fresh-procedure-choice.md)).
 
 For example, changing 60 minutes to 45 and disabling a probe removes the
 probe from the preview without changing cue mapping, reward or daily

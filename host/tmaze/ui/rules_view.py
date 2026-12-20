@@ -239,6 +239,7 @@ class RulesControlView(VisionActuator):
         self._config: dict = {}
         self._profiles: dict = {}        # name -> profile dict
         self._active_profile: str = ""
+        self._procedure_picked: Optional[bool] = None
         self._defaults = None            # engine defaults from the loaded config
         self._task_events = None
         self._gate_was_open = False      # gate rising-edge detector (actuation thread)
@@ -783,7 +784,11 @@ class RulesControlView(VisionActuator):
             # broken rules.json (docs/decisions/0273, 0267).
             shaping_limit.validate_profiles(self._profiles)
             if self._profiles:
-                want = self._active_profile or self._config.get("active_profile")
+                # Under the Task tab's fresh choice, rules.json's
+                # active_profile selects nothing (docs/decisions/0332).
+                want = self._active_profile or (
+                    None if self._procedure_picked is not None
+                    else self._config.get("active_profile"))
                 if want not in self._profiles:
                     want = ""
                 self._active_profile = want
@@ -1356,7 +1361,7 @@ class RulesControlView(VisionActuator):
         tip(self._reward_lbl, "rules.reward")
         self._set_reward_line(*self._idle_reward_line())
 
-        prow = ttk.Frame(controls)
+        prow = self._profile_row = ttk.Frame(controls)
         prow.pack(side=tk.TOP, fill=tk.X, **pad)
         ttk.Label(prow, text="Phase:").pack(side=tk.LEFT, padx=(4, 2))
         self._profile_var = tk.StringVar()
@@ -1475,6 +1480,45 @@ class RulesControlView(VisionActuator):
             return
         self._active_profile = name
         self._build_engine_for_active()
+
+    # The Task tab's fresh procedure choice (docs/decisions/0332). Until it
+    # adopts this tab, ``_procedure_picked`` stays None and rules.json's
+    # active_profile preselects a phase as before.
+    def adopt_procedure_choice(self) -> None:
+        """Hand the phase choice to the Task tab; nothing chosen yet."""
+        self._procedure_picked = False
+        self._profile_row.pack_forget()
+        self._select_profile("")
+
+    def procedure_chosen(self) -> bool:
+        """False once a reload drops the chosen phase, too."""
+        if self._procedure_picked is None:
+            return True
+        return self._procedure_picked and bool(self._active_profile)
+
+    def procedure_choices(self):
+        """``(key, label)`` for each shaping phase in rules.json."""
+        return [(key, (profile.get("label") if isinstance(profile, dict) else None) or key)
+                for key, profile in (self._profiles or {}).items()]
+
+    def choose_procedure(self, key) -> None:
+        """Phase ``key`` for the next session, or None for no choice."""
+        if self._locked():
+            return
+        if key is None:
+            if self._procedure_picked is False:
+                return
+            self._procedure_picked = False
+            self._select_profile("")
+        elif key in (self._profiles or {}):
+            self._procedure_picked = True
+            self._select_profile(key)
+
+    def _select_profile(self, key: str) -> None:
+        if key != self._active_profile:
+            self._active_profile = key
+            self._build_engine_for_active()
+        self._show_active_profile()
 
     def _show_active_profile(self) -> None:
         self._profile_keys = list(self._profiles)

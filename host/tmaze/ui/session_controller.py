@@ -330,7 +330,9 @@ class SessionControlView:
                  drain_serial: Optional[Callable[[float], None]] = None,
                  finish_behavior: Optional[Callable[[float], None]] = None,
                  confirm: Optional[Callable[[str, str], bool]] = None,
-                 bar: bool = False):
+                 bar: bool = False,
+                 procedure_problem: Optional[Callable[[], Optional[str]]] = None,
+                 session_ended: Optional[Callable[[], None]] = None):
         self._parent = parent
         # The camera-led Rig view arranges this panel as its bottom action bar
         # (docs/decisions/0330); same widgets and callbacks, other grid cells.
@@ -341,12 +343,18 @@ class SessionControlView:
         # Rules Shaping sessions (docs/decisions/0245). ``rules`` is the Rules
         # tab (rules_view.RulesControlView); ``session_mode`` returns the kind
         # of session Start should record ("phase3" / "rules" / "free" - the
-        # Task tab's Controller selector). Without the getter every session is
+        # Task tab's Procedure list). Without the getter every session is
         # a Phase 3 one, as before. ``confirm`` asks a yes/no question (title,
         # message) -> bool; it defaults to the operator dialog and a headless
         # caller / test injects its own answer, like ``ask_weight``.
         self._rules = rules
         self._session_mode_getter = session_mode
+        # The Task tab's fresh procedure choice (docs/decisions/0332): why
+        # Start cannot run yet (None = chosen), and the hook that clears the
+        # choice once a session has stopped. Without them, no such check.
+        self._procedure_problem = procedure_problem
+        self._session_ended = session_ended
+        self._start_blocked = False
         self._confirm = confirm
         self._drain_serial = drain_serial
         self._finish_behavior = finish_behavior
@@ -637,8 +645,9 @@ class SessionControlView:
         except tk.TclError:
             trainer, stage = "", ""
         timing = self.session_timing()
+        mode = "" if self._unchosen() else self._display_mode()
         return {"active": self._active, "stopping": self.is_stopping(),
-                "session_id": self._session_id, "mode": self._display_mode(),
+                "session_id": self._session_id, "mode": mode,
                 "trainer": trainer, "stage": stage, "bench": choices.bench,
                 "save": choices.save, "video": choices.video,
                 "start_ts": timing.start_ts, "stop_ts": timing.stop_ts,
@@ -1086,6 +1095,7 @@ class SessionControlView:
             return
         try:
             self._update_cap_alert()
+            self._update_start_ready()
             self._refresh_mode_readout()
             # Faults first: a pause must withdraw task permission before any
             # note is saved, since a write can block on a failing drive
@@ -1157,11 +1167,35 @@ class SessionControlView:
         except tk.TclError:
             pass
 
+    def _missing_procedure(self) -> Optional[str]:
+        """Why the next Start has no procedure, or None (docs/decisions/0332)."""
+        if self._procedure_problem is None:
+            return None
+        try:
+            return self._procedure_problem()
+        except Exception as exc:
+            return f"The Task tab's procedure choice could not be read: {exc}"
+
+    def _unchosen(self) -> bool:
+        """Idle with no procedure chosen for the next Start."""
+        return not self._active and self._missing_procedure() is not None
+
+    def _update_start_ready(self) -> None:
+        """Disable Start, never Stop, while no procedure is chosen."""
+        blocked = self._unchosen()
+        if blocked == self._start_blocked:
+            return
+        self._start_blocked = blocked
+        try:
+            self._start_btn.state(["disabled" if blocked else "!disabled"])
+        except tk.TclError:
+            pass
+
     # ------------------------------------------------------- session mode
     # Which kind of session this panel records (docs/decisions/0245).
     def _selected_mode(self) -> str:
-        """The mode the NEXT Start would record: the Task tab's Controller
-        selector, through the injected getter. Phase 3 without a getter, or
+        """The mode the NEXT Start would record: the Task tab's Procedure
+        list, through the injected getter. Phase 3 without a getter, or
         for anything that is not a mode this panel can record."""
         if self._session_mode_getter is None:
             return session_meta.MODE_PHASE3
@@ -1186,12 +1220,14 @@ class SessionControlView:
         Start. Only touches a variable whose text changed."""
         try:
             mode = self._display_mode()
-            text = (f"Mode: {session_start.session_mode_label(mode)}"
+            unchosen = self._unchosen()
+            text = (("Mode: no procedure chosen" if unchosen
+                     else f"Mode: {session_start.session_mode_label(mode)}")
                     + recording_choices.mode_suffix(self._display_choices()))
             if self._mode_var.get() != text:
                 self._mode_var.set(text)
             if not self._active:
-                stage = self._derive_stage(mode)
+                stage = "" if unchosen else self._derive_stage(mode)
                 if self._stage_var.get() != stage:
                     self._stage_var.set(stage)
         except tk.TclError:
@@ -1594,7 +1630,7 @@ class SessionControlView:
         ttk.Button(storage, text="Storage...", width=10,
                    command=self._open_storage_dialog).pack(side="left", padx=(8, 0))
         # Read-only session mode (docs/decisions/0245): what Start will record,
-        # chosen with the Task tab's Controller selector. Shares this row so
+        # chosen with the Task tab's Procedure list. Shares this row so
         # the panel gains no height.
         ttk.Label(storage, textvariable=self._mode_var,
                   font=("TkDefaultFont", 8, "bold")).pack(side="left",
@@ -2360,8 +2396,13 @@ class SessionControlView:
             self._set_status("Quit paused. Keep the rat off the maze, confirm "
                              "silence and retry Quit before training.")
             return
-        # The kind of session to record: the Task tab's Controller selector
-        # (docs/decisions/0245). It is fixed from here until Stop.
+        # Checked here too: the button may not have caught up with the choice.
+        missing = self._missing_procedure()
+        if missing is not None:
+            self._show_refusal(session_start.no_procedure_refusal(missing))
+            return
+        # The kind of session to record: the Task tab's procedure choice
+        # (docs/decisions/0245, 0332). It is fixed from here until Stop.
         mode = self._selected_mode()
         # A Free Recording has no task tab to tie to the recording
         # (docs/decisions/0284).
@@ -2421,6 +2462,7 @@ class SessionControlView:
                 return False
             try:
                 if (self._selected_mode() != mode or self._selected_choices() != choices
+                        or self._missing_procedure() is not None
                         or (self._animal_text() or self._learned_animal or "").strip() != raw_animal
                         or self._liquids.get() != liquids):
                     return self._review_start(task)
@@ -2926,6 +2968,13 @@ class SessionControlView:
             self._start_btn.configure(text="Start session")
         except tk.TclError:
             pass
+        if self._session_ended is not None:
+            # Even a repeat with the same animal chooses again (ADR-0332).
+            try:
+                self._session_ended()
+            except Exception as exc:
+                runtime_errors.report("session_ended", exc)
+        self._update_start_ready()
         unsaved, self._unsaved_root = self._unsaved_root, None
         if unsaved:
             kept = ("unsaved bench test: nothing kept" if _discard_unsaved(unsaved)

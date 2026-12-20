@@ -27,6 +27,7 @@ import re
 import unittest
 
 import tests.test_session_phase3_wiring as wiring
+from tests.assigned_choice import operator_picks_assigned, operator_uses_own_plan
 from tmaze.core.session import settings_used
 
 GOLDEN = os.path.join(os.path.dirname(__file__), "fixtures",
@@ -54,7 +55,11 @@ _CLOCK = re.compile(r"\b(session_t0_iso|session_t0_wall|session_t0_mono|"
 
 class _Harness(unittest.TestCase):
     """The wiring suite's fixture and helpers, without re-running its tests."""
-    setUp = _W.setUp
+
+    def setUp(self):
+        wiring.SessionPhase3WiringTest.setUp(self)
+        operator_picks_assigned(self.phase3)
+
     _prepare = _W._prepare
     _feed = _W._feed
     _settle = _W._settle
@@ -979,6 +984,48 @@ class ProbeTickTest(_Harness):
         p3._publish_snapshot()
         self._settle()
         self.assertTrue(p3._seq.cfg.probe.enabled)
+
+
+class TaskTabChoiceTest(_Harness):
+    """Inside the Task tab the procedure comes only from its list (ADR-0332)."""
+
+    def setUp(self):
+        super().setUp()
+        operator_uses_own_plan(self.phase3)
+        self._cohort()
+
+    def test_nothing_is_prepared_until_a_procedure_is_chosen(self):
+        p3 = self.phase3
+        p3.adopt_procedure_choice()
+        self.assertFalse(p3.procedure_chosen())
+        self.assertIsNone(p3._preview.current)
+        self.assertIn("Choose a procedure on the Task tab", p3._problem)
+        self.assertEqual(p3.procedure_choices(), [("c2_tone", "c2_tone"),
+                                                  ("c2_noise", "c2_noise")])
+        p3.choose_procedure("")
+        self.assertTrue(p3.procedure_chosen())
+        self.assertEqual(p3._preview.current.proposed.procedure, "phase3.json")
+        p3.choose_procedure("c2_noise")
+        self.assertEqual(p3._preview.current.proposed.procedure, "c2_noise")
+        p3.choose_procedure(None)
+        self.assertFalse(p3.procedure_chosen())
+        self.assertEqual(p3._procedure_var.get(), "")
+        self.assertIsNone(p3._preview.current)
+
+    def test_a_new_animal_loses_the_choice(self):
+        p3 = self.phase3
+        p3.adopt_procedure_choice()
+        p3.choose_procedure("c2_tone")
+        self._select("601")
+        p3._refresh_preview()
+        self.assertFalse(p3.procedure_chosen())
+        self.assertIsNone(p3._preview.current)
+
+    def test_standalone_keeps_the_roster_free_blank(self):
+        p3 = self.phase3
+        self.assertTrue(p3.procedure_chosen())
+        p3._refresh_preview()
+        self.assertEqual(p3._preview.current.proposed.procedure, "phase3.json")
 
 
 if __name__ == "__main__":

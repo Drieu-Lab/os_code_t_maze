@@ -30,9 +30,11 @@ same animal and procedure keeps the other edits.
 
 - `host/phase3.json` declares `reward_liquid: "sucrose_10pct"`,
   `reward.reward_ul: 70` and `reward.port: 2` (center).
-- **Procedure** selects a stable key in `host/phase3_presets.json`.
-  Blank follows the animal's `task_preset`; if both are blank, use
-  `phase3.json` alone. An unknown key is an error, not a blank assignment.
+- The Task tab's **Procedure** list selects `phase3.json` alone
+  (**Cued: Standard**) or a stable key in `host/phase3_presets.json`,
+  chosen afresh for every session; the animal's `task_preset` never
+  selects it ([ADR-0332](decisions/0332-fresh-procedure-choice.md)).
+  An unknown key is an error, not a blank assignment.
 - Select the shaping phase explicitly. Each `host/rules.json` profile
   declares `reward_liquid`; each enabled rule supplies its volume and port.
 - The prepared plan keeps the roster side and target through edits. The
@@ -75,9 +77,8 @@ to preparation, not written back to these files.
 - `host/phase3_presets.json` → `presets`: `pilot_auditory_tones` or
   `pilot_auditory_am`. The tones are 4 and 8 kHz; the AM rates are
   2 Hz (slow) and 32 Hz (fast), as in Cohort 1. Use the pilot key to
-  keep its own procedure and probe settings. Select explicitly or by
-  named assignment. A blank
-  selection and blank assignment still use `phase3.json`. Keep the active
+  keep its own procedure and probe settings. Select it in the Task tab's
+  **Procedure** list for each session. Keep the active
   sound pair, reward (including `max_topups`), `session_cap` and
   `sequence.probe_blocks` explicit.
   Use `enabled: false` for no probe, **not** an empty window list.
@@ -92,9 +93,11 @@ copy the **whole** pilot block under `presets` to a new, unique key
 `"pilot_type": "pilot_auditory_tones"` for tones. Change only the intended
 values, e.g. `session_cap.max_minutes`. `pilot_type` selects the checks,
 not a link to the original. Keep the original unchanged. Reload, select the
-new key with `000` and check both sides. To make it one animal's usual
+new key with `000` and check both sides. To note it as one animal's usual
 procedure, choose that key in **Records Manager → Roster → cued preset**,
-set its cue mapping and save. Leave **Procedure** blank to follow the roster.
+set its cue mapping and save. The roster key is a record for people and for
+the affected-animals list of **Save shared**; the Task tab neither shows nor
+uses it, so still choose the procedure there each session (ADR-0332).
 
 ## How safe is an edit?
 
@@ -283,7 +286,8 @@ header). The roster: ids and aliases, date of birth, cohort, `active` (untick
 when retired: hidden from daily alarms and dropdowns), per-rat cue side
 (`high_tone_is_left`), `daily_water_ml`, legacy `reward_ul`; `implanted` and
 `tracker_profile` are reserved for the ephys work; `task_preset` names the rat's
-cued preset (blank = none; the Roster tab's "cued preset" drop-down);
+cued preset (blank = none; the Roster tab's "cued preset" drop-down; listed
+when a shared edit affects it but never selects a session's procedure, ADR-0332);
 `experimenter` is the initials of the rat's owner (blank = unassigned; checked
 at Start under an [experimenter profile](#experimenter-profiles), ADR-0319).
 Schema v7 (the live file is upgraded at Gate 4-I),

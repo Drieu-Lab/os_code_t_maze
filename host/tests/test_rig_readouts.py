@@ -256,6 +256,24 @@ class TkModulesTest(unittest.TestCase):
         self.assertEqual(err.getvalue().count("[rig view] RigHeader"), 1)
         header.close()
 
+    def test_header_names_a_missing_procedure(self):
+        from tmaze.ui import rig_camera_layout as rcl
+        state = {"active": False, "mode": "", "stage": ""}
+
+        class Idle:
+            def header_state(self):
+                return state
+
+        header = rcl.RigHeader(self.root, animal_getter=lambda: "600",
+                               session_getter=Idle, progress_getter=lambda: None,
+                               limit_getter=lambda: None, camera_getter=lambda: None)
+        self.addCleanup(header.close)
+        header.refresh()
+        self.assertEqual(header._stage.cget("text"), "No procedure chosen")
+        state.update(mode="rules", stage="Phase 1")
+        header.refresh()
+        self.assertEqual(header._stage.cget("text"), "Rules Shaping \u00b7 Phase 1")
+
 
 if __name__ == "__main__":
     unittest.main()

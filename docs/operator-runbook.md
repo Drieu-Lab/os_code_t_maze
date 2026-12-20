@@ -107,10 +107,17 @@ is the only way to activate a task in dev. There is no Arm step
    from R2. Each cell shows whether that valve has a measured curve. The
    grid is locked from Start to Stop, and a change before Start redraws
    the preview.
-2. **Controller:** pick the kind of session:
-   - **Phase 3 Cued**: the cued left/right task.
-   - **Rules Shaping**: Habituation, Guided, Independent or a legacy phase.
-   - **Free Recording**: the rat on the maze with no task. The bundle includes
+2. **Procedure:** choose this session's procedure from the one list
+   ([ADR-0332](decisions/0332-fresh-procedure-choice.md)). Nothing is
+   chosen when the window opens, after a change of Animal ID or after Stop,
+   even for the same rat again, and **Start session** stays greyed until you
+   choose. The Task tab does not show the rat's assignment on the Roster
+   tab: work from your own plan. Choosing something else does not change the
+   roster.
+   - **Shaping: ...**: Habituation, Guided, Independent or a legacy phase.
+   - **Cued: Standard (phase3.json)** or **Cued: ...** a named cued procedure:
+     the cued left/right task.
+   - **Free recording**: the rat on the maze with no task. The bundle includes
      serial activity and settings; video is optional. Neither task is enabled.
      Only manual reward presses contribute to water (see step 6).
      Start needs `Mode: Free Roam`;
@@ -118,17 +125,18 @@ is the only way to activate a task in dev. There is no Arm step
      notes only (ADR-0284). Nothing else to set on the Task tab: go to the
      Session panel.
 
-   Switching controllers clears the old draft and checks for pending cue silence.
-   If **Controller switch stopped** appears, the selection has not changed.
+   Choosing a different kind of procedure clears the old draft and checks
+   for pending cue silence. If **Controller switch stopped** appears, the
+   new procedure was not chosen. After Stop or a new Animal ID with a cue
+   still to silence, nothing is chosen but the old procedure's panel stays
+   in view.
    Keep the rat off the maze, confirm silence, then use **Quit rig** and
    relaunch (step 9). Do not start another recording in that window.
 3. **Phase 3 Cued (dev, [ADR-0294](decisions/0294-prepared-cued-session.md)):**
-   on **Procedure and preview**, leave **Procedure** blank for the animal's **cued preset** on the
-   Roster tab. If that too is blank, the rig uses `phase3.json`. To select
-   a different procedure, choose its key after entering the animal ID. This
-   does not change the roster. A repeat for the same animal keeps the selected
-   procedure but drops session edits. Changing or clearing **Animal ID**
-   clears the procedure selection and the dummy side. So does removing an
+   after entering the Animal ID, choose **Cued: Standard (phase3.json)** or
+   a named cued procedure in **Procedure** (step 2); **Procedure and
+   preview** shows it. Changing or clearing **Animal ID** clears the
+   choice, the dummy side and session edits. So do Stop, and removing an
    alias from the roster or moving it to a different animal while it is selected.
    - Check the **Task reward** line under the Animal ID against the actual
      liquid in that valve; click **Liquids...** to declare it
@@ -180,7 +188,8 @@ is the only way to activate a task in dev. There is no Arm step
      After Start or a gate reopening, the tracker must see the rat at
      the hub before a departure up the stem can start a trial.
 4. **Rules Shaping (dev, [ADR-0293](decisions/0293-shaping-preview.md)):**
-   choose the Animal ID and **Phase** by its key. In **Liquids...** declare
+   enter the Animal ID and choose its **Shaping: ...** phase in **Procedure**
+   (step 2). In **Liquids...** declare
    the exact liquid in R2 of every port the phase rewards (normally
    `10% sucrose` at center); the **Task reward** line names the valve.
    Verify the physical setup; the software cannot inspect it.
@@ -374,7 +383,8 @@ is the only way to activate a task in dev. There is no Arm step
 
 ### 8. Next rat
 
-- Change **Animal ID**.
+- Change **Animal ID** and choose the procedure again (step 4.2): Stop and
+  a new Animal ID both clear it.
 - **Phase 3 Cued:** Stop clears session edits.
   Check the procedure, cue side, reward, limits, probe and new schedule as
   in step 4. A pinned seed can repeat the order; **New** draws a fresh one.
@@ -390,7 +400,7 @@ is the only way to activate a task in dev. There is no Arm step
   the status line after **session ended** or the Dashboard, which add up the
   whole day (step 7).
 - There is no **Restart** button (ADR-0298). To begin again, even for the same
-  rat, click **Stop**, review the preview and click **Start**: the new recording gets its
+  rat, click **Stop**, choose the procedure, review the preview and click **Start**: the new recording gets its
   own folder, a fresh trial order and a fresh session limit, so a rat can never
   earn a second cap's worth of water inside one recording. Old recordings that
   used Restart (files ending `_r1`) still open and report their earlier runs'
@@ -478,6 +488,7 @@ Only one Experiment Control can run on a PC; a second one refuses to open.
 | **Session - another experimenter's rat** | Nothing was recorded. The rig was started with someone else's shortcut. Quit the rig and start it from the rat's owner's shortcut. If the Roster names the wrong experimenter, the owner corrects it first. Never change the experimenter just to get past this. |
 | **Session - rat has no experimenter** / **animal not on the roster** | Nothing was recorded. Check the Animal ID. Otherwise ask the rat's owner to set its experimenter (or add it) in the Records Manager's **Roster** tab, then press Start again. |
 | **Session - no experimenter profile**: "... start here anyway?" | Answer **No** and use the rat's owner's shortcut, so its session and water land in their records. Answer Yes only if the owner agrees and will add the shared folder to their records. |
+| **Session - no procedure chosen** | Start was pressed with nothing in the Task tab's **Procedure** list (it clears after Stop and on a new Animal ID). Nothing was recorded. Choose the procedure, check the preview and press Start again. |
 | **Session - rig not in Free Roam** | Rules Shaping or Free Recording refused Start. In Rig view click **Free Roam**, wait for `Mode: Free Roam`, recheck the selection and press Start again. For an **active** Phase 3 recording, Stop first (step 4). |
 | **Session - review changes** | Nothing was recorded. Check the ID, mode, Bench choice, physical liquid, calibration and revised preview. Resolve errors and press Start again. |
 | **Session - shutdown incomplete** | Keep the rat off the maze, confirm cue silence and retry **Quit rig**. Do not start another session. |

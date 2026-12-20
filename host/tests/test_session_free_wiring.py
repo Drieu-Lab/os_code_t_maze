@@ -506,9 +506,8 @@ class FreeSelectorTest(unittest.TestCase):
                                rules_cls=self._Child)
         self.assertEqual([label for label, _ in task._panels],
                          ["Phase 3 Cued", "Rules Shaping", "Free Recording"])
-        self.assertEqual(task.session_mode(), "phase3")   # default unchanged
-        task._selector_var.set("Free Recording")
-        task._on_select()
+        self.assertTrue(task.choose("phase3", ""))
+        self.assertTrue(task.choose("free"))
         self.assertEqual(task.session_mode(), "free")
         self.assertEqual((task.phase3.released, task.rules.released), (1, 0))
 
@@ -516,7 +515,12 @@ class FreeSelectorTest(unittest.TestCase):
         task = TaskControlView(self.root)
         self.assertEqual([label for label, _ in task._panels],
                          ["Free Recording"])
+        self.assertEqual(list(task._selector["values"]), ["Free recording"])
         self.assertEqual(task.session_mode(), "free")
+        # Still an explicit choice (ADR-0332).
+        self.assertIsNotNone(task.procedure_problem())
+        self.assertTrue(task.choose("free"))
+        self.assertIsNone(task.procedure_problem())
 
 
 if __name__ == "__main__":

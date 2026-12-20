@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from tests.assigned_choice import assigned
 from tests.test_well_reward import (
     Harness, LEFT_LAP, P_HUB, P_STEM, P_JUNCTION, P_LCHOICE, P_LRETURN, P_RCHOICE,
     P_RRETURN, fires)
@@ -53,8 +54,8 @@ class PlanFiles(unittest.TestCase):
         (self.host / filename).write_text(json.dumps(data), encoding="utf-8")
 
     def plan(self, who=CUED, edits=None, loaded=None):
-        return prepare(who, host=self.host, roster=self.roster, edits=edits,
-                       loaded={2: "10% sucrose"} if loaded is None else loaded)
+        return prepare(assigned(who, self.roster), host=self.host, roster=self.roster,
+                       edits=edits, loaded={2: "10% sucrose"} if loaded is None else loaded)
 
 
 class Preparation(PlanFiles):
@@ -132,14 +133,18 @@ class Preparation(PlanFiles):
             self.assertEqual(self.plan(other, edits), self.plan(other))
         self.assertEqual(self.plan(Selection("Rat 600", "phase3")), self.plan())
 
-    def test_implicit_legacy_assignment_is_part_of_the_prepared_key(self):
+    def test_the_roster_never_selects_the_procedure(self):
+        """ADR-0332: a blank cued phase is phase3.json whatever the cell says."""
         for name in ("template_tones", "template_am_noise", ""):
-            before = self.plan()
-            edits = SessionEdits(before.selection, {"session_cap.max_trials": 93})
-            self.assertEqual(self.plan(edits=edits).values()["edits"], edits.changes)
             self.animals[0]["task_preset"] = name
             self.save_roster()
-            self.assertEqual(self.plan(edits=edits), self.plan())
+            blank = prepare(CUED, host=self.host, roster=self.roster, edits=None,
+                            loaded={2: "10% sucrose"})
+            self.assertEqual((blank.selection.phase, blank.procedure), ("", "phase3.json"))
+            edits = SessionEdits(blank.selection, {"session_cap.max_trials": 93})
+            edited = prepare(CUED, host=self.host, roster=self.roster, edits=edits,
+                             loaded={2: "10% sucrose"})
+            self.assertEqual(edited.values()["edits"], edits.changes)
 
     def test_edits_belong_to_the_prepared_id_not_reassignable_text(self):
         for base, key, limit in ((CUED, "reward.", "session_cap.max_trials"),

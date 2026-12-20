@@ -3120,21 +3120,32 @@ class SessionRulesWiringTest(unittest.TestCase):
         view = task.rules
         view.bind_liquid(self.session.reward_declaration())
         task._animal_var.set("600")
+        self.assertIsNone(view._shown)              # nothing chosen yet (ADR-0332)
+        self.assertTrue(task.choose("rules", "phase2a"))
         for change in ("601", "", "6", "free"):
             view._edit_session()
             old = view._editor_rows[0]["vars"]["reward_ul"]
             old.set("50")
             self.assertTrue(view._shown.proposed.values()["edits"])
             if change == "free":
-                task._show(task._panels[-1][0])
-                task._show(task._panels[0][0])
+                self.assertTrue(task.choose("free"))
             else:
                 task._animal_var.set(change)
                 task._animal_var.set("600")
+                self.assertIsNone(task.choice())
+            self.assertTrue(task.choose("rules", "phase2a"))
             old.set("51")
             self.assertEqual(view._shown.proposed.values()["edits"], {})
             self.assertIsNone(view._editing)
         self.assertEqual(self.sent, [])
+        # A reload that drops the chosen phase (as _load_rules falls back)
+        # clears the list too, and choosing the phase again works.
+        view._active_profile = ""
+        self.assertFalse(view.procedure_chosen())
+        self.assertIsNotNone(task.procedure_problem())
+        self.assertIsNone(task.choice())
+        self.assertTrue(task.choose("rules", "phase2a"))
+        self.assertIsNone(task.procedure_problem())
 
     def test_each_shipped_procedure_preview_command_and_bundle_agree(self):
         from tests.test_well_reward import LEFT_LAP, P_RCHOICE
@@ -4455,6 +4466,7 @@ class _Child(task_interface.NoTask):
         super().__init__(session_meta.MODE_RULES)
         self._frame = tk.Frame(parent)
         self.released = 0
+        self.chosen = "never asked"
 
     def widget(self):
         return self._frame
@@ -4469,54 +4481,157 @@ class _Child(task_interface.NoTask):
     def prepare_shutdown(self):
         return True
 
+    def procedure_choices(self):
+        return [("p1", "Phase 1")]
+
+    def choose_procedure(self, key):
+        self.chosen = key
+
+
+SHAPING_P1 = "Shaping: Phase 1"
+CUED_STANDARD = "Cued: Standard (phase3.json)"
+FREE_CHOICE_LABEL = "Free recording"
+
 
 class TaskSelectorTest(unittest.TestCase):
-    """The Task tab's Controller selector is the session mode, and is locked
-    while a session records (ADR-0245)."""
+    """The Task tab's procedure list is the session mode, is chosen afresh
+    for every session (ADR-0332) and is locked while a session records
+    (ADR-0245)."""
 
     def setUp(self):
         self.root = _tk_root()
         self.addCleanup(self.root.destroy)
         _stub_dialogs(self)
         self.recording = False
+        folder = tempfile.mkdtemp(prefix="test_task_selector_")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         self.task = TaskControlView(
             self.root, phase3_cls=_Child, rules_cls=_Child,
-            session_active=lambda: self.recording)
+            session_active=lambda: self.recording,
+            roster_path=os.path.join(folder, "animals.json"))
 
     def _pick(self, label):
         self.task._selector_var.set(label)
         self.task._on_select()
 
+    def test_nothing_is_chosen_at_first(self):
+        self.assertEqual(list(self.task._selector["values"]),
+                         [SHAPING_P1, CUED_STANDARD, "Cued: Phase 1", "Free recording"])
+        self.assertEqual(self.task._selector_var.get(), "")
+        self.assertIsNone(self.task.choice())
+        self.assertEqual(self.task.procedure_problem(),
+                         "No procedure is chosen for this session.")
+        self.assertTrue(self.task._choose_panel.widget().winfo_manager())
+
     def test_labels_and_modes(self):
-        self.assertEqual([label for label, _ in self.task._panels],
-                         ["Phase 3 Cued", "Rules Shaping", "Free Recording"])
-        self.assertEqual(self.task.session_mode(), "phase3")
-        self._pick("Rules Shaping")
-        self.assertEqual(self.task.session_mode(), "rules")
+        self._pick(CUED_STANDARD)
+        self.assertEqual((self.task.session_mode(), self.task.choice()), ("phase3", ("phase3", "")))
+        self.assertEqual((self.task.phase3.chosen, self.task.rules.chosen), ("", None))
+        self._pick(SHAPING_P1)
+        self.assertEqual((self.task.session_mode(), self.task.choice()), ("rules", ("rules", "p1")))
+        self.assertEqual((self.task.phase3.chosen, self.task.rules.chosen), (None, "p1"))
         self.assertEqual(self.task.phase3.released, 1)
+        self.assertIsNone(self.task.procedure_problem())
+        self.assertFalse(self.task._choose_panel.widget().winfo_manager())
+
+    def test_animal_change_and_stop_clear_the_choice(self):
+        for clear in (lambda: self.task._animal_var.set("601"), self.task.clear_procedure):
+            self._pick(SHAPING_P1)
+            clear()
+            self.assertIsNone(self.task.choice())
+            self.assertEqual(self.task._selector_var.get(), "")
+            self.assertIsNone(self.task.rules.chosen)
+            self.assertTrue(self.task._choose_panel.widget().winfo_manager())
+        # Never while a session records: its procedure is fixed until Stop.
+        self._pick(SHAPING_P1)
+        self.recording = True
+        self.task.clear_procedure()
+        self.task._animal_var.set("602")
+        self.assertEqual(self.task.choice(), ("rules", "p1"))
+
+    def test_a_controller_that_lost_its_choice_clears_the_list(self):
+        chosen = {"now": True}
+        self.task.rules.procedure_chosen = lambda: chosen["now"]
+        self._pick(SHAPING_P1)
+        self.assertIsNone(self.task.procedure_problem())
+        chosen["now"] = False                 # e.g. a reload dropped the phase
+        self.assertEqual(self.task.procedure_problem(),
+                         "No procedure is chosen for this session.")
+        self.assertIsNone(self.task.choice())
+        self.assertEqual(self.task._selector_var.get(), "")
+        chosen["now"] = True
+        self._pick(SHAPING_P1)                # the same entry again works
+        self.assertEqual((self.task.choice(), self.task.rules.chosen), (("rules", "p1"), "p1"))
+
+    def test_clearing_does_not_wait_for_the_old_controller(self):
+        """A cue still to silence holds the panel, never the choice."""
+        self._pick(CUED_STANDARD)
+        self.task.phase3.release_for_switch = lambda: False
+        self.task.clear_procedure()
+        self.assertIsNone(self.task.choice())
+        self.assertIsNone(self.task.phase3.chosen)
+        self.assertEqual(self.task.procedure_problem(),
+                         "No procedure is chosen for this session.")
+        self.assertTrue(self.task.phase3.widget().winfo_manager())
+        self.task.clear_procedure()
+        self.task._animal_var.set("601")
+        self.showerror.assert_not_called()    # it may run from the Session poll
+        # Choosing another kind still asks the old controller, out loud.
+        self._pick(FREE_CHOICE_LABEL)
+        self.showerror.assert_called_once()
+        self.assertIsNone(self.task.choice())
+
+    def test_procedures_sharing_a_label_stay_distinct(self):
+        self.task.rules.procedure_choices = lambda: [("a", "Same"), ("b", "Same")]
+        self.task.phase3.procedure_choices = lambda: [("x", "Standard (phase3.json)")]
+        self.task._fill_choices()
+        self.assertEqual(self.task._choices, {
+            "Shaping: Same": ("rules", "a"), "Shaping: Same (b)": ("rules", "b"),
+            CUED_STANDARD: ("phase3", ""), f"{CUED_STANDARD} (x)": ("phase3", "x"),
+            "Free recording": ("free", "")})
+
+    def test_an_alias_moved_to_another_rat_clears_the_choice(self):
+        roster = os.path.join(tempfile.mkdtemp(prefix="test_alias_choice_"), "animals.json")
+        self.addCleanup(shutil.rmtree, os.path.dirname(roster), ignore_errors=True)
+
+        def owner(rat, pad=""):
+            with open(roster, "w", encoding="utf-8") as fh:
+                json.dump({"schema_version": 5, "animals": [
+                    {"id": a, "aliases": ["pilot"] if a == rat else []}
+                    for a in ("600", "601")]}, fh)
+                fh.write(pad)
+
+        owner("600")
+        task = TaskControlView(self.root, phase3_cls=_Child, rules_cls=_Child,
+                               roster_path=roster)
+        task._animal_var.set("pilot")
+        self.assertTrue(task.choose("free"))
+        self.assertIsNone(task.procedure_problem())
+        owner("601", pad="\n")
+        self.assertEqual(task.procedure_problem(), "No procedure is chosen for this session.")
+        self.assertIsNone(task.choice())
 
     def test_cannot_change_while_a_session_records(self):
-        self._pick("Rules Shaping")
+        self._pick(SHAPING_P1)
         before = self.task.rules.released
         self.recording = True
-        self._pick("Phase 3 Cued")
+        self._pick(CUED_STANDARD)
         self.assertEqual(self.task.session_mode(), "rules")
-        self.assertEqual(self.task._selector_var.get(), "Rules Shaping")
+        self.assertEqual(self.task._selector_var.get(), SHAPING_P1)
         self.assertEqual(self.task.rules.released, before)  # not disarmed
         self.showinfo.assert_called_once()
         self.assertIn("Stop the session first", self.showinfo.call_args[0][1])
         # Re-picking the current one is not a change and shows nothing more.
-        self._pick("Rules Shaping")
+        self._pick(SHAPING_P1)
         self.showinfo.assert_called_once()
         self.recording = False
-        self._pick("Phase 3 Cued")
+        self._pick(CUED_STANDARD)
         self.assertEqual(self.task.session_mode(), "phase3")
         self.assertEqual(self.task.rules.released, before + 1)
 
     def test_no_getter_never_locks(self):
         task = TaskControlView(self.root, phase3_cls=_Child, rules_cls=_Child)
-        task._selector_var.set("Rules Shaping")
-        task._on_select()
+        self.assertTrue(task.choose("rules", "p1"))
         self.assertEqual(task.session_mode(), "rules")
 
 
@@ -4565,22 +4680,56 @@ class RigWindowWiringTest(unittest.TestCase):
 
         self.assertIs(session._rules, task.rules)
         self.assertEqual(session._selected_mode(), "phase3")
-        task._selector_var.set("Rules Shaping")
-        task._on_select()
+        # Nothing chosen: Start is disabled, and refused if pressed anyway.
+        session._update_start_ready()
+        session._refresh_mode_readout()
+        self.assertTrue(session._start_btn.instate(["disabled"]))
+        self.assertEqual(session._mode_var.get(), "Mode: no procedure chosen")
+        self.assertEqual((session.header_state()["mode"], session._stage_var.get()),
+                         ("", ""))
+        session._start_session()
+        self.assertFalse(session.is_active())
+        self.assertEqual(self.showwarning.call_args[0][0], "Session - no procedure chosen")
+        self.assertTrue(task.choose("rules", "p1"))
         self.assertEqual(session._selected_mode(), "rules")
+        session._update_start_ready()
+        session._refresh_mode_readout()
+        self.assertFalse(session._start_btn.instate(["disabled"]))
+        self.assertTrue(session._mode_var.get().startswith("Mode: Rules Shaping"),
+                        session._mode_var.get())
+        self.assertEqual(session.header_state()["mode"], "rules")
 
         # While the panel records, the selector cannot be moved.
         session._active = True
         self.addCleanup(setattr, session, "_active", False)
         self.assertTrue(experiment_control.session_recording(session_ref))
-        task._selector_var.set("Phase 3 Cued")
+        task._selector_var.set(CUED_STANDARD)
         task._on_select()
         self.assertEqual(task.session_mode(), "rules")
         self.showinfo.assert_called_once()
 
+    def test_stop_clears_the_choice_and_disables_start(self):
+        session_ref = {}
+        task = TaskControlView(
+            self.root, phase3_cls=_Child, rules_cls=_Child,
+            session_active=lambda: experiment_control.session_recording(
+                session_ref))
+        session = session_ref["session"] = self._panel(task)
+        self.assertTrue(task.choose("rules", "p1"))
+        session._active = True
+        self.addCleanup(setattr, session, "_active", False)
+        session._update_start_ready()
+        self.assertFalse(session._start_btn.instate(["disabled"]))
+        session._release_stopped_task(mock.Mock())
+        self.assertFalse(session.is_active())
+        self.assertIsNone(task.choice())
+        self.assertIsNone(task.rules.chosen)
+        self.assertTrue(session._start_btn.instate(["disabled"]))
+
     def test_no_task_tab_means_phase3_sessions_only(self):
         self.assertEqual(experiment_control.session_task_wiring(None),
-                         {"rules": None, "session_mode": None})
+                         {"rules": None, "session_mode": None,
+                          "procedure_problem": None, "session_ended": None})
         session = self._panel(None)
         self.assertIsNone(session._rules)
         self.assertEqual(session._selected_mode(), "phase3")

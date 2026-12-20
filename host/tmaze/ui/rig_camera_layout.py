@@ -160,7 +160,8 @@ class RigHeader(_Polling):
         hs = _safe(getattr(session, "header_state", None), {}) or {}
         animal = (_safe(self._animal_getter, "") or "").strip()
         self._animal.configure(text=animal or "No animal")
-        mode_label = session_mode_label(hs.get("mode", "")) if hs.get("mode") else ""
+        mode_label = (session_mode_label(hs["mode"]) if hs.get("mode")
+                      else "No procedure chosen" if hs else "")
         stage = hs.get("stage", "")
         names = [mode_label] + ([stage] if stage and stage != mode_label else [])
         self._stage.configure(text=" \u00b7 ".join(n for n in names if n))

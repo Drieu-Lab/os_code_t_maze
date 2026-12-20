@@ -309,12 +309,18 @@ explicit choice too. Show the plan only after selection; keep *Start
 session* on Rig view, disabled until the operator chooses and the existing
 Start checks permit it. Opening Rig view never starts a session.
 
-This is the proposed interaction, not current cued behavior.
-[ADR-0294](../decisions/0294-prepared-cued-session.md) treats a blank as
-the roster or base procedure and retains an explicit choice on repeat.
-Reconcile that difference before implementation. Keep roster ownership,
-cue mapping and water targets intact; do not write a session choice back
-to the roster.
+[ADR-0332](../decisions/0332-fresh-procedure-choice.md) (accepted)
+replaces the parts of [ADR-0294](../decisions/0294-prepared-cued-session.md)
+that treated a blank as the roster's procedure and kept an explicit choice
+for a repeat. Keep roster ownership, cue mapping and water targets intact; do not
+write a session choice back to the roster.
+
+Ravi, 2026-12-19, in chat: the Task tab does not show the roster's
+assignment at all, neither tagged in the list nor as a hint beside it; the
+operator works entirely from their own plan. (He first chose a tag in the
+list, then changed his mind the same evening.) Choosing a different
+procedure needs no warning or confirmation. Would be challenged if
+operators repeatedly start the wrong procedure.
 
 Group the choices by training stage and show the effect of the selected
 procedure: cue-to-side mapping or shaping contingencies, reward, limits,

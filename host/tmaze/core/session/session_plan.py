@@ -26,7 +26,7 @@ from tmaze.core.session.session_meta import MODE_PHASE3, MODE_RULES
 
 @dataclass(frozen=True)
 class Selection:
-    """Phase is a stable profile or preset key. Blank cued uses the roster."""
+    """Phase is a stable profile or preset key. Blank cued is phase3.json."""
     animal: str
     task: str
     phase: str = ""
@@ -357,11 +357,10 @@ def resolve_assignment(selection, roster, *, dry_run=False):
         registry, animal = _roster(data, selection.animal, dry_run=dry_run)
         if selection.dry_run_side is not None and not (dry_run and selection.animal == "000"):
             raise ValueError("A dry-run side is only for dummy 000")
-        phase = selection.phase
-        if selection.task == MODE_PHASE3:
-            # Even a legacy roster reassignment changes the edit key (ADR-0291).
-            phase = phase or registry.task_preset(animal) or ""
-        return Selection(animal, selection.task, phase, selection.dry_run_side), registry, sha256(data).hexdigest()
+        # The operator's choice alone decides the procedure; a blank cued
+        # phase is phase3.json, never the roster's task_preset (ADR-0332).
+        return (Selection(animal, selection.task, selection.phase, selection.dry_run_side),
+                registry, sha256(data).hexdigest())
     except (ValueError, AttributeError, KeyError, TypeError, OverflowError, IndexError) as exc:
         raise InvalidAssignment(f"Invalid animal assignment: {exc}") from exc
 

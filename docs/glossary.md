@@ -890,9 +890,9 @@ What kind of session a bundle holds, written as its `session_mode` label:
 the bundle checker expects to find and which offline tools process the bundle
 (a Passive session is never sent to the maze DeepLabCut model; a Free
 Recording is, like a task session). A bundle without the label is a Phase 3
-session. On the rig the mode is the Task tab's Controller selector
-(`Phase 3 Cued` / `Rules Shaping` / `Free Recording`), fixed from Start to
-Stop. See ADR-0244, ADR-0245, ADR-0284.
+session. On the rig the mode follows the procedure chosen in the Task tab's
+**Procedure** list (`Shaping: ...`, `Cued: ...` or `Free recording`), fixed
+from Start to Stop. See ADR-0244, ADR-0245, ADR-0284, ADR-0332.
 
 ### Session registry
 One table that folds *every* recording into rows so sessions can be compared and

@@ -93,10 +93,10 @@ Canonical animal identity — the join key between recordings and husbandry.
   - `task_preset` (v6, ADR-0274) — the stable key of the rat's
     [cued preset](glossary.md#preset-cued) in the code repo's
     `host/phase3_presets.json`. Edited on the Roster form's **cued preset**
-    drop-down. A nonblank **Procedure** selects a key for the current animal
-    without changing the assignment. Changing Animal ID clears the selection.
-    Blank follows this cell; if the cell is also
-    `""` (default), use `host/phase3.json` alone (ADR-0294).
+    drop-down; `""` (default) = none. Since ADR-0332 the rig never selects a
+    procedure from it: the operator chooses each session's procedure on the
+    Task tab, which does not show this cell. It still names the animals a
+    shared procedure edit affects.
   - `experimenter` (v7, ADR-0319) — the initials (from `host/operators.json`)
     of the person whose rat this is; `""` (default) = unassigned. Edited on the
     Roster form's **experimenter** drop-down. Under an
@@ -567,7 +567,7 @@ is converted. Free keeps its explicit empty v2 list.
 The session identifiers and row convention below remain, with `settings_from:
 "plan"`. The following fields are required, even when empty or null:
 
-- `phase` is the selected shaping key or resolved cued preset key (blank
+- `phase` is the selected shaping key or selected cued preset key (blank
   for the standard file); `procedure` is that key or `phase3.json`.
   `stage` is display text only. `edits` maps changed paths to the proposed
   values. `settings` records effective values, sources including `session`

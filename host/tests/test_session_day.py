@@ -25,6 +25,7 @@ from unittest import mock
 from tests import test_phase3_presets_wiring as presets
 from tests import test_session_bench_wiring as bench
 from tests import test_session_phase3_wiring as wiring
+from tests.assigned_choice import operator_uses_own_plan
 from tmaze.core import protocol
 from tmaze.core.maze_state import (
     CENTRAL_STEM, HUB, IN_WELL, LEFT_CHOICE, RIGHT_CHOICE, UP_STEM, RatState)
@@ -34,6 +35,7 @@ from tmaze.core.phase3 import spatial_ribbon
 from tmaze.core.session import (bundle_audit, recording_layout, session_config,
                                 session_registry, task_summary)
 from tmaze.core.session.bundle_audit_inputs import load_inputs
+from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3
 from tmaze.io.rig_io import RigClient
 from tmaze.ui import session_controller
 from tmaze.ui.behavior_view import BehaviorView
@@ -419,6 +421,8 @@ class SessionDay(presets._Harness):
     def test_alias_loss_discards_even_an_unfinished_edit_before_start(self):
         self._cohort()
         p = self.phase3
+        # After the alias moves, the blank box is Standard cued (ADR-0332).
+        operator_uses_own_plan(p)
 
         def assign(owner):
             self._roster_file([dict(id=a, aliases=["pilot"] if a == owner else [],
@@ -444,7 +448,7 @@ class SessionDay(presets._Harness):
                 p._refresh_preview()
                 preview = p._preview.current
                 self.assertEqual(preview.proposed.selection.animal, owner)
-                self.assertEqual(preview.proposed.procedure, "c2_noise")
+                self.assertEqual(preview.proposed.procedure, "phase3.json")
                 self.assertEqual(preview.proposed.values()["edits"], {})
                 self.commands.clear()
                 self._prepare()
@@ -953,8 +957,17 @@ class SessionDay(presets._Harness):
     def test_quit_cancels_cue_waiting_for_socket_during_recording(self):
         self._close_queued_send(reward=False, quit_rig=True)
 
-    def _close_queued_send(self, *, reward, quit_rig):
+    def _task_tab(self, key=""):
+        """The Task tab around this Phase 3, with procedure ``key`` chosen
+        there ("" = Standard cued); the roster takes no part (ADR-0332)."""
+        operator_uses_own_plan(self.phase3)
         tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: self.phase3)
+        self.assertTrue(tab.choose(MODE_PHASE3, key))
+        self.assertTrue(self.phase3.procedure_chosen())
+        return tab
+
+    def _close_queued_send(self, *, reward, quit_rig):
+        tab = self._task_tab()
         self._prepare()
         self._start_session()
         p3 = self.phase3
@@ -1015,15 +1028,16 @@ class SessionDay(presets._Harness):
     def _rapid_return_to_phase3(self, *, refresh):
         self._cohort()
         p3 = self.phase3
-        tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: p3)
+        tab = self._task_tab("c2_tone")
         self._prepare()
         self._run_full_trial("left")
         self.assertFalse(self.commands)
-        for label in ("Free Recording", "Phase 3 Cued"):
-            tab._selector_var.set(label)
-            tab._on_select()
-            self.assertEqual(tab._selector_var.get(), label)
+        for mode, key in ((MODE_FREE, ""), (MODE_PHASE3, "c2_tone")):
+            self.assertTrue(tab.choose(mode, key))
+            self.assertEqual(tab.choice(), (mode, key))
         self._select("601")
+        tab.clear_procedure()  # as a change of animal does on the rig
+        self.assertTrue(tab.choose(MODE_PHASE3, "c2_noise"))
         self.commands.clear()
         self._prepare()
         self._start_at(0)
@@ -1050,7 +1064,7 @@ class SessionDay(presets._Harness):
         self.assertEqual(self.commands, ["VERSION"])
 
     def _failed_silence_at_close(self, *, quit_rig):
-        tab = TaskControlView(self.root, phase3_cls=lambda parent, **kw: self.phase3)
+        tab = self._task_tab()
         folder = self._start_sounding_cue()
         client = RigClient(self.root)
         client.on_status(self.commands.append)

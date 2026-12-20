@@ -357,7 +357,7 @@ def mode_switch_allowed(session_active: Callable[[], bool]) -> bool:
 
 
 # The two links between the Task tab and the Session panel that make the Task
-# tab's Controller selector the session mode (docs/decisions/0245). Kept as
+# tab's Procedure list the session mode (docs/decisions/0245, 0332). Kept as
 # module-level functions, outside main(), so a headless test can check them:
 # with either link missing, every session would be recorded as Phase 3.
 def send_task_command(client, session_ref: dict, cmd: str) -> bool:
@@ -382,7 +382,7 @@ def send_task_command(client, session_ref: dict, cmd: str) -> bool:
 
 def session_recording(session_ref: dict) -> bool:
     """Whether the Session panel in ``session_ref["session"]`` is recording.
-    The Task tab asks this to lock its Controller selector; the panel is built
+    The Task tab asks this to lock its Procedure list; the panel is built
     after the Task tab, so it is looked up at call time. False until it exists."""
     session = session_ref.get("session")
     if session is None or not hasattr(session, "is_active"):
@@ -405,12 +405,15 @@ def rules_limit_reached(task_tab) -> Optional[dict]:
 
 def session_task_wiring(task_tab) -> dict:
     """The Session panel arguments that come from the Task tab: its Rules
-    controller and the getter for the selected session mode. Both None when
-    the Task tab (or that part of it) wasn't built, which the panel treats as
-    "Phase 3 sessions only"."""
+    controller, the getter for the selected session mode and the fresh
+    procedure choice (docs/decisions/0332). All None when the Task tab (or
+    that part of it) wasn't built, which the panel treats as "Phase 3
+    sessions only"."""
     return {
         "rules": getattr(task_tab, "rules", None),
         "session_mode": getattr(task_tab, "session_mode", None),
+        "procedure_problem": getattr(task_tab, "procedure_problem", None),
+        "session_ended": getattr(task_tab, "clear_procedure", None),
     }
 
 
@@ -1252,7 +1255,7 @@ def main(argv=None) -> int:
             if RewardDispatcher is not None else None)
         dispatcher_ref["disp"] = dispatcher
 
-        # The Controller selector is also the session mode, so it is locked
+        # The Procedure list is also the session mode, so it is locked
         # while a session records (docs/decisions/0245). The Session panel is
         # built later; resolve it through the shared holder at click time.
         tv = TaskControlView(
@@ -1752,8 +1755,8 @@ def main(argv=None) -> int:
         def config_inputs():
             return gather_config_inputs(camera_ref.get("cam"), tracker, pipeline,
                                         tracker_view_ref.get("tv"))
-        # The Task tab's Controller selector decides what Start records - a
-        # Phase 3 Cued or a Rules Shaping session - and the Rules tab supplies
+        # The Task tab's Procedure list decides what Start records - a
+        # Phase 3 Cued, Rules Shaping or Free session - and the Rules tab supplies
         # the latter's event file and reward count (docs/decisions/0245). Both
         # are None-safe when the Task tab wasn't built.
         session = SessionControlView(

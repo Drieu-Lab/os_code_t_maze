@@ -18,11 +18,13 @@ Why this exists:
     `ANIMAL` handshake.
   - Only the selected controller is shown. Session Start can enable
     only that controller, after recording is confirmed (ADR-0299).
-  - The selector is also the SESSION MODE (docs/decisions/0245): "Phase 3
-    Cued" or "Rules Shaping" is what Session Start records. It cannot be
-    changed while a session is recording, so a bundle is one kind of session
-    from Start to Stop. A third entry, "Free Recording", is a recording with
-    no task: both workers stay closed (docs/decisions/0284).
+  - The Procedure list also sets the SESSION MODE (docs/decisions/0245): a
+    shaping phase records Rules Shaping, a cued procedure Phase 3 Cued. It
+    cannot be changed while a session is recording, so a bundle is one kind
+    of session from Start to Stop. "Free recording" is a recording with no
+    task: both workers stay closed (docs/decisions/0284). Nothing is chosen
+    at first, and the choice clears on a change of animal and after Stop
+    (docs/decisions/0332).
   - Under the Animal ID, a one-line readout of the selected task's reward
     valve and its declared liquid, with the "Liquids..." button for the
     whole valve grid (docs/decisions/0306).
@@ -49,11 +51,13 @@ It also exposes:
 
 from __future__ import annotations
 
+import os
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, List, Optional, Tuple
 
 from tmaze.core import runtime_errors
+from tmaze.core.records import animals
 from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 from tmaze.core.session.session_start import session_mode_label
 from tmaze.core.session.task_interface import shutdown_pending
@@ -95,14 +99,37 @@ class FreeRecordingPanel:
         return None
 
 
+CHOOSE_TEXT = (
+    "Choose the procedure for this session above.\n\n"
+    "Nothing is chosen for you: not the roster's assignment and not the last "
+    "session's procedure. The choice clears when the animal changes and when "
+    "a session stops, even before another run with the same animal. Start "
+    "session (Rig view) stays disabled until you choose.")
+NO_PROCEDURE = "No procedure is chosen for this session."
+STANDARD_CUED = "Cued: Standard (phase3.json)"
+FREE_CHOICE = "Free recording"
+
+
+class ChoosePanel(FreeRecordingPanel):
+    """What the Task tab shows before a procedure is chosen (ADR-0332)."""
+
+    def __init__(self, parent: tk.Misc):
+        self.frame = ttk.Frame(parent)
+        ttk.Label(self.frame, text=CHOOSE_TEXT, padding=24,
+                  justify="left", wraplength=520).pack(
+            side=tk.TOP, anchor="nw", fill=tk.X)
+
+
 class TaskControlView:
-    """Tk module: the Task tab - a shared Animal ID field + an exclusive
-    controller selector over the Phase 3 and Rules controllers."""
+    """Tk module: the Task tab - a shared Animal ID field + one procedure
+    list over the Phase 3 and Rules controllers and Free Recording, chosen
+    afresh for every session (docs/decisions/0332)."""
 
     def __init__(self, parent: tk.Misc, *, tracker=None, camera=None,
                  pipeline=None, send=None, dispatcher=None, phase3_cls=None,
                  rules_cls=None,
-                 session_active: Optional[Callable[[], bool]] = None):
+                 session_active: Optional[Callable[[], bool]] = None,
+                 roster_path: Optional[str] = None):
         self.frame = ttk.Frame(parent)
         self._closed = False
         # Whether a session is recording (the Session panel's is_active). While
@@ -113,7 +140,8 @@ class TaskControlView:
         self._panels: List[Tuple[str, object]] = []
         # The session mode each selector label stands for (docs/decisions/0245).
         self._mode_by_label: dict = {}
-        self._current_label = ""
+        # None until the first panel is shown; "" is the choose prompt.
+        self._current_label: Optional[str] = None
 
         header = ttk.Frame(self.frame)
         header.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(6, 2))
@@ -158,24 +186,31 @@ class TaskControlView:
         self.free = FreeRecordingPanel(self._body)
         self._add_panel(MODE_FREE, self.free)
 
-        # Controller selector (only when there is a real choice to make).
-        if len(self._panels) > 1:
-            ttk.Label(header, text="Controller:").pack(side=tk.LEFT)
-            self._selector_var = tk.StringVar()
-            selector = ttk.Combobox(
-                header, width=14, state="readonly",
-                values=[label for label, _ in self._panels],
-                textvariable=self._selector_var)
-            selector.pack(side=tk.LEFT, padx=4)
-            selector.bind("<<ComboboxSelected>>", self._on_select)
-            tip(selector, "task.controller")
-
-        # Default to the first controller (Phase 3 when present; Free Recording
-        # alone when no task controller loaded).
-        first = self._panels[0][0]
-        if len(self._panels) > 1:
-            self._selector_var.set(first)
-        self._show(first)
+        # One procedure list, nothing chosen at first (docs/decisions/0332).
+        # Each child gives up its own selector and file default to it.
+        for child in (self.phase3, self.rules):
+            adopt = getattr(child, "adopt_procedure_choice", None)
+            if adopt is not None:
+                adopt()
+        self._choice: Optional[Tuple[str, str]] = None
+        # The rat the choice was made for: an alias moved to another rat is a
+        # change of animal too.
+        self._choice_animal = ""
+        self._roster_path = roster_path
+        self._roster_stamp = self._registry = None
+        self._choices: dict = {}
+        self._choose_panel = ChoosePanel(self._body)
+        ttk.Label(header, text="Procedure:").pack(side=tk.LEFT)
+        self._selector_var = tk.StringVar()
+        self._selector = ttk.Combobox(
+            header, width=44, state="readonly", textvariable=self._selector_var,
+            postcommand=self._fill_choices)
+        self._selector.pack(side=tk.LEFT, padx=4)
+        self._selector.bind("<<ComboboxSelected>>", self._on_select)
+        tip(self._selector, "task.controller")
+        self._fill_choices()
+        self._animal_var.trace_add("write", self._animal_changed)
+        self._show_panel(None)
 
     # ------------------------------------------------------------ module API
     def widget(self) -> tk.Widget:
@@ -214,9 +249,7 @@ class TaskControlView:
             if not ready and self.phase3 is not None:
                 # A failed Quit blocks the shared sender. Leave only the
                 # closing panel visible and disarm any other controller.
-                label = session_mode_label(MODE_PHASE3)
-                self._selector_var.set(label)
-                self._show(label, recovery=True)
+                self._show(session_mode_label(MODE_PHASE3), recovery=True)
 
     def bind_liquids(self, declarations) -> None:
         """Show the selected task's reward valve and the Liquids... button
@@ -263,8 +296,11 @@ class TaskControlView:
     def session_mode(self) -> str:
         """The selected controller as a session label: ``"phase3"``,
         ``"rules"`` (docs/decisions/0245) or ``"free"`` (docs/decisions/0284).
-        Phase 3 when nothing is selectable."""
-        return self._mode_by_label.get(self._current_label, MODE_PHASE3)
+        With nothing chosen, the first controller, as before (Start is
+        refused then anyway, docs/decisions/0332)."""
+        first = self._panels[0][0] if self._panels else ""
+        return self._mode_by_label.get(self._current_label,
+                                       self._mode_by_label.get(first, MODE_PHASE3))
 
     def _session_is_active(self) -> bool:
         if self._session_active is None:
@@ -274,31 +310,161 @@ class TaskControlView:
         except Exception:
             return False
 
-    def _on_select(self, _evt=None) -> None:
-        label = self._selector_var.get()
-        if label == self._current_label:
+    # ------------------------------------------- fresh procedure choice (0332)
+    def _fill_choices(self) -> None:
+        """List every procedure, grouped by stage; read the files each time
+        the list opens so a saved edit appears."""
+        choices = {}
+
+        def add(text, mode, key):
+            # Two procedures may share a label; the key keeps both entries.
+            while text in choices or text in (STANDARD_CUED, FREE_CHOICE):
+                text = f"{text} ({key})"
+            choices[text] = (mode, key)
+
+        if self.rules is not None:
+            for key, label in self._ask_choices(self.rules):
+                add(f"Shaping: {label}", MODE_RULES, key)
+        if self.phase3 is not None:
+            choices[STANDARD_CUED] = (MODE_PHASE3, "")
+            for key, label in self._ask_choices(self.phase3):
+                add(f"Cued: {label}", MODE_PHASE3, key)
+        choices[FREE_CHOICE] = (MODE_FREE, "")
+        self._choices = choices
+        try:
+            self._selector.configure(values=list(choices))
+        except tk.TclError:
+            pass
+
+    @staticmethod
+    def _ask_choices(child) -> list:
+        lister = getattr(child, "procedure_choices", None)
+        if lister is None:
+            return []
+        try:
+            return list(lister())
+        except Exception as exc:
+            runtime_errors.report("procedure_list", exc)
+            return []
+
+    def _label_for(self, choice) -> str:
+        for label, value in self._choices.items():
+            if value == choice:
+                return label
+        return ""
+
+    def choice(self) -> Optional[Tuple[str, str]]:
+        """``(mode, key)`` chosen for the next session, or None."""
+        return self._choice
+
+    def procedure_problem(self) -> Optional[str]:
+        """Why Start has no procedure, or None once one is chosen. A
+        controller that lost its own choice (a new animal, an alias moved,
+        a reload without that phase) clears the list too."""
+        if self._choice is None:
+            return NO_PROCEDURE
+        if not self._child_has_choice() or self._animal_now() != self._choice_animal:
+            self.clear_procedure()
+            return NO_PROCEDURE
+        return None
+
+    def _animal_now(self) -> str:
+        """The rat the Animal ID names now: its roster id, else the text."""
+        text = self.animal_id().strip()
+        path = (self._roster_path or getattr(self.phase3, "_roster_path", None)
+                or animals.animals_json_path())
+        try:
+            st = os.stat(path)
+            stamp = (str(path), st.st_mtime_ns, st.st_size)
+        except (OSError, TypeError, ValueError):
+            stamp = None
+        if stamp != self._roster_stamp or self._registry is None:
+            self._roster_stamp = stamp
+            self._registry = animals.load_registry(str(path))
+        return self._registry.normalize(text) or text
+
+    def _child_has_choice(self) -> bool:
+        child = {MODE_PHASE3: self.phase3, MODE_RULES: self.rules}.get(
+            self._choice[0]) if self._choice else None
+        chosen = getattr(child, "procedure_chosen", None)
+        return chosen is None or bool(chosen())
+
+    def choose(self, mode: str, key: str = "") -> bool:
+        """Choose ``(mode, key)`` as the operator would; False if refused."""
+        self._fill_choices()
+        label = self._label_for((mode, key))
+        if not label:
+            return False
+        self._selector_var.set(label)
+        return self._on_select()
+
+    def clear_procedure(self) -> None:
+        """Nothing chosen: after Stop and on a change of animal. The choice
+        is cleared even when the old controller cannot be released yet (a
+        cue still to silence); its panel then stays in view until it can."""
+        if self._session_is_active() or self._choice is None:
             return
+        self._choice = None
+        self._selector_var.set("")
+        self._tell_children(None)
+        # Quietly: this also runs from the Session panel's poll.
+        self._show("", quiet=True)
+
+    def _animal_changed(self, *_):
+        self.clear_procedure()
+
+    def _on_select(self, _evt=None) -> bool:
+        choice = self._choices.get(self._selector_var.get())
+        if choice is None or (choice == self._choice and self._child_has_choice()):
+            return choice is not None
         if self._session_is_active():
-            # The mode is fixed from Start to Stop: switching would disarm the
-            # controller the session is recording (docs/decisions/0245).
-            self._selector_var.set(self._current_label)
+            # The procedure is fixed from Start to Stop: switching would disarm
+            # the controller the session is recording (docs/decisions/0245).
+            self._selector_var.set(self._label_for(self._choice))
             messagebox.showinfo(
-                "Controller",
-                "Stop the session first.\n\nThe controller can't be changed "
+                "Procedure",
+                "Stop the session first.\n\nThe procedure can't be changed "
                 "while a session is recording: the session is saved as one "
                 "kind (Phase 3 Cued, Rules Shaping or Free Recording) from "
                 "Start to Stop.")
-            return
+            return False
         if self.is_stopping():
-            self._selector_var.set(self._current_label)
+            self._selector_var.set(self._label_for(self._choice))
             messagebox.showinfo("Quit paused", "Confirm silence and retry Quit before training.")
-            return
-        self._show(label)
+            return False
+        return self._apply_choice(choice)
 
-    def _show(self, label: str, *, recovery=False) -> None:
-        """Switch previews. Only Session Start can activate a task (ADR-0299)."""
+    def _apply_choice(self, choice) -> bool:
+        """Show the chosen controller and give it the key."""
+        animal = self._animal_now()
+        if not self._show_panel(choice[0]):
+            self._selector_var.set(self._label_for(self._choice))
+            return False
+        self._choice = choice
+        self._choice_animal = animal
+        self._selector_var.set(self._label_for(choice))
+        self._tell_children(choice)
+        return True
+
+    def _tell_children(self, choice) -> None:
+        for mode, child in ((MODE_PHASE3, self.phase3), (MODE_RULES, self.rules)):
+            pick = getattr(child, "choose_procedure", None)
+            if pick is None:
+                continue
+            try:
+                pick(choice[1] if choice and choice[0] == mode else None)
+            except Exception as exc:
+                runtime_errors.report("procedure_choice", exc)
+
+    def _show_panel(self, mode: Optional[str]) -> bool:
+        return self._show(session_mode_label(mode) if mode else "")
+
+    def _show(self, label: str, *, recovery=False, quiet=False) -> bool:
+        """Switch previews. Only Session Start can activate a task (ADR-0299).
+        A blank label shows the prompt to choose a procedure. ``quiet``: a
+        controller that cannot be released yet just stays in view."""
         if label == self._current_label:
-            return
+            return True
         # Hiding a panel is not enough: an earlier frame can still be
         # deciding a reward. A failed Quit already owns both workers and
         # only changes which panel is visible for recovery (ADR-0287).
@@ -310,14 +476,15 @@ class TaskControlView:
                 runtime_errors.report("controller_switch", exc)
                 ready = False
             if not ready:
-                self._selector_var.set(self._current_label)
+                if quiet:
+                    return False
                 messagebox.showerror(
                     "Controller switch stopped",
                     "The previous controller has not finished. Keep the rat off "
                     "the maze, confirm silence and use Quit rig before training.")
-                return
+                return False
         self._current_label = label
-        for name, module in self._panels:
+        for name, module in (*self._panels, ("", self._choose_panel)):
             widget = module.widget()
             if name == label:
                 widget.pack(side=tk.LEFT, fill=tk.BOTH, expand=True,
@@ -326,3 +493,4 @@ class TaskControlView:
                 widget.pack_forget()
         if self.liquids is not None:
             self.liquids.refresh()
+        return True

@@ -3,6 +3,7 @@
 from itertools import count
 from unittest.mock import patch
 
+from tests.assigned_choice import assigned
 from tests.test_session_plan import (
     AM, CUED, GUIDED, HAB, INDEPENDENT, PROBE, RULE, SHAPING, TONES, PlanFiles,
 )
@@ -21,8 +22,11 @@ class PreviewTests(PlanFiles):
     def refresh(self):
         return self.draft.refresh(loaded={2: "10% sucrose"})
 
+    def select(self, who):
+        self.draft.select(assigned(who, self.roster))
+
     def show(self, who):
-        self.draft.select(who)
+        self.select(who)
         return self.refresh()
 
     def test_preview_is_preparation_for_blank_presets_and_all_pilots(self):
@@ -96,7 +100,7 @@ class PreviewTests(PlanFiles):
                     self.draft.edit(self.show(who), changes)
                     previous = self.refresh()
                     self.assertEqual(previous.proposed.values()["edits"], changes)
-                    self.draft.select(other)
+                    self.select(other)
                     self.assertIsNone(self.draft.current)
                     if refresh_between:
                         self.assertEqual(self.refresh().proposed, self.plan(other))
@@ -119,24 +123,24 @@ class PreviewTests(PlanFiles):
             self.save_roster()
             self.assertEqual(self.show(CUED).proposed, self.plan())
 
-    def test_roster_reassignment_and_alias_reuse_between_edit_and_refresh(self):
-        typed = Selection("Rat 600", "phase3")
-        self.animals[0]["task_preset"] = "template_tones"
-        self.save_roster()
-        for name in ("template_am_noise", AM.phase, TONES.phase, ""):
-            old = self.show(typed)
-            self.draft.edit(old, {"session_cap.max_trials": 93})
+    def test_roster_reassignment_keeps_the_choice_and_alias_reuse_ends_it(self):
+        """ADR-0332: a roster edit never changes the operator's choice."""
+        typed = Selection("Rat 600", "phase3", TONES.phase)
+        self.draft.edit(self.show(typed), {"session_cap.max_trials": 93})
+        for name in ("template_am_noise", AM.phase, ""):
             self.animals[0]["task_preset"] = name
             self.save_roster()
-            self.assertEqual(self.refresh().proposed, self.plan())
-            with self.assertRaises(ValueError):
-                self.draft.edit(old, {"session_cap.max_trials": 93})
+            kept = self.refresh().proposed
+            self.assertEqual(kept.procedure, TONES.phase)
+            self.assertEqual(kept.values()["edits"], {"session_cap.max_trials": 93})
         self.animals[0]["aliases"] = ["pilot"]
         self.save_roster()
         self.draft.edit(self.show(Selection("pilot", "phase3")), {"reward.reward_ul": 50})
         self.animals[1]["aliases"] = self.animals[0].pop("aliases")
         self.save_roster()
-        self.assertEqual(self.refresh().proposed, self.plan(Selection("601", "phase3")))
+        moved = self.refresh().proposed
+        self.assertEqual((moved.selection.animal, moved.procedure), ("601", "phase3.json"))
+        self.assertEqual(moved.values()["edits"], {})
 
     def test_same_bytes_for_both_sides_then_fresh_on_the_next_refresh(self):
         shown = self.show(CUED)

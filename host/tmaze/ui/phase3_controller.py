@@ -315,6 +315,7 @@ class Phase3ControlView(VisionActuator):
         self._animal_registry = self._liquid_var = None
         self._editing = self._shared = None
         self._dirty = self._filling = False
+        self._procedure_picked = None
         self._stamp = None
         # Auto-event sink (docs/decisions/0111): a thread-safe callable(event: dict)
         # the Session controller attaches (set_intervention_sink) to receive an
@@ -2673,8 +2674,48 @@ class Phase3ControlView(VisionActuator):
         try:
             self._procedure_var.set("")
             self._dummy_side_var.set("")
+            if self._procedure_picked is not None:
+                self._procedure_picked = False
         finally:
             self._filling = False
+
+    # The Task tab's fresh procedure choice (docs/decisions/0332). Until it
+    # adopts this tab, ``_procedure_picked`` stays None and the tab works on
+    # its own as before, with blank meaning phase3.json.
+    def adopt_procedure_choice(self):
+        """Hand the procedure choice to the Task tab; nothing chosen yet."""
+        self._procedure_picked = False
+        self._procedure_row.grid_remove()
+        self._refresh_preview()
+
+    def procedure_chosen(self) -> bool:
+        return self._procedure_picked is not False
+
+    def procedure_choices(self):
+        """``(key, label)`` for each named cued procedure; phase3.json itself
+        is listed by the Task tab."""
+        presets = cued_presets.load_presets(str(self._host / PRESETS_STAMP))
+        if presets.problem:
+            raise ValueError(presets.problem)
+        return [(key, (value.get("label") if isinstance(value, dict) else None) or key)
+                for key, value in presets.presets.items()]
+
+    def choose_procedure(self, key):
+        """``key`` ("" = phase3.json) for this tab, or None for no choice."""
+        if self._locked():
+            return
+        if key is None:
+            if self._procedure_picked is False:
+                return
+            self._clear_animal_choices()
+        else:
+            self._filling = True
+            try:
+                self._procedure_var.set(key)
+                self._procedure_picked = True
+            finally:
+                self._filling = False
+        self._refresh_preview()
 
     def _refresh_preview(self):
         """Poll for file changes, but always read fresh bytes at Start."""
@@ -2708,6 +2749,8 @@ class Phase3ControlView(VisionActuator):
             self._dirty = False
 
         try:
+            if self._procedure_picked is False:
+                raise ValueError("Choose a procedure on the Task tab")
             if self._liquid_var is None:
                 raise ValueError("Declare the reward liquids (Task tab, Liquids...)")
             shown = self._preview.refresh(loaded=self._liquid_var.get().loaded_ports(),
@@ -3000,11 +3043,11 @@ class Phase3ControlView(VisionActuator):
 
         self._tab_widgets: list = []
 
-        procedure_row = ttk.Frame(root)
+        procedure_row = self._procedure_row = ttk.Frame(root)
         procedure_row.grid(row=0, column=0, columnspan=2, sticky="w", **pad)
         self._procedure_var = tk.StringVar()
         self._dummy_side_var = tk.StringVar()
-        ttk.Label(procedure_row, text="Procedure (blank = roster):").pack(side="left")
+        ttk.Label(procedure_row, text="Procedure (blank = phase3.json):").pack(side="left")
         self._procedure_box = ttk.Combobox(procedure_row, textvariable=self._procedure_var, width=24)
         self._procedure_box.pack(side="left")
         self._procedure_var.trace_add("write", self.selection_changed)

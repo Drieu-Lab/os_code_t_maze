@@ -6,7 +6,7 @@
 - **Affects:** `host/tmaze/core/phase3/cued_presets.py` (new),
   `host/phase3_presets.json` (new), `host/tmaze/core/records/animals.py`
   (`animals.json` schema v6: `task_preset`)
-- **Supersedes / Superseded by:** —
+- **Supersedes / Superseded by:** Partly superseded by [ADR-0332](0332-fresh-procedure-choice.md): the roster's `task_preset` no longer selects a session's procedure
 
 ## Context
 

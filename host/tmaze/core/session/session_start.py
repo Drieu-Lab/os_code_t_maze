@@ -146,6 +146,15 @@ def is_free_roam(firmware_mode: Optional[str]) -> bool:
     return str(firmware_mode or "").strip().upper() in FREEROAM_TOKENS
 
 
+def no_procedure_refusal(problem: str) -> Refusal:
+    """Nothing chosen on the Task tab: no procedure is ever supplied for the
+    operator, not even the roster's or the last session's (docs/decisions/0332)."""
+    return Refusal("blocked: choose a procedure on the Task tab",
+                   "Session - no procedure chosen",
+                   f"{problem}\n\nNothing was recorded. Choose the procedure "
+                   "for this session on the Task tab, then press Start again.")
+
+
 def start_refusal(mode: str, *, firmware_mode: Optional[str]) -> Optional[Refusal]:
     """Keep the existing mode-specific Free Roam checks at Start."""
     if mode in (MODE_RULES, MODE_FREE):

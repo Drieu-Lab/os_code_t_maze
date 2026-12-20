@@ -6,6 +6,7 @@ from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from tests.assigned_choice import assigned
 from tests.test_historical_settings import write_json
 from tests.test_session_plan import (
     AM, CUED, GUIDED, HAB, INDEPENDENT, PROBE, SHAPING, TONES, PlanFiles, rows,
@@ -52,7 +53,7 @@ class PlanRecordTests(PlanFiles):
 
     def preview(self, who, edits=None):
         draft = SessionPreview(host=self.host, roster=self.roster, draw_seed=lambda: 42)
-        draft.select(who)
+        draft.select(assigned(who, self.roster))
         ports = {2: "10% sucrose"}
         shown = draft.refresh(loaded=ports)
         if edits:
