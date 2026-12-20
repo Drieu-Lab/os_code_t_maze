@@ -3,16 +3,20 @@ experiment_control.py - extensible experiment-control GUI for the T-maze rig.
 
 Connects to the rig broker (rig_broker.py) via RigClient and hosts a set of
 modules in a tabbed notebook. The first module is a live maze illustration
-(rig_view.RigView). The rig/firmware controls live at the bottom of the Rig view
-tab: a "Solenoid test" bar fires R<port><sol>,<ms> commands (the pulse width is
+(rig_view.RigView). The Rig view tab has two columns. The left column holds
+the schematic and, under it, a scrolling tools column (ScrollPanel): a
+"Solenoid test" bar fires R<port><sol>,<ms> commands (the pulse width is
 configurable, default MANUAL_PULSE_MS) so you can map each solenoid by watching
-which physical valve clicks and which marker flashes in Rig view, an "Audio cue
-test" bar plays host-driven tones (CUE_ON / CUE_OFF) through the speakers so they
-can be checked without running a trial, a "Training
-mode" bar switches the firmware to Free Roam (locked during a session), and a
-"Session" panel (bottom-right, under the behavior readout) starts/stops recording
-everything (camera + Phase 3) under one shared session id + manifest (ADR-0048).
-Both the
+which physical valve clicks and which marker flashes in Rig view, the reward
+and lick counts, a "Training mode" bar switches the firmware to Free Roam
+(locked during a session), and a collapsed "Audio cue test" plays host-driven
+tones (CUE_ON / CUE_OFF) through the speakers so they can be checked without
+running a trial. The right column holds the camera, then the trial ribbon,
+behavior readout and trial controls, with the "Session" panel at the bottom; it
+starts/stops recording everything (camera + Phase 3) under one shared session
+id + manifest (ADR-0048). The status bar, the Session panel and the camera's
+recording rows are packed before the parts that may shrink, so a short window
+clips the tools and the preview first (ADR-0329). Both the
 tmaze_test and cue-guided-task sketches ack with SOL lines and honor the
 per-pulse duration, so the buttons work under either (cue-guided-task fires
 non-blocking and in any mode). Future modules (reward control, trial
@@ -67,6 +71,7 @@ from tmaze.core.reward.reward_calibration import DEFAULT_REWARD_LIQUID
 from tmaze.core.rig_config import load_rig_config, RigConfig
 from tmaze.io.rig_process import find_rig_pids, rig_session_id, taskkill
 from tmaze.core.line_router import LineRouter
+from tmaze.ui.scroll_panel import ScrollPanel
 from tmaze.ui.tooltips import tip
 
 # Markerless tracker + its control tab are optional (need opencv/numpy/pillow);
@@ -137,8 +142,8 @@ try:
     from tmaze.ui.session_controller import SessionControlView
 except Exception:  # pragma: no cover
     SessionControlView = None  # type: ignore
-# Live Phase 2a behavior readout: a read-only tracker consumer that fills the
-# empty bottom-right of the Rig view tab. Optional; guarded like the tabs above.
+# Live Phase 2a behavior readout: a read-only tracker consumer in the Rig view's
+# right column. Optional; guarded like the tabs above.
 # See docs/decisions/0032.
 try:
     from tmaze.ui.behavior_view import BehaviorView
@@ -450,7 +455,7 @@ def build_mode_controls(parent: tk.Misc, client: RigClient,
     Free Roam is locked while a session is recording."""
     mode_frame = ttk.LabelFrame(
         parent, text="Training mode  -  switch the firmware to Free Roam")
-    mode_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
+    mode_frame.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
 
     def confirm_and_send_free() -> None:
         if not mode_switch_allowed(session_active):
@@ -562,7 +567,7 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient, session=None) -> No
     sol_frame = ttk.LabelFrame(
         parent,
         text="Solenoid test  -  fire R<port><sol>, watch the valve and its marker")
-    sol_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
+    sol_frame.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
 
     pulse_var = tk.StringVar(value=str(MANUAL_PULSE_MS))
     send_status_var = tk.StringVar(value="")
@@ -640,8 +645,18 @@ def build_solenoid_panel(parent: tk.Misc, client: RigClient, session=None) -> No
     tip(pulse_spin, "sol.pulse")
     ttk.Label(sol_frame, text="per click (<= 5000)", font=("TkDefaultFont", 8)).grid(
         row=4, column=3, columnspan=3, sticky="w", pady=(6, 4))
-    ttk.Label(sol_frame, textvariable=send_status_var, foreground="#c00000").grid(
-        row=5, column=0, columnspan=6, sticky="w", padx=6, pady=(0, 4))
+    send_status = ttk.Label(sol_frame, textvariable=send_status_var,
+                            foreground="#c00000")
+    send_status.grid(row=5, column=0, columnspan=6, sticky="w", padx=6, pady=(0, 4))
+
+    def show_send_status(*_args) -> None:
+        if send_status_var.get():
+            send_status.grid()
+        else:
+            send_status.grid_remove()
+
+    send_status_var.trace_add("write", show_send_status)
+    show_send_status()
     ttk.Label(sol_frame, textvariable=hint_var, font=("TkDefaultFont", 8),
               wraplength=420, justify="left").grid(
         row=6, column=0, columnspan=6, sticky="w", padx=6)
@@ -666,7 +681,7 @@ def build_cue_panel(parent: tk.Misc, client: RigClient) -> None:
     cue_frame = ttk.LabelFrame(
         parent,
         text="Audio cue test  -  play a tone through the speakers (CUE_ON / CUE_OFF)")
-    cue_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
+    cue_frame.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
 
     kind_var = tk.StringVar(value="CHOICE")
     burst_var = tk.StringVar(value=str(DEFAULT_CUE_BURST_MS))
@@ -798,7 +813,7 @@ def build_reward_panel(parent: tk.Misc, tally: RewardTally) -> None:
     reward_frame = ttk.LabelFrame(
         parent,
         text="Reward dispensed  -  running total this session (resets on a mode switch)")
-    reward_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
+    reward_frame.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
     ttk.Label(reward_frame, text="Total:").grid(
         row=0, column=0, sticky="e", padx=(6, 4), pady=4)
     reward_total_lbl = ttk.Label(reward_frame, textvariable=tally.total_var,
@@ -818,7 +833,7 @@ def build_lick_panel(parent: tk.Misc, tally: LickTally) -> None:
     lick_frame = ttk.LabelFrame(
         parent,
         text="Lick counts  -  rising edges this session (resets on a mode switch)")
-    lick_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
+    lick_frame.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
     for i in range(tally._n):
         lick_lbl = ttk.Label(lick_frame, textvariable=tally.vars[i],
                              font=("TkDefaultFont", 10, "bold"))
@@ -827,6 +842,31 @@ def build_lick_panel(parent: tk.Misc, tally: LickTally) -> None:
     lick_reset_btn = ttk.Button(lick_frame, text="Reset", command=tally.reset)
     lick_reset_btn.grid(row=0, column=tally._n, sticky="e", padx=4, pady=4)
     tip(lick_reset_btn, "lick.reset")
+
+
+def build_collapsed_section(parent: tk.Misc, title: str,
+                            tip_key: Optional[str] = None) -> ttk.Frame:
+    """A named, initially closed section for a seldom-used tool
+    (docs/decisions/0329). Returns the body frame to build the tool in; the
+    header button opens and closes it."""
+    outer = ttk.Frame(parent)
+    outer.pack(side=tk.TOP, fill=tk.X, pady=(4, 0))
+    body = ttk.Frame(outer)
+    header = ttk.Button(outer)
+    header.pack(side=tk.TOP, anchor="w", padx=4)
+    if tip_key:
+        tip(header, tip_key)
+
+    def show(is_open: bool) -> None:
+        header.configure(text=("\u25be " if is_open else "\u25b8 ") + title)
+        if is_open:
+            body.pack(side=tk.TOP, fill=tk.X)
+        else:
+            body.pack_forget()
+
+    header.configure(command=lambda: show(not body.winfo_manager()))
+    show(False)
+    return body
 
 
 # Red error badge (docs/decisions/0255): how often it re-reads the register, and
@@ -904,6 +944,14 @@ def main() -> int:
     profile = paths.active_experimenter_profile_name()
     root.title("T-Maze Experiment Control - "
                + (f"experimenter profile {profile}" if profile else "No profile"))
+
+    # Status bar, packed before the notebook so it and the red error badge
+    # (packed just after it when shown) keep their rows when the window is
+    # shorter than the tabs want; the notebook takes what is left
+    # (docs/decisions/0329).
+    status_var = tk.StringVar(value="Connecting...")
+    status_label = ttk.Label(root, textvariable=status_var, anchor="w")
+    status_label.pack(side=tk.BOTTOM, fill=tk.X)
 
     notebook = ttk.Notebook(root)
     notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
@@ -1139,7 +1187,7 @@ def main() -> int:
     # Metrics tab (ADR-0114): live within-session trace plots read from the
     # published Phase 3 snapshot (pull mode, like the Rig-view ribbon). Its own
     # top-level tab since the stacked subplots need vertical room the crowded
-    # Rig-view bottom strip doesn't have. Present whenever the view imported
+    # Rig view doesn't have. Present whenever the view imported
     # (matplotlib is guarded inside it); shows "Not armed." until a run starts.
     # A trial-by-trial choice raster (ADR-0127) rides alongside it as a SECOND
     # module: packed left-to-right, so - being not the first - it expands to fill
@@ -1151,23 +1199,23 @@ def main() -> int:
             metrics_factories.append(lambda parent: Phase3ChoiceRasterView(
                 parent, state_getter=phase3_state))
         tabs.append(("Metrics", metrics_factories))
-    # NOTE: the Session control is NOT a tab - it lives in the Rig view bottom
-    # strip's RIGHT column, under the live behavior readout (filling the dead
-    # space there so it doesn't lengthen the left column / the window). It is
-    # built after the tab loop (so camera_ref/phase3_ref are populated) and after
-    # the broker client exists; see the bottom-strip wiring below (ADR-0048).
+    # NOTE: the Session control is NOT a tab - it lives at the bottom of the Rig
+    # view's right column, under the live behavior readout. It is built after
+    # the tab loop (so camera_ref/phase3_ref are populated) and after the broker
+    # client exists; see the session wiring below (ADR-0048, 0329).
 
     # Build modules into tabs. Modules grouped in one tab are packed
-    # left-to-right (schematic on the left, camera on the right). The Rig view
-    # tab gets a small toolbar on top carrying the "Quit rig" button, and a
-    # bottom strip that hosts the rig/firmware controls (Solenoid test, Training
-    # mode in the left column; the Session start/stop panel under the behavior
-    # readout in the right) - these belong with Rig view (you watch the valve
-    # markers here) and keeping them off the Tracking tab lets that tab use its
-    # full height.
-    rig_controls_parent = root  # fallback; reassigned to the Rig view bottom strip
-    rig_controls_left = root     # left column: the existing rig/firmware controls
-    rig_controls_right = None    # right column: the live behavior readout (or None)
+    # left-to-right. The Rig view tab gets a small toolbar on top carrying the
+    # "Quit rig" button and two columns (docs/decisions/0329): on the LEFT the
+    # schematic above a scrolling column of rig/firmware tools (Solenoid test,
+    # counts, Training mode, Audio cue test - they belong with Rig view, where
+    # you watch the valve markers); on the RIGHT the camera above the live
+    # readouts and the Session panel. Each column reserves its essential rows
+    # before the part that can shrink, so nothing is clipped at 1080p.
+    rig_left_col = None          # Rig view left column (schematic + tools)
+    rig_controls_left = root     # tools column; a ScrollPanel in rig_left_col
+    rig_controls_right = None    # readouts + Session panel under the camera
+    session_slot = None          # bottom of rig_controls_right, reserved first
     for entry in tabs:
         title, factories = entry[0], entry[1]
         # A third element (parallel sub-tab labels) marks a NESTED group: the
@@ -1194,33 +1242,32 @@ def main() -> int:
                                   command=quit_rig)
             quit_btn.pack(side=tk.RIGHT)
             tip(quit_btn, "quit.rig")
-            # Pack the bottom strip BEFORE the body so it reserves its space and
-            # the body (schematic + camera) fills whatever remains. The strip is
-            # split into a LEFT column (the existing rig/firmware controls, which
-            # are left-aligned and leave the right half empty) and a RIGHT column
-            # that fills that dead space with the live behavior readout.
-            rig_controls_parent = ttk.Frame(tab)
-            rig_controls_parent.pack(side=tk.BOTTOM, fill=tk.X)
-            rig_controls_left = ttk.Frame(rig_controls_parent)
-            rig_controls_left.pack(side=tk.LEFT, fill=tk.Y, anchor="n")
-            rig_controls_right = ttk.Frame(rig_controls_parent)
-            rig_controls_right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True,
-                                    padx=(8, 4), pady=4)
-            body = ttk.Frame(tab)
-            body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        else:
-            body = tab
+            rig_left_col = ttk.Frame(tab)
+            rig_left_col.pack(side=tk.LEFT, fill=tk.Y)
+            right_col = ttk.Frame(tab)
+            right_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            # Packed before the camera, and the Session panel's slot before
+            # the readouts: when height runs short the camera image gives way
+            # first, then the readouts, never Start/Stop.
+            rig_controls_right = ttk.Frame(right_col)
+            rig_controls_right.pack(side=tk.BOTTOM, fill=tk.X, padx=(8, 4),
+                                    pady=4)
+            session_slot = ttk.Frame(rig_controls_right)
+            session_slot.pack(side=tk.BOTTOM, fill=tk.X)
+            # Schematic at the top of the left column, camera in the right.
+            for factory, column in zip(factories, (rig_left_col, right_col)):
+                module = factory(column)
+                module.widget().pack(side=tk.TOP, fill=tk.BOTH,
+                                     expand=column is right_col, padx=2, pady=2)
+                add_module(module)
+            continue
         for i, factory in enumerate(factories):
-            module = factory(body)
+            module = factory(tab)
             # The first module keeps its natural size; the rest expand to fill.
             module.widget().pack(side=tk.LEFT, fill=tk.BOTH,
                                  expand=(i > 0), padx=2, pady=2)
             add_module(module)
 
-    # Status bar.
-    status_var = tk.StringVar(value="Connecting...")
-    status_label = ttk.Label(root, textvariable=status_var, anchor="w")
-    status_label.pack(side=tk.BOTTOM, fill=tk.X)
     build_error_badge(root, status_label)
 
     # Current training mode, reflected from the firmware's 0,MODE,<name> lines.
@@ -1236,7 +1283,7 @@ def main() -> int:
     # Connect to the broker (must exist before wiring callbacks).
     client = RigClient(root, host=BROKER_HOST, port=BROKER_PORT)
 
-    # The bottom-strip tallies are stateful consumers of a MODE switch, so they
+    # The reward and lick tallies are stateful consumers of a MODE switch, so they
     # subscribe to the ONE reset seam (docs/decisions/0056) alongside the modules
     # that define on_mode_changed - no more per-consumer "if mode: reset" checks.
     router.subscribe_mode(
@@ -1282,18 +1329,27 @@ def main() -> int:
         s = session_ref.get("session")
         return bool(s.is_active()) if s is not None and hasattr(s, "is_active") \
             else False
-    build_mode_controls(rig_controls_left, client, mode_var, session_active)
+    # The tools scroll under the schematic. Solenoid test comes first because
+    # it is how the lines are primed every day; the speaker test is seldom
+    # used and starts closed (docs/decisions/0329).
+    if rig_left_col is not None:
+        tools = ScrollPanel(rig_left_col)
+        tools.widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        rig_controls_left = tools.inner
 
     # Operator presses go through the Session panel, the one place a manual
     # delivery is checked and recorded (docs/decisions/0084, 0257, 0307). It
     # is built below, so it is resolved at click time.
     build_solenoid_panel(rig_controls_left, client,
                          session=lambda: session_ref.get("session"))
-    build_cue_panel(rig_controls_left, client)
     build_reward_panel(rig_controls_left, reward_tally)
     build_lick_panel(rig_controls_left, lick_tally)
+    build_mode_controls(rig_controls_left, client, mode_var, session_active)
+    build_cue_panel(build_collapsed_section(
+        rig_controls_left, "Audio cue test (speaker check)", "cue.section"),
+        client)
 
-    # Live Phase 2a behavior readout in the freed bottom-right column. It is a
+    # Live Phase 2a behavior readout in the Rig view's right column. It is a
     # read-only consumer of the shared tracker + camera; registered as a module
     # so it gets each serial line (to reset on a MODE switch) and close().
     if (tracker is not None and BehaviorView is not None
@@ -1405,14 +1461,14 @@ def main() -> int:
             ctrl_bar.widget().pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 4), pady=4)
             add_module(ctrl_bar)
 
-    # Session start/stop panel: pinned to the BOTTOM of the right column, filling
-    # the dead space under the behavior readout (keeps it off the left column so
-    # the strip - and the window - stays short). Built here (not as a tab) so
+    # Session start/stop panel: in the slot reserved at the bottom of the right
+    # column, under the behavior readout, so it keeps its rows whatever the
+    # window height (docs/decisions/0329). Built here (not as a tab) so
     # camera_ref/phase3_ref + the broker client exist; registered as a module so
     # it gets each serial line (animal-id prefill) + close(). ADR-0048. Falls back
-    # to the left column only if the right one somehow wasn't created.
+    # to the tools column only if the slot somehow wasn't created.
     if SessionControlView is not None:
-        session_parent = (rig_controls_right if rig_controls_right is not None
+        session_parent = (session_slot if session_slot is not None
                           else rig_controls_left)
         # Each session gets its own folder tree under <recordings>/phase3_recordings
         # (ADR-0049). Use the camera's fixed default recordings folder as the base

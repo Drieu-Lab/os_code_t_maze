@@ -155,6 +155,7 @@ from tmaze.core.session import tracking_log
 from tmaze.core import provenance
 from tmaze.core.timeutil import now_iso, receipt_iso
 from tmaze.ui.rig_note_dialog import open_rig_note_dialog
+from tmaze.ui.tooltips import tip
 from tmaze.ui.valve_liquids_view import LiquidDeclarations
 from tmaze.core.session.session_log import (SessionManifest, bundle_relative,
                                             clock_snapshot, path_within_session)
@@ -270,6 +271,9 @@ _SEGMENT_COMPANIONS = tuple(c for c in _CAMERA_COMPANIONS if c[0] in ("camera_st
 # weight".
 ABORT_START = object()
 STALE_START = object()  # refusal already shown between the two weight questions
+
+# ttk style of the Start/Stop session button (docs/decisions/0329).
+SESSION_BUTTON_STYLE = "Session.TButton"
 
 
 def _hms(iso: Optional[str]) -> str:
@@ -485,6 +489,9 @@ class SessionControlView:
         # folded from disk into the summary on Stop.
         self._notelog = session_notes.NoteLog()
         self._notes_path: Optional[str] = None
+        # Quiet confirmation of the latest Mark moment / Ctrl+Shift+N stamp,
+        # cleared with the note log (docs/decisions/0329).
+        self._mark_var = tk.StringVar(value="")
         # Per-file write-failure tracking (docs/decisions/0174), the session-shell
         # twin of Phase 3's ADR-0121 surface: a slot ("manifest"/"serial"/"summary"
         # /"notes"/"animal_state"/"session_meta") maps to the basename of a bundle
@@ -1108,7 +1115,7 @@ class SessionControlView:
                 # Back to the normal label for the current phase + default style.
                 self._start_btn.configure(
                     text="Stop session" if self._active else "Start session",
-                    style="TButton")
+                    style=SESSION_BUTTON_STYLE)
         except tk.TclError:
             pass
 
@@ -1463,19 +1470,25 @@ class SessionControlView:
         validates the selected preview before creating any files (ADR-0299)."""
         root = self.frame
 
-        self._start_btn = ttk.Button(root, text="Start session",
-                                     command=self._on_toggle)
-        self._start_btn.grid(row=0, column=0, sticky="w", padx=6, pady=4)
-        # A red, bold button variant used only while the ADR-0190 session cap has
-        # fired (docs/decisions/0190). The reliable signal is the button TEXT; the
+        # Start/Stop is the one session control, so it is drawn larger and bold
+        # to stand apart from the panel's other buttons (docs/decisions/0329).
+        # A red variant is used only while the ADR-0190 session cap has fired
+        # (docs/decisions/0190). The reliable signal is the button TEXT; the
         # colour is best-effort (some Windows ttk themes ignore button fill), so
         # both are set together in _update_cap_alert.
         try:
-            ttk.Style(root).configure(
+            style = ttk.Style(root)
+            style.configure(SESSION_BUTTON_STYLE,
+                            font=("TkDefaultFont", 11, "bold"), padding=(10, 4))
+            style.configure(
                 "Cap.TButton", foreground="#b00020",
-                font=("TkDefaultFont", 9, "bold"))
+                font=("TkDefaultFont", 11, "bold"), padding=(10, 4))
         except tk.TclError:
             pass
+        self._start_btn = ttk.Button(root, text="Start session",
+                                     style=SESSION_BUTTON_STYLE,
+                                     command=self._on_toggle)
+        self._start_btn.grid(row=0, column=0, sticky="w", padx=6, pady=4)
         ttk.Label(root, text="(animal id from the Task tab)",
                   font=("TkDefaultFont", 8)).grid(
             row=0, column=1, sticky="w", padx=(4, 6), pady=4)
@@ -1485,6 +1498,13 @@ class SessionControlView:
         # the summary on Stop; the button label shows the running count.
         notes_box = ttk.Frame(root)
         notes_box.grid(row=0, column=2, sticky="e", padx=(4, 6), pady=4)
+        # One click stamps an empty note, exactly like Ctrl+Shift+N (which needs
+        # keyboard focus in this window, unreliable over Remote Desktop); the
+        # text can be filled in later in Notes... (docs/decisions/0074, 0329).
+        mark_btn = ttk.Button(notes_box, text="Mark moment",
+                              command=self._on_quick_stamp)
+        mark_btn.pack(side="left", padx=(0, 4))
+        tip(mark_btn, "session.mark")
         self._notes_btn = ttk.Button(notes_box, text="Notes...", width=10,
                                      command=self._open_notes_dialog)
         self._notes_btn.pack(side="left")
@@ -1493,6 +1513,8 @@ class SessionControlView:
         ttk.Button(notes_box, text="Rig note...", width=10,
                    command=self._open_rig_note_dialog).pack(side="left",
                                                             padx=(4, 0))
+        ttk.Label(notes_box, textvariable=self._mark_var, width=16,
+                  font=("TkDefaultFont", 8)).pack(side="left", padx=(6, 0))
 
         self._status_var = tk.StringVar(value="session: off")
         ttk.Label(root, textvariable=self._status_var, anchor="w",
@@ -1738,14 +1760,18 @@ class SessionControlView:
             n = len(self._notelog)
             self._notes_btn.configure(
                 text=f"Notes ({n})..." if n else "Notes...")
+            if not n:
+                self._mark_var.set("")
         except tk.TclError:
             pass
 
     def _on_quick_stamp(self, _event=None) -> str:
-        """Ctrl+Shift+N: append an immediately-timestamped, empty entry (fill in
-        the text later) and flash the count. Returns "break" so the key isn't
-        also handled elsewhere."""
-        self._add_note("")
+        """Mark moment button / Ctrl+Shift+N: append an immediately-timestamped,
+        empty entry (fill in the text later), bump the count and show the
+        stamp's time beside the buttons. Returns "break" so the key isn't also
+        handled elsewhere."""
+        entry = self._add_note("")
+        self._mark_var.set(f"Marked {_hms(entry.iso)}")
         if self._notes_win is not None:
             self._refresh_notes_list()
         return "break"

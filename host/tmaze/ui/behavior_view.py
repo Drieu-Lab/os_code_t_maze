@@ -187,10 +187,12 @@ class BehaviorView:
         # Controls row.
         ctl = ttk.Frame(self.frame)
         ctl.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(4, 2))
-        self._run_btn = ttk.Button(ctl, text="Start", width=7, command=self._toggle_run)
+        # This panel's own Phase 2a counter, not the session: labelled "count"
+        # so it is not mistaken for Start session (docs/decisions/0329).
+        self._run_btn = ttk.Button(ctl, text="Start count", command=self._toggle_run)
         self._run_btn.pack(side=tk.LEFT, padx=(0, 4))
         tip(self._run_btn, "behavior.start")
-        reset_btn = ttk.Button(ctl, text="Reset", width=7, command=self._reset)
+        reset_btn = ttk.Button(ctl, text="Reset count", command=self._reset)
         reset_btn.pack(side=tk.LEFT, padx=4)
         tip(reset_btn, "behavior.reset")
         ttk.Label(ctl, text="Window:").pack(side=tk.LEFT, padx=(12, 2))
@@ -289,7 +291,7 @@ class BehaviorView:
             self._timer.start(now)   # wall-clock session span (see docs/decisions/0036)
         else:
             self._timer.stop(now)
-        self._run_btn.configure(text="Stop" if self._running else "Start")
+        self._run_btn.configure(text="Stop count" if self._running else "Start count")
         self._refresh()
 
     def _reset(self) -> None:
@@ -421,7 +423,7 @@ class BehaviorView:
     # --------------------------------------------------------------- render
     def _status_text(self) -> str:
         if not self._running:
-            return "stopped - press Start"
+            return "count stopped - press Start count"
         if not self._tracking_running():
             return "waiting for tracking (enable it in the Tracking tab)"
         if not self._has_zones():

@@ -373,3 +373,4 @@ The chain of records is the audit trail.
 | [0326](0326-cohort-2-pilot-defaults.md) | Cohort 2: one lick top-up after the free reward and each earned reward in Habituation; 2/32 Hz for the AM pilot | Accepted | 2026-12-18 |
 | [0327](0327-gate-and-operator-handover.md) | Separate Gate 4-I from operator handover; check conflicting recording evidence manually | Accepted | 2026-12-18 |
 | [0328](0328-gui-verification-by-risk.md) | Match GUI development checks to the effect of the change | Accepted | 2026-12-19 |
+| [0329](0329-rig-view-space-priority.md) | Give session controls, faults and camera status first claim on Rig view space; add Mark moment | Accepted | 2026-12-19 |

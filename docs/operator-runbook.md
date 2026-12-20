@@ -89,7 +89,12 @@ is the only way to activate a task in dev. There is no Arm step
 1. In the **Training mode** bar, click **Free Roam** and confirm. The label must
    read `Mode: Free Roam`.
 2. Optional checks with no rat: fire a valve in **Solenoid test**, play a cue in
-   **Audio cue test**.
+   **Audio cue test** (click its header to open it). On a short screen the tool
+   column under the maze picture scrolls with its scrollbar. The mouse wheel
+   does not scroll it, so scrolling the column can't change the pulse width.
+3. **Start count** / **Reset count** in the live behavior panel under the
+   camera run that panel's own counter only. They do not start a session;
+   use **Start session**.
 
 ### 4. Task setup (Task tab)
 
@@ -278,7 +283,11 @@ is the only way to activate a task in dev. There is no Arm step
    the task opens or reopens. It may briefly show `ACQUIRING`. Check that
    tracking has locked onto this rat before expecting a choice to count.
 4. **Notes...** for anything about this rat and session. **Rig note...** for
-   things about the rig itself (see "Rig notes" below).
+   things about the rig itself (see "Rig notes" below). To mark a moment
+   without stopping to type, click **Mark moment** (same as Ctrl+Shift+N): it
+   saves an empty note with the time, shows `Marked HH:MM:SS` beside the
+   buttons, and you add the text later in **Notes...**. A mark made between
+   sessions goes into the next session's notes; delete it there if unwanted.
 5. Give hand rewards from **Solenoid test** only after Start. From then until
    Stop, every press (any valve) is listed in the session's
    `task/manual_pulses_<id>.csv`, and reward-spout presses count as water.

@@ -107,6 +107,7 @@ DEFAULT_FPS = 30.0            # used for the video container if the camera can't
 ORIENTATION = "rot180"
 PREVIEW_INTERVAL_MS = 66      # ~15 fps preview, decoupled from capture rate
 PREVIEW_MAX_W = 480           # downscale preview to keep the GUI light
+PREVIEW_MIN_W = 160           # smallest preview a short window shrinks it to
 RETRIEVE_TIMEOUT_MS = 1000    # how long RetrieveResult waits before we re-check stop
 QUEUE_SECONDS = 2.0           # bounded queue holds ~this many seconds of frames
 
@@ -524,6 +525,7 @@ class CameraView:
         self._warned_still_recording = False
 
         self._photo = None  # keep a reference so Tk doesn't GC the preview image
+        self._preview_w = PREVIEW_MAX_W
 
         # If a hard dependency is missing, show why and stop here (no threads).
         missing = self._missing_dependency()
@@ -803,20 +805,28 @@ class CameraView:
         # Dismissable warning banner (hidden until a mismatch fires).
         self._banner = tk.Frame(self.frame, bg="#f0d000")
         self._banner_var = tk.StringVar(value="")
-        tk.Label(self._banner, textvariable=self._banner_var, bg="#f0d000",
-                 fg="#222222", anchor="w").pack(side=tk.LEFT, fill=tk.X,
-                                                expand=True, padx=(8, 4), pady=4)
+        # Dismiss is packed first and the text wraps, so a long warning grows
+        # downward instead of widening the window past the screen (ADR-0329).
         tk.Button(self._banner, text="Dismiss", command=self._hide_banner).pack(
             side=tk.RIGHT, padx=4, pady=2)
+        tk.Label(self._banner, textvariable=self._banner_var, bg="#f0d000",
+                 fg="#222222", anchor="w", justify="left",
+                 wraplength=640).pack(side=tk.LEFT, fill=tk.X, expand=True,
+                                      padx=(8, 4), pady=4)
         # (packed/unpacked dynamically by _show_warning/_hide_banner)
 
-        # Live preview.
+        # Live preview. The rows under it share one footer packed first, so a
+        # short window shrinks the image (see _preview_width) instead of
+        # cutting off the status line and recording controls
+        # (docs/decisions/0329).
         self._preview = ttk.Label(self.frame, anchor="center")
+        footer = ttk.Frame(self.frame)
+        footer.pack(side=tk.BOTTOM, fill=tk.X)
         self._preview.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=4, pady=4)
 
         # Status line (connection + counters).
         self._status_var = tk.StringVar(value="Opening camera...")
-        status_lbl = ttk.Label(self.frame, textvariable=self._status_var,
+        status_lbl = ttk.Label(footer, textvariable=self._status_var,
                                anchor="w")
         status_lbl.pack(side=tk.TOP, fill=tk.X, padx=6)
         # Live tooltip: the field key description plus the current Basler transport
@@ -824,7 +834,7 @@ class CameraView:
         add_dynamic_tooltip(status_lbl, self._status_tooltip_text)
 
         # Controls.
-        controls = ttk.Frame(self.frame)
+        controls = ttk.Frame(footer)
         controls.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
 
         self._record_btn = ttk.Button(
@@ -875,7 +885,7 @@ class CameraView:
 
         # Lens-distortion correction (camera source). Applied to preview,
         # tracking, and recording when a valid calibration is loaded.
-        calib_row = ttk.Frame(self.frame)
+        calib_row = ttk.Frame(footer)
         calib_row.pack(side=tk.TOP, fill=tk.X, padx=4, pady=(0, 4))
 
         # Optional preview overlays (drawn on the live preview only). Placed
@@ -1076,10 +1086,30 @@ class CameraView:
                                           in_well=in_well)
 
         photo = render_bgr_to_label(
-            self._preview, frame_bgr, PREVIEW_MAX_W, draw=draw,
+            self._preview, frame_bgr, self._preview_width(frame_bgr), draw=draw,
             copy_unscaled=self.tracking_enabled())
         if photo is not None:
             self._photo = photo
+
+    def _preview_width(self, frame_bgr) -> int:
+        """PREVIEW_MAX_W, reduced when the height the window leaves the preview
+        would otherwise crop the frame: the whole field stays visible, only
+        smaller (docs/decisions/0329). Display only; recording and tracking
+        always use the full frame.
+
+        It shrinks only while the label is cut off and grows only into spare
+        room. Measuring its own height alone would shrink it every frame when
+        the window sits at its natural size, where the label is exactly as tall
+        as the image."""
+        shown = self._preview.winfo_height()
+        wanted = self._preview.winfo_reqheight()
+        h, w = frame_bgr.shape[:2]
+        if shown <= 1 or not h or self._photo is None:   # not laid out yet
+            return self._preview_w
+        fit = int((shown - (wanted - self._photo.height())) * w / h)
+        width = fit if shown < wanted else max(self._preview_w, fit)
+        self._preview_w = max(PREVIEW_MIN_W, min(PREVIEW_MAX_W, width))
+        return self._preview_w
 
     def _current_zone_substate(self) -> Tuple[Optional[str], Optional[str]]:
         """The (zone, substate) the rat is presently in per the shared pipeline.

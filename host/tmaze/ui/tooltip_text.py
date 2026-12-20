@@ -84,6 +84,8 @@ TIPS: Dict[str, Entry] = {
     "cue.custom": "Frequency (Hz) for the Play button (500-20000).",
     "cue.play": "Play the custom-frequency tone (auto-stops after the burst).",
     "cue.stop": "Stop any playing test tone now (sends CUE_OFF).",
+    "cue.section": "Open or close the speaker test. Closing it does not stop a "
+                   "tone; test tones stop by themselves after the burst.",
     "cue.am": "Play white noise whose loudness rises and falls at the FAST or "
               "SLOW rate from phase3.json (cue.am_fast_hz / am_slow_hz, re-read "
               "on each press), at the noise level saved in Cue calibration. It "
@@ -147,6 +149,10 @@ TIPS: Dict[str, Entry] = {
     "quit.rig": "Close every window started by start_rig.bat (broker, logger, "
                 "lick tuner, this GUI); stops recording and frees the serial "
                 "port and camera.",
+    "session.mark": "Stamp an empty, timestamped note now (same as "
+                    "Ctrl+Shift+N). During a cued session it also records "
+                    "the trial in progress. Describe it later in Notes...; editing "
+                    "the text keeps the original time.",
 
     # ---- rig_view.py: canvas markers ----
     "marker.sensor": sensor_marker,   # fmt: index=
@@ -714,9 +720,11 @@ TIPS: Dict[str, Entry] = {
                 "folder (for offline analysis / the stats module).",
 
     # ---- behavior_view.py: Phase 2a behavior readout ----
-    "behavior.start": "Start/Stop computing the live Phase 2a measures. Stop "
-                      "freezes the values and pauses the active-time clock (so a "
-                      "break doesn't dilute the per-minute rates); Start resumes.",
+    "behavior.start": "Start/Stop this panel's own count of the live Phase 2a "
+                      "measures. It does not start or stop a session, and the "
+                      "session summary does not use it. Stop count freezes the "
+                      "values and pauses the active-time clock (so a break "
+                      "doesn't dilute the per-minute rates); Start count resumes.",
     "behavior.reset": "Reset all behavior measures and the active-time clock to "
                       "zero (also happens automatically on a training-mode "
                       "switch).",

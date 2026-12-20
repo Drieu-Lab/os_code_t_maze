@@ -217,6 +217,7 @@ and Tk. Each module's docstring has the details.
 | `offline_workbench.py` | Offline tracker workbench window. |
 | `lick_tuner.py`, `maze_gui.py` | Lick tuning; legacy sensor monitor. |
 | `gui_deps.py`, `preview.py`, `still_frame_editor.py`, `zone_overlay.py`, `tooltips.py`, `tooltip_text.py` | Shared helpers: optional imports, previews, still-frame editors, zone drawing, tooltips. |
+| `scroll_panel.py` | Scrollbar-only scrolling column for the Rig view tools; no mouse-wheel scrolling (ADR-0329). |
 
 ### `tools/` - runnables
 

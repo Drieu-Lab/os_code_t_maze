@@ -681,6 +681,37 @@ class SessionDay(presets._Harness):
                   if n["text"] == "next animal ready"]
         self.assertIsNone(note["trial_index"])
 
+    def _mark_button(self):
+        pending = [self.session.frame]
+        while pending:
+            widget = pending.pop()
+            if widget.winfo_class() == "TButton" and widget.cget("text") == "Mark moment":
+                return widget
+            pending.extend(widget.winfo_children())
+        self.fail("no Mark moment button")
+
+    def test_mark_moment_button_stamps_like_the_hotkey(self):
+        self._prepare()
+        folder = self._start_session()
+        button = self._mark_button()
+        hotkey = self.session.frame.winfo_toplevel().bind("<Control-Shift-N>")
+        self.assertIn("_on_quick_stamp", str(button.cget("command")))
+        self.assertIn("_on_quick_stamp", hotkey)
+        button.invoke()
+        self.assertEqual([e.text for e in self.session._notelog.entries()], [""])
+        self.assertRegex(self.session._mark_var.get(), r"^Marked \d\d:\d\d:\d\d$")
+        self.assertEqual(self.session._on_quick_stamp(), "break")
+        stamps = self.session._notelog.entries()
+        self.assertEqual([e.text for e in stamps], ["", ""])
+        self.assertTrue(all(e.iso for e in stamps))
+        self.assertRegex(self.session._mark_var.get(), r"^Marked \d\d:\d\d:\d\d$")
+        self.assertEqual(self.session._notes_btn.cget("text"), "Notes (2)...")
+        self._stop()
+        self.assertEqual([n["text"] for n in self._summary_of(folder)["notes"]
+                          if not n["tag"]], ["", ""])
+        self.assertEqual(self.session._mark_var.get(), "")
+        self.assertEqual(self.session._notes_btn.cget("text"), "Notes...")
+
     def test_replay_movement_after_stop(self):
         self._prepare()
         folder = self._start_session()
