@@ -5,6 +5,7 @@ the inputs and healthy controls, never require the failure as the outcome.
 The shaping switch uses the matching test_day cases in test_session_rules_wiring.
 """
 
+import functools
 import itertools
 import json
 import os
@@ -2865,3 +2866,19 @@ class SessionDay(presets._Harness):
 
     def test_failed_session_metadata(self):
         self._fail_creation("session_meta.json")
+
+
+class CameraLayoutSessionDay(SessionDay):
+    """The whole session day again with the panel in the camera layout's bar
+    arrangement (docs/decisions/0330): the same plans, commands, records and
+    shutdown as the classic layout."""
+
+    def setUp(self):
+        bar_panel = functools.partial(session_controller.SessionControlView, bar=True)
+        with mock.patch.object(wiring, "SessionControlView", bar_panel):
+            super().setUp()
+
+    def test_bar_arrangement_keeps_the_same_start_button(self):
+        info = self.session._start_btn.grid_info()
+        self.assertEqual((int(info["row"]), int(info["column"])), (0, 3))
+        self.assertIsNotNone(self.session.action_slot)

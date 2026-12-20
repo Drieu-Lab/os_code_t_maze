@@ -171,5 +171,12 @@ been checked against the same plans, commands, records and shutdown
   Between them they cover two probe windows, the readout title at the
   end of the plan, overlay counting from Start to Stop and the header
   polling through a refresh error.
+- Same plans, commands, records and shutdown in both layouts:
+  `tests.test_session_day.CameraLayoutSessionDay` re-runs the whole session
+  day (plans, trials, rewards, notes, failed writes, Stop, quit and window
+  close) with the Session panel in the bar arrangement. Both layouts share
+  `on_close`, `quit_rig` and the trial-control factory, and the camera-only
+  parts (`rig_camera_layout`, `spatial_ribbon_view`) send nothing and write
+  no files.
 - Verification class: a new layout and launch option, so the full host suite
   and an independent review ([0328](0328-gui-verification-by-risk.md)).
