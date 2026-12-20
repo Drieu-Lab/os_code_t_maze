@@ -25,6 +25,7 @@ uses. The decisions live in the pure cores ``daily_entry``, ``daily_log``,
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -41,6 +42,7 @@ from tmaze.core.records import (
     records_changelog,
     today_water,
 )
+from tmaze.core.records.write_guard import records_write
 from tmaze.ui.scroll_panel import ScrollPanel
 
 # Field names as the operator sees them (docs/design/records-manager.md).
@@ -143,14 +145,6 @@ def day_label(iso: str, year: bool = True) -> str:
         return str(iso)
     text = f"{d:%a} {d.day} {d:%b}"
     return f"{text} {d.year}" if year else text
-
-
-def _is_iso(value: str) -> bool:
-    try:
-        dt.date.fromisoformat(str(value).strip())
-        return True
-    except ValueError:
-        return False
 
 
 def _today() -> str:
@@ -466,10 +460,10 @@ class DailyEntryMixin:
     def _on_date_typed(self, quiet: bool = False) -> None:
         """Enter (or leaving) the Record date box: open that date once it is a
         whole YYYY-MM-DD date; until then the open record stays as it is."""
-        typed = self.d_vars["date"].get().strip()
+        typed = self.d_vars["date"].get()
         if self._daily_key and typed == self._daily_key[1]:
             return
-        if not _is_iso(typed):
+        if not daily_log.is_iso_date(typed):
             self._daily_message.set(
                 f"Record date '{typed}' is not a whole YYYY-MM-DD date. The open "
                 "record is unchanged; finish the date and press Enter.")
@@ -500,11 +494,11 @@ class DailyEntryMixin:
         """Open ``(animal, date)`` in the form. A draft is discarded only after
         the operator agrees; otherwise the animal list, date box and history
         filter go back to the open record. Navigation never writes."""
-        animal, date = str(animal or "").strip(), str(date or "").strip()
+        animal = str(animal or "").strip()
         if not animal:
             self._restore_key_widgets()
             return False
-        if not _is_iso(date):
+        if not daily_log.is_iso_date(date):
             self._restore_key_widgets()
             return False
         if self._daily_key == (animal, date):
@@ -538,31 +532,31 @@ class DailyEntryMixin:
                         message: str = "") -> None:
         """Fill the form from the saved record of ``(animal, date)``, read
         from the file now, or start a new record if there is none."""
-        self._daily_problem = ""
-        try:
-            rows = daily_log.load_rows_for_write(self.daily_path)
-        except RecordsFileError as exc:
-            rows = list(self.daily_rows)
-            self._daily_problem = f"daily_log.csv cannot be read safely: {exc}"
-        found = daily_entry.find_saved(rows, animal, date, self._normalizer())
+        self._read_daily_evidence()
+        self._daily_problem = self._water_daily_problem
+        log = self._water_daily
+        self._daily_problem = self._daily_problem or log.conflict(animal, date)
+        row = log.for_date(animal, date)
         prefills: List[str] = []
-        if found.conflict:
-            self._daily_problem = found.conflict
-        if found.row is not None:
-            loaded, saved = found.row, True
+        if row is not None:
+            loaded, saved = row, True
+        elif self._daily_problem:
+            loaded, saved = {"animal_id": animal, "date": date}, False
         else:
-            start = daily_entry.new_record(daily_log.DailyLog(rows), animal, date)
+            start = daily_entry.new_record(log, animal, date)
             loaded, saved, prefills = start.row, False, start.prefills
         self._daily_key = (animal, date)
+        # A roster save in this window can replace saved_roster without
+        # replacing this draft. Keep its original identity until it is reopened.
+        self._daily_roster = self.saved_roster
         self._daily_loaded = dict(loaded)
-        self._daily_loaded_saved = saved and not found.conflict
+        self._daily_loaded_saved = saved
         self._daily_prefills = prefills
         self._fill_daily_form(loaded, animal, date)
         self._daily_message.set(message)
         self.d_message.configure(foreground="#1a7f37" if message else "#000")
         if self.d_filter.get() not in (_ALL, "All"):
             self.d_filter.set(animal)
-        self._history_water_cache = {}
         self._refresh_daily_table()
         self._reveal_daily_row(animal, date)
         self._refresh_daily_aside()
@@ -689,7 +683,7 @@ class DailyEntryMixin:
         if not hasattr(self, "d_pct"):
             return
         aid, date = self._daily_key or ("", _today())
-        w = daily_entry.weighing(self.daily, aid, date,
+        w = daily_entry.weighing(self._water_daily, aid, date,
                                  self.d_vars["weight_g"].get(),
                                  self.d_vars["baseline_g"].get())
         self.d_pct.configure(text=(f"{w.pct * 100:.1f}%" if w.pct is not None
@@ -750,10 +744,10 @@ class DailyEntryMixin:
                                    "Choose an animal ID first.")
             return
         aid, date = self._daily_key
-        if self.d_vars["date"].get().strip() != date:
+        if self.d_vars["date"].get() != date:
             messagebox.showwarning(
                 "Not saved",
-                f"The Record date box shows '{self.d_vars['date'].get().strip()}' "
+                f"The Record date box shows '{self.d_vars['date'].get()}' "
                 f"but the open record is {aid} \u00b7 {day_label(date)}.\n\n"
                 "Press Enter in the date box to open that date first, or "
                 "choose Back to today. Nothing was saved.")
@@ -767,19 +761,24 @@ class DailyEntryMixin:
             messagebox.showwarning("Can't save this row",
                                    "Please fix:\n  - " + "\n  - ".join(errors))
             return
-        if self._refuse_outside_profile(aid):
-            return
         changes = self._daily_changes()
         if self._daily_loaded_saved and not changes:
             self._say(f"No changes to save for {aid} \u00b7 {day_label(date)}.")
             return
+        loaded = self._daily_loaded
         review = daily_entry.replaced_or_cleared(changes)
         if review and not self._confirm_daily_review(aid, date, review):
             self._say("Not saved. The saved record is unchanged.", "#9a6700")
             return
         written: Dict[str, Any] = {}
         try:
-            self._write_daily_record(form, written)
+            if self._daily_loaded is not loaded:
+                raise RecordsFileError("The open record changed during review. Check it again.")
+            with self._daily_write(aid, self._daily_roster) as normalize:
+                self._write_daily_record(form, written, normalize)
+        except daily_entry.OutsideProfile as exc:
+            messagebox.showwarning("Not this experimenter's rat", str(exc))
+            return
         except _MergeRefused as refused:
             self._show_merge_refusal(aid, date, refused.result)
             return
@@ -788,9 +787,7 @@ class DailyEntryMixin:
                                  "Your changes are still in the form.")
             return
         except (OSError, ValueError) as exc:
-            messagebox.showerror("Not saved", f"daily_log.csv could not be "
-                                 f"written: {exc}\n\nYour changes are still in "
-                                 "the form.")
+            messagebox.showerror("Not saved", f"{exc}\n\nYour changes are still in the form.")
             return
         logged = self._log_changes(written["changes"], operator,
                                    "records_manager", "daily_log.csv")
@@ -811,15 +808,25 @@ class DailyEntryMixin:
         self.d_message.configure(foreground=colour)
         self._set_status(text)
 
+    @contextlib.contextmanager
+    def _daily_write(self, aid: str, loaded_roster: list):
+        """One authorization and alias lookup per attempt, after any review.
+        Release the shared records lock before any dialog (ADRs 0340–0341)."""
+        with records_write(self.daily_path):
+            roster = animals.load_records_for_write(self.animals_path)
+            registry = daily_entry.registry_for_edit(aid, loaded_roster, roster,
+                                                     self.experimenter)
+            yield registry.normalize
+
     def _write_daily_record(self, form: Dict[str, str],
-                            written: Dict[str, Any]) -> None:
+                            written: Dict[str, Any], normalize) -> None:
         """Merge the draft into daily_log.csv as it is now. The file is read
         and written under one modification-time check, so a write by another
         editor in between refuses rather than being overwritten."""
         stamp = file_mtime(self.daily_path)
         existing = daily_log.load_rows_for_write(self.daily_path)
         aid, date = self._daily_key
-        current = daily_entry.find_saved(existing, aid, date, self._normalizer())
+        current = daily_entry.find_saved(existing, aid, date, normalize)
         if current.conflict:
             raise RecordsFileError(current.conflict)
         result = daily_entry.merge_onto_current(
@@ -833,9 +840,9 @@ class DailyEntryMixin:
 
     def _after_daily_write(self) -> None:
         """Re-read the daily table only (other tabs keep their state)."""
+        self._mtimes["daily"] = file_mtime(self.daily_path)
         self.daily_rows = daily_log.load_rows(self.daily_path)
         self.daily = daily_log.DailyLog(self.daily_rows)
-        self._mtimes["daily"] = file_mtime(self.daily_path)
         self._declined_mtimes.pop("daily", None)
         self._refresh_files_warning()
         self._invalidate_water()
@@ -929,17 +936,19 @@ class DailyEntryMixin:
         self._daily_missing_by_iid = {}
         sel = self.d_filter.get().strip()
         every = sel in ("", _ALL, "All")
-        rows = [dict(r) for r in self.daily_rows
-                if (every or r.get("animal_id", "") == sel)
+        log = getattr(self, "_water_daily", None)
+        if log is None:
+            log = daily_log.DailyLog(self.daily_rows,
+                                     animals.AnimalRegistry(self.saved_roster).normalize)
+        rows = [r for r in log.rows
+                if (every or log.identity(r.get("animal_id", "")) == sel)
                 and self._in_profile(r.get("animal_id", ""))]
-        if not every and self._in_profile(sel):
-            have = {r.get("date", "") for r in rows}
+        if not every and self._in_profile(sel) and not getattr(self, "_water_daily_problem", ""):
             end = _today()
             start = (dt.date.today()
                      - dt.timedelta(days=MISSING_LOOKBACK_DAYS - 1)).isoformat()
-            for md in dashboard.missing_days(self.daily, sel, start, end):
-                if md not in have:
-                    rows.append({"animal_id": sel, "date": md, "_missing": True})
+            for md in dashboard.missing_days(log, sel, start, end):
+                rows.append({"animal_id": sel, "date": md, "_missing": True})
         rows.sort(key=lambda r: (r.get("date", ""), r.get("animal_id", "")),
                   reverse=True)
         for r in rows:
@@ -967,12 +976,16 @@ class DailyEntryMixin:
         if col_id == "status":
             if row.get("_missing"):
                 return "No daily record"
+            if not daily_log.is_iso_date(row.get("date", "")):
+                return "Invalid date"
+            if self._water_daily.conflict(row.get("animal_id", ""), row["date"]):
+                return "Daily record conflict"
             return daily_entry.record_status(row) or _label_for(
                 SCHEDULE_CHOICES, daily_log.normalize_regime(row.get("water_regime")))
         if row.get("_missing"):
             return row.get(col_id, "") if col_id in ("animal_id", "date") else ""
         if col_id == "wt_delta":
-            dv = dashboard.weight_delta(self.daily, row.get("animal_id", ""),
+            dv = dashboard.weight_delta(self._water_daily, row.get("animal_id", ""),
                                         row.get("date", ""))
             return "" if dv is None else f"{dv:+.1f}"
         if col_id == "pct_baseline":
@@ -1006,11 +1019,23 @@ class DailyEntryMixin:
         return tuple(tags)
 
     # ------------------------------------------------------------- water
+    def _read_daily_evidence(self) -> None:
+        """Use one strict daily snapshot for history and chart, not the
+        loaded edit base: it can be stale or a best-effort empty read."""
+        self._history_water_cache = {}
+        self._water_daily_problem = ""
+        try:
+            rows = daily_log.load_rows_for_write(self.daily_path)
+        except RecordsFileError as exc:
+            rows = []
+            self._water_daily_problem = f"daily_log.csv cannot be read safely: {exc}"
+        self._water_daily = daily_log.DailyLog(rows, self._normalizer())
+
     def _invalidate_water(self) -> None:
         """Forget every day account read so far (a save, reload, identity
         decision or Update chart re-reads them)."""
         self._day_rows_cache = {}
-        self._history_water_cache = {}
+        self._read_daily_evidence()
         self._water_read_at = {}
         self.__dict__.pop("_corrections_cache", None)
 
@@ -1019,6 +1044,7 @@ class DailyEntryMixin:
         history, the panel beside the form and the Weight & water tab."""
         self._invalidate_water()
         self._rescan_on_disk()
+        self._refresh_daily_state()
         self._refresh_status_banner()
         self._refresh_daily_table()
         self._refresh_daily_aside()
@@ -1045,10 +1071,10 @@ class DailyEntryMixin:
             if bad:
                 result = (None, "identity corrections cannot be read")
             else:
-                ignored = getattr(self, "ignored_sessions", set())
+                ignored = self._water_ignored
                 problem = today_water.registry_problem(
                     getattr(self, "on_disk_sessions", None),
-                    [r.get("session_id", "") for r in self.registry_rows],
+                    [r.get("session_id", "") for r in self._water_sessions],
                     ignored, date)
                 scanned_on = getattr(self, "on_disk_scanned_on", "")
                 if (not problem and scanned_on and date >= scanned_on
@@ -1057,19 +1083,24 @@ class DailyEntryMixin:
                 normalize = self._normalizer()
                 canonical = (normalize(aid) if normalize else None) or aid
                 daily_row, daily_gaps = daily_water.daily_row_for(
-                    aid, date, self.daily_rows, normalize)
+                    aid, date, self._water_daily)
+                # Keep list-behind and not-re-read dates withheld. Other
+                # gaps leave known amounts visible, marked partial (ADR-0340).
+                gaps = (problem, self._scan_problems.get(""),
+                        self._scan_problems.get(date), self._ignore_problem,
+                        self._water_daily_problem)
                 result = (daily_water.day_water(
-                    aid, date, self.registry_rows, daily_row,
+                    aid, date, self._water_sessions, daily_row,
                     self._roster_target(canonical), corrections,
-                    evidence_incomplete=problem, normalize=normalize,
+                    evidence_incomplete="; ".join(g for g in gaps if g), normalize=normalize,
                     ignored=ignored, daily_gaps=daily_gaps), problem)
         cache[key] = result
         return result
 
     def _history_water_cell(self, row: Dict[str, str], col_id: str) -> str:
-        normalize = self._normalizer()
-        stored = str(row.get("animal_id", "")).strip()
-        aid = (normalize(stored) if normalize else None) or stored
+        if not daily_log.is_iso_date(row.get("date", "")):
+            return "?"
+        aid = daily_log.identity(row.get("animal_id", ""), self._normalizer())
         account, problem = self._history_water(aid, str(row.get("date", "")))
         if account is None:
             return "?"
@@ -1127,6 +1158,8 @@ class DailyEntryMixin:
         def saved_ml(field: str) -> str:
             if unreadable:
                 return "Unknown (daily table unreadable)"
+            if row_gaps:
+                return "Unknown (check daily records)"
             raw = str(saved.get(field, "") or "").strip()
             return f"{raw} mL" if raw else "Not entered"
 
@@ -1209,10 +1242,15 @@ class DailyEntryMixin:
             )).pack(side="left")
             return
         for aid in self.animal_ids:
-            row = self.daily.for_date(aid, today)
-            status = daily_entry.record_status(row)
+            row = self._water_daily.for_date(aid, today)
+            if self._water_daily_problem:
+                status = "Daily table unreadable"
+            elif self._water_daily.conflict(aid, today):
+                status = "Daily record conflict"
+            else:
+                status = daily_entry.record_status(row)
             if not status:
-                w = dashboard.weight_status(self.daily, aid, today)
+                w = dashboard.weight_status(self._water_daily, aid, today)
                 status = f"{row.get('weight_g')} g"
                 if w["below_threshold"]:
                     status += f" \u00b7 below {dashboard.THRESHOLD_LABEL}"

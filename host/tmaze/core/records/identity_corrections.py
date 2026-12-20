@@ -33,9 +33,9 @@ from tmaze.core.records import (
     RecordsFileError,
     animals,
     check_header,
-    check_unchanged,
     read_commented_csv,
 )
+from tmaze.core.records.write_guard import replace_records
 
 FIELDS = ["ts", "session_id", "status", "original_animal",
           "corrected_animal", "operator", "evidence"]
@@ -179,8 +179,6 @@ def append_event(event: Dict[str, str], path: Optional[str] = None,
     if problems:
         raise ValueError("; ".join(problems))
     p = path or default_path()
-    check_unchanged(p, expect_mtime)
-    rows = load_rows_for_write(p)
     new = _clean(event)
     if registry is not None and getattr(registry, "available", False):
         for f in ("original_animal", "corrected_animal"):
@@ -188,13 +186,12 @@ def append_event(event: Dict[str, str], path: Optional[str] = None,
                 new[f] = registry.normalize(new[f])
     if not new["ts"]:
         new["ts"] = (now or _dt.datetime.now()).isoformat(timespec="seconds")
-    rows.append(new)
-    os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+    with replace_records(p, expect_mtime) as fh:
+        # Read under the same lock even when no expected time was supplied.
+        rows = load_rows_for_write(p)
+        rows.append(new)
         fh.write(f"# schema_version={SCHEMA_VERSION}\n")
         writer = csv.DictWriter(fh, fieldnames=FIELDS, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
-    os.replace(tmp, p)
     return new

@@ -32,7 +32,8 @@ import json
 import os
 from typing import Dict, List, Optional
 
-from tmaze.core.records import NO_MTIME_CHECK, RecordsFileError, check_unchanged
+from tmaze.core.records import NO_MTIME_CHECK, RecordsFileError
+from tmaze.core.records.write_guard import replace_records
 from tmaze.paths import is_worktree_checkout, repo_root
 
 # Environment override for the sibling resources repo location; when unset we use
@@ -905,18 +906,13 @@ def write_records(records: List[Dict[str, object]],
         raise ValueError("Invalid animal roster:\n  " + "\n  ".join(errors))
 
     p = path or animals_json_path()
-    check_unchanged(p, expect_mtime)
-    meta = _read_meta(p)
-    doc = {
-        "_schema": meta["_schema"],
-        "schema_version": meta["schema_version"],
-        "animals": cleaned,
-    }
-    parent = os.path.dirname(os.path.abspath(p))
-    os.makedirs(parent, exist_ok=True)
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+    with replace_records(p, expect_mtime) as fh:
+        meta = _read_meta(p)
+        doc = {
+            "_schema": meta["_schema"],
+            "schema_version": meta["schema_version"],
+            "animals": cleaned,
+        }
         json.dump(doc, fh, indent=2, ensure_ascii=False)
         fh.write("\n")
-    os.replace(tmp, p)
     return cleaned

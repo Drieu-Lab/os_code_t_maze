@@ -45,10 +45,10 @@ from tmaze.core.records import (
     NO_MTIME_CHECK,
     RecordsFileError,
     animals,
-    check_unchanged,
     file_mtime,
     records_changelog,
 )
+from tmaze.core.records.write_guard import replace_records
 from tmaze.paths import host_dir
 
 SCHEMA_VERSION = 1
@@ -591,14 +591,10 @@ def save(log: RigLog, path: Optional[str] = None,
     the file's :func:`tmaze.core.records.file_mtime` when it was read; a
     changed file raises :class:`RecordsFileError` before anything is written."""
     p = path or default_rig_log_path()
-    check_unchanged(p, expect_mtime)
-    os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+    with replace_records(p, expect_mtime) as fh:
         fh.write(log.render_jsonl())
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, p)
 
 
 # --------------------------------------------------------------------------- #

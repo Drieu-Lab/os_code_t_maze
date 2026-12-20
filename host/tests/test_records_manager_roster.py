@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tmaze.core.records import animals
+from tmaze.core.records import animals, daily_entry
 from tmaze.ui import records_manager as RM
 
 
@@ -34,7 +34,6 @@ class FakeManager:
     _for_profile = RM.RecordsManager._for_profile
     _in_profile = RM.RecordsManager._in_profile
     _owned_now = RM.RecordsManager._owned_now
-    _refuse_outside_profile = RM.RecordsManager._refuse_outside_profile
     _session_rows_filtered = RM.RecordsManager._session_rows_filtered
     experimenter = ""
 
@@ -186,7 +185,8 @@ class TestCuedPresetCell(unittest.TestCase):
                         7, "", "", "active")
 
         self.m.r_tree = _Tree()
-        RM.RecordsManager._load_selected_roster(self.m)
+        self.m._roster_items = {"600": "row"}
+        RM.RecordsManager._load_selected_roster(self.m, rebind=True)
         self.assertEqual(self.m.r_preset.get(), "007")
 
     def test_choices_keep_a_name_the_file_lacks(self):
@@ -265,10 +265,10 @@ class TestExperimenterProfileViews(unittest.TestCase):
         m = self._manager(["600", "602"])
         self._save_roster({"600": "RJ", "601": "RJ", "602": "gy"})
         self.assertTrue(m._in_profile("600"))            # the stale view
-        with mock.patch.object(RM, "messagebox") as box:
-            self.assertTrue(m._refuse_outside_profile("600"))
-            self.assertFalse(m._refuse_outside_profile("602"))
-        self.assertIn("Reload", box.showwarning.call_args[0][1])
+        saved = animals.load_records_for_write(m.animals_path)
+        with self.assertRaisesRegex(daily_entry.OutsideProfile, "Reload"):
+            daily_entry.registry_for_edit("600", m.saved_roster, saved, "GY")
+        daily_entry.registry_for_edit("602", m.saved_roster, saved, "GY")
         m.daily_path = os.path.join(os.path.dirname(self.animals_path), "daily.csv")
         m._roster_target = lambda aid, roster=None: 8.0
         m.__dict__["_day_rows_cache"] = {
@@ -348,27 +348,33 @@ class TestExperimenterProfileViews(unittest.TestCase):
 
     def test_saving_another_experimenters_rat_is_refused(self):
         m = self._manager(["600", "602"])
-        m.experimenter = "GY"
-        with mock.patch.object(RM, "messagebox") as box:
-            self.assertTrue(m._refuse_outside_profile("601"))
-            self.assertTrue(m._refuse_outside_profile("999"))
-            self.assertFalse(m._refuse_outside_profile("Rat 602"))
-        self.assertEqual(box.showwarning.call_count, 2)
-        self.assertIn("GY", box.showwarning.call_args[0][1])
-        with mock.patch.object(RM, "messagebox") as box:
-            self.assertFalse(self._manager(None)._refuse_outside_profile("601"))
-        box.showwarning.assert_not_called()
+        for aid in ("601", "999"):
+            with self.assertRaisesRegex(daily_entry.OutsideProfile, "GY"):
+                daily_entry.registry_for_edit(aid, m.saved_roster, m.roster, "GY")
+        registry = daily_entry.registry_for_edit("602", m.saved_roster, m.roster, "GY")
+        self.assertEqual(registry.normalize("Rat 602"), "602")
+        daily_entry.registry_for_edit("601", m.saved_roster, m.roster, "")
 
     def test_workbook_builders_read_the_profiles_registry(self):
         calls = []
-        m = mock.Mock()
+        m = RM.RecordsManager.__new__(RM.RecordsManager)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        m.records_dir = folder.name
         m.registry_path = r"C:\host\data\phase3_recordings\GY\session_registry.csv"
-        m._run_script.side_effect = lambda name, args: (
-            calls.append((name, args)) or RM._StepResult(name, True, ""))
-        m._build_registry_inprocess.return_value = mock.Mock(
-            ok=True, refused_shrink=False, unknown_animals=[])
-        RM.RecordsManager._do_generate(m)
-        RM.RecordsManager._do_import(m, "GY")
+
+        def run(name, args):
+            calls.append((name, args))
+            filename = name.removeprefix("build_").removesuffix(".py") + ".xlsx"
+            with open(os.path.join(m.records_dir, filename), "wb") as book:
+                book.write(b"report")
+            return RM._StepResult(name, True)
+
+        m._run_script = run
+        m._build_registry_inprocess = mock.Mock(return_value=mock.Mock(
+            ok=True, refused_shrink=False, unknown_animals=[]))
+        self.assertTrue(m._do_generate(m._workbook_versions()).ok)
+        self.assertTrue(m._do_import("GY").ok)
         training = [args for name, args in calls
                     if name == "build_session_training_log.py"]
         self.assertEqual(len(training), 2)

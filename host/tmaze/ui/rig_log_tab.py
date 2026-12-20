@@ -6,11 +6,9 @@ docs/decisions/0235): a filterable table of notes - open bugs highlighted -
 and an editor to add, edit, resolve, reopen or delete a note, plus a small
 dialog to edit the category list.
 
-Every action re-reads the file with the strict reader, applies the one change,
-logs the per-field differences to ``records_changes.csv`` and saves with the
-modification time it just read. So an action always lands on the current file,
-even if another Records Manager saved in between, and two saves racing within
-the same instant are refused rather than one overwriting the other (ADR-0155).
+Every action checks the note the operator saw against a strict re-read, then
+saves with that read's modification time and logs the per-field differences.
+These protect different intervals: editing and publication (ADRs 0346, 0341).
 
 Kept out of ``records_manager.py`` so that file does not grow (CONTRIBUTING:
 "a growing shell is a smell"); the manager only creates the tab and passes in
@@ -24,7 +22,7 @@ from tkinter import messagebox, ttk
 from typing import Callable, List, Optional
 
 from tmaze.core.records import RecordsFileError, file_mtime, rig_log
-from tmaze.core.records.rig_log import RigLog
+from tmaze.core.records.rig_log import RigLog, RigNote
 from tmaze.core.timeutil import now_iso
 
 TAB_TITLE = "Rig log"
@@ -64,7 +62,7 @@ class RigLogTab:
             rig_log.default_categories_path()
         self.log = RigLog()
         self.categories: List[str] = []
-        self._editing_id: Optional[str] = None
+        self._original: Optional[RigNote] = None
 
         self.frame = ttk.Frame(notebook, padding=8)
         notebook.add(self.frame, text=TAB_TITLE)
@@ -170,12 +168,26 @@ class RigLogTab:
         self.editing_var = tk.StringVar(value="")
         ttk.Label(btns, textvariable=self.editing_var,
                   foreground="#555").pack(side="right")
-        self._clear_editor()
+        self._show_note(None)
 
     # ------------------------------------------------------------ refresh
-    def reload(self) -> None:
-        """Re-read the log and the category list from disk and redraw."""
-        self.log = rig_log.load(self.path)
+    def reload(self, *, discard: bool = False) -> bool:
+        """Only the manager's confirmed Reload may replace a draft (ADR-0346)."""
+        dirty = self.has_unsaved()
+        if dirty and discard:
+            try:
+                self.log = rig_log.load_for_write(self.path)
+            except (RecordsFileError, OSError) as exc:
+                messagebox.showerror("Rig note kept", f"Could not reload the rig log:\n{exc}")
+                return False
+        else:
+            self.log = rig_log.load(self.path)
+        if not dirty or discard:
+            self._show_note(self.log.get(self._editing_id) if self._editing_id else None)
+        self._refresh_log()
+        return True
+
+    def _refresh_log(self) -> None:
         self.categories = rig_log.load_categories(self.categories_path)
         shown = rig_log.categories_with(self.categories, self.log)
         self.f_category["values"] = [_ALL, *shown]
@@ -202,35 +214,68 @@ class RigLogTab:
         open_bugs = sum(1 for n in self.log.notes() if rig_log.is_open_bug(n))
         self.count_var.set(f"{len(notes)} shown of {len(self.log)}; "
                            f"{open_bugs} open bug{'' if open_bugs == 1 else 's'}")
+        self._restore_selection()
+
+    def _restore_selection(self) -> None:
         if self._editing_id and self.tree.exists(self._editing_id):
             self.tree.selection_set(self._editing_id)
+        elif self.tree.selection():
+            self.tree.selection_remove(*self.tree.selection())
 
     # ------------------------------------------------------------- editor
+    @property
+    def _editing_id(self) -> Optional[str]:
+        return self._original.id if self._original else None
+
+    def _fields(self) -> tuple[str, ...]:
+        return (self.e_category.get(), self.e_animals.get(), self.e_from.get(),
+                self.e_to.get(), self.e_text.get("1.0", "end-1c"))
+
+    def has_unsaved(self) -> bool:
+        return self._fields() != self._shown_fields
+
+    def draft_label(self) -> str:
+        return f"Rig note {self._editing_id}" if self._editing_id else "New rig note"
+
+    def _can_discard(self) -> bool:
+        return not self.has_unsaved() or messagebox.askyesno(
+            "Discard unsaved rig note?", f"{self.draft_label()} has unsaved edits. "
+            "Discard them?", default="no")
+
     def _clear_editor(self) -> None:
-        self._editing_id = None
-        if self.tree.selection():
-            self.tree.selection_remove(*self.tree.selection())
-        self.e_category.set("")
-        for e in (self.e_animals, self.e_from, self.e_to):
-            e.delete(0, "end")
-        self.e_text.delete("1.0", "end")
-        self.editing_var.set("New note")
-        self._sync_buttons()
+        if self._can_discard():
+            self._show_note(None)
+            self._restore_selection()
 
     def _on_select(self) -> None:
         sel = self.tree.selection()
-        note = self.log.get(sel[0]) if sel else None
-        if note is None:
+        # Rebuilding the table queues selection events *after* the redraw.
+        # Reselecting the editor's own row must never refill its fields.
+        if not sel or sel[0] == self._editing_id:
             return
-        self._editing_id = note.id
-        self.e_category.set(note.category)
-        for e, v in ((self.e_animals, ";".join(note.animals)),
-                     (self.e_from, note.effective_from.replace("T", " ", 1)),
-                     (self.e_to, (note.effective_to or "").replace("T", " ", 1))):
+        if not self._can_discard():
+            self._restore_selection()
+            return
+        self._show_note(self.log.get(sel[0]))
+
+    def _show_note(self, note: Optional[RigNote]) -> None:
+        # Display logs are replaced, never edited in place. Keep this original
+        # even if a category refresh replaces the table while we are typing.
+        self._original = note
+        self.e_category.set(note.category if note else "")
+        for e in (self.e_animals, self.e_from, self.e_to):
             e.delete(0, "end")
-            e.insert(0, v)
         self.e_text.delete("1.0", "end")
+        self._sync_buttons()
+        if note is None:
+            self.editing_var.set("New note")
+            self._shown_fields = self._fields()
+            return
+        self.e_animals.insert(0, ";".join(note.animals))
+        self.e_from.insert(0, note.effective_from.replace("T", " ", 1))
+        self.e_to.insert(0, (note.effective_to or "").replace("T", " ", 1))
         self.e_text.insert("1.0", note.text)
+        self._shown_fields = self._fields()
         who = f" by {note.operator}" if note.operator else ""
         done = (f"; resolved {rig_log.short_time(note.resolved_iso)}"
                 f"{' by ' + note.resolved_by if note.resolved_by else ''}"
@@ -238,10 +283,9 @@ class RigLogTab:
         self.editing_var.set(f"Editing {note.id} (written "
                              f"{rig_log.short_time(note.created_iso)}{who}"
                              f"{done})")
-        self._sync_buttons()
 
     def _sync_buttons(self) -> None:
-        note = self.log.get(self._editing_id) if self._editing_id else None
+        note = self._original
         self.b_resolve.state(["!disabled"] if note and note.is_open()
                              else ["disabled"])
         self.b_reopen.state(["!disabled"] if note and not note.is_open()
@@ -255,37 +299,43 @@ class RigLogTab:
         return s.replace(" ", "T", 1) if len(s) > 10 else s
 
     # ------------------------------------------------------------ actions
-    def _apply(self, what: str, change: Callable[[RigLog, str], object]
-               ) -> bool:
-        """Re-read the log, apply ``change(log, operator)``, log and save.
-        Returns True if saved."""
+    def _apply(self, what: str, change: Callable[[RigLog, str], Optional[RigNote]]) -> None:
+        """Publish one change; its result is the new editor base (None for delete)."""
         operator = self._require_operator()
         if operator is None:
-            return False
+            return
         try:
             seen = file_mtime(self.path)
             before = rig_log.load_for_write(self.path)
+            if self._original and before.get(self._original.id) != self._original:
+                raise RecordsFileError(
+                    f"{self.draft_label()} was changed or deleted elsewhere. "
+                    "Your form was kept. Copy any edits before choosing "
+                    "Reload saved records, then compare and reapply them.")
             after = rig_log.parse_jsonl(before.render_jsonl())[0]
-            change(after, operator)
+            selected = change(after, operator)
             diff = rig_log.changes(before, after)
             if all(field == "edited_iso" for _k, field, _o, _n in diff):
+                # A normalized edit (e.g. trailing spaces) needs no write.
+                self._show_note(self._original)
                 self._set_status("Rig log: nothing changed.")
-                return False
+                return
             rig_log.save(after, self.path, expect_mtime=seen)
         except ValueError as e:
             messagebox.showwarning("Not saved", str(e))
-            return False
+            return
         except RecordsFileError as e:
             messagebox.showerror("Save refused", str(e))
-            return False
+            return
         except OSError as e:
             messagebox.showerror("Save failed", str(e))
-            return False
-        self._log_changes(diff, operator, SOURCE, rig_log.CHANGELOG_FILE)
+            return
+        logged = self._log_changes(diff, operator, SOURCE, rig_log.CHANGELOG_FILE)
         self.log = after
-        self.reload()
-        self._set_status(f"Rig log: {what}.")
-        return True
+        self._show_note(selected)
+        self._refresh_log()
+        warning = "; change log NOT written" if logged is None else ""
+        self._set_status(f"Rig log: {what}{warning}.")
 
     def _on_save(self) -> None:
         text = self.e_text.get("1.0", "end").strip()
@@ -301,43 +351,37 @@ class RigLogTab:
         animals = self.e_animals.get()
         nid = self._editing_id
         if nid is None:
-            created = {}
-
-            def add(log: RigLog, operator: str) -> None:
-                created["id"] = log.add(
-                    text, category=category, operator=operator,
-                    created_iso=_stamp(), effective_from=start or None,
-                    effective_to=end or None, animals=animals).id
-            if self._apply("note added", add):
-                self._editing_id = created.get("id")
-                self._refresh_table()
-                self._on_select()
+            self._apply("note added", lambda log, operator: log.add(
+                text, category=category, operator=operator,
+                created_iso=_stamp(), effective_from=start or None,
+                effective_to=end or None, animals=animals))
             return
+        self._apply("note saved", lambda log, _op: log.edit(
+            nid, edited_iso=_stamp(), text=text, category=category,
+            effective_from=start or None, effective_to=end or None,
+            clear_end=not end, animals=animals))
 
-        def edit(log: RigLog, _operator: str) -> None:
-            if log.edit(nid, edited_iso=_stamp(), text=text,
-                        category=category, effective_from=start or None,
-                        effective_to=end or None, clear_end=not end,
-                        animals=animals) is None:
-                raise ValueError("That note is no longer in the file "
-                                 "(deleted elsewhere?). Reloaded.")
-        if not self._apply("note saved", edit):
-            self.reload()
+    def _saved_note_id(self) -> Optional[str]:
+        if self.has_unsaved():
+            messagebox.showwarning(
+                "Unsaved rig note", "Save your edits or reload the saved records "
+                "before changing the note's status or deleting it.")
+            return None
+        return self._editing_id
 
     def _on_resolve(self) -> None:
-        nid = self._editing_id
-        if nid and self._apply("note resolved", lambda log, op: log.resolve(
-                nid, resolved_iso=_stamp(), resolved_by=op)):
-            self._on_select()
+        nid = self._saved_note_id()
+        if nid:
+            self._apply("note resolved", lambda log, op: log.resolve(
+                nid, resolved_iso=_stamp(), resolved_by=op))
 
     def _on_reopen(self) -> None:
-        nid = self._editing_id
-        if nid and self._apply("note reopened",
-                               lambda log, _op: log.reopen(nid)):
-            self._on_select()
+        nid = self._saved_note_id()
+        if nid:
+            self._apply("note reopened", lambda log, _op: log.reopen(nid))
 
     def _on_delete(self) -> None:
-        nid = self._editing_id
+        nid = self._saved_note_id()
         if not nid or not messagebox.askyesno(
                 "Delete note?",
                 "Delete this note? It stays in records_changes.csv and git "
@@ -345,8 +389,11 @@ class RigLogTab:
                 "a problem was fixed, use 'Mark resolved' instead.",
                 default="no"):
             return
-        if self._apply("note deleted", lambda log, _op: log.delete(nid)):
-            self._clear_editor()
+
+        def delete(log: RigLog, _op: str) -> None:
+            log.delete(nid)
+
+        self._apply("note deleted", delete)
 
     # --------------------------------------------------------- categories
     def _edit_categories(self) -> None:

@@ -54,11 +54,11 @@ def daily_row_from_form(fields: Dict[str, str]) -> Dict[str, str]:
 # --------------------------------------------------------------------------- #
 # "Mark span" -> per-day edits
 # --------------------------------------------------------------------------- #
-def _iso_or_none(value: str) -> Optional[_dt.date]:
-    try:
-        return _dt.date.fromisoformat(str(value).strip())
-    except (ValueError, TypeError):
-        return None
+def _span_dates(spec: Dict[str, str]) -> tuple:
+    start, end = spec.get("start", ""), spec.get("end", "")
+    if not daily_log.is_iso_date(start) or not daily_log.is_iso_date(end):
+        raise ValueError("Start and End must both be YYYY-MM-DD.")
+    return _dt.date.fromisoformat(start), _dt.date.fromisoformat(end)
 
 
 def validate_span(spec: Dict[str, str]) -> List[str]:
@@ -71,10 +71,10 @@ def validate_span(spec: Dict[str, str]) -> List[str]:
     errors: List[str] = []
     if not str(spec.get("animal", "")).strip():
         errors.append("Pick an animal.")
-    d0 = _iso_or_none(spec.get("start", ""))
-    d1 = _iso_or_none(spec.get("end", ""))
-    if d0 is None or d1 is None:
-        errors.append("Start and End must both be YYYY-MM-DD.")
+    try:
+        d0, d1 = _span_dates(spec)
+    except ValueError as exc:
+        errors.append(str(exc))
     else:
         if d1 < d0:
             errors.append("End date is before Start date.")
@@ -125,8 +125,7 @@ def span_edits(daily: "daily_log.DailyLog", spec: Dict[str, str],
       LAST day - the ad-lib within-day window (ADR-0100/0104).
     """
     aid = str(spec["animal"]).strip()
-    d0 = _dt.date.fromisoformat(str(spec["start"]).strip())
-    d1 = _dt.date.fromisoformat(str(spec["end"]).strip())
+    d0, d1 = _span_dates(spec)
     n = (d1 - d0).days + 1
     set_regime = _sets_regime(spec)
     set_method = _sets_method(spec)
@@ -152,8 +151,7 @@ def span_edits(daily: "daily_log.DailyLog", spec: Dict[str, str],
 
 def _span_cells(spec: Dict[str, str]):
     """``(day, [fields the span sets on that day])`` for each day."""
-    d0 = _dt.date.fromisoformat(str(spec["start"]).strip())
-    d1 = _dt.date.fromisoformat(str(spec["end"]).strip())
+    d0, d1 = _span_dates(spec)
     n = (d1 - d0).days + 1
     for i in range(n):
         fields = []
@@ -237,6 +235,9 @@ class GenerateResult:
     halted: bool = False
     shrink: Optional[session_registry.ShrinkReport] = None
     shrink_refused: bool = False
+    # Capture each output when its own builder finishes, not when the UI
+    # eventually handles the final result (ADR-0347).
+    workbook_digests: Dict[str, str] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -260,8 +261,8 @@ class RegistryStaleness:
     ``n_indexed`` is how many sessions the registry holds; ``unindexed`` lists the
     on-disk bundle ids not yet in it (and not on the ignore-list); ``roots_seen``
     is False when the disk scan found NOTHING anywhere (an unreachable root, so we
-    can't judge "unindexed"); ``excel_unsynced`` is the separate "Daily Excel
-    edited since last sync" signal.
+    can't judge "unindexed"); ``excel_unsynced`` means at least one editable
+    workbook may have unimported edits.
     """
     n_indexed: int
     unindexed: List[str] = field(default_factory=list)

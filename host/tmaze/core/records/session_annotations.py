@@ -32,13 +32,14 @@ import os
 from typing import Dict, List, Optional
 
 from tmaze.core.records import (
-    NO_MTIME_CHECK,
     RecordsFileError,
     animals,
     check_header,
-    check_unchanged,
     read_commented_csv,
 )
+from tmaze.core.records.write_guard import USE_CSV_READ, CsvReadStamp
+
+_csv_read = CsvReadStamp(if_unread=None)
 
 # One row per session. ``session_id`` is the identity; ``animal`` and ``date`` are
 # denormalised copies (handy when reading the CSV alone); ``procedures`` and
@@ -124,6 +125,7 @@ def load_rows_for_write(path: Optional[str] = None) -> List[Dict[str, str]]:
       :class:`RecordsFileError` (``check_header``; ADR-0155).
     """
     p = path or default_annotations_path()
+    _csv_read.remember(p)
     if not os.path.exists(p):
         return []
     try:
@@ -178,7 +180,7 @@ def upsert_rows(existing: List[Dict[str, str]],
 
 def write_rows(rows: List[Dict[str, str]],
                path: Optional[str] = None,
-               expect_mtime=NO_MTIME_CHECK) -> List[Dict[str, str]]:
+               expect_mtime=USE_CSV_READ) -> List[Dict[str, str]]:
     """Write the annotations table atomically; returns the deduped, sorted rows.
 
     On-disk shape mirrors the daily log: a ``# schema_version=N`` comment line,
@@ -189,11 +191,12 @@ def write_rows(rows: List[Dict[str, str]],
 
     ``expect_mtime``: the file's :func:`tmaze.core.records.file_mtime` when the
     caller read it (None if absent); a changed file raises
-    :class:`RecordsFileError` before anything is written (ADR-0155). The
-    default skips the check.
+    :class:`RecordsFileError` before anything is written (ADR-0155). With no
+    stamp use this thread's last strict read or implicit save; the Excel builder
+    skips the read for a missing file, so no history means create only (ADR-0341).
+    An explicit NO_MTIME_CHECK still skips the check.
     """
     p = path or default_annotations_path()
-    check_unchanged(p, expect_mtime)
     deduped: Dict[str, Dict[str, str]] = {}
     for row in rows:
         k = _key(row)
@@ -201,14 +204,9 @@ def write_rows(rows: List[Dict[str, str]],
             deduped[k] = _normalise(row)
     ordered = [deduped[k] for k in sorted(deduped)]
 
-    parent = os.path.dirname(os.path.abspath(p))
-    os.makedirs(parent, exist_ok=True)
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+    with _csv_read.replace(p, expect_mtime) as fh:
         fh.write(f"# schema_version={SCHEMA_VERSION}\n")
         writer = csv.DictWriter(fh, fieldnames=FIELDS, lineterminator="\n")
         writer.writeheader()
-        for row in ordered:
-            writer.writerow(row)
-    os.replace(tmp, p)
+        writer.writerows(ordered)
     return ordered

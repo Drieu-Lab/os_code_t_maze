@@ -23,12 +23,43 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional
 
-from tmaze.core.records import daily_log
-from tmaze.core.records import dashboard
+from tmaze.core.records import animals, daily_log, dashboard
 
 # The fields the form edits: everything but the key and the derived mirror.
 EDIT_FIELDS = tuple(f for f in daily_log.FIELDS
                     if f not in ("animal_id", "date", "pct_baseline"))
+
+
+class OutsideProfile(ValueError):
+    """The saved roster no longer assigns this animal to this profile."""
+
+
+def registry_for_edit(aid: str, loaded: list, saved: list,
+                      profile: str) -> animals.AnimalRegistry:
+    """Check the identity the operator saw against one saved roster (ADR-0340).
+
+    A change to the animal's names can move a row out of the edit *or* bring a
+    different row into it. Check both directions, even without a profile.
+    Other animals and non-identity fields need not block an edit.
+    """
+    errors = animals.validate_records(saved) or animals.validate_records(loaded)
+    if errors:
+        raise ValueError("Check the animal roster and reload saved records:\n"
+                         + "\n".join(errors))
+    registry = animals.AnimalRegistry(saved)
+    owner = animals.experimenter_key(registry.experimenter(aid))
+    if profile and owner != animals.experimenter_key(profile):
+        raise OutsideProfile(f"'{aid}' is not assigned to experimenter profile "
+                             f"{profile} in the saved roster. Reload saved records.")
+    before = next((r for r in loaded if r["id"] == aid), None)
+    now = next((r for r in saved if r["id"] == aid), None)
+    if (not before or not now or registry.normalize(aid) != aid
+            or owner != animals.experimenter_key(before.get("experimenter"))
+            or set(before.get("aliases", [])) != set(now.get("aliases", []))):
+        raise ValueError(f"The ID, aliases or owner of {aid} changed or could "
+                         "not be verified. Reload saved records and check the "
+                         "animal before editing.")
+    return registry
 
 
 def _clean(row: Optional[Dict[str, str]]) -> Dict[str, str]:
@@ -71,26 +102,12 @@ def find_saved(rows: Iterable[Dict[str, str]], animal_id: str, date: str,
     stored as "Rat 812" is found for 812; the row keeps its stored id and a
     save writes back under it. Two rows for the same animal and date under
     different names are a conflict for a person to reconcile."""
-    aid = str(animal_id or "").strip()
-    day = str(date or "").strip()
-    hits = []
-    for row in rows:
-        if str(row.get("date", "")).strip() != day:
-            continue
-        stored = str(row.get("animal_id", "")).strip()
-        if stored == aid or (normalize is not None and stored
-                             and normalize(stored) == aid):
-            hits.append(row)
-    if not hits:
-        return SavedLookup()
-    if len(hits) > 1:
-        names = ", ".join(sorted({str(h.get("animal_id", "")).strip()
-                                  for h in hits}))
-        return SavedLookup(conflict=(
-            f"{aid} on {day} has more than one saved daily record, under "
-            f"the names {names}. Reconcile them in daily_log.csv before "
-            "editing this day here."))
-    return SavedLookup(row=_clean(hits[0]))
+    log = daily_log.DailyLog(list(rows), normalize)
+    problem = log.conflict(animal_id, date)
+    if problem:
+        return SavedLookup(conflict=problem)
+    row = log.for_date(animal_id, date)
+    return SavedLookup(row=_clean(row) if row is not None else None)
 
 
 @dataclass(frozen=True)

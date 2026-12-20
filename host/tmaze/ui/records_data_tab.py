@@ -57,8 +57,9 @@ class DataManagementTab:
                      "entries. Does not verify recording files or copies. "
                      "Dismissing a finding does not repair it.")
         self._action(reports, "reload", "Reload saved records", commands,
-                     "Reads the saved files again. Does not rebuild the session "
-                     "list. Asks before discarding unsaved edits.")
+                     "Reads saved files without rebuilding the list. If a job "
+                     "finishes while you have drafts, finish editing, then "
+                     "reload. Asks before discarding edits.")
         self._action(reports, "import", "Import workbook edits\u2026", commands,
                      "Applies edits made in the Excel workbooks to the saved "
                      "records, under the Editing as initials.")

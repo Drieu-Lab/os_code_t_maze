@@ -39,16 +39,18 @@ import csv
 import datetime as _dt
 import math
 import os
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from tmaze.core.records import (
     NO_MTIME_CHECK,
     RecordsFileError,
     animals,
     check_header,
-    check_unchanged,
     read_commented_csv,
 )
+from tmaze.core.records.write_guard import USE_CSV_READ, CsvReadStamp
+
+_csv_read = CsvReadStamp(if_unread=NO_MTIME_CHECK)
 
 # Column order mirrors the resources builder (records/animal/build_daily_log.py).
 # ``water_regime`` (schema v2, ADR-0100), ``water_method`` (schema v3,
@@ -219,6 +221,28 @@ def load_rows(path: Optional[str] = None) -> List[Dict[str, str]]:
             for row in map(_upgrade_row, parsed.rows)]
 
 
+def is_iso_date(value: str) -> bool:
+    """Only a real YYYY-MM-DD key, not Python's compact or week dates (ADR-0344)."""
+    try:
+        return _dt.date.fromisoformat(value).isoformat() == value
+    except (ValueError, TypeError):
+        return False
+
+
+def _stored_day(value: str) -> str:
+    """Reserve the affected day for a malformed old key; never repair it on read."""
+    try:
+        return _dt.date.fromisoformat(value.strip()).isoformat()
+    except ValueError:
+        return value
+
+
+def identity(animal_id: str, normalize: Optional[Callable[[str], Optional[str]]]) -> str:
+    """Resolve both sides of a daily join, leaving unrecognised IDs distinct."""
+    aid = str(animal_id or "").strip()
+    return (normalize(aid) if normalize else None) or aid
+
+
 class DailyLog:
     """The daily husbandry rows, with the two lookups the rig uses.
 
@@ -227,8 +251,49 @@ class DailyLog:
     lookup as "no data for this animal today".
     """
 
-    def __init__(self, rows: Optional[List[Dict[str, str]]] = None) -> None:
+    def __init__(self, rows: Optional[List[Dict[str, str]]] = None,
+                 normalize: Optional[Callable[[str], Optional[str]]] = None) -> None:
         self._rows: List[Dict[str, str]] = list(rows or [])
+        self.normalize = normalize
+        # Index by roster identity; preserve the stored key for edits and
+        # audit. Never let file order resolve two weights or schedules (ADR-0344).
+        self._days: Dict[tuple, List[Dict[str, str]]] = {}
+        for row in self._rows:
+            key = (self.identity(row.get("animal_id", "")),
+                   _stored_day(str(row.get("date", ""))))
+            self._days.setdefault(key, []).append(row)
+        self._history: Dict[str, List[Dict[str, str]]] = {}
+        self._conflicts: Dict[str, List[str]] = {}
+        for (aid, day), saved in sorted(self._days.items()):
+            if self.conflict(aid, day):
+                self._conflicts.setdefault(aid, []).append(day)
+            else:
+                self._history.setdefault(aid, []).append(saved[0])
+
+    def identity(self, animal_id: str) -> str:
+        return identity(animal_id, self.normalize)
+
+    def matches(self, animal_id: str, date: str) -> List[Dict[str, str]]:
+        """Candidate rows, including conflicts. Water compares just its own
+        cells (ADR-0321); all whole-row readers require a unique match."""
+        if not is_iso_date(date):
+            return []
+        return [dict(r) for r in self._days.get((self.identity(animal_id), date), ())]
+
+    def conflict(self, animal_id: str, date: str) -> str:
+        aid = self.identity(animal_id)
+        if not is_iso_date(date):
+            return f"Date '{date}' must be in YYYY-MM-DD form."
+        rows = self._days.get((aid, date), ())
+        for row in rows:
+            if row.get("date") != date:
+                return (f"{aid} on {date} has a saved date '{row.get('date')}' "
+                        "that is not YYYY-MM-DD. Check daily_log.csv before proceeding.")
+        if len(rows) > 1:
+            names = ", ".join(sorted({str(r.get("animal_id", "")).strip() for r in rows}))
+            return (f"{aid} on {date} has more than one saved daily record, under "
+                    f"the names {names}. Reconcile them in daily_log.csv before proceeding.")
+        return ""
 
     @property
     def available(self) -> bool:
@@ -246,19 +311,21 @@ class DailyLog:
         """Every row for an animal, oldest first (ISO dates sort chronologically).
 
         Used by the welfare dashboard's weight/% baseline trend (WS4)."""
-        aid = str(animal_id).strip()
-        out = [dict(r) for r in self._rows if r.get("animal_id") == aid]
-        out.sort(key=lambda r: r.get("date", ""))
-        return out
+        return [dict(r) for r in self._history.get(self.identity(animal_id), ())]
+
+    def history_through(self, animal_id: str, date: str) -> List[Dict[str, str]]:
+        """Do not carry an older measurement past an unresolved day."""
+        aid = self.identity(animal_id)
+        barrier = max((day for day in self._conflicts.get(aid, ()) if day <= date),
+                      default="")
+        return [dict(r) for r in self._history.get(aid, ()) if barrier < r["date"] <= date]
 
     def for_date(self, animal_id: str, date: str) -> Optional[Dict[str, str]]:
-        """The row for an exact `(animal_id, date)`, or None."""
-        aid = str(animal_id).strip()
-        d = str(date).strip()
-        for row in self._rows:
-            if row.get("animal_id") == aid and row.get("date") == d:
-                return dict(row)
-        return None
+        """One unambiguous row, or None. See ``conflict`` before treating as absent."""
+        if self.conflict(animal_id, date):
+            return None
+        rows = self._days.get((self.identity(animal_id), date))
+        return dict(rows[0]) if rows else None
 
     def latest_for(self, animal_id: str,
                    on_or_before: Optional[str] = None,
@@ -272,25 +339,20 @@ class DailyLog:
         prefill (ADR-0155). Used to recover a baseline when today's row hasn't
         been entered yet.
         """
-        aid = str(animal_id).strip()
-        cutoff = str(on_or_before).strip() if on_or_before else None
-        best = None
-        for row in self._rows:
-            if row.get("animal_id") != aid:
-                continue
-            d = row.get("date", "")
-            if not d or (cutoff is not None and d > cutoff):
-                continue
+        cutoff = on_or_before or _dt.date.max.isoformat()
+        if not is_iso_date(cutoff):
+            return None
+        for row in reversed(self.history_through(animal_id, cutoff)):
             if having and not str(row.get(having, "") or "").strip():
                 continue
-            if best is None or d > best.get("date", ""):
-                best = row
-        return dict(best) if best is not None else None
+            return row
+        return None
 
 
-def load(path: Optional[str] = None) -> DailyLog:
+def load(path: Optional[str] = None, *,
+         normalize: Optional[Callable[[str], Optional[str]]] = None) -> DailyLog:
     """Load the daily husbandry table best-effort (default: the resources repo)."""
-    return DailyLog(load_rows(path))
+    return DailyLog(load_rows(path), normalize)
 
 
 def load_rows_for_write(path: Optional[str] = None) -> List[Dict[str, str]]:
@@ -309,6 +371,7 @@ def load_rows_for_write(path: Optional[str] = None) -> List[Dict[str, str]]:
       renamed column read as blank and ONE save blanked it for every row.
     """
     p = path or default_daily_log_path()
+    _csv_read.remember(p)
     if not os.path.exists(p):
         return []
     try:
@@ -376,15 +439,6 @@ def row_has_weight(row: Optional[Dict[str, str]]) -> bool:
         return False
 
 
-def _is_iso_date(value: str) -> bool:
-    """True if ``value`` is a real ``YYYY-MM-DD`` date (the row-key format)."""
-    try:
-        _dt.date.fromisoformat(str(value).strip())
-        return True
-    except (ValueError, TypeError):
-        return False
-
-
 # The numeric daily-entry cells a save/import must not accept as garbage. These
 # are the fields analysis joins/aggregates on (weight, baseline, bottle water mL,
 # the v4 supplemental mL/minutes); the legacy supp_water and water_on/off stay
@@ -407,10 +461,10 @@ def validate_entry(row: Dict[str, str]) -> List[str]:
     errors: List[str] = []
     if not str(row.get("animal_id", "")).strip():
         errors.append("Animal id is required.")
-    date = str(row.get("date", "")).strip()
+    date = str(row.get("date", ""))
     if not date:
         errors.append("Date is required.")
-    elif not _is_iso_date(date):
+    elif not is_iso_date(date):
         errors.append(f"Date '{date}' must be in YYYY-MM-DD form.")
     labels = {"weight_g": "Weight (g)", "baseline_g": "Baseline (g)",
               "bottle_water_ml": "Bottle water (mL)",
@@ -468,6 +522,13 @@ def pct_str(weight, baseline) -> str:
     return "" if pct is None else f"{pct:.4f}"
 
 
+def _check_date(row: Dict[str, str]) -> None:
+    if not is_iso_date(row.get("date", "")):
+        raise RecordsFileError(
+            f"Check daily_log.csv: date '{row.get('date')}' for "
+            f"{row.get('animal_id')} must be YYYY-MM-DD. Nothing was written.")
+
+
 def upsert_rows(existing: List[Dict[str, str]],
                 edits: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """Merge ``edits`` into ``existing`` by `(animal_id, date)`, edits winning.
@@ -480,15 +541,20 @@ def upsert_rows(existing: List[Dict[str, str]],
     """
     by_key: Dict[tuple, Dict[str, str]] = {}
     for row in existing:
+        _check_date(row)
+        if _key(row) in by_key:
+            raise RecordsFileError(f"Duplicate daily record {_key(row)}. "
+                                   "Reconcile it in daily_log.csv before saving.")
         by_key[_key(row)] = _normalise(row)
     for row in edits:
+        _check_date(row)
         by_key[_key(row)] = _normalise(row)
     return list(by_key.values())
 
 
 def write_rows(rows: List[Dict[str, str]],
                path: Optional[str] = None,
-               expect_mtime=NO_MTIME_CHECK) -> List[Dict[str, str]]:
+               expect_mtime=USE_CSV_READ) -> List[Dict[str, str]]:
     """Write the daily table atomically; returns the deduped, sorted rows written.
 
     On-disk shape matches the resources builder: a ``# schema_version=N`` comment
@@ -500,24 +566,21 @@ def write_rows(rows: List[Dict[str, str]],
     ``expect_mtime``: the :func:`tmaze.core.records.file_mtime` of the file when
     the caller read it (None if it was absent). If the file has changed since,
     raise :class:`RecordsFileError` without writing, so a save can't overwrite
-    an edit made by another surface in the meantime (ADR-0155). The default
-    skips the check.
+    an edit made by another surface in the meantime (ADR-0155). The Excel
+    builder omits it; use this thread's last strict read or implicit save
+    if any (ADR-0341). An explicit NO_MTIME_CHECK still skips the check.
     """
     p = path or default_daily_log_path()
-    check_unchanged(p, expect_mtime)
     deduped: Dict[tuple, Dict[str, str]] = {}
     for row in rows:
+        _check_date(row)
         deduped[_key(row)] = _with_recomputed_pct(row)
     ordered = sorted(deduped.values(), key=_key)
 
-    parent = os.path.dirname(os.path.abspath(p))
-    os.makedirs(parent, exist_ok=True)
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+    with _csv_read.replace(p, expect_mtime) as fh:
         fh.write(f"# schema_version={SCHEMA_VERSION}\n")
         writer = csv.DictWriter(fh, fieldnames=FIELDS, lineterminator="\n")
         writer.writeheader()
         for row in ordered:
             writer.writerow(row)
-    os.replace(tmp, p)
     return ordered

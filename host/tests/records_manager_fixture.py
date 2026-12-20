@@ -179,10 +179,9 @@ class RecordsManagerFixture:
                               return_value=roots[0]),
             mock.patch.object(RM, "phase3_recordings_archives",
                               return_value=[]),
-            mock.patch.object(RM.session_ignore, "load_ignored",
-                              return_value=set()),
-            mock.patch("tmaze.core.records.today_water._load_ignored",
-                       return_value=(set(), "")),
+            # Both the folder scan and history read the same exclusion list.
+            mock.patch.object(RM.session_ignore, "load_ignored_checked",
+                              return_value=(set(), "")),
             mock.patch.object(RM.RecordsManager, "_refresh_dlc_status",
                               lambda self, repeat=True: None),
             mock.patch.object(RM.RecordsManager, "_poll_dlc_progress",
@@ -208,6 +207,10 @@ class RecordsManagerFixture:
     @staticmethod
     def _destroy(root) -> None:
         try:
+            # A later fixture's update() also pumps Tcl timers from an old
+            # window. Cancel them before Tk drops their Python callbacks.
+            for timer in root.tk.splitlist(root.tk.call("after", "info")):
+                root.tk.call("after", "cancel", timer)
             root.destroy()
         except tk.TclError:
             pass

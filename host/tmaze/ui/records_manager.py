@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -87,6 +88,7 @@ from tmaze.core.records import (
     session_ignore,
     today_water,
 )
+from tmaze.core.records.write_guard import records_write
 from tmaze.core.phase3 import cued_presets
 from tmaze.core.session import session_detail, session_registry
 from tmaze import paths
@@ -142,12 +144,22 @@ _COMMON_PROCEDURES = (
 )
 
 # Small GUI-pref file (machine-local, so git-ignored): the chosen operator, the
-# Sessions-tab column set, the dashboard span, the Excel sync mtime. The
+# Sessions-tab column set, the dashboard span, the Excel sync checksums. The
 # recordings folders used to live here too; since docs/decisions/0156 they are
 # PROJECT config in the tracked host/recordings_roots.json (read through
 # tmaze.paths), and any old pref keys are migrated there once at startup.
 _PREFS_PATH = os.path.join(str(host_dir()), "records_manager.json")
 _LEGACY_ROOT_PREF_KEYS = ("recordings_root", "recordings_archives")
+_EDITABLE_SHEETS = {"daily_log.xlsx": "Entry", "session_training_log.xlsx": "Annotations"}
+
+
+def _workbook_digest(path: str) -> Optional[str]:
+    """None means absent, not unreadable. A timestamp alone can miss edits."""
+    try:
+        with open(path, "rb") as book:
+            return hashlib.file_digest(book, "sha256").hexdigest()
+    except FileNotFoundError:
+        return None
 
 # Stable per-rat colours for the combined dashboard trend (matplotlib tab10);
 # assigned by the rat's position in the roster so a given rat keeps its colour.
@@ -205,11 +217,7 @@ def _is_iso_date(value: str) -> bool:
 
     Guards against mis-keyed rows / silent dashboard misses from typos like
     ``2026-8-1`` or ``08/11/2026`` (#14)."""
-    try:
-        dt.date.fromisoformat(str(value).strip())
-        return True
-    except (ValueError, TypeError):
-        return False
+    return daily_log.is_iso_date(value)
 
 
 def _read_csv_skip_comments(path: str) -> List[Dict[str, str]]:
@@ -333,6 +341,11 @@ class RecordsManager(DailyEntryMixin):
         # from the profile, Browse/Archives are locked and the registry has
         # its own subfolder (docs/decisions/0319).
         self.experimenter = paths.active_experimenter_profile_name()
+        # ADR-0340: suggest the profile's registered initials, never another
+        # editor's machine preference. Attribution and ownership stay editable.
+        self.profile_operator = next(
+            (op for op in self.operators if self.experimenter and
+             animals.experimenter_key(op) == animals.experimenter_key(self.experimenter)), "")
         if self.experimenter:
             self.root.title("T-maze Records Manager - experimenter profile "
                             f"{self.experimenter}")
@@ -413,7 +426,20 @@ class RecordsManager(DailyEntryMixin):
         }
         # Everything is read fresh below, so no declined change is outstanding.
         self._declined_mtimes = {}
-        self.roster = animals.load_records(self.animals_path)
+        self._set_saved_roster(animals.load_records(self.animals_path))
+        self.daily_rows = daily_log.load_rows(self.daily_path)
+        self.daily = daily_log.DailyLog(self.daily_rows)
+        self.annot_rows = session_annotations.load_rows(self.annot_path)
+        self.registry_rows = _read_csv_skip_comments(self.registry_path)
+        self.registry_meta = self._read_registry_meta()
+        self._rescan_on_disk()
+        # The Sessions list refreshes on Reload. A water-only scan must
+        # not silently hide a session whose review notes are being edited.
+        self.ignored_sessions = self._water_ignored
+
+    def _set_saved_roster(self, records: list) -> None:
+        """Keep a roster save from also replacing other editors' snapshots."""
+        self.roster = records
         # The roster as on disk: the daily views follow it, not the Roster
         # tab's unsaved edits in self.roster.
         self.saved_roster = list(self.roster)
@@ -431,26 +457,16 @@ class RecordsManager(DailyEntryMixin):
         self.animal_ids = self._for_profile(
             animals.active_ids(self.roster, self.show_retired)
             if self.roster else list(self.all_animal_ids))
-        self.daily_rows = daily_log.load_rows(self.daily_path)
-        self.daily = daily_log.DailyLog(self.daily_rows)
-        self.annot_rows = session_annotations.load_rows(self.annot_path)
-        self.registry_rows = _read_csv_skip_comments(self.registry_path)
-        self.registry_meta = self._read_registry_meta()
-        # Non-real sessions to hide from the list (test runs / stray folders kept
-        # on disk; ADR-0097). Applied to both registry and annotation-only rows so
-        # a stale registry or a leftover annotation can't resurface them.
-        self.ignored_sessions = session_ignore.load_ignored()
-        # Bundle folders under the configured roots, scanned once per load (not
-        # per banner refresh - the archive root may be a network drive). Feeds
-        # the "N bundles not yet indexed" hint (records_edits.registry_staleness,
-        # ADR-0158) and the integrity check's ghost-annotation section (ADR-0159).
-        # None = nothing found anywhere, i.e. the roots are unreachable rather
-        # than empty. Re-read recordings / Update chart scan again.
-        self._rescan_on_disk()
 
     def _rescan_on_disk(self) -> None:
-        self.on_disk_sessions: Optional[Set[str]] = self._scan_on_disk()
+        self._water_ignored, self._ignore_problem = session_ignore.load_ignored_checked()
+        self._scan_problems: Dict[str, str] = {}
+        self.on_disk_sessions = self._scan_on_disk(self._scan_problems)
         self.on_disk_scanned_on = _today_iso()
+        # An older session list can still contain deliberately excluded IDs.
+        self._water_sessions = [
+            r for r in self.registry_rows
+            if r.get("session_id", "").strip() not in self._water_ignored]
 
     def _for_profile(self, ids: List[str]) -> List[str]:
         """``ids`` narrowed to the profile's rats (all of them without one)."""
@@ -483,20 +499,6 @@ class RecordsManager(DailyEntryMixin):
         canonical = animals.AnimalRegistry(roster).normalize(str(animal_id or ""))
         return canonical in set(animals.experimenter_ids(roster, self.experimenter) or ())
 
-    def _refuse_outside_profile(self, animal_id: str) -> bool:
-        """Warn and return True when ``animal_id`` is not this profile's rat
-        in the roster as saved now (docs/decisions/0319)."""
-        if self._owned_now(animal_id):
-            return False
-        messagebox.showwarning(
-            "Not this experimenter's rat",
-            f"'{animal_id}' is not assigned to experimenter profile "
-            f"{self.experimenter} in the saved roster, so it can't be saved "
-            "from this window.\n\nIf the roster changed, Reload. Otherwise "
-            "assign the rat in the Roster tab, or use its experimenter's "
-            "Records Manager shortcut.")
-        return True
-
     def _read_registry_meta(self) -> session_registry.BuildMeta:
         """The registry's provenance header (v2, ADR-0157); blank for a v1 file
         or when the registry is absent."""
@@ -507,15 +509,26 @@ class RecordsManager(DailyEntryMixin):
         except OSError:
             return session_registry.BuildMeta()
 
-    def _scan_on_disk(self) -> Optional[Set[str]]:
-        """Bundle folder names under every recordings root, the rig's write
-        folder included (the same set the registry builder scans,
-        ``phase3_recordings_roots``); None when none were found at all
-        (unreachable roots). Best-effort: an unreachable root contributes
-        nothing."""
-        roots = [str(p) for p in phase3_recordings_roots()]
-        found = {os.path.basename(os.path.normpath(b))
-                 for b in session_registry.scan_roots(r for r in roots if r)}
+    def _scan_on_disk(self, problems: Optional[Dict[str, str]] = None) -> Optional[Set[str]]:
+        """Inventory for the list-behind check. Keep failed listings (all
+        dates) and unreadable bundles (one date) separate from missing IDs.
+        As in today_water, a readable copy in any root suffices (ADR-0340)."""
+        found: Set[str] = set()
+        unreadable = {}
+        for root in phase3_recordings_roots():
+            try:
+                bundles, bad = session_registry.scan_with_problems(str(root))
+            except OSError as exc:
+                if problems is not None:
+                    problems[""] = f"recordings folder could not be read: {exc}"
+                continue
+            found.update(os.path.basename(b) for b in bundles)
+            unreadable.update(bad)
+        if problems is not None:
+            for sid in unreadable.keys() - found - self._water_ignored:
+                date = session_registry._animal_date_from_id(sid)[1]
+                if date:
+                    problems[date] = f"{sid}: {unreadable[sid]}"
         return found or None
 
     # ---------------------------------------------------------------- ui
@@ -531,9 +544,11 @@ class RecordsManager(DailyEntryMixin):
                   font=("Segoe UI", 10, "bold")).pack(side="left", padx=(18, 0))
         # Editing as: WHO is editing. Required before any save/import; every
         # change is logged under this name (ADR-0155). Fed by the tracked
-        # host/operators.json; the last choice is remembered per machine.
+        # host/operators.json; only unprofiled launches use the machine choice.
         ttk.Label(head, text="Editing as").pack(side="left", padx=(18, 4))
         remembered = str(self._load_prefs().get("operator", "")).strip()
+        if self.experimenter:
+            remembered = self.profile_operator
         self.operator_var = tk.StringVar(
             value=remembered if remembered in self.operators else "")
         self.operator_box = ttk.Combobox(
@@ -700,7 +715,8 @@ class RecordsManager(DailyEntryMixin):
 
     def _has_unsaved(self) -> bool:
         return (self._daily_dirty or self._annotation_dirty()
-                or bool(self._roster_pending()))
+                or bool(self._roster_pending()) or bool(self._roster_form_unapplied())
+                or self.rig_tab.has_unsaved())
 
     def _unsaved_summary(self) -> str:
         """A human list of what's actually unsaved, so a discard/quit prompt can
@@ -715,6 +731,11 @@ class RecordsManager(DailyEntryMixin):
         pending = self._roster_pending()
         if pending:
             parts.append("- Roster changes not saved: " + ", ".join(pending))
+        unapplied = self._roster_form_unapplied()
+        if unapplied:
+            parts.append("- Roster form: " + unapplied)
+        if self.rig_tab.has_unsaved():
+            parts.append("- " + self.rig_tab.draft_label())
         return "\n".join(parts)
 
     def _confirm_discard(self, what: str) -> bool:
@@ -797,16 +818,15 @@ class RecordsManager(DailyEntryMixin):
                 for r in records]
 
     # ---- guarded writes (ADR-0155) ---------------------------------------
-    def _guarded_write(self, which: str, path: str, write_fn,
-                       recheck: Optional[Callable[[], bool]] = None) -> bool:
+    def _guarded_write(self, which: str, path: str, write_fn) -> bool:
         """Run ``write_fn(expect_mtime)`` - a read-merge-write against ``path`` -
         with the modification time captured at load. If the core refuses
         because the file changed on disk meanwhile, offer to apply the same
         edit to the file as it is now (``write_fn`` re-reads the file and
         must itself refuse, raising ``_EditConflict``, when what it changes
         was also changed by the other editor; that is reported without a
-        retry). ``recheck`` (e.g. ownership) runs again before that retry and
-        stops it by returning False. Nothing else in this window is reloaded,
+        retry). A span checks its own write permissions under the records
+        lock on every attempt. Nothing else in this window is reloaded,
         so unsaved work elsewhere survives (docs/decisions/0337). Returns True
         if written; every refusal/failure is reported to the operator here."""
         try:
@@ -825,8 +845,6 @@ class RecordsManager(DailyEntryMixin):
                     "you did not edit keep the other editor's values; if they "
                     "changed the same record, nothing is saved.",
                     default="yes"):
-                return False
-            if recheck is not None and not recheck():
                 return False
             try:
                 write_fn(file_mtime(path))
@@ -908,9 +926,9 @@ class RecordsManager(DailyEntryMixin):
         def _ok():
             regime, method = v_regime.get(), v_method.get()
             result.update(animal=v_animal.get().strip(),
-                          start=v_start.get().strip(),
+                          start=v_start.get(),
                           start_t=v_start_t.get().strip(),
-                          end=v_end.get().strip(), end_t=v_end_t.get().strip(),
+                          end=v_end.get(), end_t=v_end_t.get().strip(),
                           regime=schedules.get(regime, regime),
                           method=methods.get(method, method))
             dlg.destroy()
@@ -936,17 +954,19 @@ class RecordsManager(DailyEntryMixin):
                                    "Please fix:\n  - " + "\n  - ".join(errors))
             return
         aid = spec["animal"].strip()
-        if self._refuse_outside_profile(aid):
-            return
         start, end = spec["start"], spec["end"]
         set_regime = spec.get("regime", _SPAN_LEAVE) != _SPAN_LEAVE
         set_method = spec.get("method", _SPAN_LEAVE) != _SPAN_LEAVE
         regime_val = daily_log.normalize_regime(spec.get("regime", ""))
         method_val = daily_log.normalize_method(spec.get("method", ""))
         loaded, loaded_mtime = self.daily, self._mtimes.get("daily")
-        normalize = self._normalizer()
+        roster = self.saved_roster
 
         def _write(expect_mtime) -> None:
+            with self._daily_write(aid, roster) as normalize:
+                _merge_span(expect_mtime, normalize)
+
+        def _merge_span(expect_mtime, normalize) -> None:
             # Build the per-day edits from the rows AS READ NOW, not from the
             # in-memory table: a span only touches regime/method/boundary times,
             # so every other cell (weight, notes...) must come from the file's
@@ -972,8 +992,7 @@ class RecordsManager(DailyEntryMixin):
                 existing, merged, daily_log.KEY_FIELDS, daily_log.FIELDS)
 
         try:
-            replaced = records_edits.span_replacements(self.daily, spec,
-                                                       normalize)
+            replaced = records_edits.span_replacements(loaded, spec, self._normalizer())
         except ValueError as exc:
             messagebox.showerror("Not saved", str(exc))
             return
@@ -994,9 +1013,7 @@ class RecordsManager(DailyEntryMixin):
                                  "are unchanged.")
                 return
         changes: List[records_changelog.Change] = []
-        if not self._guarded_write(
-                "daily", self.daily_path, _write,
-                recheck=lambda: not self._refuse_outside_profile(aid)):
+        if not self._guarded_write("daily", self.daily_path, _write):
             return
         logged = self._log_changes(changes, operator, "records_manager span",
                                    "daily_log.csv")
@@ -1721,8 +1738,8 @@ class RecordsManager(DailyEntryMixin):
         self._reset_annotation_modified()
         self._annot_loaded = {"procedures": edit["procedures"],
                               "notes": edit["notes"]}
-        self.annot_rows = session_annotations.load_rows(self.annot_path)
         self._mtimes["annot"] = file_mtime(self.annot_path)
+        self.annot_rows = session_annotations.load_rows(self.annot_path)
         self._declined_mtimes.pop("annot", None)
         self._refresh_files_warning()
         self._refresh_sessions()
@@ -1800,7 +1817,7 @@ class RecordsManager(DailyEntryMixin):
               "Other names in old records, comma-separated.")
         # The rat's experimenter (animals.json v7, docs/decisions/0319): a rig
         # started from an experimenter's shortcut runs only their rats.
-        self.r_experimenter = tk.StringVar(value="")
+        self.r_experimenter = tk.StringVar(value=self.profile_operator)
         field("Animal owner", ttk.Combobox(
             right, textvariable=self.r_experimenter, width=8, state="readonly",
             values=[""] + list(self.operators)),
@@ -1936,11 +1953,23 @@ class RecordsManager(DailyEntryMixin):
 
     def _roster_new(self) -> None:
         """Clear the form for a new animal (nothing in the list changes)."""
+        if self._may_leave_roster_form():
+            self._clear_roster_form()
+
+    def _may_leave_roster_form(self) -> bool:
+        pending = self._roster_form_unapplied()
+        return not pending or messagebox.askyesno(
+            "Discard roster form?",
+            f"The form has {pending}. Discard these edits?\n\n"
+            "Choose No to keep editing. The pending list is unchanged.",
+            default="no")
+
+    def _clear_roster_form(self) -> None:
         self._roster_selected_id = ""
         for var in (self.r_id, self.r_aliases, self.r_dob, self.r_water,
-                    self.r_reward, self.r_preset, self.r_cohort,
-                    self.r_experimenter):
+                    self.r_reward, self.r_preset, self.r_cohort):
             var.set("")
+        self.r_experimenter.set(self.profile_operator)
         self.r_cue.set(_CUE_DEFAULT)
         self.r_active.set(True)
         try:
@@ -1962,6 +1991,7 @@ class RecordsManager(DailyEntryMixin):
 
     def _refresh_roster(self) -> None:
         self.r_tree.delete(*self.r_tree.get_children())
+        self._roster_items = {}
         reg = animals.AnimalRegistry(self.roster)
         today = dt.date.today()
         saved = {str(r.get("id")): r for r in self.saved_roster}
@@ -1972,7 +2002,7 @@ class RecordsManager(DailyEntryMixin):
             status = "retired" if animals.marked_retired(rec) else "active"
             if rec["id"] in pending:
                 status += " \u00b7 not saved"
-            self.r_tree.insert("", "end", values=(
+            iid = self.r_tree.insert("", "end", values=(
                 rec["id"], ", ".join(rec.get("aliases", [])),
                 str(rec.get("date_of_birth", "") or ""), age,
                 _cue_label(rec.get("high_tone_is_left")),
@@ -1982,6 +2012,16 @@ class RecordsManager(DailyEntryMixin):
                 str(rec.get("cohort", "") or ""),
                 str(rec.get("experimenter", "") or ""),
                 status), tags=("pending",) if rec["id"] in pending else ())
+            self._roster_items[rec["id"]] = iid
+        # The form belongs to this exact version of the list. Reload and
+        # rename both replace it, including aliases added by the core.
+        selected = self._roster_items.get(self._roster_selected_id)
+        if selected:
+            self.r_tree.selection_set(selected)
+            self.r_tree.see(selected)
+            self._load_selected_roster(rebind=True)
+        else:
+            self._clear_roster_form()
         if pending:
             mine = {str(r.get("id")) for r in self.roster}
             words = [f"{rid} ({'new' if rid not in saved else 'removed' if rid not in mine else 'edited'})"
@@ -1993,28 +2033,33 @@ class RecordsManager(DailyEntryMixin):
         else:
             self.r_pending.set("")
 
-    def _load_selected_roster(self, _event=None) -> None:
+    def _load_selected_roster(self, _event=None, *, rebind=False) -> None:
         sel = self.r_tree.selection()
         if not sel:
             return
-        (rid, aliases, dob, _age, cue, water, reward, _preset, cohort,
-         experimenter, status) = self.r_tree.item(sel[0], "values")
-        # Tk hands number-like cells back as numbers ("007" -> 7), so the
-        # preset name comes from the roster record itself.
-        rec = next((r for r in self.roster if str(r.get("id")) == str(rid)),
-                   {"task_preset": _preset})
-        preset = str(rec.get("task_preset", "") or "")
+        rid = next((aid for aid, iid in self._roster_items.items() if iid == sel[0]), "")
+        if not rid or (not rebind and rid == self._roster_selected_id):
+            return  # including delayed selection events after a rebind
+        if not rebind and not self._may_leave_roster_form():
+            previous = self._roster_items.get(self._roster_selected_id)
+            if previous:
+                self.r_tree.selection_set(previous)
+            else:
+                self.r_tree.selection_remove(*sel)
+            return
+        # Never read fields back from numeric-looking Treeview cells ("007").
+        rec = next(r for r in self.roster if r["id"] == rid)
         self._roster_selected_id = rid
         self.r_id.set(rid)
-        self.r_aliases.set(aliases)
-        self.r_dob.set(dob)
-        self.r_cue.set(cue or _CUE_DEFAULT)
-        self.r_water.set(water)
-        self.r_reward.set(reward)
-        self.r_preset.set(preset)
-        self.r_cohort.set(cohort)
-        self.r_experimenter.set(str(experimenter or ""))
-        self.r_active.set(not str(status).startswith("retired"))
+        self.r_aliases.set(", ".join(rec.get("aliases", [])))
+        self.r_dob.set(rec.get("date_of_birth", ""))
+        self.r_cue.set(_cue_label(rec.get("high_tone_is_left")))
+        self.r_water.set(_num_label(rec.get("daily_water_ml")))
+        self.r_reward.set(_num_label(rec.get("reward_ul")))
+        self.r_preset.set(rec.get("task_preset", ""))
+        self.r_cohort.set(rec.get("cohort", ""))
+        self.r_experimenter.set(rec.get("experimenter", ""))
+        self.r_active.set(not animals.marked_retired(rec))
         if hasattr(self, "r_apply_btn"):
             self._refresh_roster_mode()
 
@@ -2120,9 +2165,11 @@ class RecordsManager(DailyEntryMixin):
             messagebox.showwarning("Remove from roster",
                                    "Select the animal in the list first.")
             return
-        rid = str(self.r_tree.item(sel[0], "values")[0])
+        rid = next((aid for aid, iid in self._roster_items.items() if iid == sel[0]), "")
         rec = next((r for r in self.roster if str(r["id"]) == rid), None)
         if rec is None:
+            return
+        if not self._may_leave_roster_form():
             return
         if not messagebox.askyesno(
                 "Remove from roster?",
@@ -2144,17 +2191,13 @@ class RecordsManager(DailyEntryMixin):
         """What the form holds that is not in the pending list ("" if
         nothing), so Save roster can say so instead of dropping it."""
         rid = self.r_id.get().strip()
-        if not rid:
-            return ""
         sel = self._roster_selected_id
-        current = next((r for r in self.roster if r["id"] == (sel or rid)),
-                       None)
-        if not sel and current is None:
+        if not sel and rid:
             return f"new animal {rid} (not added to the list)"
-        if current is None:
-            return ""
+        current = next((r for r in self.roster if r["id"] == sel),
+                       {"id": "", "experimenter": self.profile_operator})
         if rid != current["id"]:
-            return f"ID typed for {current['id']} ({rid})"
+            return f"ID typed for {current['id']} ({rid or 'blank'})"
         form = {
             "aliases": [a.strip() for a in self.r_aliases.get().split(",")
                         if a.strip()],
@@ -2177,34 +2220,44 @@ class RecordsManager(DailyEntryMixin):
             "task_preset": str(current.get("task_preset", "") or ""),
             "experimenter": str(current.get("experimenter", "") or "")}
         changed = [k for k in form if form[k] != have[k]]
-        return (f"edits to {rid} not applied ({', '.join(changed)})"
+        return (f"edits to {rid or 'new animal'} not applied ({', '.join(changed)})"
                 if changed else "")
 
     def _roster_save(self) -> None:
         operator = self._require_operator()
         if operator is None:
             return
+        if self.experimenter and self._annotation_dirty():
+            aid = self._current_session_row.get("animal", "")
+            owner = animals.AnimalRegistry(self.roster).experimenter(aid)
+            if animals.experimenter_key(owner) != animals.experimenter_key(self.experimenter):
+                messagebox.showwarning(
+                    "Roster not saved",
+                    f"This change would hide session {self.current_session_id}. "
+                    "Save or discard its review notes first. The roster edits "
+                    "are still in the pending list.")
+                return
         unapplied = self._roster_form_unapplied()
         if unapplied and not messagebox.askyesno(
                 "Form not applied",
                 f"The form has {unapplied}.\n\nSave roster writes the pending "
-                "list only. Save the list without the form's changes?\n\n"
+                "list only. Save the list and discard the form's changes?\n\n"
                 "Choose No, then Add to list or Apply edit to list, to include "
                 "them.", default=messagebox.NO):
             return
         try:
-            # Refuse to overwrite a present-but-unreadable animals.json (a save
-            # on top of a corrupt file would wipe the roster; #12). Absent is
-            # fine - write_records will create it.
-            before = animals.load_records_for_write(self.animals_path)
+            # Bind the edit base and stamp to the very same save. Reading
+            # again after logging could adopt someone else's reassignment.
+            with records_write(self.animals_path):
+                before = animals.load_records_for_write(self.animals_path)
+                cleaned = animals.write_records(
+                    self.roster, self.animals_path,
+                    expect_mtime=self._mtimes.get("animals"))
+                self._mtimes["animals"] = file_mtime(self.animals_path)
         except RecordsFileError as e:
-            messagebox.showerror("Roster not saved", str(e))
-            return
-        try:
-            cleaned = animals.write_records(
-                self.roster, self.animals_path,
-                expect_mtime=self._mtimes.get("animals"))
-        except RecordsFileError as e:
+            if file_mtime(self.animals_path) == self._mtimes.get("animals"):
+                messagebox.showerror("Roster not saved", str(e))
+                return
             # The roster is a whole-file replace of the staged in-memory list,
             # so a file changed on disk can't be merged automatically: reload
             # and reapply the roster edits (ADR-0155).
@@ -2228,13 +2281,16 @@ class RecordsManager(DailyEntryMixin):
             operator, "records_manager", "animals.json")
         self._set_status(f"Roster saved by {operator} "
                          f"({self._logged_text(n)}).")
-        self._load_data()
+        self._declined_mtimes.pop("animals", None)
+        self._set_saved_roster(cleaned)
         self._refresh_files_warning()
         self._refresh_roster()
         self.d_animal["values"] = self.animal_ids
         self._sync_filter_values()
         if self._daily_dirty:
+            self._invalidate_water()
             self._refresh_daily_table()
+            self._refresh_daily_aside()
         else:
             self._reopen_daily()
         # A roster change also affects the Sessions rat filter and the Dashboard
@@ -2332,8 +2388,8 @@ class RecordsManager(DailyEntryMixin):
         """Validated ``(from_iso, to_iso)`` from the entries, or None (with a
         status message) if either isn't a date, From > To, or the span exceeds
         the cap. Persists the span length on success."""
-        start = self.dash_from.get().strip()
-        end = self.dash_to.get().strip()
+        start = self.dash_from.get()
+        end = self.dash_to.get()
         for label, value in (("From", start), ("To", end)):
             if not _is_iso_date(value):
                 self._set_status(f"Dashboard {label} '{value}' must be "
@@ -2372,7 +2428,7 @@ class RecordsManager(DailyEntryMixin):
         on_duty = self._for_profile(
             animals.active_ids(self.saved_roster) if self.saved_roster
             else list(self.animal_ids))
-        missing = dashboard.not_logged_today(self.daily, on_duty, end)
+        missing = dashboard.not_logged_today(self._water_daily, on_duty, end)
         for aid in self.animal_ids:
             self._dashboard_status_row(self.dash_strip, aid, end,
                                        missing.get(aid),
@@ -2396,12 +2452,20 @@ class RecordsManager(DailyEntryMixin):
                       foreground="#888").pack(side="left")
             return
 
-        status = dashboard.weight_status(self.daily, aid, date)
+        status = dashboard.weight_status(self._water_daily, aid, date)
         pct_val = status["pct_baseline"]
         below = f" \u00b7 below {dashboard.THRESHOLD_LABEL}"
-        if missing and not status["ad_lib"]:
+        if self._water_daily_problem:
+            line, fg = "Alert: daily table unreadable", "#9C0006"
+        elif missing and not status["ad_lib"]:
             line = f"Alert: {missing} ({date})"
             fg = "#9C0006"
+        elif status["weight_g"] is not None and (
+                not status["baseline_g"] or pct_val is None):
+            prefix = "Ad lib \u00b7 " if status["ad_lib"] else ""
+            line = (f"{prefix}Weight {status['weight_g']:g} g \u00b7 baseline unavailable "
+                    f"({date})")
+            fg = "#9a6700"
         elif status["ad_lib"]:
             # Off-restriction day: no not-weighed alarm; show the weight if it
             # happens to be recorded (ADR-0100).
@@ -2437,7 +2501,7 @@ class RecordsManager(DailyEntryMixin):
             water = (f"   Water (mL): {parts} = {result.total_ml:.2f}"
                      + (" \u00b7 partial" if partial else ""))
         else:
-            water = "   Water: none recorded"
+            water = "   Water: incomplete evidence" if partial else "   Water: none recorded"
         ttk.Label(row, text=water, foreground="#555").pack(side="left")
         if date != _today_iso():
             return
@@ -2619,11 +2683,12 @@ class RecordsManager(DailyEntryMixin):
         if corrections is None:
             return None
         dates = [r["date"] for r in dashboard.water_ml_trend(
-            self.daily, self.registry_rows, aid, end, start_date=start,
+            self._water_daily, self._water_sessions, aid, end, start_date=start,
             corrections=corrections)]
         today = _today_iso()
         if start <= today <= end and today not in dates \
-                and not daily_log.is_ad_lib(self.daily.for_date(aid, today)):
+                and not self._water_daily.conflict(aid, today) \
+                and not daily_log.is_ad_lib(self._water_daily.for_date(aid, today)):
             if self._day_water(aid, today).session_ids:
                 dates.append(today)
         out: List[Dict[str, Any]] = []
@@ -2653,7 +2718,7 @@ class RecordsManager(DailyEntryMixin):
         enabled = self._enabled_dash_rats()
         series = {}
         for aid in enabled:
-            trend = dashboard.weight_trend(self.daily, aid, end,
+            trend = dashboard.weight_trend(self._water_daily, aid, end,
                                            start_date=start)
             pts = [(t["date"], t["pct_baseline"] * 100.0) for t in trend
                    if t.get("pct_baseline") is not None]
@@ -2693,7 +2758,7 @@ class RecordsManager(DailyEntryMixin):
                        label="weekend" if first else None)
             first = False
         first = True
-        for s, e in dashboard.ad_lib_spans(self.daily, enabled, start, end):
+        for s, e in dashboard.ad_lib_spans(self._water_daily, enabled, start, end):
             ax.axvspan(_num(s) - 0.5, _num(e) + 0.5, color="#ff7f0e",
                        alpha=0.15, lw=0, zorder=0,
                        label="ad-lib" if first else None)
@@ -2818,9 +2883,7 @@ class RecordsManager(DailyEntryMixin):
         return dt.datetime.fromtimestamp(m).strftime("%Y-%m-%d %H:%M")
 
     def _refresh_status_banner(self) -> None:
-        """Update the top staleness strip (session count + build time + bundles
-        not yet indexed + whether the daily Excel workbook holds edits not yet
-        imported)."""
+        """Show session-list freshness and possible edits in either workbook."""
         # Fold the staleness signals into one tested struct (core:
         # records_edits.registry_staleness) and just render it here.
         st = records_edits.registry_staleness(
@@ -2839,26 +2902,12 @@ class RecordsManager(DailyEntryMixin):
             reg += (f" \u00b7 outdated: {k} recording{'' if k == 1 else 's'} "
                     "on disk not in the list \u2014 use Update session list "
                     "& reports (Data management)")
-        if st.stale:
-            # Stale registry outranks the Excel note for colour: the session
-            # list is missing real sessions until it is updated.
-            excel = ("Daily workbook edited since last import \u2014 import "
-                     "it before updating the session list" if st.excel_unsynced
-                     else "Daily workbook: no unimported edits")
-            self.banner_var.set(reg + "   |   " + excel)
-            self.banner.configure(foreground="#9a6700")
-        elif st.excel_unsynced:
-            self.banner_var.set(
-                reg + "   |   Daily workbook edited since last import \u2014 "
-                "import it before updating the session list, or those edits "
-                "are overwritten.")
-            self.banner.configure(foreground="#9a6700")
-        else:
-            self.banner_var.set(reg + "   |   Daily workbook: no unimported "
-                                "edits")
-            self.banner.configure(foreground=(
-                "#9a6700" if getattr(self, "on_disk_sessions", None) is None
-                else "#555"))
+        excel = ("Check Excel edits before updating reports" if st.excel_unsynced
+                 else "Excel: no changes detected")
+        self.banner_var.set(reg + "   |   " + excel)
+        self.banner.configure(foreground=(
+            "#9a6700" if st.warn or getattr(self, "on_disk_sessions", None) is None
+            else "#555"))
         problem = getattr(self, "roster_problem", "")
         if problem:
             self.banner_var.set(problem + "   |   " + self.banner_var.get())
@@ -3072,27 +3121,24 @@ class RecordsManager(DailyEntryMixin):
             s += "   [archives from TMAZE_RECORDINGS_ARCHIVES]"
         return s
 
-    def _record_xlsx_sync(self) -> None:
-        """Remember the daily workbook's mtime right after we (re)built it from
-        the CSV, so a later hand-edit in Excel shows up as an out-of-sync edit."""
-        m = self._file_mtime(self.daily_xlsx_path)
-        if m is not None:
-            self._save_prefs(daily_xlsx_synced_mtime=m)
+    def _workbook_versions(self) -> Dict[str, Optional[str]]:
+        return {name: _workbook_digest(os.path.join(self.records_dir, name))
+                for name in _EDITABLE_SHEETS}
+
+    def _workbooks_to_check(self, versions: Dict[str, Optional[str]]) -> List[str]:
+        # First run, lost preferences and the old daily-only timestamp do
+        # not establish that these editable sheets were imported (ADR-0347).
+        synced = self._load_prefs().get("workbook_digests")
+        if not isinstance(synced, dict):
+            synced = {}
+        return [name for name, version in versions.items()
+                if version is not None and version != synced.get(name)]
 
     def _excel_has_unsynced_edits(self) -> bool:
-        """True if daily_log.xlsx changed since the last Generate/Import we ran -
-        i.e. the operator likely edited the Entry sheet in Excel and hasn't
-        Imported it yet, so a Generate (--rebuild) would overwrite those edits.
-
-        Conservative: if we've never synced it, don't cry wolf (return False)."""
-        m = self._file_mtime(self.daily_xlsx_path)
-        if m is None:
-            return False
-        synced = self._load_prefs().get("daily_xlsx_synced_mtime")
-        if synced is None:
-            return False
-        # 1s slack absorbs filesystem mtime granularity.
-        return m > float(synced) + 1.0
+        try:
+            return bool(self._workbooks_to_check(self._workbook_versions()))
+        except OSError:
+            return True
 
     def _on_pick_recordings(self) -> None:
         start = self.recordings_root if os.path.isdir(self.recordings_root) else None
@@ -3184,6 +3230,7 @@ class RecordsManager(DailyEntryMixin):
 
     # ---------------------------------------------------------------- actions
     def _on_reload(self) -> None:
+        discard_rig = self.rig_tab.has_unsaved()
         if self._has_unsaved() and not self._confirm_discard(
                 "Reloading replaces them with the saved records"):
             return
@@ -3195,8 +3242,10 @@ class RecordsManager(DailyEntryMixin):
         self.d_animal["values"] = self.animal_ids
         self._sync_filter_values()
         self._refresh_all()
-        self.rig_tab.reload()
-        self._set_status("Reloaded saved records.")
+        if self.rig_tab.reload(discard=discard_rig):
+            self._set_status("Reloaded saved records.")
+        else:
+            self._set_status("Other records reloaded. Rig log reload failed; rig note kept.")
 
     def _on_toggle_retired(self) -> None:
         """Show or hide retired rats in the daily views (ADR-0242). Only the
@@ -3388,31 +3437,42 @@ class RecordsManager(DailyEntryMixin):
         tree.bind("<Motion>", on_motion, add="+")
         tree.bind("<Leave>", lambda _e: hide(), add="+")
 
-    def _on_generate(self) -> None:
-        if self._has_unsaved() and not self._confirm_discard(
-                "Generate refreshes every view from disk"):
+    def _confirm_job_with_drafts(self, action: str) -> bool:
+        return not self._has_unsaved() or messagebox.askyesno(
+            "Unsaved edits",
+            f"{action} uses saved files, not these edits:\n\n{self._unsaved_summary()}"
+            "\n\nContinue and keep editing? Views will not reload automatically "
+            "while edits are unsaved.", default="no")
+
+    def _on_generate(self, *, allow_shrink: bool = False) -> None:
+        if not self._confirm_job_with_drafts("Updating reports"):
             return
-        # Generate's --rebuild regenerates the Entry sheet from the CSV, so any
-        # hand-edits made in Excel since the last sync would be lost. Warn first
-        # (Phase B / B4).
-        if self._excel_has_unsynced_edits() and not messagebox.askyesno(
-                "Excel edits not imported",
-                "The daily Excel workbook has changed since the last sync.\n\n"
-                "Generate rebuilds the Entry sheet from daily_log.csv and will "
-                "OVERWRITE those Excel edits. To keep them, click No, then "
-                "'Import from Excel' first.\n\nGenerate anyway?", default="no"):
+        try:
+            versions = self._workbook_versions()
+        except OSError as exc:
+            messagebox.showerror("Cannot check Excel edits",
+                                 f"Reports not updated. Close Excel and check access:\n{exc}")
             return
-        self._reset_annotation_modified()
-        self._run_async("Generating files...", self._do_generate)
+        pending = self._workbooks_to_check(versions)
+        if pending:
+            sheets = "\n".join(f"{name} — {_EDITABLE_SHEETS[name]}" for name in pending)
+            if not messagebox.askyesno(
+                    "Check Excel edits before replacing workbooks",
+                    f"These workbooks changed or have no known sync point:\n\n{sheets}\n\n"
+                    "Updating reports will overwrite any unimported edits. Choose No "
+                    "to save a copy and check both sheets against the saved records "
+                    "before using Import workbook edits.\n\nReplace the workbooks anyway?",
+                    default="no"):
+                self._set_status("Update cancelled. Workbooks unchanged.")
+                return
+        self._run_async("Generating files...", lambda: self._do_generate(versions, allow_shrink))
 
     def _on_import(self) -> None:
-        if self._has_unsaved() and not self._confirm_discard(
-                "Import refreshes every view from disk"):
+        if not self._confirm_job_with_drafts("Importing workbook edits"):
             return
         operator = self._require_operator()
         if operator is None:
             return
-        self._reset_annotation_modified()
         self._run_async("Importing from Excel...",
                         lambda: self._do_import(operator))
 
@@ -3791,7 +3851,7 @@ class RecordsManager(DailyEntryMixin):
                     "Quit?", "A build is still running. Quit anyway?",
                     default="no"):
                 return
-        elif self._has_unsaved() and not messagebox.askyesno(
+        if self._has_unsaved() and not messagebox.askyesno(
                 "Quit?",
                 "You have unsaved changes:\n\n" + self._unsaved_summary()
                 + "\n\nQuit anyway?", default="no"):
@@ -3803,7 +3863,27 @@ class RecordsManager(DailyEntryMixin):
             pass
         self.root.destroy()
 
-    def _do_generate(self, allow_shrink: bool = False) -> _ChainOutcome:
+    def _workbook_step(self, out: _ChainOutcome, name: str, args: List[str],
+                       approved: Optional[Dict[str, Optional[str]]] = None) -> _StepResult:
+        """Check the reviewed file at dispatch; capture this builder's own output."""
+        path = os.path.join(self.records_dir, name)
+        script = f"build_{os.path.splitext(name)[0]}.py"
+        try:
+            if approved is not None and _workbook_digest(path) != approved[name]:
+                return _StepResult(script, False, f"{name} changed during the update. "
+                                   "Not replaced. Check Excel edits and try again.")
+            step = self._run_script(script, args)
+            if step.ok:
+                digest = _workbook_digest(path)
+                if digest is None:
+                    return _StepResult(script, False, f"Missing output: {name}. {step.detail}")
+                out.workbook_digests[name] = digest
+            return step
+        except OSError as exc:
+            return _StepResult(script, False, f"Cannot verify {name}: {exc}")
+
+    def _do_generate(self, approved: Dict[str, Optional[str]],
+                     allow_shrink: bool = False) -> _ChainOutcome:
         """Worker: registry, then the two workbook builders. The chain STOPS at
         the first failed step (a half-built registry must not feed the View
         sheets), and stops - without writing - when the registry build would
@@ -3823,10 +3903,10 @@ class RecordsManager(DailyEntryMixin):
             return out
         # The builder's default is the shared registry; under an experimenter
         # profile the one just built is in its own folder (docs/decisions/0319).
-        for name, args in (("build_daily_log.py", ["--rebuild"]),
-                           ("build_session_training_log.py",
+        for name, args in (("daily_log.xlsx", ["--rebuild"]),
+                           ("session_training_log.xlsx",
                             ["--registry", self.registry_path])):
-            step = self._run_script(name, args)
+            step = self._workbook_step(out, name, args, approved)
             out.steps.append(step)
             if not step.ok:
                 out.halted = True
@@ -3839,10 +3919,10 @@ class RecordsManager(DailyEntryMixin):
         GUI does not diff here - one writer, one log entry per change. The
         second builder is independent of the first, so both always run."""
         out = _ChainOutcome()
-        out.steps.append(self._run_script(
-            "build_daily_log.py", ["--export", "--operator", operator]))
-        out.steps.append(self._run_script(
-            "build_session_training_log.py",
+        out.steps.append(self._workbook_step(
+            out, "daily_log.xlsx", ["--export", "--operator", operator]))
+        out.steps.append(self._workbook_step(
+            out, "session_training_log.xlsx",
             ["--import-annotations", "--operator", operator,
              "--registry", self.registry_path]))
         return out
@@ -3924,21 +4004,26 @@ class RecordsManager(DailyEntryMixin):
             # decide on the main thread (ADR-0158).
             self._set_status("Generate stopped: sessions would vanish.")
             if self._confirm_shrink(result.shrink):
-                self._run_async("Generating files (accepting the drop)...",
-                                lambda: self._do_generate(allow_shrink=True))
+                self._on_generate(allow_shrink=True)
             else:
                 self._set_status("Generate cancelled - nothing was written.")
             return
-        self._load_data()
-        self.d_animal["values"] = self.animal_ids
-        # A fully successful Generate/Import leaves the workbook regenerated from
-        # the CSV, so record it as the new in-sync point (a failed or halted
-        # chain must not mute a real "Excel edited" warning).
-        if result.ok:
-            self._record_xlsx_sync()
-        self._refresh_all()
-        self._set_status("Done." if result.ok else "Finished with errors.")
-        self._show_result_dialog(result.text(), result.ok)
+        # Never bless edits made while the other workbook was being built.
+        if result.ok and result.workbook_digests.keys() == _EDITABLE_SHEETS.keys():
+            self._save_prefs(workbook_digests=result.workbook_digests)
+        status = "Done." if result.ok else "Finished with errors."
+        detail = result.text()
+        if self._has_unsaved():
+            # Success and failure can both leave changed files. Keep the old
+            # edit bases and stamps for the normal conflict checks (ADR-0340).
+            notice = ("Unsaved edits kept. Views not refreshed. Finish editing, "
+                      "then choose Reload saved records.")
+            status += " " + notice
+            detail += "\n\n" + notice
+        else:
+            self._on_reload()
+        self._set_status(status)
+        self._show_result_dialog(detail, result.ok)
 
     def _show_result_dialog(self, text: str, ok: bool) -> None:
         """A scrollable result window (QoL) - a chain's per-step output can be

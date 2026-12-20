@@ -99,7 +99,9 @@ Canonical animal identity — the join key between recordings and husbandry.
     shared procedure edit affects.
   - `experimenter` (v7, ADR-0319) — the initials (from `host/operators.json`)
     of the person whose rat this is; `""` (default) = unassigned. Edited on the
-    Roster form's **experimenter** drop-down. Under an
+    Animal roster form's **Animal owner** drop-down. New entries default
+    to the active profile; this is distinct from the person training the
+    animal or entering data (ADR-0343). Under an
     [experimenter profile](glossary.md#experimenter-profile) Start allows only
     that person's rats (matched case-insensitively), and the Records Manager's
     daily views list only them.
@@ -174,6 +176,13 @@ never a blind overwrite) and refuses to run if the file is present but
 unreadable, so a save can't clobber existing rows (ADR-0085; bug
 `#260810_RecordsIntegrity`).
 
+Daily entry, history, Weight & water and Session Start resolve former IDs
+through the saved roster. An edit keeps the original ID on the row. The
+date must be an actual calendar day in `YYYY-MM-DD` form. A noncanonical
+date blocks a CSV rewrite; multiple rows for one animal and day do not
+establish a unique weighing. Reconcile the conflict before editing or
+starting that animal on that day (ADR-0344). No automatic migration.
+
 ## `session_annotations.csv` (v1)
 
 Per-session qualitative annotations — the two hand-added fields the rig can't
@@ -212,7 +221,7 @@ then one line per changed **field**:
 `ts, operator, source, file, key, field, old, new`.
 
 `ts` is local wall-clock time to the second (ISO 8601, one stamp per save);
-`operator` is the person chosen in the Records Manager's Operator dropdown (or
+`operator` is the person chosen in the Records Manager's **Editing as** dropdown (or
 a builder's `--operator`); `source` is the tool (`records_manager`,
 `build_daily_log --export`, ...); `file` the records file's basename; `key` the
 row identity as one string (`600|2026-09-10` for the daily log, the
@@ -783,12 +792,12 @@ ADR-0280 or started unarmed may have no record. The checker reports
 unidentifiable history as **not checked**, a missing required or invalid
 record as a **config error**. Free needs an explicit empty list.
 
-## `session_registry.csv` (v8)
+## `session_registry.csv` (v10)
 
 The cross-session index — one row per bundle, a full [idempotent
 rebuild](glossary.md#idempotent-rebuild) of everything under the recordings roots
 (ADR-0081, 0113). Bundles labelled `test` (ADR-0244) are left out, like the
-ignore list. The file opens with a `# schema_version=8` comment line followed
+ignore list. The file opens with a `# schema_version=10` comment line followed
 by the build's **provenance header** (ADR-0157) — `# built_at=<local ISO time>`,
 `# code_commit=<short sha, "+dirty" if uncommitted changes, or unknown>`,
 `# roots=<JSON list of the folders scanned, in scan order>`, and one
@@ -915,19 +924,19 @@ back). Then these columns:
   vocabulary (0 when the session has none) — a convenience projection of the tidy
   file below; the column set follows the vocabulary and so is not fixed.
 
-## `session_registry_tags.csv` (v8)
+## `session_registry_tags.csv` (v10)
 
 The [tidy](glossary.md#tidy-long-format), churn-proof form of the tag tallies —
-stable across vocabulary edits. Leading `# schema_version=8` comment line (the
+stable across vocabulary edits. Leading `# schema_version=10` comment line (the
 number tracks the registry's; the columns are unchanged since v1), then:
 
 `session_id, tag, count` — one row per `(session, tag)`, `count` summing that
 tag's presses in the session (a counter tag reads as its running total; ADR-0074).
 
-## `session_registry_cue_sets.csv` (v8)
+## `session_registry_cue_sets.csv` (v10)
 
 The lookup table for the registry's `cue_set` words (ADR-0283), written by the
-same build. Leading `# schema_version=8` comment line (tracks the registry's
+same build. Leading `# schema_version=10` comment line (tracks the registry's
 number), then:
 
 `cue_set, cue, stimulus, parameter, value` — one row per cue set, cue and

@@ -457,7 +457,7 @@ _WATER_CELLS = ("bottle_water_ml", "supp_water_ml", "supp_access_min",
 
 
 def daily_row_for(animal: str, date: str,
-                  daily_rows: Iterable[Mapping[str, Any]],
+                  daily_rows: Iterable[Mapping[str, Any]] | daily_log.DailyLog,
                   normalize: Optional[Callable[[str], Optional[str]]] = None
                   ) -> Tuple[Optional[Mapping[str, Any]], List[Gap]]:
     """The daily row of ``(animal, date)`` under any of the animal's roster
@@ -465,13 +465,13 @@ def daily_row_for(animal: str, date: str,
     it). Rows that agree on every water cell are one row; rows that disagree
     are a gap and no row, so the supplement is withheld rather than guessed
     (ADR-0321). Nothing is rewritten."""
-    def who(value: Any) -> str:
-        text = _norm(value)
-        return (normalize(text) if normalize else None) or text
-
-    animal, date = who(animal), _norm(date)
-    matches = [r for r in daily_rows or []
-               if _norm(r.get("date")) == date and who(r.get("animal_id")) == animal]
+    log = (daily_rows if isinstance(daily_rows, daily_log.DailyLog)
+           else daily_log.DailyLog(list(daily_rows or []), normalize))
+    animal = log.identity(animal)
+    matches = log.matches(animal, date)
+    # ADR-0344: a second spelling of this day is not zero outside water.
+    if not daily_log.is_iso_date(date) or any(r.get("date") != date for r in matches):
+        return None, [Gap("evidence_incomplete", log.conflict(animal, date))]
     if not matches:
         return None, []
     cells = {tuple(_norm(r.get(k)) for k in _WATER_CELLS) for r in matches}

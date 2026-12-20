@@ -36,10 +36,13 @@ from __future__ import annotations
 import csv
 import datetime as _dt
 import os
+import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from tmaze.core.records import animals, parse_commented_csv, read_commented_csv
+from tmaze.core.records import RecordsFileError, animals, parse_commented_csv, read_commented_csv
+from tmaze.core.records.write_guard import records_write
 
 FIELDS = ["ts", "operator", "source", "file", "key", "field", "old", "new"]
 
@@ -168,10 +171,21 @@ def append(changes: Iterable[Change], operator: str, source: str, file: str,
         return 0
     p = path or default_changelog_path()
     stamp = ts or now_iso()
-    parent = os.path.dirname(os.path.abspath(p))
-    os.makedirs(parent, exist_ok=True)
-    fresh = not os.path.exists(p) or os.path.getsize(p) == 0
-    with open(p, "a", encoding="utf-8", newline="") as fh:
+    # The source has already been saved. Allow a short overlapping save to
+    # finish, but never retry the append itself (duplicate history; ADR-0341).
+    with ExitStack() as stack:
+        deadline = time.monotonic() + 0.25
+        while True:
+            try:
+                stack.enter_context(records_write(p))
+                break
+            except RecordsFileError as exc:
+                if time.monotonic() >= deadline:
+                    # Records Manager reports OSError as "saved, log not written".
+                    raise OSError(f"Could not lock the change log {p} for append.") from exc
+                time.sleep(0.01)
+        fresh = not os.path.exists(p) or os.path.getsize(p) == 0
+        fh = stack.enter_context(open(p, "a", encoding="utf-8", newline=""))
         if fresh:
             fh.write(f"# schema_version={SCHEMA_VERSION}\n")
         writer = csv.DictWriter(fh, fieldnames=FIELDS, lineterminator="\n")

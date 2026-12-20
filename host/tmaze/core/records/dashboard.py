@@ -152,7 +152,9 @@ def not_logged_today(log: daily_log.DailyLog, animal_ids: List[str],
     out: Dict[str, str] = {}
     for aid in animal_ids:
         row = log.for_date(aid, date)
-        if row is None:
+        if log.conflict(aid, date):
+            out[str(aid).strip()] = "daily record conflict; check daily_log.csv"
+        elif row is None:
             out[str(aid).strip()] = "not logged"
         elif daily_log.is_ad_lib(row):
             continue
@@ -165,15 +167,16 @@ def not_logged_today(log: daily_log.DailyLog, animal_ids: List[str],
 # Signal 3: daily water intake by source (totals only, no target flag)
 # --------------------------------------------------------------------------- #
 def registry_rows_for(registry_rows: List[Dict[str, Any]], animal_id: str,
-                      date: str, corrections: Optional[Dict[str, Any]] = None
+                      date: str, corrections: Optional[Dict[str, Any]] = None,
+                      normalize=None
                       ) -> List[Dict[str, Any]]:
     """The ``session_registry`` rows for one `(animal, date)` (a day may hold
     several sessions). With ``corrections`` (``identity_corrections.load``) a
     confirmed session moves to its corrected animal and a disputed one counts
     for neither, as in :func:`daily_water.select_rows` (docs/decisions/0313)."""
-    if corrections:
+    if corrections or normalize:
         return daily_water.select_rows(animal_id, date, registry_rows,
-                                       corrections)[0]
+                                       corrections, normalize=normalize)[0]
     aid = str(animal_id).strip()
     d = str(date).strip()
     return [r for r in registry_rows
@@ -301,15 +304,15 @@ def water_ml_trend(log: daily_log.DailyLog, registry_rows: List[Dict[str, Any]],
     session_dates = {str(r.get("date", "")).strip() for r in registry_rows
                      if _in_window(_iso(r.get("date")))}
     for ds in session_dates - dates:
-        if registry_rows_for(registry_rows, aid, ds, corrections):
+        if registry_rows_for(registry_rows, aid, ds, corrections, log.normalize):
             dates.add(ds)
 
     out: List[Dict[str, Any]] = []
     for ds in dates:
         drow = log.for_date(aid, ds)
-        if daily_log.is_ad_lib(drow):
+        if log.conflict(aid, ds) or daily_log.is_ad_lib(drow):
             continue
-        day_reg = registry_rows_for(registry_rows, aid, ds, corrections)
+        day_reg = registry_rows_for(registry_rows, aid, ds, corrections, log.normalize)
         total = water_breakdown(collect_water(drow, day_reg))["total_ml"]
         out.append({"date": ds, "total_ml": total})
     out.sort(key=lambda r: r["date"])
@@ -406,11 +409,11 @@ def previous_weighing(log: daily_log.DailyLog, animal_id: str,
     ``date``, skipping days with no numeric weight; None when there is none or
     ``date`` is not ISO."""
     d = _iso(date)
-    if d is None:
+    if d is None or d == dt.date.min:
         return None
     prior: Optional[float] = None
     prior_d: Optional[dt.date] = None
-    for row in log.rows_for(animal_id):
+    for row in log.history_through(animal_id, (d - dt.timedelta(days=1)).isoformat()):
         rd, w = _iso(row.get("date")), _num(row.get("weight_g"))
         if rd is None or w is None or rd >= d:
             continue
@@ -426,4 +429,4 @@ def missing_days(log: daily_log.DailyLog, animal_id: str, start_date: str,
     start, end = _iso(start_date), _iso(end_date)
     aid = str(animal_id).strip()
     return [d.isoformat() for d in _date_range(start, end)
-            if log.for_date(aid, d.isoformat()) is None]
+            if not log.matches(aid, d.isoformat())]
