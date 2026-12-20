@@ -7,6 +7,9 @@
 - [GUI design](design/gui-design.md) — living design brief for Experiment
   Control and Records Manager: operator observations, interim usability
   proposals, longer-term redesign and open questions.
+- [Records Manager brief](design/records-manager.md) and
+  [implementation checklist](design/records-manager-implementation.md) —
+  interim workflows, operator wording and verification before handover.
 - [Agent workflow](agent-workflow.md) — select context, scope work, verify,
   escalate and hand off a change.
 - [`operator-runbook.md`](operator-runbook.md) - running a training day on the
