@@ -39,13 +39,13 @@ class TrackingStartup:
     dlc_live: bool = False
     task_position: str = TASK_COM
 
-    def requested_text(self) -> str:
-        """What the profile asks for, in one line."""
+    def requested_text(self, *, full_model: bool = False) -> str:
+        """Keep compact status lines, but show the configured path before launch."""
         parts = []
         if self.enable_tracking:
             parts.append("tracking on")
         if self.model:
-            parts.append(f"model {os.path.basename(self.model)}")
+            parts.append(f"model {self.model if full_model else os.path.basename(self.model)}")
         if self.dlc_live:
             parts.append("DLC-Live")
         if self.task_position == TASK_HEAD:

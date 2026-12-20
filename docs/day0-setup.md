@@ -186,33 +186,32 @@ follow the [gate instructions](operator-runbook.md#bench-and-test-sessions).
 ## Experimenter profiles
 
 Each person who runs rats gets an
-[experimenter profile](glossary.md#experimenter-profile) and two desktop
-shortcuts (ADR-0319):
+[experimenter profile](glossary.md#experimenter-profile). One **T-maze**
+shortcut serves all profiles (ADR-0319, ADR-0343):
 
 1. Add their initials to `host/operators.json`.
 2. Create `host/experimenter_profiles/<INITIALS>.json` with their folders
    (format in the
    [config reference](config-reference.md#experimenter-profiles)) and commit it.
-3. Create their two desktop shortcuts, "T-maze Rig (GY)" and "T-maze Records
-   Manager (GY)", from the live checkout's root, using their initials in place
-   of `GY`:
+3. **Only during an approved live rollout**, back up existing shortcuts and
+   create the chooser from the live checkout's root:
    ```
-   .\host\make_desktop_shortcuts.ps1 -Profile GY
+   .\host\make_desktop_shortcuts.ps1 -Launcher
    ```
-   Add `-Port COM5` if the Due is not on COM3. Re-running replaces that
-   person's pair. Without `-Profile` it makes the shared-folder pair.
-4. After the approved code switch, in the Records Manager's **Roster** tab,
-   set the **experimenter** of each of
-   their rats. Until a rat has one, Start refuses it under any profile.
+   Add `-Port COM5` if the Due is on COM5. This replaces only **T-maze**.
+   The previous pair generator still works with `-Profile GY` instead of
+   `-Launcher`; neither switch makes the unprofiled pair.
+4. In Records Manager's **Animal roster**, check **Animal owner**. Don't
+   reassign existing animals merely to test the launcher. Until a rat has
+   an owner, a profiled Start refuses it.
 
-*Check:* each shortcut opens its windows with the initials in the title, and
-the Records Manager's folder bar reads "Experimenter profile: GY". Press
-**Generate files** in each profiled Records Manager; its session list is
-separate. At Gate 4-I generate RJ's list before comparing it with the
-previous list. Check the write, scan and archive folders and retrieve an
-earlier session. Resolve missing sessions before relying on the totals.
-For rollback use the [old launchers and shortcuts](operator-runbook.md#roll-back-the-rig-code-after-a-gate),
-not `--profile` (ADR-0325).
+*Check during supervised acceptance:* the chooser starts blank. Check each
+configured person's destination, then check the actual profile in each
+window. Check **Trainer** and **Editing as** before any action. Use **Update
+session list & reports** in each profiled Records Manager after verifying
+the search folders and preserving existing workbook edits. Compare with the
+pre-switch list and retrieve an earlier session. Resolve missing sessions
+before relying on totals. Follow the [release-specific rollback instructions](operator-runbook.md#roll-back-the-rig-code-after-a-gate).
 
 ## For developers: the dev worktree
 

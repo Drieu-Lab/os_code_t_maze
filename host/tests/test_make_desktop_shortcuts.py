@@ -46,6 +46,20 @@ class MakeDesktopShortcutsTest(unittest.TestCase):
         self.desktop = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.desktop, True)
 
+    def test_shared_launcher_chooses_profile_at_runtime(self):
+        proc = _run(self.desktop, "-Launcher", "-Port", "COM5")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        got = _shortcuts(self.desktop)
+        self.assertEqual(list(got), ["T-maze"])
+        self.assertIn(f'activate.bat" {ENV.name} && python -m tmaze.ui.launcher --port COM5',
+                      got["T-maze"])
+        self.assertNotIn("--profile", got["T-maze"])
+
+    def test_launcher_refuses_fixed_profile(self):
+        proc = _run(self.desktop, "-Launcher", "-Profile", "RJ")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(os.listdir(self.desktop), [])
+
     def test_a_profile_set_passes_the_initials_to_both_launchers(self):
         proc = _run(self.desktop, "-Profile", "RJ", "-Port", "COM5")
         self.assertEqual(proc.returncode, 0, proc.stderr)

@@ -372,6 +372,15 @@ def load_experimenter_profile(name: str,
 _profile_cache: dict = {}
 
 
+def checked_experimenter_profile(name: str) -> ExperimenterProfile:
+    """Read a named profile without changing the running process (ADR-0343)."""
+    profile = load_experimenter_profile(name)
+    outside = _dev_scratch_problem(profile)
+    if outside:
+        raise ExperimenterProfileError(outside)
+    return profile
+
+
 def active_experimenter_profile() -> Optional[ExperimenterProfile]:
     """The launched profile, or None when no profile is set. Raises
     :class:`ExperimenterProfileError` when one is named but unusable, so no
@@ -381,11 +390,7 @@ def active_experimenter_profile() -> Optional[ExperimenterProfile]:
         return None
     key = (name, str(experimenter_profiles_dir()))
     if key not in _profile_cache:
-        profile = load_experimenter_profile(name)
-        outside = _dev_scratch_problem(profile)
-        if outside:
-            raise ExperimenterProfileError(outside)
-        _profile_cache[key] = profile
+        _profile_cache[key] = checked_experimenter_profile(name)
     return _profile_cache[key]
 
 

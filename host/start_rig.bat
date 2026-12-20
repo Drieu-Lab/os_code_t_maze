@@ -136,6 +136,16 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM Refuse a known duplicate before starting helpers. Experiment Control
+REM itself also takes the exclusive lock, including simultaneous starts (ADR-0343).
+python -c "from tmaze.io.single_instance import unavailable; raise SystemExit(int(unavailable()))"
+if errorlevel 1 (
+    echo ERROR: Experiment Control is already open or exclusive access cannot be checked.
+    echo Check the rig PC and Remote Desktop sessions before trying again.
+    pause
+    exit /b 1
+)
+
 REM ---- Launch broker, then clients after a brief delay so the TCP port is up ----
 REM Everything now launches as a package module (python -m tmaze.<layer>.<name>),
 REM so the tmaze package must be installed once per machine (pip install -e . from

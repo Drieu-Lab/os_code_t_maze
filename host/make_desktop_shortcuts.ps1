@@ -1,6 +1,7 @@
-# make_desktop_shortcuts.ps1 - put "T-maze Rig" and "T-maze Records Manager"
-# shortcuts on the current user's desktop, optionally for one experimenter.
+# make_desktop_shortcuts.ps1 - create the shared profile chooser (ADR-0343)
+# or the previous direct shortcuts on the current user's desktop.
 #
+#     .\host\make_desktop_shortcuts.ps1 -Launcher       # one T-maze shortcut
 #     .\host\make_desktop_shortcuts.ps1 -Profile GY     # from the repo root
 #     .\host\make_desktop_shortcuts.ps1 -Profile GY -Port COM5
 #     .\host\make_desktop_shortcuts.ps1                 # shared folders, "No profile"
@@ -23,11 +24,14 @@ param(
     [string]$CondaRoot = "C:\Users\Celine\anaconda3",
     [string]$CondaEnv = "drieu_t_maze",
     [string]$Port = "COM3",
-    [string]$Desktop = [Environment]::GetFolderPath("Desktop")
+    [string]$Desktop = [Environment]::GetFolderPath("Desktop"),
+    [switch]$Launcher
 )
 
 $ErrorActionPreference = "Stop"
 
+if ($Launcher -and $Initials) { throw "Choose the profile in the launcher, not with -Profile." }
+if ($Port -notmatch '^COM[0-9]+$') { throw "Expected a COM port, e.g. COM3." }
 if ($Initials -and $Initials -notmatch '^[A-Za-z0-9]+$') {
     throw "-Profile must be initials (letters and digits), got '$Initials'"
 }
@@ -74,6 +78,15 @@ function New-Shortcut([string]$name, [string]$command, [int]$windowStyle, [strin
     $lnk.Description = $description
     $lnk.Save()
     Write-Host "Created $path"
+}
+
+if ($Launcher) {
+    if (-not (Test-Path (Join-Path $hostDir "tmaze\ui\launcher.py"))) {
+        throw "This checkout has no T-maze launcher."
+    }
+    New-Shortcut "T-maze" "python -m tmaze.ui.launcher --port $Port" 1 `
+        "Choose an experimenter profile, rig layout and applications"
+    return
 }
 
 $who = if ($Initials) { "$Initials's profile" } else { "the shared folders (no profile)" }
