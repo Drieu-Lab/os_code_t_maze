@@ -319,8 +319,9 @@ time, not just tallied at the end. See ADR-0109.
 ### Experimenter profile
 The folders one person's recordings use, in
 `host/experimenter_profiles/<INITIALS>.json`, applied when the rig or the
-Records Manager is launched from that person's shortcut (`--profile
-<INITIALS>`). Under a profile, Start allows only rats whose roster
+Records Manager is launched from **T-maze** or with `--profile <INITIALS>`
+(ADR-0343). Select the **owner's** profile. The actual trainer and records
+editor can be different people. Under a profile, Start allows only rats whose roster
 `experimenter` is that person, and the Records Manager's daily views show only
 their rats. It may also set up tracking when the rig opens (ADR-0335).
 Always written "experimenter profile", because a plain "profile"

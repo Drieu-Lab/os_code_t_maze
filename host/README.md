@@ -54,11 +54,12 @@ Arduino Due  <--USB serial (protocol v11)-->  tmaze.io.rig_broker  <--TCP localh
 
 ## Run
 
-The normal path on Windows is the launcher, which starts the broker, the Lick
-Tuner and Experiment Control. Run it from `host/` in an Anaconda Prompt with the
-rig's conda env activated:
+On Windows choose the owner's profile in **T-maze**. Only launching the rig
+starts the broker, Lick Tuner and Experiment Control. From `host/` with the
+rig's conda env activated, the chooser and direct alternatives are:
 
 ```
+python -m tmaze.ui.launcher       REM Camera or Classic, Records Manager, or both
 start_rig.bat --profile GY        REM GY's folders and rats; COM3, the Due's Programming port
 start_rig.bat --profile GY COM5   REM override the serial port
 start_rig.bat                     REM no experimenter profile: the shared folders
@@ -160,6 +161,7 @@ and Tk. Each module's docstring has the details.
 |--------|----------------|
 | `animals.py` | Animal identity (`animals.json`) and the resources-repo path resolver (ADR-0075). |
 | `daily_log.py`, `animal_state.py` | The daily husbandry table and the pre-session state frozen into each bundle (ADR-0076, 0077). |
+| `write_guard.py` | Short-lived protection for cooperating records writers during a save (ADR-0341). |
 | `daily_entry.py` | The Daily entry form's decisions without a display: find the saved row (aliases included), start a new record with its prefills, list changed fields, and merge only those over the current row, refusing a field another editor changed (ADR-0337). |
 | `dashboard.py` | Welfare signals: % baseline, below-80% flag, water by source (ADR-0087, 0207). |
 | `daily_water.py`, `identity_corrections.py` | The one daily water calculation (each session once, unknown is never zero, remaining supplement) and the logged identity corrections it reads (ADR-0312). |
@@ -196,7 +198,7 @@ and Tk. Each module's docstring has the details.
 | `rig_logger.py` | Optional standalone full-stream backup log. |
 | `rig_process.py` | Quit rig: finds and closes what `start_rig.bat` opened (ADR-0016). |
 | `cpu_affinity.py` | Pins a rig process off the faulty CPU core at start-up (ADR-0240). |
-| `single_instance.py` | Refuses a second Experiment Control on the same PC (named Windows mutex; ADR-0330). |
+| `single_instance.py` | Refuses duplicate or unverifiable control across Windows sessions on the PC (ADR-0330, 0343). |
 | `vision_actuator.py` | Shared worker, gate transitions and recording-only command permission (ADR-0043, 0287, 0297, 0299). |
 | `dlc_head_client.py` | Match DLC-Live answers to the frame and grab time of the submitted crop (ADR-0224, 0299). |
 | `derivatives_io.py` | Reads and writes the derived-data folder (ADR-0226). |
@@ -217,6 +219,7 @@ and Tk. Each module's docstring has the details.
 | Module | What it is for |
 |--------|----------------|
 | `experiment_control.py` | The main rig GUI; its `TABS` list builds the tabs below. |
+| `launcher.py` | Windows profile and layout chooser; dispatches the existing batch launchers (ADR-0343). |
 | `rig_view.py`, `camera_view.py`, `behavior_view.py`, `trial_control_bar.py` | Rig view: maze illustration, Basler camera, behaviour readout, trial buttons. |
 | `session_controller.py`, `rig_note_dialog.py` | Session owns task activation after confirming files and video, failed Start cleanup and bundle closure (ADR-0297, 0299); Rig note... popup. |
 | `tracker_view.py`, `maze_state_view.py`, `cue_calibration_view.py` | Setup sub-tabs. |

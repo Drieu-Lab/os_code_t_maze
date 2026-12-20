@@ -47,19 +47,25 @@ is the only way to activate a task in dev. There is no Arm step
 
 ### 1. Start the rig
 
-1. Double-click **your own rig shortcut** (see
-   [Experimenter profiles](#experimenter-profiles)). Without a shortcut, open
+1. On the approved GUI release, open **T-maze**. Select the animal owner's
+   [experimenter profile](#experimenter-profiles), check the recording folder
+   and tracking request, then choose **Experiment Control** or **Open both**.
+   **Camera** is the default here. Choose **Classic** for the familiar layout.
+   The chooser starts no rig programs until you request them.
+   Without a shortcut, open
    an **Anaconda Prompt**, then:
    ```
    conda activate drieu_t_maze
    cd C:\Users\Celine\Documents\git_repos\os_code_t_maze\host
-   start_rig.bat --profile <your initials>
+   start_rig.bat --profile <owner initials> --layout camera
    ```
    (`start_rig.bat --profile GY COM5` if the Due is on another port; COM3 is
    the Due's Programming port.)
 2. Three windows open: **Rig Broker**, **Lick Tuner** and **T-Maze Experiment
    Control**. Experiment Control's title ends with your experimenter profile
-   (or "No profile"); check it is yours.
+   (or "No profile"); check it matches the animal's owner. If you requested
+   both, verify Records Manager opened with the same profile too. If only
+   one opened, check the other launcher's error before retrying that app.
    - "Experiment Control - broker not reachable": the broker did not start.
      Close everything and run `start_rig.bat` again.
    - "Experiment Control - settings files": a settings file could not be read.
@@ -109,7 +115,9 @@ is the only way to activate a task in dev. There is no Arm step
    to clean, load 70% ethanol. Then open **Setup → Valves & cues** and
    press **Flush line (center R2)**, once per activation (default 5000 ms,
    at most 5000 ms; this width is separate from Solenoid test's). The
-   status says `commanded`, not delivered: check that liquid came out. The
+   status must name **R21** (center R2, the task valve; ADR-0339). Stop if
+   it names another valve. `commanded` is not delivered: check actual flow
+   on the intended line. The
    button is locked from Start to Stop, Pause and an incomplete Stop
    included, and flushes are not recorded anywhere. Rig view's reward and
    lick totals count from Start to Stop only, so a flush is not added to
@@ -124,7 +132,11 @@ is the only way to activate a task in dev. There is no Arm step
 
 ### 4. Task setup (Task tab)
 
-1. **Animal ID:** type the rat's id (an alias such as "Rat 600" is accepted).
+1. **Animal ID:** open the list to read the owner's active animals from
+   the saved roster. Choose the animal explicitly; `000` is for tests only.
+   If a new animal is missing, check its saved owner and active status in
+   **Animal roster**, then reopen the list. Without a profile, type the ID
+   (an alias such as "Rat 600" is accepted).
    **Liquids...** beside it opens the 3 × 3 grid of ports (left, right,
    center) by valves R1 to R3. Set each cell to the liquid you loaded, or
    leave it empty, then **Save** (kept on this PC). The task always rewards
@@ -469,11 +481,11 @@ retry. Changing controllers, starting another recording are blocked.
 Check the broker connection, confirm silence and try quitting again. If it
 persists, contact the session lead. Relaunch before training.
 
-Then open the **Records Manager** from your records shortcut
-(`start_records.bat --profile <your initials>` in `host\`; see
+Then open **Records Manager** in **T-maze** under the same owner's profile
+(`start_records.bat --profile <owner initials>` in `host\`; see
 [Experimenter profiles](#experimenter-profiles)):
 
-1. **Editing as:** pick your initials (the list is `host/operators.json`).
+1. **Editing as:** verify your initials (the list is `host/operators.json`).
    This names who made each change; the header also shows the profile, which
    decides whose rats are listed.
 2. **Daily entry** tab, for each rat: choose the **Animal ID** (or click it
@@ -492,15 +504,30 @@ Then open the **Records Manager** from your records shortcut
    re-enter what is still needed. **Set schedule or method for a date
    range...** (under the timed-supplement section) applies one schedule or
    method to several days; it also lists any saved values it would replace
-   and asks first.
+   and asks first. If a save is busy or the animal's owner, ID or aliases
+   changed, preserve your draft, check the current roster and reload before
+   reapplying. Don't change ownership to bypass a refusal. If the day changes
+   with a draft open, the date stays fixed; check it before saving and use
+   **Back to today** to start today's entry. Use `YYYY-MM-DD` for dates.
+   After a rename, use the current ID; the old ID stays on the original row.
+   If two rows match the same rat and day, stop and ask the records lead
+   to reconcile them before training. A weight without a baseline is still
+   a weighing, but the percentage cannot be checked.
 3. **Data management** tab, **Align video and rig clocks...** lines up video
    and Arduino clocks for eligible recordings. No video means no video fit.
    Tools expecting one video, including `sync_fit` and offline DLC, refuse
    multiple segments. Keep every segment and report the gap; do not
    substitute the first clip.
 4. **Update session list & reports** (rebuilds the session list and the
-   Excel workbooks). Opening a tab never runs anything; progress and failures
-   stay in the header while you use other tabs.
+   Excel workbooks). Close Excel before updating or importing and leave it
+   closed until the job ends. A warning lists changed or unverified workbooks,
+   including on first use. Choose **No** unless you intend to replace those
+   edits. Save copies and compare **Entry** and **Annotations** with the
+   current records before choosing **Import workbook edits**: it reads both
+   workbooks and can restore old values. Opening a tab never runs anything; progress and failures
+   stay in the header while you use other tabs. If you edit during a job,
+   its result keeps your draft even on failure. Finish the edit and choose
+   **Reload saved records** to see the updated files.
 5. **Check for record inconsistencies**: read anything new.
 6. **Review & commit records...** makes a local commit of the saved shared
    records files, including other editors' saved changes. It does not push and
@@ -549,15 +576,26 @@ where things sit differs. The layout is fixed until the window closes.
   reward, the trial controls with **Pause** last, and **Start session** /
   **Stop session** at the right.
 
-Only one Experiment Control can run on a PC; a second one refuses to open.
+The task/manual water split in both layouts uses recorded commands and
+calibration, not the firmware's "manual" echo. Unknown or uncertain amounts
+are not zero. Check the Stop report and all recording folders before relying
+on a total. **Reset pulses** clears a diagnostic count, never session water.
+In shaping, **Reward events** includes the initial free reward. A fault or
+incomplete save takes priority over totals. Rig, Behavior and Metrics show
+cued results only for the matching session. The labelled last-session
+water estimate stays until the next Start.
+
+Only one Experiment Control can run on a PC, including Remote Desktop. If
+the guard cannot establish exclusive control, check all Windows sessions
+with the rig lead. Do not bypass the guard.
 
 ## Warnings and refusals
 
 | You see | What to do |
 |---|---|
-| **Session - another experimenter's rat** | Nothing was recorded. The rig was started with someone else's shortcut. Quit the rig and start it from the rat's owner's shortcut. If the Roster names the wrong experimenter, the owner corrects it first. Never change the experimenter just to get past this. |
+| **Session - another experimenter's rat** | Nothing was recorded. Quit the rig and select the animal owner's profile in **T-maze**. If the roster names the wrong experimenter, the owner corrects it first. Never change the experimenter just to get past this. |
 | **Session - rat has no experimenter** / **animal not on the roster** | Nothing was recorded. Check the Animal ID. Otherwise ask the rat's owner to set it as **Animal owner** (or add the rat) in the Records Manager's **Animal roster** tab, then press Start again. |
-| **Session - no experimenter profile**: "... start here anyway?" | Answer **No** and use the rat's owner's shortcut, so its session and water land in their records. Answer Yes only if the owner agrees and will add the shared folder to their records. |
+| **Session - no experimenter profile**: "... start here anyway?" | Answer **No** and select the owner's profile, so the session and water land in their records. Answer Yes only if the owner agrees and will add the shared folder to their records. |
 | **Session - no procedure chosen** | Start was pressed with nothing in the Task tab's **Procedure** list (it clears after Stop and on a new Animal ID). Nothing was recorded. Choose the procedure, check the preview and press Start again. |
 | **Session - rig not in Free Roam** | Rules Shaping or Free Recording refused Start. In Rig view click **Free Roam**, wait for `Mode: Free Roam`, recheck the selection and press Start again. For an **active** Phase 3 recording, Stop first (step 4). |
 | **Session - review changes** | Nothing was recorded. Check the ID, mode, Bench choice, physical liquid, calibration and revised preview. Resolve errors and press Start again. |
@@ -661,6 +699,18 @@ Rig GUI and broker closed (**Quit rig**). From the repo root:
   the Due's clock) until the current firmware is flashed again.
 
 ### Roll back the rig code after a gate
+
+**GUI release:** Stop and preserve any partial bundle. With the owner's
+authorization, close both applications and helpers, check the exact recorded
+live-before revision and clean code checkout in a fresh live shell, and use
+the **new GUI gate's** verified rollback point. Do not use `pre-gate-4-i`.
+Restore the previous shortcuts, not the chooser. The previous release
+already supports profiles but has a different procedure-selection workflow.
+Verify the profile, Trainer, Editing as, preview, storage and a supervised
+`000` run against its own runbook before resuming. Keep all newer records,
+recordings and change logs. Classic changes the layout only.
+
+#### Historical Gate 4-I instructions only — not the GUI release
 
 A *gate* is the planned moment new code reaches this checkout. Just before it,
 the gate procedure tags the commit the rig was really running as
@@ -799,13 +849,21 @@ profile both folders come from the profile file and these controls are locked.
 
 ## Experimenter profiles
 
-Each experimenter starts the rig and the Records Manager from their own desktop
-shortcuts (`start_rig.bat --profile GY`, `start_records.bat --profile GY`;
+Choose the animal owner's profile in **T-maze** (ADR-0343). If covering for
+someone else, keep their profile and set **Trainer** and **Editing as** to
+your own initials. These fields initially show the profile, not the last
+operator on the PC. This never transfers an animal. To change the profile
+of a running application, finish the session, save edits and close it first.
+The direct launchers remain available (`start_rig.bat --profile GY`, `start_records.bat --profile GY`;
 setup in [day0-setup](day0-setup.md#experimenter-profiles)). The profile file
 `host/experimenter_profiles/GY.json` names that person's recordings, scan and
 archive folders ([config reference](config-reference.md#experimenter-profiles),
 [ADR-0319](decisions/0319-experimenter-profiles.md)).
 
+- **Registration:** in **Animal roster** select **New animal**, verify the
+  prefilled **Animal owner**, enter the ID and applicable settings, then
+  **Add to list** and **Save roster**. The pending list alone is not saved.
+  Retire an animal by clearing **Active**, not by deleting its history.
 - **Only your rats start.** Each rat's **experimenter** is set as **Animal
   owner** in the Records Manager's **Animal roster** tab. Under a profile, Start refuses a rat that has no
   experimenter or belongs to someone else. Dummy `000` and Bench runs are
@@ -847,8 +905,10 @@ archive folders ([config reference](config-reference.md#experimenter-profiles),
   uses the head; `centre of mass (head requested, DLC-Live loading)` means
   wait for it if you want the head. Once the session starts the line says
   `locked until Stop`; `centre of mass (DLC-Live stopped)` means DLC-Live
-  failed during the session. If you started a session before DLC-Live was
-  ready, or switched DLC-Live off and on, tick **Use head for task** yourself.
+  failed during the session. Starting any session or video, even briefly,
+  cancels pending automatic setup. After Stop, check the model and tracking
+  settings. If you want the head, wait for DLC-Live and tick **Use head for
+  task** yourself before the next Start.
 
 ## Rig notes
 
@@ -858,6 +918,8 @@ archive folders ([config reference](config-reference.md#experimenter-profiles),
   repo's rig log, and if a session is running its notes get a marker too.
 - **Rig log** tab (Records Manager): review, edit and resolve those notes. Mark
   a bug **resolved** when it is fixed (**Mark as resolved**). **Review & commit
-  records...** includes the rig log.
+  records...** includes the rig log. If someone else saved the same note,
+  copy your draft before reloading, then reconcile it with their changes.
+  Drafts survive report updates but are not stored on disk.
 - A note about one rat in one session goes in **Notes...** instead.
 - Details: [ADR-0235](decisions/0235-rig-wide-notes-log.md).

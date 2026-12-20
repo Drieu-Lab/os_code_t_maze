@@ -146,8 +146,9 @@ uses it, so still choose the procedure there each session (ADR-0332).
    `scan_primary` and `archives` replace both. `TMAZE_RECORDINGS_ARCHIVES`
    replaces the archives in either case.
    **Derived data:** `TMAZE_DERIVATIVES_DIR`, else `host/derivatives_root.json`.
-7. **Trainer** on the Session panel and **Liquids...** on the Task tab use
-   `host/rig_prefs.json`. `host/session_meta.json` supplies fallback trainer
+7. **Trainer** defaults to the experimenter profile when launched with one.
+   Otherwise Trainer, and always **Liquids...**, use `host/rig_prefs.json`.
+   `host/session_meta.json` supplies fallback trainer
    and legacy center R2 defaults, not a task reward override. **Start session
    does not write any git-tracked file** (ADR-0243).
 
@@ -290,9 +291,10 @@ cued preset (blank = none; the Roster tab's "cued preset" drop-down; listed
 when a shared edit affects it but never selects a session's procedure, ADR-0332);
 `experimenter` is the initials of the rat's owner (blank = unassigned; checked
 at Start under an [experimenter profile](#experimenter-profiles), ADR-0319).
-Schema v7 (the live file is upgraded at Gate 4-I),
+Schema v7 (no additional migration for the GUI release),
 columns in [`records-schema.md`](records-schema.md).
-- Edit: Records Manager, **Roster** tab, then **Commit records**. Older rig code
+- Edit: Records Manager, **Animal roster** tab, **Save roster**, then
+  **Review & commit records...** when ready. Older rig code
   keeps fields it doesn't know (ADR-0242), except code from before Gate 1a.
 - Both tasks read the roster for the preview and check it again at Session Start.
 
@@ -375,6 +377,14 @@ in `host/machine_local.json` (below), not by editing these files.
 
 #### Experimenter profiles
 
+The **T-maze** chooser (ADR-0343) reads `host/operators.json` and checks
+the selected profile before passing `--profile` to the existing launchers.
+It doesn't edit profiles. It defaults to Camera; `start_rig.bat` still
+defaults to Classic. The named profile initializes **Trainer**, **Editing as**
+and **Animal owner** for a new animal. These are independent editable fields;
+the last person on this PC does not decide who is credited under a profile.
+The animal list comes from the shared saved roster, never the profile file.
+
 **`host/experimenter_profiles/<INITIALS>.json`** (tracked, one per person;
 ADR-0319): the folders used when the rig or Records Manager is launched with
 `--profile <INITIALS>`. The file name must be the person's initials as in
@@ -417,8 +427,10 @@ ADR-0319): the folders used when the rig or Records Manager is launched with
   ```
 
   - `enable_tracking`: turn tracking on.
-  - `model`: an appearance model in `host/ratmodels/`, or a full path. If it
-    is missing, the startup says so and loads nothing else.
+  - `model`: an appearance model in `host/ratmodels/`, or a full path.
+    The chooser shows the configured path and rechecks the complete tracking
+    request before opening. If the model is missing, startup says so and
+    loads nothing else.
   - `dlc_live`: start the DLC-Live head helper.
   - `task_position`: `"head"` (the DLC head, centre of mass when the head is
     missing; needs `"dlc_live": true`) or `"com"` (centre of mass, the
@@ -427,7 +439,9 @@ ADR-0319): the folders used when the rig or Records Manager is launched with
 
   It never captures a background or starts anything. A bad block (unknown
   key, wrong type) does not stop the launch: the Tracking tab shows it in red
-  and sets nothing up. Without `--profile`, nothing is applied.
+  and sets nothing up. The chooser detects this earlier and only offers
+  Records Manager until the block is corrected. Without `--profile`, nothing
+  is applied.
 
 ### Records and sessions
 
@@ -447,7 +461,10 @@ ADR-0319): the folders used when the rig or Records Manager is launched with
   tab, **Edit categories...**. Missing: the built-in list (bug, rig hardware,
   environment, procedure, observation).
 - **`host/records_manager.json`** (git-ignored): the Records Manager's own
-  window preferences. Written automatically.
+  window preferences. Written automatically. `workbook_digests` identifies
+  both Excel outputs by content after a successful update or import. A missing
+  entry or an old daily-only timestamp cannot establish that a workbook is
+  unchanged; the next update asks before replacing it (ADR-0347).
 
 ### Camera and machine
 
