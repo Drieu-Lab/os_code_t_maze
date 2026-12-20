@@ -13,6 +13,8 @@ considering changes. It does **not** authorize implementation or release.
 
 - [What we know about the work](#what-we-know-about-the-work)
 - [Constraints on both designs](#constraints-on-both-designs)
+- [Implementation priorities](#implementation-priorities)
+- [Rig view: revision 3](#rig-view-revision-3)
 - [Interim usability pass](#interim-usability-pass)
 - [Full redesign](#full-redesign)
 - [Next design review](#next-design-review)
@@ -35,8 +37,9 @@ test*: what looks like a diagnostic control serves a daily physical task.
 Remote Desktop occupies one monitor; other work occupies another. The live
 animal is the main focus, followed by the trial ribbon and behavioral
 readouts. The operator occasionally opens Metrics. A conspicuous completion
-banner draws attention back to the rig. We still need to establish the
-schematic's role and how well the remote feed shows subtle movements.
+banner draws attention back to the rig. Ravi finds the preview smooth enough
+but wants a larger image. The schematic is a hardware check, not the main
+way to watch behavior.
 
 **Between animals.** The operator returns, removes the animal, stops the
 session, checks trends and results, cleans and repeats. Finishing training,
@@ -67,6 +70,24 @@ The scientist sometimes watches without a hypothesis. At other times the
 next trial on which alternation and cue following predict different choices
 is precisely the one worth watching. Both styles of observation matter.
 
+### One task, two training stages
+
+Ravi describes an animal as learning the **cue-guided T-maze task**,
+currently in a particular training stage. For Cohort 2, use that language
+in preparation, live monitoring and history:
+
+- **Shaping** includes Habituation, Guided shaping and Independent shaping.
+  These are procedures. Keep the differences in physical maze setup visible.
+- **Cue-guided 2AFC** (two-alternative forced choice) uses pure tones or
+  amplitude-modulated noise. These are stimulus conditions of the same task.
+- **Free recording** is outside that progression, with no automated task.
+
+Shaping may last only a few days. Keep the same landmarks for animal, plan,
+readiness and session controls as training progresses. Do not make the
+operator distinguish two meanings of “Phase 3” to select the right activity.
+This vocabulary does not rename recorded identifiers, change assignments
+or authorize automatic progression.
+
 ## Constraints on both designs
 
 The [system design](../system-design.md) governs target behavior, particularly
@@ -96,20 +117,124 @@ approval from independent operator handover.
   behavior, welfare policy or what is saved. Changes to those need separate
   owner decisions. Original records remain intact.
 
+## Implementation priorities
+
+**Ravi's design review, 2026-12-19.** Start with an independently useful
+[usability pass](#interim-usability-pass) in Experiment Control. Then
+prioritize Rig view, Task and Setup, in that order. Keep existing Metrics
+available during sessions; new plots are not needed for Monday. Design
+Records Manager separately. These priorities do not change the live release
+or the operator handover checks.
+
+Keep detailed controls in the workspace where they are used: tracking and
+calibration in Setup, settings and sources in Task, and the schematic and
+hardware checks in Rig diagnostics. An advanced edit must be visible in
+the ordinary preview. There is one plan, not one per view.
+
+During the transition, retain the familiar layout as a fallback if it can
+use the same session controls, checks and recording paths. Select one layout
+at launch, never two applications controlling the rig at once. Verify that
+both show the same plan and produce the same records before offering the
+fallback. Retire it only after operators can do their work in the new layout.
+
+## Rig view: revision 3
+
+**Design review, 2026-12-19.** Ravi preferred the camera-led layout and
+spatial ribbon in the integrated prototype. This is the direction to plan
+against, not a tested rig layout. The prototype uses drawings and synthetic
+numbers; neither its calculations nor its controls define rig behavior.
+
+Design for **1920 × 1080 at 100% Windows scaling** now. Allow for the
+taskbar, window borders and Remote Desktop. At an illustrative 1760 × 940
+working size, a wide ribbon below the camera leaves a 750 × 600 preview;
+a compact ribbon beside it leaves 950 × 760. Fit the actual image without
+cropping or stretching. These measurements illustrate a trade-off, not
+fixed sizes. A larger monitor should give the image more room.
+
+### What stays in sight
+
+- Open on Rig view with the empty-maze preview. Keep **Start session** here
+  only, in the bottom action bar. Moving from Task to Rig view is navigation,
+  not consent to start. Keep the camera and ribbon in place as planned
+  trials become observations; never show last session's results as live.
+- Keep recorded identity, stage, training time and limits, actual behavioral
+  and video recording states, and any required response together. Keep
+  *Mark moment*, notes, permitted manual reward, Pause/Resume and Stop
+  reachable while inspecting another trial or looking at metrics.
+- Show the **full camera field**. The left edge shows interventions; the
+  right includes the board, synchronization LEDs and an area an animal
+  could reach. Keep the yellow trail at its familiar length, zones off by
+  default. Overlays belong to the preview only. Check remote smoothness
+  before trading more processing time for a larger preview.
+- Keep the schematic in diagnostics. For the current center-port setup,
+  flank the well with two small indicators: a brief signal and a readable
+  count so a glance after the event is still useful. **Center licks** counts
+  sensor activations. **Valve pulses** counts board-reported pulses of the
+  center reward valve (R2). Ravi found “R2 reports” unclear; keep the
+  hardware code in the explanation. Neither confirms liquid delivery or
+  consumption. Identify the count's reset boundary; never use these
+  counters for water accounting. A single pulse can produce both `SOL`
+  and `REWARD` messages; [count it once](../../firmware/PROTOCOL.md).
+- Make camera and tracking details available on demand without hiding
+  faults. Try the larger preview for several days before deciding whether
+  the optional stem and choice-point close-up is needed.
+
+### Behavioral readouts
+
+Use the same locations for the same questions. Use the rig's existing
+definitions, not a calculation made from what is visible on screen.
+
+- **Cued performance:** completed, correct and incorrect counts; overall
+  and recent accuracy with window and denominators; accuracy by actual cue
+  and mapped side. Separate all completed trials from those eligible for
+  accuracy and from normal trials toward the limit.
+- **Choice patterns:** left/right choices, cue-aware alternation (switching
+  when the cue indicated the previous choice), win-stay and lose-shift.
+  Use the observational measure even when corrective interventions are
+  off. Do not enable an intervention to get a readout.
+- **Both stages:** stem-gated and non-stem excursions, fraction through the
+  stem, current and longest same-side run with side. A stem trip is not
+  necessarily a scored trial.
+- **Shaping:** emphasize earned events, free rewards and top-ups as applicable,
+  stem trips and distance. For Guided and Independent, distinguish the
+  earned count in the saved benchmark window from the event limit. Earned
+  means the command was sent, not that the animal collected the reward.
+
+### Reading the ribbon
+
+Each column is a trial. Show stimulus, target, choice and score together.
+Follow the existing Metrics orientation: right above left. A ring marks the
+cued side; a dot marks the observed choice. They coincide on a correct
+choice. Keep an explicit score, leave unscored choices blank and distinguish
+provisional cues. Allow watching without revealing upcoming cues.
+
+Keep the probe on a separate band so correctness and reward omission can
+be read independently. Distinguish the draw window, drawn trial, actual
+trigger and subsequent probe trials. For example, an error on drawn trial
+68 does not trigger a probe. If 69 is the first eligible correct choice,
+mark its omission, then distinguish planned from completed follow-ups.
+
+Try **wide (21 trials)** first: the trigger plus ten follow-ups can fit
+between five trials on either side. **Compact (11)** favors the camera.
+Preserve full-plan scrolling, automatic following, deliberate browsing and
+*Jump to current*. Keep the live trial identifiable when browsing elsewhere.
+Changing width should preserve the inspected trial and observation marks.
+The preferred default remains a question for real use.
+
 ## Interim usability pass
 
 **Purpose:** reduce first-use overload within the existing applications.
-These are candidates for screenshot review, not an approved work order.
-Keep this pass useful even if the eventual layout is different.
+Build toward the reviewed layout in small changes where practical. These
+are candidates for planning, not an approved work order.
 
-1. **Make essential actions reachable.** The gate rehearsal reported that
-   *Animal identity correction* was unreachable even maximized. Reserve
-   room for actions in Sessions; let long notes scroll. Check *Save
-   annotation* too. Dummy `000` roster eligibility is a separate rehearsal
-   issue; a layout fix does not verify the correction workflow.
+1. **Make essential actions reachable.** Reserve space for the session
+   controls and faults. Let long settings panels scroll. Check the camera
+   controls at the actual available height, including over Remote Desktop.
 2. **Make the ordinary path obvious.** Group animal, procedure, effective
    changes and readiness near Start. Keep routine priming accessible.
-   Collapse infrequent editors, not their warnings or consequences.
+   Collapse infrequent editors, not their warnings or consequences. In the
+   screenshots, shaping rules and scale calibration compete with procedure
+   guidance, and a legacy *Start* competes with *Start session*.
 3. **Protect the live view.** Give the camera priority, use task-specific
    readouts and keep intervention and recording states easy to find while
    inspecting metrics. Separate manual rewards from bench tests. Check
@@ -119,28 +244,66 @@ Keep this pass useful even if the eventual layout is different.
    the timestamp. Consider a visible *Mark moment* action with quiet
    confirmation. Check keyboard focus and remote delivery before relying on
    the shortcut. See [ADR-0074](../decisions/0074-timestamped-note-entries.md).
-5. **Simplify Records Manager and companion windows.** Group routine daily
-   work apart from imports, storage and offline jobs. Find out which Broker
-   and Lick Tuner signals matter before minimizing or relocating anything.
-   Distinguish pausing a plot from pausing training.
 
-Keep new automation, playback, a framework migration and a second interface
-mode outside this pass. A near-term onboarding need is not release approval.
+Keep new automation, playback, a framework migration and changes to session
+rules outside this pass. Leave Broker and Lick Tuner in place. Distinguish
+pausing a plot from pausing training.
 
 ## Full redesign
 
-**Working direction:** reveal detail according to the activity. Test whether
-one shared interface with optional explanations serves newcomers and experts
-before committing to Simple/Full modes. Hiding settings is not access control.
-The workspace names below describe jobs, not a settled set of tabs.
+Reveal detail according to the activity, without a permanent Simple/Full
+switch. Hiding settings is not access control.
 
 ### Experiment Control
 
-**Prepare.** Bring the physical setup, today's animal context and effective
-plan together. Show what the software verified, what the operator declared
-and what still needs a physical check. A matching calibration cannot verify
-reservoir contents. Explore which repeated tracking steps can be assisted
-without silently choosing a stale background or the wrong model.
+**Setup: remember equipment preferences, not experimental decisions.**
+Ravi wants his shortcut to enable tracking, load the chosen appearance model
+(`animal_ratmodel_261219.npz` for his current cohort), initialize DLC-Live
+head tracking and select head position for the task with center-of-mass
+(CoM) fallback. Keep these preferences per experimenter. Another operator
+chooses their own model and settings. Show what was requested, what is
+loading, what actually loaded and any failure. A failed model load is not
+the same as a missing head position in one frame. Never silently substitute
+a model or change the planned tracking method. Show the task position
+choice before it locks at Start.
+
+- Leave background capture to the operator. Support enabling tracking
+  first. Show the camera and tracking mask side by side after capture,
+  with *Recapture background* beside them. A capture request is not a
+  completed capture; a completed capture is not a quality check.
+- Ravi checks the empty-maze mask after each capture. Disinfectant drying
+  after cleaning can create bright patches where nothing moved. Make it
+  easy to compare locations, wait for drying and capture again. Reuse the
+  background between animals during the same run of the application unless
+  the operator suspects a change. Do not assume a previous day's image is valid.
+- Offer `animal_blockermodel.npz` as an optional model for Guided shaping.
+  Loading it does not establish whether the return arms are blocked.
+  Keep priming accessible with the maze empty. Distinguish the declared
+  liquid and measured calibration from physical checks of contents and flow.
+
+**Task: choose a procedure for every session.** In the 2026-12-19 review,
+Ravi preferred a fresh choice because the operator arrives with a plan.
+Start with no selection. Changing animal or stopping a session clears the
+choice and one-run edits, even for another run with the same animal. Keep
+the choice when switching tabs within the same preparation. Neither the
+roster nor the last session selects a procedure. Free recording is an
+explicit choice too. Show the plan only after selection; keep *Start
+session* on Rig view, disabled until the operator chooses and the existing
+Start checks permit it. Opening Rig view never starts a session.
+
+This is the proposed interaction, not current cued behavior.
+[ADR-0294](../decisions/0294-prepared-cued-session.md) treats a blank as
+the roster or base procedure and retains an explicit choice on repeat.
+Reconcile that difference before implementation. Keep roster ownership,
+cue mapping and water targets intact; do not write a session choice back
+to the roster.
+
+Group the choices by training stage and show the effect of the selected
+procedure: cue-to-side mapping or shaping contingencies, reward, limits,
+probe window and draw where applicable. Keep one-run changes visible beside
+usual values, with undo. Separate shared edits. Do not recommend or enforce
+a training progression based on yesterday's performance. The operator owns
+that decision; existing safety checks and recorded benchmarks still apply.
 
 **Run.** Design for three levels of attention on the same remote monitor:
 
@@ -156,6 +319,26 @@ For faults, explain what happened, what is still working, what evidence may
 be affected and the next safe action. A frozen remote image can still show
 a healthy rig. Freshness of the view and health of the recording are
 different questions; a frozen display cannot announce its own failure.
+
+**Metrics: compare changes across the current session.** Ravi usually
+looks for a few seconds, sometimes longer. Keep live Metrics accessible
+with recording status, alerts, Pause/Resume and Stop. Returning to Rig view
+should preserve the observation context. The closed-session mockup alone
+does not demonstrate this.
+
+For a later redesign, align the following on a common trial axis so a
+high-accuracy stretch lasting tens of trials can be compared with changes
+in choice patterns, excursions and probe timing:
+
+- Overall and per-cue accuracy, with the averaging window identified.
+- Side bias, alternation, win-stay, lose-shift and the cue switch rate.
+  Distinguish changes in the cue schedule from changes in the animal's choices.
+- Intertrial intervals and non-stem excursions, retaining when they occurred.
+- The trial-by-trial display of cued and chosen sides.
+
+Shade probe periods consistently and let one cursor inspect the same trial
+across plots. Keep plot controls and previous-session comparisons available
+on demand. Do not infer a cause from coincident changes.
 
 **Review.** Keep a readable result after Stop: closure status, what ran,
 behavior, interventions, coverage gaps and uncertainty. Put *This session*
@@ -186,6 +369,12 @@ which clocks can be aligned and how partial success would be communicated.
 
 ### Records Manager
 
+**Separate review.** The gate rehearsal reported *Animal identity correction*
+unreachable even maximized. It and *Save annotation* were near the bottom
+in a later screenshot. Check several heights, reserve room for actions and
+let long notes scroll. Dummy `000` roster eligibility is a separate issue;
+a layout fix does not verify the correction workflow.
+
 **Today** would show each animal's dated measurements, sessions, known
 water sources, existing flags and unresolved items. Keep animal and date
 visible during entry. Separate editable measurements from computed values.
@@ -204,20 +393,22 @@ automatic commit, push or transfer has been chosen here.
 
 ## Next design review
 
-Start with full-window views of the startup desktop, an active dummy cued
-session and the Task preview. Use the [dev isolation rules](../../AGENTS.md).
-Review at the reported 2560 × 1440, 100% scaling, then check smaller windows
-and the remote view. Distinguish observed clipping from suspected crowding.
-
-Ask Ravi which questions the schematic and each habitual readout answer,
-what prompts a switch to Metrics, and what is rarely used. Check whether
-remote video preserves the movements of interest. Ask the incoming operator
-to narrate what they think is happening before explaining the controls.
+Ravi's screenshots showed a stopped cued session with clipped camera
+controls and a new preview alongside final results. Check the active view
+separately with dummy `000` under the [dev isolation rules](../../AGENTS.md).
+Compare both ribbon widths locally and remotely. Check the smallest usable
+window with a long fault message, and verify that a limit still attracts
+attention when the schematic is hidden. Ask the incoming operator to narrate
+what they think is happening before explaining the controls.
 
 Use concrete scenarios to judge proposals:
 
+- After a profile switch or a missing model, can the operator tell which
+  tracking method will run? Can they spot a drying patch and recapture?
 - Can a newcomer identify the animal, effective procedure, one-run edits
   and outstanding physical checks without opening an editor?
+- After Stop, does repeating the same animal require a fresh procedure,
+  with no one-run edits left over? Does switching tabs preserve a draft?
 - Can an observer distinguish lost video, a missing position, a training
   limit and a failed save, and find the appropriate action from Metrics?
 - Can Ravi mark a pause without missing the next trial, then find the
