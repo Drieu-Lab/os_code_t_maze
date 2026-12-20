@@ -379,3 +379,4 @@ The chain of records is the audit trail.
 | [0332](0332-fresh-procedure-choice.md) | Choose the procedure afresh for every session; the Task tab does not show the roster's assignment | Accepted | 2026-12-19 |
 | [0333](0333-setup-line-flush.md) | Flush the center R2 line from Setup, outside sessions, at its own width; reset the Solenoid test width at Start | Accepted | 2026-12-20 |
 | [0334](0334-background-check-beside-the-camera.md) | Check the background beside the camera: requested vs captured, mask at the same scale, linked cursor | Proposed | 2026-12-20 |
+| [0335](0335-tracking-startup-per-experimenter.md) | Optional `tracking_startup` block in an experimenter profile: tracking on, a named model, DLC-Live, head for the task, applied at launch with each step's state on Setup → Tracking; never substitutes, captures or starts; Session panel shows the task's position source (partly supersedes 0319) | Proposed | 2026-12-20 |

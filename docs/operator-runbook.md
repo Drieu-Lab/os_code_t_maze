@@ -783,6 +783,20 @@ archive folders ([config reference](config-reference.md#experimenter-profiles),
 - **Changing your folders:** edit your profile file, then restart the rig and
   the Records Manager. A broken profile file stops the launcher with a message;
   the rig never falls back to the shared folders.
+- **Tracking set up for you (optional):** a `tracking_startup` block in your
+  profile file can turn tracking on, load your model, start DLC-Live and put
+  the task on the head when the rig opens
+  ([config reference](config-reference.md#experimenter-profiles),
+  [ADR-0335](decisions/0335-tracking-startup-per-experimenter.md)). Setup →
+  Tracking then shows a **Tracking startup** box listing each step: loading,
+  ready, or in red failed / not applied. You still grab the background and
+  check the mask. Before **Start**, read the Session panel's **Task
+  position** line: `head (CoM fallback)` means DLC-Live is ready and the task
+  uses the head; `centre of mass (head requested, DLC-Live loading)` means
+  wait for it if you want the head. Once the session starts the line says
+  `locked until Stop`; `centre of mass (DLC-Live stopped)` means DLC-Live
+  failed during the session. If you started a session before DLC-Live was
+  ready, or switched DLC-Live off and on, tick **Use head for task** yourself.
 
 ## Rig notes
 

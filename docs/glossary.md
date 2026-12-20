@@ -314,7 +314,8 @@ The folders one person's recordings use, in
 Records Manager is launched from that person's shortcut (`--profile
 <INITIALS>`). Under a profile, Start allows only rats whose roster
 `experimenter` is that person, and the Records Manager's daily views show only
-their rats. Always written "experimenter profile", because a plain "profile"
+their rats. It may also set up tracking when the rig opens (ADR-0335).
+Always written "experimenter profile", because a plain "profile"
 on this rig is a Rules shaping profile or a tracker profile. See ADR-0319.
 
 ### Fast view vs. debounced view

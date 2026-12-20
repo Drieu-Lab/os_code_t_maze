@@ -64,7 +64,9 @@ start_records.bat --profile GY    REM the Records Manager with GY's profile
 
 An experimenter profile (`host/experimenter_profiles/<INITIALS>.json`) sets that
 person's folders, and Start then allows only their rats
-([ADR-0319](../docs/decisions/0319-experimenter-profiles.md)).
+([ADR-0319](../docs/decisions/0319-experimenter-profiles.md)). It can also
+set up tracking when the rig opens
+([ADR-0335](../docs/decisions/0335-tracking-startup-per-experimenter.md)).
 
 The console lives on the Programming port because the Native USB port wedges
 ~1030 s after the host opens it (see [ADR-0065](../docs/decisions/0065-console-on-the-programming-port.md)).
@@ -92,6 +94,7 @@ and Tk. Each module's docstring has the details.
 | `maze_state.py` | Tracker position -> observed or held zone, direction and loops (ADR-0025, 0299). |
 | `task_events.py` | Maze state -> task events; recording consumers require their own hub observation for departures and loops (ADR-0026, 0299). |
 | `task_position.py` | Select body or DLC head and check the observation's original grab time against task opening (ADR-0230, 0299). |
+| `tracking_startup.py` | Reads an experimenter profile's optional `tracking_startup` block (tracking, model, DLC-Live, task position) and refuses a bad one with the reason (ADR-0335). |
 | `cue_gate.py` | When the vision-triggered cue turns on and off (ADR-0045). |
 | `task_gate.py` | The gate checks the Rules and Phase 3 tabs share (zone map, tracking, Free Roam) and the one `gated: <reason>` wording (ADR-0264). |
 | `cue_command.py`, `cue_calibration.py` | Which cue stimulus plays, its firmware command, and per-cue volume/frequency calibration. |

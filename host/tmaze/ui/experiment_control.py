@@ -580,6 +580,29 @@ MANUAL_PULSE_MS = 365
 SOLENOID_POLL_MS = 500
 
 
+def run_tracking_startup(tracker_view, profile: str) -> None:
+    """Apply ``profile``'s optional ``tracking_startup`` block to the Tracking
+    tab, or show why it cannot be read (docs/decisions/0335). A profile with
+    no block changes nothing."""
+    from tmaze.core import tracking_startup
+    try:
+        prof = paths.active_experimenter_profile()
+    except paths.ExperimenterProfileError:
+        return                      # the launch check already refused this
+    if prof is None:
+        return
+    try:
+        startup = tracking_startup.parse(prof.tracking_startup, profile)
+    except tracking_startup.TrackingStartupError as e:
+        tracker_view.show_startup_error(profile, str(e))
+        return
+    if startup is not None:
+        try:
+            tracker_view.apply_startup(startup, profile)
+        except Exception as e:
+            tracker_view.show_startup_error(profile, f"{type(e).__name__}: {e}")
+
+
 class LazyClient:
     """The broker client for a panel built before the client exists: each
     call looks it up then."""
@@ -1812,6 +1835,10 @@ def main(argv=None) -> int:
         def config_inputs():
             return gather_config_inputs(camera_ref.get("cam"), tracker, pipeline,
                                         tracker_view_ref.get("tv"))
+
+        def task_position_text():
+            tv = tracker_view_ref.get("tv")
+            return tv.task_position_text() if tv is not None else "Task position: unknown"
         # The Task tab's Procedure list decides what Start records - a
         # Phase 3 Cued, Rules Shaping or Free session - and the Rules tab supplies
         # the latter's event file and reward count (docs/decisions/0245). Both
@@ -1824,6 +1851,7 @@ def main(argv=None) -> int:
             finish_behavior=getattr(behavior_ref.get("behavior"), "finish_phase3", None),
             drain_serial=client.drain_through,
             dispatcher=dispatcher_ref.get("disp"), bar=camera_layout,
+            task_position=(task_position_text if "tv" in tracker_view_ref else None),
             **session_task_wiring(task_ref.get("task")))
         rules = getattr(task_ref.get("task"), "rules", None)
         if rules is not None:
@@ -1861,6 +1889,14 @@ def main(argv=None) -> int:
             messagebox.showwarning(
                 "Experiment Control - settings files", text, parent=root)
     root.after(500, warn_config_problems)
+
+    # The experimenter's optional tracking startup (docs/decisions/0335): run
+    # once the window is up; outcomes show on Setup -> Tracking.
+    def apply_tracking_startup() -> None:
+        tv = tracker_view_ref.get("tv")
+        if tv is not None and profile:
+            run_tracking_startup(tv, profile)
+    root.after(800, apply_tracking_startup)
 
     while True:
         try:

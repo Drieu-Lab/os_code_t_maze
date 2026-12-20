@@ -349,10 +349,25 @@ class TrackerControlView:
             viewcol.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         check = ttk.Frame(viewcol)
         check.pack(side=tk.TOP, fill=tk.X, **pad)
+        # The experimenter's tracking startup, shown only when the profile
+        # asks for one (docs/decisions/0335).
+        self._startup_box = ttk.LabelFrame(viewcol, text="Tracking startup (at launch)")
+        self._startup_var = tk.StringVar(value="")
+        self._startup_lbl = ttk.Label(self._startup_box, textvariable=self._startup_var,
+                                      justify="left", wraplength=700)
+        self._startup_lbl.pack(side=tk.TOP, anchor="w", padx=6, pady=2)
+        tip(self._startup_box, "tracker.startup")
+        self._startup = None              # TrackingStartup being applied
+        self._startup_profile = ""
+        self._startup_notes: dict = {}    # item -> outcome text
+        self._startup_dlc = None          # the DLC client the startup started
+        self._startup_task_pending = False
+        self._startup_saw_lock = False
         # Neither picture expands, so a label is its image plus a thin border
         # and the pair stays centred together.
         images = ttk.Frame(viewcol)
         images.pack(side=tk.TOP, anchor="n")
+        self._images = images
         self._preview = ttk.Label(images, anchor="n")
         self._preview.pack(side=tk.LEFT, anchor="n", **pad)
         self._mask_label = ttk.Label(images, anchor="n", justify="center")
@@ -787,23 +802,40 @@ class TrackerControlView:
         if not path:
             return
         try:
-            before = self._tracker.get_params()
-            self._tracker.load_model(path)
-            self._model_path = path
-            self._remember_paths()
-            m = self._tracker.get_model()
-            self._model_status.set(
-                f"model: {os.path.basename(path)} (n={m.n}, "
-                f"{'cov' if m.coverage_ok else 'thin'}"
-                f"{', ' + m.animal if m.animal else ''})")
-            # load_model restored the model's saved settings; sync the controls.
-            after = self._tracker.get_params()
-            self._refresh_controls(after)
-            self._notify("model", "load", path)
+            m, before, after = self._apply_model(path)
             messagebox.showinfo("Load model",
                                 self._load_model_message(m, before, after))
         except Exception as e:
             messagebox.showerror("Load model", f"{type(e).__name__}: {e}")
+
+    def _apply_model(self, path: str):
+        """Load the appearance model at ``path`` into the tracker; returns the
+        model and the tracker settings before and after (load_model restores
+        the model's saved settings)."""
+        before = self._tracker.get_params()
+        self._tracker.load_model(path)
+        self._model_path = path
+        self._remember_paths()
+        m = self._tracker.get_model()
+        self._model_status.set(
+            f"model: {os.path.basename(path)} (n={m.n}, "
+            f"{'cov' if m.coverage_ok else 'thin'}"
+            f"{', ' + m.animal if m.animal else ''})")
+        after = self._tracker.get_params()
+        self._refresh_controls(after)
+        self._notify("model", "load", path)
+        return m, before, after
+
+    @staticmethod
+    def _model_settings_note(model, before, after) -> str:
+        """One line on what a model load did to the settings (ADR-0027)."""
+        if getattr(model, "acq_params", None) is None:
+            return "no stored settings - your current tuning was kept"
+        changed = [n for n in _MODEL_REAPPLY_FIELDS
+                   if getattr(before, n) != getattr(after, n)]
+        if not changed:
+            return "its settings already matched"
+        return f"restored its settings: {', '.join(changed)} changed"
 
     @staticmethod
     def _load_model_message(model, before, after) -> str:
@@ -1199,19 +1231,26 @@ class TrackerControlView:
         if not want:
             self._stop_dlc("dlc: off")
             return
+        error = self._start_dlc()
+        if error:
+            messagebox.showwarning("DLC-Live head", f"DLC-Live stays off:\n{error}",
+                                   parent=self.frame)
+
+    def _start_dlc(self) -> Optional[str]:
+        """Start the DLC-Live helper; the reason it stays off, or None."""
         try:
             from tmaze.io.dlc_head_client import DlcHeadClient, load_config
             client = DlcHeadClient(load_config())
         except Exception as e:
             self._dlc_var.set(False)
             self._dlc_status.set("dlc: off (settings not loaded)")
-            messagebox.showwarning("DLC-Live head", f"DLC-Live stays off:\n{e}",
-                                   parent=self.frame)
-            return
+            return str(e)
         self._dlc_client = client
         client.start()
         self._tracker.set_dlc_head(client)
+        self._dlc_var.set(True)
         self._dlc_status.set("dlc: starting helper (up to ~2 min)...")
+        return None
 
     def _on_dlc_show(self) -> None:
         self._tracker.set_dlc_head_overlay(self._dlc_show_var.get())
@@ -1282,6 +1321,7 @@ class TrackerControlView:
                                          "the session and recording stop")
                 else:
                     self._set_dlc_task(False)
+            self._poll_startup()
             return
         if client.state == "error":
             err = client.error.splitlines()[0] if client.error else "unknown error"
@@ -1302,6 +1342,163 @@ class TrackerControlView:
             rejected = sel.rejected(now) if on_head else None
             self._dlc_status.set(dlc_status_text(client.stats(now), task,
                                                  client.recording, rejected))
+        self._poll_startup()
+
+    # ------------------------------------------------- tracking startup
+    def apply_startup(self, startup, profile: str) -> None:
+        """Do what the experimenter profile's ``tracking_startup`` asks
+        (docs/decisions/0335): turn tracking on, load the named model, start
+        DLC-Live and, once it is ready and no session or recording has
+        started, put the task on the head. Each step's outcome is shown; a
+        failure is never replaced by another model or method, and nothing
+        captures a background or starts a session."""
+        from tmaze.core import tracking_startup as ts
+        self._startup, self._startup_profile = startup, profile
+        notes = self._startup_notes = {}
+        self._startup_box.pack(side=tk.TOP, fill=tk.X, padx=4, pady=2,
+                               before=self._images)
+        if startup.enable_tracking:
+            if self._camera is None:
+                notes["tracking"] = "failed: no camera"
+            else:
+                try:
+                    self._enable_var.set(True)
+                    self._on_enable()
+                    notes["tracking"] = "on"
+                except Exception as e:
+                    notes["tracking"] = f"failed: {type(e).__name__}: {e}"
+        if startup.model:
+            path = ts.model_path(startup.model, self._opts.model_dir)
+            name = os.path.basename(path)
+            if not os.path.isfile(path):
+                notes["model"] = f"failed: {name} not found in {os.path.dirname(path)}"
+            else:
+                try:
+                    m, before, after = self._apply_model(path)
+                    notes["model"] = (f"{name} loaded (n={m.n}"
+                                      f"{', rat ' + m.animal if m.animal else ''}); "
+                                      f"{self._model_settings_note(m, before, after)}")
+                except Exception as e:
+                    notes["model"] = f"failed: {name}: {type(e).__name__}: {e}"
+        if startup.dlc_live:
+            if self._dlc_client is None:
+                try:
+                    error = self._start_dlc()
+                except Exception as e:
+                    self._stop_dlc("dlc: off")
+                    error = f"{type(e).__name__}: {e}"
+                if error:
+                    notes["dlc"] = f"failed: {error}"
+                else:
+                    self._startup_dlc = self._dlc_client
+            else:
+                self._startup_dlc = self._dlc_client
+        self._startup_task_pending = startup.task_position == ts.TASK_HEAD
+        self._startup_saw_lock = False
+        if self._startup_task_pending and "dlc" in notes:
+            self._startup_task_pending = False
+            notes["task"] = "not applied: DLC-Live did not start"
+        self._poll_startup()
+
+    def show_startup_error(self, profile: str, message: str) -> None:
+        """The profile's ``tracking_startup`` block could not be read: say so,
+        and set nothing up."""
+        self._startup_profile = profile
+        self._startup_var.set(f"{profile}: not applied - {message}")
+        try:
+            self._startup_lbl.configure(foreground="#b00020")
+        except tk.TclError:
+            pass
+        self._startup_box.pack(side=tk.TOP, fill=tk.X, padx=4, pady=2,
+                               before=self._images)
+
+    def _poll_startup(self) -> None:
+        s = self._startup
+        if s is None:
+            return
+        notes = self._startup_notes
+        client = self._startup_dlc
+        if client is not None and "dlc" not in notes:
+            if client.state == "error":
+                err = client.error.splitlines()[0] if client.error else "unknown error"
+                notes["dlc"] = f"failed: {err}"
+            elif client is not self._dlc_client:
+                notes["dlc"] = "switched off by the operator"
+        if self._startup_task_pending:
+            # A session or recording seen at any time since launch keeps the
+            # centre of mass: the head must be ready before the first one.
+            self._startup_saw_lock = self._startup_saw_lock or self._task_locked()
+            if "dlc" in notes:
+                self._startup_task_pending = False
+                notes["task"] = "not applied: DLC-Live is off; the task uses the centre of mass"
+            elif self._startup_saw_lock:
+                self._startup_task_pending = False
+                notes["task"] = ("not applied: a session or recording started before "
+                                 "DLC-Live was ready; tick Use head for task yourself")
+            elif client is not None and client.ready:
+                self._startup_task_pending = False
+                try:
+                    self._dlc_task_var.set(True)
+                    self._on_dlc_task_toggle()
+                    notes["task"] = ("head (CoM fallback)" if self._task_on_head()
+                                     else "not applied: the tracker has no head position")
+                except Exception as e:
+                    notes["task"] = f"failed: {type(e).__name__}: {e}"
+        self._startup_var.set(self._startup_text())
+        failed = any(str(v).startswith(("failed", "not applied")) for v in notes.values())
+        try:
+            self._startup_lbl.configure(foreground="#b00020" if failed else "")
+        except tk.TclError:
+            pass
+
+    def _startup_text(self) -> str:
+        s, notes = self._startup, self._startup_notes
+        lines = [f"{self._startup_profile} asked for: {s.requested_text()}."]
+        if s.enable_tracking:
+            now = "on" if self.tracking_running() else "off"
+            lines.append(f"Tracking: {notes.get('tracking', '')} (now {now})")
+        if s.model:
+            lines.append(f"Model: {notes.get('model', '')}")
+        if s.dlc_live:
+            client = self._startup_dlc
+            state = notes.get("dlc")
+            if state is None:
+                state = ("ready" if client is not None and client.ready
+                         else "loading (up to ~2 min)")
+            lines.append(f"DLC-Live: {state}")
+        if s.task_position == "head":
+            state = notes.get("task")
+            if state is None:
+                state = "waiting for DLC-Live (the task uses the centre of mass until then)"
+            else:
+                now = self._task_position_now()
+                if not state.startswith(now):
+                    state += f" (now {now})"
+            lines.append(f"Task position: {state}")
+        return "\n".join(lines)
+
+    def _task_position_now(self) -> str:
+        if not self.tracking_running():
+            return "tracking off"
+        if self._task_on_head():
+            client = self._dlc_client
+            if client is None or not client.ready:
+                # The head switch stays on until Stop so the rest is logged
+                # as com_fallback, but no head positions arrive.
+                return "centre of mass (DLC-Live stopped)"
+            return "head (CoM fallback)"
+        if self._startup_task_pending:
+            return "centre of mass (head requested, DLC-Live loading)"
+        return "centre of mass"
+
+    def task_position_text(self) -> str:
+        """What the task uses for the rat's position right now, for the
+        Session panel (docs/decisions/0335); marked locked while a session
+        or recording runs."""
+        text = f"Task position: {self._task_position_now()}"
+        if self._task_locked():
+            text += " - locked until Stop"
+        return text
 
     # ------------------------------------------------- background check
     def _update_bg_status(self) -> None:

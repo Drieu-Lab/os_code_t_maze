@@ -186,6 +186,20 @@ class SessionFreeWiringTest(unittest.TestCase):
         self.assertEqual(self.phase3.calls, [])
         self.assertIsNone(self.rules.current_log_path())
 
+    def test_task_position_readout_locks_at_start(self):
+        """ADR-0335: the task's position source is shown before Start and
+        marked locked while the session runs."""
+        self.session._task_position = lambda: "Task position: head (CoM fallback)"
+        self.session._refresh_mode_readout()
+        self.assertEqual(self.session._task_position_var.get(),
+                         "Task position: head (CoM fallback)")
+        self._serial("0,MODE,FREEROAM")
+        self.session._start_session()
+        self.assertTrue(self.session.is_active())
+        self.session._refresh_mode_readout()
+        self.assertEqual(self.session._task_position_var.get(),
+                         "Task position: head (CoM fallback) - locked until Stop")
+
     def test_refused_until_the_rig_reports_free_roam(self):
         for line in (None, "0,MODE,FULLTASK"):         # unknown, then wrong
             if line:

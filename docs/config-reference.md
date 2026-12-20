@@ -403,6 +403,31 @@ ADR-0319): the folders used when the rig or Records Manager is launched with
   back to the shared folders. Edit by hand, commit, and restart from the
   shortcut. Under a profile the **Storage...**, **Browse...** and
   **Archives...** folder controls are locked.
+- `tracking_startup` (optional; ADR-0335): what Experiment Control sets up on
+  Setup → Tracking when it opens under this profile. Every key is optional
+  and off when left out:
+
+  ```json
+  "tracking_startup": {
+    "enable_tracking": true,
+    "model": "animal_ratmodel_261219.npz",
+    "dlc_live": true,
+    "task_position": "head"
+  }
+  ```
+
+  - `enable_tracking`: turn tracking on.
+  - `model`: an appearance model in `host/ratmodels/`, or a full path. If it
+    is missing, the startup says so and loads nothing else.
+  - `dlc_live`: start the DLC-Live head helper.
+  - `task_position`: `"head"` (the DLC head, centre of mass when the head is
+    missing; needs `"dlc_live": true`) or `"com"` (centre of mass, the
+    default). The head is used only if DLC-Live is ready before the first
+    session or recording since launch.
+
+  It never captures a background or starts anything. A bad block (unknown
+  key, wrong type) does not stop the launch: the Tracking tab shows it in red
+  and sets nothing up. Without `--profile`, nothing is applied.
 
 ### Records and sessions
 

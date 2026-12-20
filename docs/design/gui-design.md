@@ -267,6 +267,13 @@ the same as a missing head position in one frame. Never silently substitute
 a model or change the planned tracking method. Show the task position
 choice before it locks at Start.
 
+- **Decided 2026-12-20** ([ADR-0335](../decisions/0335-tracking-startup-per-experimenter.md),
+  proposed): an optional `tracking_startup` block in each experimenter
+  profile, hand-edited, applied automatically when the rig opens under that
+  profile. Setup → Tracking shows each step's state; the Session panel shows
+  the task's position source and marks it locked from Start to Stop. No
+  Start confirmation dialog.
+
 - Leave background capture to the operator. Support enabling tracking
   first. Show the camera and tracking mask side by side after capture,
   with *Recapture background* beside them. A capture request is not a

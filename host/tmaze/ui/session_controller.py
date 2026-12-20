@@ -332,7 +332,8 @@ class SessionControlView:
                  confirm: Optional[Callable[[str, str], bool]] = None,
                  bar: bool = False,
                  procedure_problem: Optional[Callable[[], Optional[str]]] = None,
-                 session_ended: Optional[Callable[[], None]] = None):
+                 session_ended: Optional[Callable[[], None]] = None,
+                 task_position: Optional[Callable[[], str]] = None):
         self._parent = parent
         # The camera-led Rig view arranges this panel as its bottom action bar
         # (docs/decisions/0330); same widgets and callbacks, other grid cells.
@@ -354,6 +355,11 @@ class SessionControlView:
         # choice once a session has stopped. Without them, no such check.
         self._procedure_problem = procedure_problem
         self._session_ended = session_ended
+        # What the task uses for the rat's position (head or centre of mass),
+        # shown beside Stage so it is seen before Start locks it
+        # (docs/decisions/0335). None = no readout.
+        self._task_position = task_position
+        self._task_position_var = tk.StringVar(value="")
         self._start_blocked = False
         self._confirm = confirm
         self._drain_serial = drain_serial
@@ -1233,6 +1239,16 @@ class SessionControlView:
                     + recording_choices.mode_suffix(self._display_choices()))
             if self._mode_var.get() != text:
                 self._mode_var.set(text)
+            if self._task_position is not None:
+                try:
+                    pos = self._task_position()
+                except Exception:
+                    pos = "Task position: unknown"
+                if ((self._active or self.is_stopping())
+                        and not pos.endswith(" - locked until Stop")):
+                    pos += " - locked until Stop"
+                if self._task_position_var.get() != pos:
+                    self._task_position_var.set(pos)
             if not self._active:
                 stage = "" if unchosen else self._derive_stage(mode)
                 if self._stage_var.get() != stage:
@@ -1623,6 +1639,11 @@ class SessionControlView:
         ttk.Combobox(meta, textvariable=self._stage_override_var,
                      values=STAGE_OVERRIDE_CHOICES, width=11).pack(
             side="left", padx=(2, 0))
+        if self._task_position is not None:
+            pos_lbl = ttk.Label(meta, textvariable=self._task_position_var,
+                                font=("TkDefaultFont", 8, "bold"))
+            pos_lbl.pack(side="left", padx=(12, 0))
+            tip(pos_lbl, "session.task_position")
 
         # Free-space readout for the recordings drive + a Storage... popup to
         # change where bundles are saved and the low-space warning threshold. Kept

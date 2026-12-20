@@ -12,7 +12,9 @@
   `host/tmaze/core/records/daily_water.py` (`correction_session_missing`),
   `host/tmaze/core/records/today_water.py`, `host/start_rig.bat`, `host/start_records.bat` (new), `host/dev_preflight.ps1`
 - **Supersedes / Superseded by:** — (extends 0088, 0113, 0156, 0313 and the roster
-  schema line 0075 → 0161 → 0186 → 0191 → 0242)
+  schema line 0075 → 0161 → 0186 → 0191 → 0242); partly superseded by
+  [0335](0335-tracking-startup-per-experimenter.md) (a profile may also hold
+  a `tracking_startup` block)
 
 ## Context
 

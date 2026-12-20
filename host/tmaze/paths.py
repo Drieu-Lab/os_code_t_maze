@@ -281,11 +281,17 @@ class ExperimenterProfile:
     and read-only ``archives``."""
 
     def __init__(self, name: str, recordings_base: str,
-                 scan_primary: Optional[str], archives: list[str]) -> None:
+                 scan_primary: Optional[str], archives: list[str],
+                 tracking_startup=None) -> None:
         self.name = name
         self.recordings_base = recordings_base
         self.scan_primary = scan_primary
         self.archives = list(archives)
+        # The optional "tracking_startup" block as written, read by Experiment
+        # Control (tmaze.core.tracking_startup, docs/decisions/0335). Not
+        # checked here: a bad block is reported in the Tracking tab and never
+        # changes the profile's folders.
+        self.tracking_startup = tracking_startup
 
     def folders(self) -> list[tuple[str, str]]:
         """Every folder the profile names, as ``(role, path)`` pairs."""
@@ -357,7 +363,8 @@ def load_experimenter_profile(name: str,
                         required=True),
         _profile_folder(raw.get("scan_primary"), "scan_primary", name,
                         required=False),
-        [_profile_folder(a, "archives", name, required=True) for a in archives])
+        [_profile_folder(a, "archives", name, required=True) for a in archives],
+        raw.get("tracking_startup"))
 
 
 # One load per process, so an edit to a profile file applies at the next

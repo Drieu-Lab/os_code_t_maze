@@ -1,5 +1,11 @@
 {
   "recordings_base": "C:\\Users\\Celine\\Documents\\t-maze_recordings",
   "scan_primary": null,
-  "archives": ["Z:\\Ravi\\phase3_recordings"]
+  "archives": ["Z:\\Ravi\\phase3_recordings"],
+  "tracking_startup": {
+    "enable_tracking": true,
+    "model": "animal_ratmodel_261219.npz",
+    "dlc_live": true,
+    "task_position": "head"
+  }
 }

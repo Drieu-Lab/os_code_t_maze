@@ -162,6 +162,11 @@ TIPS: Dict[str, Entry] = {
     "quit.rig": "Close every window started by start_rig.bat (broker, logger, "
                 "lick tuner, this GUI); stops recording and frees the serial "
                 "port and camera.",
+    "session.task_position": "What the task uses for the rat's "
+                             "position: the DLC-Live head (centre of mass when "
+                             "the head is missing) or the centre of mass. Set "
+                             "it in Setup -> Tracking before Start; it is "
+                             "locked until Stop.",
     "session.mark": "Stamp an empty, timestamped note now (same as "
                     "Ctrl+Shift+N). During a cued session it also records "
                     "the trial in progress. Describe it later in Notes...; editing "
@@ -227,6 +232,10 @@ TIPS: Dict[str, Entry] = {
                        "(tracking must be on). Take the rat out first; after "
                        "cleaning, wait for the floor to dry and recapture if "
                        "the mask shows bright patches where nothing moved.",
+    "tracker.startup": "What your experimenter profile's tracking_startup "
+                       "asked for and what actually happened. A failed step "
+                       "is never replaced by another model or method; it "
+                       "never captures a background or starts a session.",
     "tracker.bg_status": "Requested means waiting for a frame; captured gives "
                          "the time. A capture is not a quality check: look at "
                          "the mask beside the camera. The background lasts "
