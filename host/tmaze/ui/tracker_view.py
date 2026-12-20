@@ -12,12 +12,13 @@ result, following the same module contract as the other tabs:
 
 What it offers:
   - Enable tracking (drives CameraView.enable_tracking; off by default).
-  - Grab background (empty-rig reference) and a live state/confidence readout.
+  - Grab / Recapture background (empty-rig reference) above the camera, with
+    a status that tells a request from a capture, and a live readout.
   - Register the rat: accumulate the colour+size+shape appearance model over a
     window of frames; optional online enrichment while tracking.
   - Tuning sliders (threshold, min area, blur, gate, accept score, coast frames).
-  - Optional binary-mask view (stacked under the live preview) with the
-    currently tracked blob filled green.
+  - Optional binary-mask view beside the live preview, at the same scale and
+    with a linked cursor, the tracked blob filled green (docs/decisions/0334).
   - Save/Load the appearance model (.npz, per animal) and the maze ROI polygon
     (host/roi_polygon.json), the latter drawn back on the camera preview.
   - Define the ROI by clicking a captured still frame (precise, and the moving
@@ -85,11 +86,68 @@ def dlc_status_text(stats: dict, task, recording: bool, rejected=None) -> str:
                       task.total if task is not None else None, "mean", n("total"))
     return "\n".join((head, recent, total))
 
+
+CURSOR_BGR = (0, 215, 255)      # linked cursor on the camera and the mask (amber)
+
+
+def _age(seconds: float) -> str:
+    if seconds < 60:
+        return "just now"
+    if seconds < 120 * 60:
+        return f"{int(seconds // 60)} min ago"
+    return f"{int(seconds // 3600)} h ago"
+
+
+def _clock(t: float, now: float) -> str:
+    same_day = time.strftime("%Y-%m-%d", time.localtime(t)) == \
+        time.strftime("%Y-%m-%d", time.localtime(now))
+    return time.strftime("%H:%M:%S" if same_day else "%Y-%m-%d %H:%M", time.localtime(t))
+
+
+def background_text(status, now: float, tracking: bool) -> str:
+    """The background status beside Grab/Recapture background: a request is
+    not a capture, and a capture is not a quality check (docs/decisions/0334).
+    ``status`` is ``RatTracker.background_status()``."""
+    have = status.captured_at is not None
+    if status.pending:
+        text = "Capture requested - waiting for a camera frame"
+        if not tracking:
+            text += " (turn on Enable tracking)"
+        if have:
+            text += f"; still using the {_clock(status.captured_at, now)} background"
+        return text + "."
+    if not have:
+        return "Background: none. Grab one with the maze empty."
+    return (f"Background captured {_clock(status.captured_at, now)} "
+            f"({_age(max(0.0, now - status.captured_at))}). "
+            "Check the mask with the maze empty.")
+
+
+def label_to_norm(x: int, y: int, label_w: int, label_h: int, img_w: int, img_h: int,
+                  anchor_top: bool = False) -> Optional[tuple]:
+    """Mouse position on a Label showing an image (centred horizontally, and
+    vertically unless ``anchor_top``) as 0..1 of the image, or None off it.
+    With ``anchor_top`` the label's border is taken as equal on every side,
+    which holds for a label that does not expand."""
+    if img_w <= 0 or img_h <= 0:
+        return None
+    ox = (label_w - img_w) / 2.0
+    oy = ox if anchor_top else (label_h - img_h) / 2.0
+    nx, ny = (x - ox) / img_w, (y - oy) / img_h
+    if not (0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0):
+        return None
+    return (nx, ny)
+
 # Shared tracking-overlay drawing (so this preview matches the camera tab's).
 try:
     from tmaze.vision.tracker import draw_overlay as _draw_overlay  # noqa: E402
 except Exception:  # pragma: no cover
     _draw_overlay = None  # type: ignore
+
+try:
+    from tmaze.vision.tracker import STATE_REF_MISMATCH as _STATE_REF_MISMATCH  # noqa: E402
+except Exception:  # pragma: no cover
+    _STATE_REF_MISMATCH = "REF_MISMATCH"  # type: ignore
 
 # Canonical fixed landmark set (reward wells + body-sensor beams). Guarded so a
 # missing tracker core doesn't break this module's import.
@@ -281,15 +339,31 @@ class TrackerControlView:
         content.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         controls = ttk.Frame(content)
         controls.pack(side=tk.LEFT, fill=tk.Y, anchor="n")
-        # Right column: live camera preview on top, colorized mask stacked below.
+        # Right column: the background check (capture button + status) above
+        # the live camera and its mask, side by side at one scale so a bright
+        # patch in the mask can be found in the picture (docs/decisions/0334).
         hide = self._opts.hide
         viewcol = ttk.Frame(content)
+        self._viewcol = viewcol
         if self._opts.show_preview:
             viewcol.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self._preview = ttk.Label(viewcol, anchor="center")
-        self._preview.pack(side=tk.TOP, fill=tk.BOTH, expand=True, **pad)
-        self._mask_label = ttk.Label(viewcol, anchor="center")
-        self._mask_label.pack(side=tk.TOP, anchor="center", **pad)
+        check = ttk.Frame(viewcol)
+        check.pack(side=tk.TOP, fill=tk.X, **pad)
+        # Neither picture expands, so a label is its image plus a thin border
+        # and the pair stays centred together.
+        images = ttk.Frame(viewcol)
+        images.pack(side=tk.TOP, anchor="n")
+        self._preview = ttk.Label(images, anchor="n")
+        self._preview.pack(side=tk.LEFT, anchor="n", **pad)
+        self._mask_label = ttk.Label(images, anchor="n", justify="center")
+        self._mask_label.pack(side=tk.LEFT, anchor="n", **pad)
+        self._mask_note: Optional[tuple] = None      # (text, size) on show
+        self._cursor_norm: Optional[tuple] = None   # linked cursor, 0..1 of the image
+        self._preview_size = (0, 0)
+        self._mask_size = (0, 0)
+        for label, size in ((self._preview, "_preview_size"), (self._mask_label, "_mask_size")):
+            label.bind("<Motion>", lambda e, lb=label, sz=size: self._on_cursor(e, lb, sz))
+            label.bind("<Leave>", lambda _e: self._set_cursor(None))
 
         # Enable + background.
         top = ttk.Frame(controls)
@@ -303,16 +377,21 @@ class TrackerControlView:
         if self._camera is None:
             cb.configure(state=tk.DISABLED)
             self._enable_var.set(False)
-        grab_bg_btn = ttk.Button(top, text="Grab background", command=self._grab_bg)
+        bg_row = check if self._opts.show_preview else top
+        self._grab_bg_btn = ttk.Button(bg_row, text="Grab background", command=self._grab_bg)
         if HIDE_GRAB_BG not in hide:
-            grab_bg_btn.pack(side=tk.LEFT, padx=(12, 2))
-        tip(grab_bg_btn, "tracker.grab_bg")
+            self._grab_bg_btn.pack(side=tk.LEFT, padx=(0 if bg_row is check else 12, 2))
+        tip(self._grab_bg_btn, "tracker.grab_bg")
         save_bg_btn = ttk.Button(top, text="Save background...",
                                  command=self._save_background)
-        save_bg_btn.pack(side=tk.LEFT, padx=2)
+        save_bg_btn.pack(side=tk.LEFT, padx=(12, 2))
         tip(save_bg_btn, "tracker.save_bg")
-        self._bg_status = tk.StringVar(value="reference: none")
-        ttk.Label(top, textvariable=self._bg_status).pack(side=tk.LEFT, padx=4)
+        self._bg_status = tk.StringVar(value="Background: none")
+        bg_lbl = ttk.Label(bg_row, textvariable=self._bg_status, justify="left",
+                           wraplength=520)
+        bg_lbl.pack(side=tk.LEFT, padx=6)
+        tip(bg_lbl, "tracker.bg_status")
+        self._bg_seen_seq = 0
 
         # Registration + enrichment.
         reg = ttk.LabelFrame(controls, text="Appearance model")
@@ -597,7 +676,7 @@ class TrackerControlView:
 
     def _grab_bg(self) -> None:
         self._tracker.grab_background()
-        self._bg_status.set("reference: requested")
+        self._update_bg_status()
 
     def _save_background(self) -> None:
         """Save the full-res colour empty-rig frame for offline tuning (ADR-0020)."""
@@ -1224,23 +1303,125 @@ class TrackerControlView:
             self._dlc_status.set(dlc_status_text(client.stats(now), task,
                                                  client.recording, rejected))
 
+    # ------------------------------------------------- background check
+    def _update_bg_status(self) -> None:
+        """The capture button, its status and, after a new capture, the mask
+        beside the camera (docs/decisions/0334)."""
+        tr = self._tracker
+        try:
+            st = tr.background_status()
+        except Exception:
+            return
+        tracking = self.tracking_running()
+        if not self._opts.show_preview:
+            # The workbench installs its background from a file or a median.
+            self._bg_status.set("Background: requested" if st.pending else
+                                "Background: set" if st.captured_at is not None
+                                else "Background: none")
+            return
+        self._bg_status.set(background_text(st, time.time(), tracking))
+        self._grab_bg_btn.configure(
+            text="Recapture background" if st.captured_at is not None else "Grab background")
+        if st.seq != self._bg_seen_seq:
+            self._bg_seen_seq = st.seq
+            if not self._show_mask_var.get():
+                self._show_mask_var.set(True)
+                self._on_show_mask()
+        if self._show_mask_var.get():
+            if not tracking:
+                self._show_mask_note("The mask appears here\nwhile tracking is on.")
+            elif st.captured_at is None:
+                self._show_mask_note("No background yet:\ngrab one with the maze empty.")
+        self._fit_preview()
+
+    def _show_mask_note(self, text: str) -> None:
+        """Say why there is no mask, in a box the size of the camera picture,
+        so the column keeps its width (docs/decisions/0334)."""
+        w, h = self._preview_size
+        key = (text, (w, h))
+        if self._mask_note == key:
+            return
+        self._mask_note = key
+        self._mask_size = (0, 0)
+        if w <= 0 or h <= 0 or np is None or cv2 is None:
+            self._photo_mask = None
+            self._mask_label.configure(image="", text=text)
+            return
+        try:
+            img = np.full((h, w, 3), 40, np.uint8)
+            lines = text.split("\n")
+            for i, line in enumerate(lines):
+                (tw, th), _ = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+                y = h // 2 + int((i - (len(lines) - 1) / 2) * (th + 10))
+                cv2.putText(img, line, ((w - tw) // 2, y), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.5, (220, 220, 220), 1, cv2.LINE_AA)
+            self._photo_mask = ImageTk.PhotoImage(Image.fromarray(img))
+            self._mask_label.configure(image=self._photo_mask, text=text)
+        except Exception:
+            self._photo_mask = None
+            self._mask_label.configure(image="", text=text)
+
+    def _fit_preview(self) -> None:
+        """Half the column each when the mask is shown, so both fit at one scale."""
+        loop = getattr(self, "_preview_loop", None)
+        if loop is None:
+            return
+        width = PREVIEW_MAX_W
+        if self._show_mask_var.get():
+            try:
+                avail = self._viewcol.winfo_width()
+            except tk.TclError:
+                avail = 0
+            if avail > 1:
+                width = max(160, min(PREVIEW_MAX_W, (avail - 24) // 2))
+        loop.set_max_w(width)
+
+    def _on_cursor(self, event, label, size_attr) -> None:
+        img_w, img_h = getattr(self, size_attr)
+        self._set_cursor(label_to_norm(event.x, event.y, label.winfo_width(),
+                                       label.winfo_height(), img_w, img_h,
+                                       anchor_top=True))
+
+    def _set_cursor(self, norm) -> None:
+        self._cursor_norm = norm
+
+    def _draw_cursor(self, img) -> None:
+        if self._cursor_norm is None or cv2 is None:
+            return
+        h, w = img.shape[:2]
+        x, y = int(self._cursor_norm[0] * w), int(self._cursor_norm[1] * h)
+        cv2.drawMarker(img, (x, y), CURSOR_BGR, cv2.MARKER_CROSS, 18, 1)
+
     # --------------------------------------------------------- poll loop
     def _on_show_mask(self) -> None:
         if not self._show_mask_var.get():
-            self._mask_label.configure(image="")
+            self._mask_label.configure(image="", text="")
             self._photo_mask = None
+            self._mask_size = (0, 0)
+            self._mask_note = None
+        self._fit_preview()
 
     def _draw_preview(self, disp, scale: float) -> None:
         """Overlay for the shared preview loop: tracker overlay + optional mask.
 
         The mask render needs the same per-frame ``result`` as the overlay, so it
         lives here (it targets the separate mask label, so drawing it during the
-        preview draw callback doesn't affect the preview image)."""
+        preview draw callback doesn't affect the preview image). The mask is
+        drawn at the preview's displayed width so the two line up."""
         result = self._tracker.snapshot_result() if self.tracking_running() else None
         if _draw_overlay is not None:
             _draw_overlay(disp, scale, self._tracker, result)
-        if self._show_mask_var.get() and result is not None and result.mask is not None:
-            self._render_mask(result.mask, result.chosen_contour)
+        h, w = disp.shape[:2]
+        self._preview_size = (w, h)
+        if self._show_mask_var.get() and result is not None:
+            if result.mask is not None:
+                self._render_mask(result.mask, result.chosen_contour, width=w)
+            elif result.state == _STATE_REF_MISMATCH:
+                self._show_mask_note("The background does not match\n"
+                                     "the camera picture: recapture.")
+            elif self._tracker.has_reference():
+                self._show_mask_note("Waiting for a mask...")
+        self._draw_cursor(disp)
 
     def _schedule_poll(self) -> None:
         if self._closed:
@@ -1254,7 +1435,7 @@ class TrackerControlView:
         tr = self._tracker
         if tr is None:
             return
-        self._bg_status.set("reference: set" if tr.has_reference() else "reference: none")
+        self._update_bg_status()
 
         registering, acc, target = tr.registration_status()
         self._reg_btn.configure(text=("Finalize register" if registering else "Register rat"))
@@ -1296,23 +1477,27 @@ class TrackerControlView:
         if self._log_writer is not None and result is not None:
             self._write_log_row(result)
 
-    def _render_mask(self, mask, contour=None) -> None:
+    def _render_mask(self, mask, contour=None, width: Optional[int] = None) -> None:
         """Show the binary mask (white blobs) with the tracked blob filled green.
 
         `mask` and `contour` are both at processing resolution, so the contour
-        aligns with the mask pixels before any display scaling.
+        aligns with the mask pixels before any display scaling. ``width`` is
+        the preview's displayed width (default MASK_VIEW_W).
         """
         try:
             bgr = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
             if contour is not None:
                 cv2.drawContours(bgr, [contour], -1, (0, 255, 0), thickness=cv2.FILLED)
             h, w = bgr.shape[:2]
-            scale = MASK_VIEW_W / float(w) if w else 1.0
+            scale = (width or MASK_VIEW_W) / float(w) if w else 1.0
             dw, dh = max(1, int(w * scale)), max(1, int(h * scale))
             bgr = cv2.resize(bgr, (dw, dh), interpolation=cv2.INTER_NEAREST)
+            self._draw_cursor(bgr)
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             self._photo_mask = ImageTk.PhotoImage(Image.fromarray(rgb))
-            self._mask_label.configure(image=self._photo_mask)
+            self._mask_label.configure(image=self._photo_mask, text="")
+            self._mask_size = (dw, dh)
+            self._mask_note = None
         except Exception:
             pass
 

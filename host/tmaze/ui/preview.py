@@ -104,6 +104,10 @@ class PreviewLoop:
         """Kick off the loop; it re-arms itself until ``is_closed`` is True."""
         self._schedule()
 
+    def set_max_w(self, max_w: int) -> None:
+        """Change the display width cap from the next frame on."""
+        self._max_w = max(1, int(max_w))
+
     def _schedule(self) -> None:
         if self._is_closed():
             return

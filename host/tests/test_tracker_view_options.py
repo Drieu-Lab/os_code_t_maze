@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import tkinter as tk
 import unittest
 from dataclasses import replace
@@ -26,8 +27,10 @@ from unittest import mock
 from tmaze.core.head_filter import OK, HeadSample
 
 try:
+    import cv2
     import numpy as np
     from tmaze.ui import tracker_view as TV
+    from tmaze.vision import tracker as TV_TRACKER
     from tmaze.vision.tracker import HEAD_COLOR, RatTracker, TrackResult, draw_overlay
     _DEPS = TV.TrackerControlView._missing_dependency() is None
 except Exception:  # pragma: no cover
@@ -351,11 +354,158 @@ class TestTrackerTabOptions(unittest.TestCase):
         v._poll_dlc()
         self.assertFalse(v._task_on_head())
 
+    def test_a_request_is_not_a_capture(self):
+        """ADR-0334: Grab background only asks for the next processed frame;
+        the status and button change when the capture really happens, and the
+        mask then shows beside the camera."""
+        v, tr = self._view()
+        v._preview_loop = mock.Mock()           # the test view has no live loop
+        self.assertIn("Background: none", v._bg_status.get())
+        v._grab_bg()
+        self.assertIn("Capture requested", v._bg_status.get())
+        self.assertIn("turn on Enable tracking", v._bg_status.get())
+        self.assertEqual(str(v._grab_bg_btn.cget("text")), "Grab background")
+        self.assertFalse(v._show_mask_var.get())
+        frame = np.zeros((48, 64, 3), np.uint8)
+        tr.process(frame)                       # what the camera thread does
+        v._poll()
+        self.assertTrue(v._bg_status.get().startswith("Background captured "))
+        self.assertIn("Check the mask with the maze empty", v._bg_status.get())
+        self.assertEqual(str(v._grab_bg_btn.cget("text")), "Recapture background")
+        self.assertTrue(v._show_mask_var.get())
+        self.assertIn("while tracking is on", str(v._mask_label.cget("text")))
+        # A recapture request keeps naming the background still in use.
+        v._grab_bg()
+        self.assertIn("still using the", v._bg_status.get())
+        v._show_mask_var.set(False)             # the operator hides it again
+        v._on_show_mask()
+        v._poll()
+        self.assertFalse(v._show_mask_var.get())   # only a new capture reopens it
+        tr.process(frame)
+        v._poll()
+        self.assertTrue(v._show_mask_var.get())
+
+    def test_no_stale_mask_under_a_captured_status(self):
+        v, tr = self._view()
+        v._preview_loop = mock.Mock()
+        v._show_mask_var.set(True)
+        disp = np.zeros((120, 160, 3), np.uint8)
+        good = TrackResult(False, "ACQUIRING")
+        good.mask = np.zeros((48, 64), np.uint8)
+        bad = TrackResult(False, TV_TRACKER.STATE_REF_MISMATCH)
+        with mock.patch.object(v, "tracking_running", return_value=True), \
+                mock.patch.object(tr, "snapshot_result", return_value=good):
+            v._draw_preview(disp, 1.0)
+        self.assertEqual(v._mask_size, (160, 120))      # the preview's width
+        self.assertEqual(str(v._mask_label.cget("text")), "")
+        with mock.patch.object(v, "tracking_running", return_value=True), \
+                mock.patch.object(tr, "snapshot_result", return_value=bad):
+            v._draw_preview(disp, 1.0)
+        self.assertIn("does not match", str(v._mask_label.cget("text")))
+        self.assertEqual(v._mask_size, (0, 0))
+        self.assertEqual(v._photo_mask.width(), 160)    # the note keeps the width
+
+    def test_workbench_status_is_neutral(self):
+        v, tr = self._view(WORKBENCH)
+        self.assertEqual(v._bg_status.get(), "Background: none")
+        tr.grab_background()
+        tr.process(np.zeros((48, 64, 3), np.uint8))
+        v._poll()
+        self.assertEqual(v._bg_status.get(), "Background: set")
+        self.assertFalse(v._show_mask_var.get())
+
+    def test_mask_and_camera_share_one_width(self):
+        v, tr = self._view()
+        loop = v._preview_loop = mock.Mock()
+        with mock.patch.object(v._viewcol, "winfo_width", return_value=1000):
+            v._show_mask_var.set(True)
+            v._on_show_mask()
+            loop.set_max_w.assert_called_with(488)
+            v._show_mask_var.set(False)
+            v._on_show_mask()
+            loop.set_max_w.assert_called_with(TV.PREVIEW_MAX_W)
+        mask = np.zeros((48, 64), np.uint8)
+        v._render_mask(mask, width=320)
+        self.assertEqual(v._mask_size, (320, 240))
+
     def test_show_on_preview_drives_the_tracker(self):
         v, tr = self._view()
         v._head_show_var.set(False)
         v._on_head_show()
         self.assertFalse(tr.head_overlay())
+
+
+@unittest.skipUnless(_DEPS, "needs numpy, OpenCV")
+class TestBackgroundCheck(unittest.TestCase):
+    NOW = 1_800_000_000.0
+
+    def text(self, pending, at, seq=1, tracking=True):
+        from tmaze.vision.tracker import BackgroundStatus
+        return TV.background_text(BackgroundStatus(pending, at, seq), self.NOW, tracking)
+
+    def test_wording(self):
+        clock = time.strftime("%H:%M:%S", time.localtime(self.NOW - 300))
+        self.assertEqual(self.text(False, None, 0),
+                         "Background: none. Grab one with the maze empty.")
+        self.assertEqual(self.text(False, self.NOW - 300),
+                         f"Background captured {clock} (5 min ago). "
+                         "Check the mask with the maze empty.")
+        self.assertIn("(just now)", self.text(False, self.NOW - 5))
+        self.assertIn("(3 h ago)", self.text(False, self.NOW - 3 * 3600 - 10))
+        self.assertEqual(self.text(True, None, 0, tracking=True),
+                         "Capture requested - waiting for a camera frame.")
+        self.assertIn(f"still using the {clock} background",
+                      self.text(True, self.NOW - 300, tracking=False))
+
+    def test_another_day_shows_the_date(self):
+        day_before = self.NOW - 26 * 3600
+        self.assertIn(time.strftime("%Y-%m-%d", time.localtime(day_before)),
+                      self.text(False, day_before))
+
+    def test_tracker_records_completed_captures(self):
+        tr = RatTracker()
+        st = tr.background_status()
+        self.assertEqual((st.pending, st.captured_at, st.seq), (False, None, 0))
+        tr.grab_background()
+        self.assertTrue(tr.background_status().pending)
+        tr.process(np.zeros((48, 64, 3), np.uint8))
+        st = tr.background_status()
+        self.assertFalse(st.pending)
+        self.assertIsNotNone(st.captured_at)
+        self.assertEqual(st.seq, 1)
+        tr.clear_background()
+        st = tr.background_status()
+        self.assertIsNone(st.captured_at)
+        self.assertEqual(st.seq, 1)
+
+    def test_label_to_norm(self):
+        # A non-expanding label: the image plus a 2 px border on every side.
+        self.assertEqual(TV.label_to_norm(22, 12, 44, 24, 40, 20, anchor_top=True),
+                         (0.5, 0.5))
+        self.assertEqual(TV.label_to_norm(60, 50, 120, 100, 40, 20), (0.5, 0.5))
+        self.assertIsNone(TV.label_to_norm(1, 1, 44, 24, 40, 20, anchor_top=True))
+        self.assertIsNone(TV.label_to_norm(5, 5, 10, 10, 0, 0))
+
+    def test_a_width_change_drops_the_capture_time(self):
+        tr = RatTracker()
+        tr.grab_background()
+        tr.process(np.zeros((48, 64, 3), np.uint8))
+        tr.update_params(proc_max_w=tr.get_params().proc_max_w // 2)
+        self.assertIsNone(tr.background_status().captured_at)
+
+    def test_pending_until_the_reference_is_stored(self):
+        tr = RatTracker()
+        tr.grab_background()
+        seen = []
+        real = cv2.cvtColor
+
+        def spy(*a, **k):                 # runs between the two locked blocks
+            seen.append(tr.background_status().pending)
+            return real(*a, **k)
+        with mock.patch.object(TV_TRACKER.cv2, "cvtColor", side_effect=spy):
+            tr.process(np.zeros((48, 64, 3), np.uint8))
+        self.assertTrue(seen and seen[0])
+        self.assertFalse(tr.background_status().pending)
 
 
 @unittest.skipUnless(_DEPS, "needs numpy, OpenCV")

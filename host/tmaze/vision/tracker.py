@@ -778,6 +778,14 @@ def track_row(result: Optional[TrackResult]) -> tuple:
             int(result.blocker_detected), bcx, bcy)
 
 
+@dataclass(frozen=True)
+class BackgroundStatus:
+    """``RatTracker.background_status()``: a grab request is not a capture."""
+    pending: bool                     # a grab waits for the next processed frame
+    captured_at: Optional[float]      # time.time() of the current reference, or None
+    seq: int                          # captures completed so far
+
+
 class RatTracker:
     """Classic-CV single-rat position tracker (Phase 3)."""
 
@@ -796,6 +804,11 @@ class RatTracker:
         # proc_max_w/blur, unlike the gray proc reference). See docs/decisions/0020.
         self._reference_full: Optional["np.ndarray"] = None
         self._grab_ref_pending = False
+        # When the current reference was captured (wall clock) and how many
+        # captures have completed, so a request can be told from a capture
+        # (docs/decisions/0334).
+        self._reference_at: Optional[float] = None
+        self._reference_seq = 0
         self._roi_norm: Optional[List[Tuple[float, float]]] = None
         self._roi_cache: Optional[Tuple[tuple, Tuple[int, int], "np.ndarray"]] = None
         # Landmark annotations (normalized image-space points; see ADR-0018).
@@ -866,6 +879,7 @@ class RatTracker:
             new = replace(self._params, **kwargs)
             if new.proc_max_w != self._params.proc_max_w:
                 self._reference = None          # reference is proc-resolution
+                self._reference_at = None
                 self._roi_cache = None
                 self._blocker_footprint = None  # footprint is proc-resolution too
                 self._blocker_last = None
@@ -885,12 +899,22 @@ class RatTracker:
         with self._lock:
             self._reference = None
             self._reference_full = None
+            self._reference_at = None
             self._blocker_footprint = None
             self._blocker_last = None
 
     def has_reference(self) -> bool:
         with self._lock:
             return self._reference is not None
+
+    def background_status(self) -> "BackgroundStatus":
+        """Whether a grab is still waiting for a frame, when the current
+        reference was captured (None = no reference) and how many captures have
+        completed since the tracker was made."""
+        with self._lock:
+            return BackgroundStatus(self._grab_ref_pending,
+                                    self._reference_at if self._reference is not None else None,
+                                    self._reference_seq)
 
     def get_background_image(self):
         """Full-resolution COLOUR empty-rig frame from the last grab (or None).
@@ -1247,8 +1271,9 @@ class RatTracker:
         """Detect + track the rat in one BGR frame; return a TrackResult."""
         with self._lock:
             params = replace(self._params)
+            # Cleared where the reference is stored, so the request reads as
+            # pending until the capture has really happened.
             grab_ref = self._grab_ref_pending
-            self._grab_ref_pending = False
             reference = self._reference
             roi_norm = self._roi_norm
             model = self._model
@@ -1306,6 +1331,9 @@ class RatTracker:
                 # Keep the full-res colour frame too, for saving the background
                 # (see docs/decisions/0020 + get_background_image()).
                 self._reference_full = frame_bgr.copy()
+                self._reference_at = time.time()
+                self._reference_seq += 1
+                self._grab_ref_pending = False
             reference = gray
 
         def to_full(pt: Tuple[float, float]) -> Tuple[float, float]:

@@ -163,6 +163,7 @@ criteria).
 | [FW-0117](#fw-0117-offline-tools-for-sessions-with-several-video-segments) | Offline tools (clock fit, re-tracking, DLC, frame picking, head-point tools, workbench) for sessions with several video segments; they refuse such sessions today (ADR-0314) | `tools/sync_fit.py`, `core/offline_track.py`, `tools/dlc_offline.py`, `ui/offline_workbench.py` | Proposed |
 | [FW-0118](#fw-0118-record-faults-as-structured-data-in-the-manifest) | Faults and automatic pauses as a structured list in the manifest instead of notes only | `ui/session_controller.py`, `core/session/session_log.py` | Proposed |
 | [FW-0119](#fw-0119-match-daily-rows-under-every-roster-name-in-trends-and-weight-prefill) | Match daily rows under every roster name in the dashboard trends, weight checks and the Start weight prefill | `core/records/dashboard.py`, `ui/records_manager.py`, `ui/session_controller.py` | Proposed |
+| [FW-0121](#fw-0121-keep-the-saved-background-and-blur-consistent-with-the-reference) | Keep Save background and the Blur setting consistent with the tracker's reference | `vision/tracker.py` (`update_params`) | Proposed |
 
 ## Entries
 
@@ -5082,6 +5083,41 @@ thresholds themselves are unchanged.
 disagree.
 
 **ADR needed?** Yes, extending ADR-0321.
+
+### FW-0121: Keep the saved background and Blur consistent with the reference
+
+- **Status:** Proposed
+- **Date added:** 2026-12-20
+- **Author / Agent:** Agent (Cursor) on behalf of Ravi (RJ)
+- **Area / modules:** `host/tmaze/vision/tracker.py` (`update_params`,
+  `get_background_image`, `process`), `host/tmaze/ui/tracker_view.py`
+- **Related ADRs:** [ADR-0020](decisions/0020-save-background-image-with-recordings.md),
+  [ADR-0027](decisions/0027-embed-acquisition-params-in-model.md),
+  [ADR-0334](decisions/0334-background-check-beside-the-camera.md)
+
+**Motivation / context.** Found in the ADR-0334 review; both predate it. A
+processing-width change drops the grey reference (the status then says
+`Background: none`) but keeps the full-resolution colour frame, so **Save
+background...** still exports an image the tracker no longer uses. And the
+reference is stored after blurring, but a later **Blur** change does not drop
+it, so the mask can show edge artifacts under a "captured" status.
+
+**Sketch of approach.** Drop `_reference_full` together with the reference
+on a width change, or re-derive the grey reference from it at the new width
+and blur (it is kept for exactly that offline). Decide which with Ravi: a
+re-derived reference keeps his capture after a model load, at the cost of a
+background he did not see under the new settings.
+
+**Evaluation / acceptance.** Save background exports nothing, or the image
+in use, after a width change; a Blur change never leaves a reference blurred
+differently from the frames; tests in `tests/test_tracker_view_options.py`.
+
+**Effort / risk.** Small; touches tracking, so the focused tracker tests and
+a check on a recorded session.
+
+**Open questions.** Re-derive or drop.
+
+**ADR needed?** Yes (extends ADR-0334).
 
 ## Completed
 

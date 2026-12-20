@@ -378,3 +378,4 @@ The chain of records is the audit trail.
 | [0331](0331-one-based-trial-numbers-for-people.md) | Show one-based trial numbers to people; keep zero-based indices in data | Accepted | 2026-12-19 |
 | [0332](0332-fresh-procedure-choice.md) | Choose the procedure afresh for every session; the Task tab does not show the roster's assignment | Accepted | 2026-12-19 |
 | [0333](0333-setup-line-flush.md) | Flush the center R2 line from Setup, outside sessions, at its own width; reset the Solenoid test width at Start | Accepted | 2026-12-20 |
+| [0334](0334-background-check-beside-the-camera.md) | Check the background beside the camera: requested vs captured, mask at the same scale, linked cursor | Proposed | 2026-12-20 |

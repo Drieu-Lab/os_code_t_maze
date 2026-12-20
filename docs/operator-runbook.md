@@ -69,15 +69,27 @@ is the only way to activate a task in dev. There is no Arm step
 
 ### 2. Tracking (Setup tab -> Tracking)
 
-1. Empty maze: **Grab background** (and **Save background...** if the maze or
-   lighting changed).
-2. **Load model...** for the rat model if it isn't loaded, then **Enable
-   tracking**. Loading puts back the tracking settings the model was saved
-   with. If you change a setting and want to keep it, **Save model...** again:
-   it stores the settings as they are now. A message lists any outline setting
-   (such as the threshold) that now differs from when the rat was registered;
-   if tracking gets worse, register the rat again. A model you register and
-   never save is not copied into the session folder.
+1. **Load model...** for the rat model if it isn't loaded. Loading puts back
+   the tracking settings the model was saved with, and some of them clear
+   the background, so load before grabbing. If you change a setting and want
+   to keep it, **Save model...** again: it stores the settings as they are
+   now. A message lists any outline setting (such as the threshold) that now
+   differs from when the rat was registered; if tracking gets worse,
+   register the rat again. A model you register and never save is not
+   copied into the session folder.
+2. Empty maze: tick **Enable tracking**, then **Grab background** above the
+   camera (and **Save background...** if the maze or lighting changed). The
+   status says `Capture requested` until a frame arrives, then `Background
+   captured HH:MM:SS`. If it goes back to `Background: none` (for example
+   after loading a model), grab again. A capture is not a check: the mask
+   now shows beside the camera. With the maze empty it should be almost all
+   black. Bright patches where nothing moved are often disinfectant still
+   drying: point at a patch to mark the same spot on the camera picture,
+   wait for the floor to dry and press **Recapture background**. The
+   background lasts until Experiment Control closes, so reuse it for the
+   next rat unless the maze, the lighting or the camera changed; it is never
+   reloaded from a previous day
+   ([ADR-0334](decisions/0334-background-check-beside-the-camera.md)).
 3. Optional: **Track head (DLC-Live)** and **Use head for task (CoM fallback)**.
    Set **Use head for task** before Start: it is locked until the session
    stops, even while video is off (ADR-0321).

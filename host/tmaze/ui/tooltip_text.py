@@ -223,8 +223,15 @@ TIPS: Dict[str, Entry] = {
     # ---- tracker_view.py: controls ----
     "tracker.enable": "Run the markerless tracker on each camera frame (off by "
                       "default).",
-    "tracker.grab_bg": "Capture the current empty-rig frame as the background "
-                       "reference.",
+    "tracker.grab_bg": "Capture the next camera frame as the background "
+                       "(tracking must be on). Take the rat out first; after "
+                       "cleaning, wait for the floor to dry and recapture if "
+                       "the mask shows bright patches where nothing moved.",
+    "tracker.bg_status": "Requested means waiting for a frame; captured gives "
+                         "the time. A capture is not a quality check: look at "
+                         "the mask beside the camera. The background lasts "
+                         "until Experiment Control closes and is never "
+                         "reloaded from a previous day.",
     "tracker.save_bg": "Save the empty-rig background image for offline "
                        "re-tuning.",
     "tracker.register": "Build the rat's appearance model over a window of "
@@ -286,8 +293,10 @@ TIPS: Dict[str, Entry] = {
                                 "still frame.",
     "tracker.clear_landmarks": "Remove all placed landmarks.",
     "tracker.save_landmarks": "Save the placed landmarks to a JSON file you choose.",
-    "tracker.show_mask": "Show the binary detection mask with the tracked blob "
-                         "filled green.",
+    "tracker.show_mask": "Show the binary detection mask beside the camera, "
+                         "at the same scale, with the tracked blob filled "
+                         "green. Point at either picture to mark the same "
+                         "spot on both. Turns on after each capture.",
     "tracker.readout": "Live tracker state, confidence, and blob metrics.",
     "tracker.log": "Start/stop a standalone track CSV (independent of video "
                    "recording).",

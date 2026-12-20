@@ -571,7 +571,11 @@ live, so you can tune them while watching the track.
 
 - **Enable tracking** - run the tracker on each frame (off by default).
 - **Grab background / Save background...** - capture (or export) the empty-rig
-  reference the subtraction needs.
+  reference the subtraction needs. The capture happens on the next frame the
+  tracker processes, so tracking must be on; the status above the camera says
+  "requested" until then and gives the capture time after. Once a background
+  exists the button reads **Recapture background**, and each capture turns on
+  the mask beside the camera at the same scale (ADR-0334).
 - **Register rat / Cancel / Enrich while tracking** - build the appearance
   model over a window of frames, and optionally keep refining it live.
 - **Save/Load/Clear model** - persist the appearance model (`.npz`, per animal),
