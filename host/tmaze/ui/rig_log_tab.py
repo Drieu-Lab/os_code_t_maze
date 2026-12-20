@@ -35,7 +35,7 @@ _STATUS_CHOICES = ("open", "resolved", _ALL)
 _OPEN_BUG_BG = "#FFC7CE"
 _RESOLVED_FG = "#777"
 _HEADINGS = {"status": "Status", "category": "Category", "period": "Applies",
-             "animals": "Rats", "text": "Note", "operator": "By"}
+             "animals": "Animals", "text": "Note", "operator": "Editor"}
 _WIDTHS = {"status": 70, "category": 100, "period": 230, "animals": 70,
            "text": 420, "operator": 50}
 
@@ -52,7 +52,7 @@ class RigLogTab:
 
     def __init__(self, notebook: ttk.Notebook, *,
                  require_operator: Callable[[], Optional[str]],
-                 log_changes: Callable[..., int],
+                 log_changes: Callable[..., Optional[int]],
                  set_status: Callable[[str], None],
                  path: Optional[str] = None,
                  categories_path: Optional[str] = None) -> None:
@@ -80,7 +80,7 @@ class RigLogTab:
     def _build_filters(self) -> None:
         bar = ttk.Frame(self.frame)
         bar.pack(side="top", fill="x")
-        ttk.Label(bar, text="Show").pack(side="left")
+        ttk.Label(bar, text="Status").pack(side="left")
         self.f_status = ttk.Combobox(bar, values=_STATUS_CHOICES, width=9,
                                      state="readonly")
         self.f_status.set("open")
@@ -88,20 +88,20 @@ class RigLogTab:
         ttk.Label(bar, text="Category").pack(side="left")
         self.f_category = ttk.Combobox(bar, width=14, state="readonly")
         self.f_category.pack(side="left", padx=(4, 8))
-        ttk.Label(bar, text="Rat").pack(side="left")
+        ttk.Label(bar, text="Animal").pack(side="left")
         self.f_animal = ttk.Entry(bar, width=6)
         self.f_animal.pack(side="left", padx=(4, 8))
-        ttk.Label(bar, text="From").pack(side="left")
+        ttk.Label(bar, text="Applies from").pack(side="left")
         self.f_from = ttk.Entry(bar, width=11)
         self.f_from.pack(side="left", padx=(4, 4))
-        ttk.Label(bar, text="To").pack(side="left")
+        ttk.Label(bar, text="through").pack(side="left")
         self.f_to = ttk.Entry(bar, width=11)
         self.f_to.pack(side="left", padx=(4, 8))
         for w in (self.f_status, self.f_category):
             w.bind("<<ComboboxSelected>>", lambda _e: self._refresh_table())
         for w in (self.f_animal, self.f_from, self.f_to):
             w.bind("<Return>", lambda _e: self._refresh_table())
-        ttk.Button(bar, text="Apply",
+        ttk.Button(bar, text="Filter",
                    command=self._refresh_table).pack(side="left")
         ttk.Button(bar, text="Edit categories...",
                    command=self._edit_categories).pack(side="right")
@@ -127,14 +127,14 @@ class RigLogTab:
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._on_select())
 
     def _build_editor(self) -> None:
-        ed = ttk.LabelFrame(self.frame, text="Note", padding=6)
+        ed = ttk.LabelFrame(self.frame, text="Rig note", padding=6)
         ed.pack(side="bottom", fill="x")
         row = ttk.Frame(ed)
         row.pack(side="top", fill="x")
         ttk.Label(row, text="Category").pack(side="left")
         self.e_category = ttk.Combobox(row, width=14, state="readonly")
         self.e_category.pack(side="left", padx=(4, 10))
-        ttk.Label(row, text="Rats (blank = all; e.g. 600;601)").pack(
+        ttk.Label(row, text="Animals affected (blank = all; e.g. 812;813)").pack(
             side="left")
         self.e_animals = ttk.Entry(row, width=12)
         self.e_animals.pack(side="left", padx=(4, 10))
@@ -143,7 +143,8 @@ class RigLogTab:
         ttk.Label(row2, text="Applies from (blank = now)").pack(side="left")
         self.e_from = ttk.Entry(row2, width=26)
         self.e_from.pack(side="left", padx=(4, 10))
-        ttk.Label(row2, text="until (blank = still applies)").pack(side="left")
+        ttk.Label(row2, text="Applies through (blank = still applies)").pack(
+            side="left")
         self.e_to = ttk.Entry(row2, width=26)
         self.e_to.pack(side="left", padx=(4, 0))
         ttk.Label(ed, foreground="#555",
@@ -153,11 +154,11 @@ class RigLogTab:
         self.e_text.pack(side="top", fill="x", pady=(4, 4))
         btns = ttk.Frame(ed)
         btns.pack(side="top", fill="x")
-        ttk.Button(btns, text="New note",
+        ttk.Button(btns, text="New rig note",
                    command=self._clear_editor).pack(side="left")
-        ttk.Button(btns, text="Save note",
+        ttk.Button(btns, text="Save rig note",
                    command=self._on_save).pack(side="left", padx=(6, 0))
-        self.b_resolve = ttk.Button(btns, text="Mark resolved",
+        self.b_resolve = ttk.Button(btns, text="Mark as resolved",
                                     command=self._on_resolve)
         self.b_resolve.pack(side="left", padx=(16, 0))
         self.b_reopen = ttk.Button(btns, text="Reopen",

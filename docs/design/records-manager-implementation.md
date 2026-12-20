@@ -1,6 +1,9 @@
 # Records Manager: interim implementation checklist
 
-**Prepared 20 December 2026 for RJ · Baseline `a8fddef` · Not started.**
+**Prepared 20 December 2026 for RJ · Baseline `a8fddef` · Implemented on
+`5c1f779`, uncommitted, awaiting RJ's review.** Evidence is in the
+[implementation record](#implementation-record-20-december-2026) at the end;
+a box is ticked only where that evidence covers the whole item.
 Read the [design brief](records-manager.md) first. This lists future work,
 not authorization to change code, run the rig, commit or release. Monday
 21 December is a usability target. Ship no unverified shortcut to meet it.
@@ -11,13 +14,13 @@ not authorization to change code, run the rig, commit or release. Monday
   the current revision, applicable release, open findings and file ownership
   with the Experiment Control implementer. Do not edit their plan, prototypes
   or session controls. Stop on conflicting changes or scientific decisions.
-- [ ] Follow [AGENTS.md](../../AGENTS.md) and [CONTRIBUTING](../../CONTRIBUTING.md).
+- [x] Follow [AGENTS.md](../../AGENTS.md) and [CONTRIBUTING](../../CONTRIBUTING.md).
   Every shell starts at the dev root with `. .\host\dev_preflight.ps1`;
   require `PREFLIGHT OK`. Use `-AllowDirty` only mid-package. Check
   `python -c "import tmaze; print(tmaze.__file__)"` resolves inside this
   worktree under `drieu_t_maze`. Check `git status` before edits. No live
   checkout, live records, real operators' data, network archives or hardware.
-- [ ] Use temporary synthetic records, sessions and isolated preferences.
+- [x] Use temporary synthetic records, sessions and isolated preferences.
   Capture the old workflow before changing it. Check each slice against the
   [system design](../system-design.md) §§1–2, 5, 7–10, the
   [records schema](../records-schema.md) and relevant decisions below.
@@ -37,7 +40,7 @@ Owner: Records Manager presentation. Start in
 [rig_log_tab.py](../../host/tmaze/ui/rig_log_tab.py). Keep existing Tk
 callbacks and workflows available until their replacements are verified.
 
-- [ ] Inventory toolbars, keyboard routes, status lines, dialogs and enabled
+- [x] Inventory toolbars, keyboard routes, status lines, dialogs and enabled
   states. Apply the brief's six tab names and wording. Coordinate the new
   tab with RM-4; no blank tab or duplicate active command. Check `_on_ctrl_s`
   and text-based tab lookups: Daily saves only its record; Sessions directs
@@ -67,7 +70,7 @@ Owner: records editing and persistence. Reuse
 [existing history contract](../decisions/0155-records-history-tracked-csvs-and-change-log.md).
 This is a behavior change. Reproduce these risks before fixing them.
 
-- [ ] Add `host/tests/test_records_manager_daily_save_load.py`. Save a
+- [x] Add `host/tests/test_records_manager_daily_save_load.py`. Save a
   morning weight, baseline and note; switch animals, return by dropdown
   without double-clicking a row, add a supplement, save and reopen. Compare
   `daily_log.csv` and `records_changes.csv` with expected fields and editor.
@@ -112,18 +115,18 @@ Owner: reporting, not widgets. Depends on the stable key and saved state
 from RM-2a. Follow [ADR-0312](../decisions/0312-one-daily-water-calculation-and-identity-corrections.md)
 and [ADR-0313](../decisions/0313-daily-water-on-screen-and-per-session-results.md).
 
-- [ ] Trace `_daily_water_cell`, `_day_water`, `_water_trend` and Stop.
+- [x] Trace `_daily_water_cell`, `_day_water`, `_water_trend` and Stop.
   Reuse [today_water.today](../../host/tmaze/core/records/today_water.py)
   and [daily_water.day_water](../../host/tmaze/core/records/daily_water.py).
   Show one saved account for the selected day. Match the corresponding
   history row and Weight & water with the same inputs. Reuse per-date scans;
   invalidate stale results on refresh, save, identity correction or changed
   inputs. Do not scan every recording folder once per history row.
-- [ ] Show total, contributing sources, uncertainties and excluded amounts.
+- [x] Show total, contributing sources, uncertainties and excluded amounts.
   Mark stale history and withhold unsupported figures, rather than substituting
   zero. Preserve existing liquid credit rules. Keep estimates separate from
   measured values, timed access, drafts and the actual supplement field.
-- [ ] Synthetic case: 8 mL target; two distinct sessions with 4.0 mL task
+- [x] Synthetic case: 8 mL target; two distinct sessions with 4.0 mL task
   plus 0.2 mL manual, then 2.1 mL task. Expect 6.3 mL and 1.7 mL remaining.
   Save 0.5 mL actually given; expect 6.8 and 1.2 mL after reload, without
   changing either session. Repeat with an identical archive copy and an
@@ -146,7 +149,7 @@ Owner: records for identity; session control for Start permission. Follow
 [ADR-0319](../decisions/0319-experimenter-profiles.md) and
 [ADR-0332](../decisions/0332-fresh-procedure-choice.md).
 
-- [ ] Preserve `_stage_roster`, `_roster_save` and
+- [x] Preserve `_stage_roster`, `_roster_save` and
   [animals.py](../../host/tmaze/core/records/animals.py). Distinguish new
   animal, edit, pending list and saved roster. Keep separate rename, retire
   and removal paths. Never silently update an existing ID while registering
@@ -168,7 +171,7 @@ Owner: existing records and processing commands. Depends on RM-1. Reuse
 `_on_fit_pending`, `_on_generate`, `_on_import`, `_integrity_check`,
 `_on_commit_records`, DLC handlers and their existing worker/queue paths.
 
-- [ ] Move commands into the dedicated tab. Retain reload, Excel import,
+- [x] Move commands into the dedicated tab. Retain reload, Excel import,
   folder access, profile locks, progress, errors, busy guards and stop
   controls. Show status outside the tab. No duplicate workers or implicit
   processing on navigation. Never launch real transfers, Git writes or DLC
@@ -214,3 +217,133 @@ transitions including the rig-open refusal and a failure on another tab.
   decision precede deployment. Independent operator handover is a separate
   rehearsal under [ADR-0327](../decisions/0327-gate-and-operator-handover.md).
   A passing layout check does not establish dummy eligibility or handover.
+
+## Implementation record (20 December 2026)
+
+Agent (Cursor) for RJ, owner RJ. Base `5c1f779`, changes uncommitted in the
+dev worktree. Decision: [ADR-0337](../decisions/0337-records-manager-safe-daily-edit-and-one-water-account.md).
+Every shell ran `dev_preflight.ps1 -AllowDirty` (PREFLIGHT OK) under
+`drieu_t_maze`. Tests and visual checks used temporary synthetic records
+only; no live checkout, live or scratch records, hardware or prototypes
+were touched. Experiment Control files and its plan were not edited.
+
+**Risks reproduced before the fix.** `test_records_manager_daily_save_load`
+was run against a temporary export of `5c1f779` (window tests over
+synthetic records): 9 of its 14 tests failed on their assertions. The
+failures were the morning weight blanked on a return visit and on reopening
+(risk 1), a loaded row moved to the next date and a date step not loading
+that date (risk 2), and, after a declined reload, another editor's note lost,
+the same field overwritten, an animal dropped by a roster save, a date range
+overwriting their ad-lib time and their review notes overwritten (risk 3).
+Three tests could not run on the old window (methods it lacks), including
+the history-water one, so risk 4 was shown by tracing the code, not by a
+failing test. Two date-range tests pass on both. All 14 pass now.
+
+**Tests (from `host/`).** New: `test_daily_entry` (29),
+`test_records_manager_daily_save_load` (24), `test_records_manager_water` (11),
+`test_records_manager_roster_form` (9), `test_records_data_tab` (7) and
+`test_records_edits.TestSpanConflicts` (4), `TestSpanReplacements` (1) and
+`TestSpanAliases` (2).
+The test window's experimenter profile and operator list are fixed by the
+fixture, not read from the machine. Changed:
+`test_records_manager_roster` (banner wording, unreachable folders),
+`test_today_water`. Checklist modules, all OK: `test_session_detail` 18,
+`test_session_annotations` 16, `test_rig_log_tab` 4, `test_daily_log` 65,
+`test_records_edits` 25, `test_records_changelog` 14,
+`test_experimenter_profiles` 18, `test_daily_water` 32, `test_animals` 86,
+`test_records_manager_chain` 6, `test_records_audit` 40, `test_records_git`
+17, `test_records_manager_dlc` 3. Full suite `python -m unittest discover -s
+tests -t .` on the tree after both reviews' fixes: 4285 tests OK, no
+failures; again on that tree over `b7aab4c` (the Metrics change committed
+meanwhile): 4315 tests OK.
+pyflakes clean on every changed module.
+
+**By slice.**
+
+- RM-1: six tabs in order, opening a tab runs nothing, Ctrl+S saves only on
+  Daily entry, job buttons lock while Reload stays, the header names the
+  profile, the person editing and the commit scope; an unreachable folder is
+  named, not shown as an empty list. Sessions keeps **Save review notes** and
+  **Review animal ID...** in view; list and details share a draggable split.
+- RM-2a: one key transition; field-level merge over the current row; review
+  of replaced or cleared values (default No); declined reload kept as a
+  warning, never adopted; change-log failure reported as saved but not
+  logged; date-range retry and review notes refuse another editor's change.
+- RM-2b: panel, history, status line and chart read one account; 6.30 /
+  1.70 mL, then 6.80 / 1.20 after a 0.5 mL save; unsaved draft not counted;
+  re-read picks up a new session; archive copy counted once; list behind and
+  folders offline withhold the figure; main supply only; saved zero; a
+  disputed session leaves both animals' totals together.
+- RM-3: New vs Edit form; existing or retired ID refused in New; pending
+  list; unapplied form named; failed validation and another editor's save
+  change nothing and keep the pending list; removal defaults to No.
+- RM-4: the Data management tab calls only the existing handlers; folder
+  buttons lock under a profile; progress and errors stay in the header.
+
+**Visual check.** Real Tk window over synthetic records (harness outside
+the repo) on a 3840 × 2160 display at 150 % scaling, at 1920 × 1032 (a
+1080p screen less the taskbar) and 1366 × 700. All six tabs checked at the
+smaller size. Fixed during the check: Daily history collapsing to zero rows
+and the Save row falling off screen (form now scrolls with
+`ScrollPanel`, no mouse wheel, ADR-0329); Sessions notes box squeezed out;
+roster form pushed off screen and its Save hidden; an empty header line;
+an unlabelled activities box.
+
+**Not exercised.** Remote Desktop; a keyboard-only walkthrough; a newcomer
+explaining the screen unprompted; the isolated `000` rehearsal; Excel import,
+alignment, report refresh and offline tracking runs (only their wiring is
+tested); ownership refusal on a retry; a failed write through the window
+(the core is tested); timed access without volume, uncertain delivery,
+unreadable archive, ignored session and confirmed or cleared IDs through
+the window (`test_daily_water` and `test_today_water` cover the
+calculation); the midnight re-read through the real clock (the test moves
+the clock with a patch).
+
+**Independent review.** A separate agent reviewed the tree before the last
+round of fixes: nothing blocking, five should-fix and six minor findings,
+all addressed:
+
+- A new record could lose its prefilled baseline and method if another
+  editor created the row meanwhile, write a duplicate when that row used an
+  alias, and rewrite an untouched unusual method. The merge now compares a
+  new record with a blank row, keeps the stored key and normalises only
+  edited cells (`test_daily_entry`, `SaveGuardsTest`).
+- The date-range edit wrote over saved values without showing them. It now
+  lists old → new and asks, default No (`span_replacements`).
+- The folder scan ran only at load, so a window left open overnight could
+  show yesterday's total as complete. Re-reading now rescans, and a date on
+  or after the last scan shows **not re-read**.
+- A roster save cleared unsaved review notes. A refresh of the same session
+  now keeps them; Reload still asks and discards.
+- Conflict refusals (review notes, date range) were offered as a retry; they
+  are now reported once (`_EditConflict`).
+- Also: the **partial** rule moved into `DayWater.partial`; the panel's
+  saved amounts read the same file as its total; the Daily record tooltip
+  and the unreloaded-files warning wording corrected; tests added for the
+  review decline, a rat reassigned before save, another experimenter's rat
+  hidden, an unreadable daily file, alias rows and the overnight window.
+
+A second independent review of those fixes found one blocking error the
+first fix had introduced, four should-fix gaps and three minor points, all
+addressed and tested:
+
+- Blocking: on a brand-new record, clearing a prefilled baseline or method
+  was shown in the review but the prefill was still written. A new record
+  is now built from a blank row, so a cleared prefill saves blank.
+- The midnight check relied on an explicit re-read. Cached water figures
+  are now keyed by the day they were read, and the file-watch poll re-reads
+  the recordings once after midnight. The open record's date is always read
+  from the folders.
+- The date-range edit wrote a second row for a day saved under an alias;
+  it now finds that row and keeps its name, and refuses a day saved under
+  two names.
+- A Sessions filter that hides a session with unsaved notes now asks first
+  and puts the filter back if declined.
+- With an unreadable `daily_log.csv`, the water panel said "Not entered";
+  it now says **Unknown (daily table unreadable)**.
+- Minor: the date-range review shows labels ("Ad lib → Restricted");
+  Generate and Import, after asking, discard unsaved notes as their prompt
+  says; clearing an unrecognised stored method is now a change.
+
+Not re-reviewed after this last round; the changes are small and each is
+covered by a test that fails without it.

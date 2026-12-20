@@ -943,6 +943,12 @@ bundle's already-captured files and writes `session_registry.csv` (+ the
 [cue-set](#cue-set) lookup table `session_registry_cue_sets.csv`) under the
 recordings root. It is the analysis entry point; see
 [docs/records-schema.md](records-schema.md) for the columns and ADR-0081.
+The Records Manager calls it the **session list**. It is **behind** (shown
+as "list behind") when recordings on disk are not in it yet; a day's water
+total is then withheld until **Update session list & reports** rebuilds it
+(ADR-0337). "Not re-read" means the window last checked the recording
+folders on or before that day, so it cannot tell yet; **Re-read
+recordings** checks again.
 
 ### Settings from (Files / Tab)
 Older recordings show which of two sources supplied their settings:
@@ -1045,6 +1051,10 @@ untouched. The records tools upsert rather than overwrite so that a save from th
 [Records Manager](#tk--tkinter) GUI can't drop a row someone added straight in
 Excel (and vice-versa) — the basis of the reversible CSV<->Excel design. The one
 thing an upsert can't carry across surfaces is a *deletion*. See ADR-0085.
+The Records Manager's Daily entry goes one step further with a **field-level
+merge**: it writes only the fields the operator changed over the row as it is
+on disk, and refuses if another editor changed one of the same fields
+(ADR-0337).
 
 ### Valve (R1–R3) / task valve
 Each reward port (left, right, center) has three liquid valves, named R1, R2

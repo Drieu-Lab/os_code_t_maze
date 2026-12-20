@@ -414,6 +414,13 @@ in a later screenshot. Check several heights, reserve room for actions and
 let long notes scroll. Dummy `000` roster eligibility is a separate issue;
 a layout fix does not verify the correction workflow.
 
+**Interim redesign (2026-12-20, agent for RJ).** Implemented on the dev
+branch, uncommitted and not deployed ([ADR-0337](../decisions/0337-records-manager-safe-daily-edit-and-one-water-account.md)).
+Both actions now stay in view at 1920 × 1032 and 1366 × 700 on synthetic
+records. Remote Desktop, keyboard-only use and a newcomer walkthrough are
+not yet checked. Evidence and open items are in the
+[implementation checklist](records-manager-implementation.md#implementation-record-20-december-2026).
+
 **Today** would show each animal's dated measurements, sessions, known
 water sources, existing flags and unresolved items. Keep animal and date
 visible during entry. Separate editable measurements from computed values.

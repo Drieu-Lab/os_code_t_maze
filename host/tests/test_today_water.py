@@ -680,14 +680,17 @@ class TestCorrectionsEverywhere(unittest.TestCase):
         from tmaze.ui import records_manager
         with open(self.corr, "a", encoding="utf-8") as fh:
             fh.write("<<<<<<< merge marker\n")
-        stub = SimpleNamespace(registry_rows=self.rows,
-                               daily=daily_log.DailyLog([]))
-        stub._corrections_state = lambda: records_manager.RecordsManager \
-            ._corrections_state(stub)
-        stub._corrections = lambda: records_manager.RecordsManager \
-            ._corrections(stub)
+        import types
+        stub = SimpleNamespace(registry_rows=self.rows, daily_rows=[],
+                               daily=daily_log.DailyLog([]), saved_roster=[],
+                               _daily_key=None, on_disk_sessions=None,
+                               ignored_sessions=set())
+        for name in ("_corrections_state", "_corrections", "_history_water",
+                     "_normalizer", "_roster_target"):
+            setattr(stub, name, types.MethodType(
+                getattr(records_manager.RecordsManager, name), stub))
         with mock.patch.object(ic, "default_path", return_value=self.corr):
-            cell = records_manager.RecordsManager._daily_water_cell(
+            cell = records_manager.RecordsManager._history_water_cell(
                 stub, {"animal_id": "600", "date": DAY}, "task_ml")
             trend = records_manager.RecordsManager._water_trend(
                 stub, "600", DAY, DAY)

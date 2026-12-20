@@ -160,6 +160,7 @@ and Tk. Each module's docstring has the details.
 |--------|----------------|
 | `animals.py` | Animal identity (`animals.json`) and the resources-repo path resolver (ADR-0075). |
 | `daily_log.py`, `animal_state.py` | The daily husbandry table and the pre-session state frozen into each bundle (ADR-0076, 0077). |
+| `daily_entry.py` | The Daily entry form's decisions without a display: find the saved row (aliases included), start a new record with its prefills, list changed fields, and merge only those over the current row, refusing a field another editor changed (ADR-0337). |
 | `dashboard.py` | Welfare signals: % baseline, below-80% flag, water by source (ADR-0087, 0207). |
 | `daily_water.py`, `identity_corrections.py` | The one daily water calculation (each session once, unknown is never zero, remaining supplement) and the logged identity corrections it reads (ADR-0312). |
 | `session_annotations.py`, `note_tags.py`, `session_ignore.py` | Per-session notes, the intervention-tag list, and sessions excluded from the records. |
@@ -224,11 +225,13 @@ and Tk. Each module's docstring has the details.
 | `valve_liquids_view.py` | Task tab: the **Liquids...** dialog, the task-valve readout line and the grid shared by Session and both controllers, locked from Start to Stop (ADR-0306). |
 | `session_preview_view.py` | Shared usual/proposed comparison, session edit actions, shaping setup guidance and cued schedule summary (ADR-0293–0294). |
 | `metrics_tab.py`, `phase3_traces_view.py`, `phase3_choice_raster_view.py`, `metrics_style.py` | Metrics tab: the session strip, then the traces above the choice raster on one trial axis (ADR-0338). |
-| `records_manager.py`, `rig_log_tab.py` | Records Manager and its Rig log tab. |
+| `records_manager.py`, `rig_log_tab.py` | Records Manager (header, Sessions, Animal roster, Weight & water) and its Rig log tab (ADR-0337). |
+| `records_daily_tab.py` | Records Manager's Daily entry tab: one animal and date per edit, field-level save, and the saved-water panel and history from the shared day account (ADR-0337). |
+| `records_data_tab.py` | Records Manager's Data management tab: the existing processing, records and tracking commands; opening it runs nothing (ADR-0337). |
 | `offline_workbench.py` | Offline tracker workbench window. |
 | `lick_tuner.py`, `maze_gui.py` | Lick tuning; legacy sensor monitor. |
 | `gui_deps.py`, `preview.py`, `still_frame_editor.py`, `zone_overlay.py`, `tooltips.py`, `tooltip_text.py` | Shared helpers: optional imports, previews, still-frame editors, zone drawing, tooltips. |
-| `scroll_panel.py` | Scrollbar-only scrolling column for the Rig view tools; no mouse-wheel scrolling (ADR-0329). |
+| `scroll_panel.py` | Scrollbar-only scrolling column for the Rig view tools and the Records Manager's Daily and roster forms; no mouse-wheel scrolling (ADR-0329). |
 | `rig_camera_layout.py`, `spatial_ribbon_view.py` | Camera-led Rig view (`--layout camera`): header, Center licks / Valve pulses overlays, side readouts, and the spatial trial ribbon (ADR-0330). |
 
 ### `tools/` - runnables

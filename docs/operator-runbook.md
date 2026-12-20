@@ -37,7 +37,7 @@ is the only way to activate a task in dev. There is no Arm step
 - The rig PC is on, the Due is plugged in, and the camera is powered.
 - No rat is on the maze until the checklist says so.
 - **Roster or reward-calibration changes come before the rat, not during.** Don't
-  save Roster changes in the Records Manager, and don't run `reward_calibrate`,
+  save Animal roster changes in the Records Manager, and don't run `reward_calibrate`,
   while a rat is on the maze. Both tasks recheck the preview at Start. If an
   input has changed, check the revised plan before pressing Start again.
 - Never use the legacy `maze_gui` window to give water during a session: the
@@ -405,16 +405,24 @@ is the only way to activate a task in dev. There is no Arm step
    lead, and reconcile the whole day by hand. Record any identity dispute
    below. After resolving it, regenerate and check the totals again.
 4. Enter the home-cage supplement given in the Records Manager (step 9).
-   The Dashboard shows the same estimate per rat. A **?** in the Daily
-   table's water cells, or "water unavailable" on the water trend, means the
-   identity corrections file cannot be read; report it. If a session was recorded
-   under the wrong rat, select it on the **Sessions** tab, pick your name in
-   Operator and use **Animal identity correction...**: *disputed* counts it for
-   neither rat until resolved, *confirmed* counts it once for the other rat,
-   *cleared* undoes the decision. The recording is never edited. Use **Commit
-   records** afterwards. The Sessions tab also lists each session's earned
-   count in its benchmark window; the rig does not count training days or
-   say when to advance a rat.
+   The **Saved water** panel beside the Daily entry form and the **Weight &
+   water** tab show the same estimate per rat, read from the recordings at the
+   time shown (**Re-read recordings** after a later session). A **?** in the
+   Daily history's water cells, or "Water not shown" on the chart, means the
+   identity corrections file cannot be read; report it. **list behind** means
+   that day has recordings not yet in the session list: run **Update session
+   list & reports** (Data management) before using that day's total.
+   **folders offline** means the recording folders could not be reached.
+   **not re-read** means the recordings have not been read since that day
+   ended; the window re-reads them shortly after midnight, or press
+   **Re-read recordings**. If a
+   session was recorded under the wrong rat, select it on the **Sessions** tab,
+   check **Editing as** shows your initials and use **Review animal ID...**:
+   *disputed* counts it for neither rat until resolved, *confirmed* counts it
+   once for the other rat, *cleared* undoes the decision. The recording is
+   never edited. Use **Review & commit records...** afterwards. The Sessions
+   tab also lists each session's earned count in its benchmark window; the rig
+   does not count training days or say when to advance a rat.
 
 ### 8. Next rat
 
@@ -432,7 +440,8 @@ is the only way to activate a task in dev. There is no Arm step
   note on the timeline names the rat's earlier Phase 3 sessions today (since
   Experiment Control was opened), with their trials, task water and probe.
   Each session's summary counts only its own water; set the supplement from
-  the status line after **session ended** or the Dashboard, which add up the
+  the status line after **session ended** or the Records Manager's Saved water
+  panel (Daily entry) or **Weight & water** tab, which add up the
   whole day (step 7).
 - There is no **Restart** button (ADR-0298). To begin again, even for the same
   rat, click **Stop**, choose the procedure, review the preview and click **Start**: the new recording gets its
@@ -464,23 +473,47 @@ Then open the **Records Manager** from your records shortcut
 (`start_records.bat --profile <your initials>` in `host\`; see
 [Experimenter profiles](#experimenter-profiles)):
 
-1. **Operator:** pick your initials (the list is `host/operators.json`).
-2. **Daily entry** tab, for each rat: **Weight (g)**, **Bottle water (mL)**
-   (water given outside the task only), **Supp. water (mL)** / **Supp. access
-   (min)**, **Notes**, then **Save row**. Task and manual water (**Task mL**,
-   **Man mL**) come from the sessions; don't type them.
-3. **Fit pending sessions** lines up video and Arduino clocks for eligible
-   recordings. No video means no video fit. Tools expecting one video,
-   including `sync_fit` and offline DLC, refuse multiple segments. Keep
-   every segment and report the gap; do not substitute the first clip.
-4. **Generate files** (rebuilds the session list and the Excel workbooks).
-5. **Integrity check**: read anything new.
-6. **Commit records** (it saves only the records files and never pushes), then
-   push them the same day, from an Anaconda Prompt:
+1. **Editing as:** pick your initials (the list is `host/operators.json`).
+   This names who made each change; the header also shows the profile, which
+   decides whose rats are listed.
+2. **Daily entry** tab, for each rat: choose the **Animal ID** (or click it
+   in the **Today** row). The heading under it names the open record, animal
+   and date, and says whether it is saved. Enter **Weight (g)**, **Task
+   supplement (mL)** (measured water given in addition to task rewards),
+   **Main supply (mL)** (measured home-cage water on a day without training),
+   the water schedule and method, and **Daily notes**; timed access and ad-lib
+   times are under **Timed supplement & ad-lib periods**. Then **Save daily
+   record**. Rig task and manual rewards come from the sessions; don't type
+   them. Choosing another animal or date with unsaved changes asks first.
+   Saving only changes the fields you edited. If you change or clear a value
+   that was already saved, the window shows old and new and asks first. If
+   another editor saved a different value in the same field, nothing is
+   written and both values are shown: note yours, **Discard changes**, and
+   re-enter what is still needed. **Set schedule or method for a date
+   range...** (under the timed-supplement section) applies one schedule or
+   method to several days; it also lists any saved values it would replace
+   and asks first.
+3. **Data management** tab, **Align video and rig clocks...** lines up video
+   and Arduino clocks for eligible recordings. No video means no video fit.
+   Tools expecting one video, including `sync_fit` and offline DLC, refuse
+   multiple segments. Keep every segment and report the gap; do not
+   substitute the first clip.
+4. **Update session list & reports** (rebuilds the session list and the
+   Excel workbooks). Opening a tab never runs anything; progress and failures
+   stay in the header while you use other tabs.
+5. **Check for record inconsistencies**: read anything new.
+6. **Review & commit records...** makes a local commit of the saved shared
+   records files, including other editors' saved changes. It does not push and
+   does not include recordings. Push the same day, from an Anaconda Prompt:
    ```
    git -C C:\Users\Celine\Documents\git_repos\os_code_t_maze_resources push
    ```
-7. Optional, overnight: **Run DLC**. It refuses to run while the rig GUI is open.
+7. Optional, overnight: **Run offline tracking...** (DeepLabCut). It refuses
+   to run while the rig GUI is open.
+
+If a red line in the header says another window changed a records file, the
+window is still showing the values it loaded: press **Reload saved records**
+(Data management) when you have no unsaved changes.
 
 ## Camera layout (optional)
 
@@ -523,7 +556,7 @@ Only one Experiment Control can run on a PC; a second one refuses to open.
 | You see | What to do |
 |---|---|
 | **Session - another experimenter's rat** | Nothing was recorded. The rig was started with someone else's shortcut. Quit the rig and start it from the rat's owner's shortcut. If the Roster names the wrong experimenter, the owner corrects it first. Never change the experimenter just to get past this. |
-| **Session - rat has no experimenter** / **animal not on the roster** | Nothing was recorded. Check the Animal ID. Otherwise ask the rat's owner to set its experimenter (or add it) in the Records Manager's **Roster** tab, then press Start again. |
+| **Session - rat has no experimenter** / **animal not on the roster** | Nothing was recorded. Check the Animal ID. Otherwise ask the rat's owner to set it as **Animal owner** (or add the rat) in the Records Manager's **Animal roster** tab, then press Start again. |
 | **Session - no experimenter profile**: "... start here anyway?" | Answer **No** and use the rat's owner's shortcut, so its session and water land in their records. Answer Yes only if the owner agrees and will add the shared folder to their records. |
 | **Session - no procedure chosen** | Start was pressed with nothing in the Task tab's **Procedure** list (it clears after Stop and on a new Animal ID). Nothing was recorded. Choose the procedure, check the preview and press Start again. |
 | **Session - rig not in Free Roam** | Rules Shaping or Free Recording refused Start. In Rig view click **Free Roam**, wait for `Mode: Free Roam`, recheck the selection and press Start again. For an **active** Phase 3 recording, Stop first (step 4). |
@@ -585,8 +618,8 @@ those stay red until they work again. See ADR-0255.
 
 The camera status line shows `src-drop`, `q-drop` and `net:` counts. If they
 climb during a session, check the camera's network cable and finish the
-session. Note it with **Rig note...**. Never run `dlc_offline` (**Run DLC**)
-while the rig is in use.
+session. Note it with **Rig note...**. Never run `dlc_offline` (**Run offline tracking...** in the Records
+Manager) while the rig is in use.
 
 ### The bundle checker says “settings used are unknown”
 
@@ -751,8 +784,9 @@ Manager *looks*:
    `Z:\Ravi\<your cohort folder>`. Sessions go to
    `<that folder>\phase3_recordings`. This is saved in `host/rig_prefs.json` on
    this PC only.
-2. **Where the Records Manager looks:** Records Manager, **Browse...** next to
-   **Recordings:** (leave it following the rig's folder), and **Archives...** to
+2. **Where the Records Manager looks:** Records Manager, **Data management**
+   tab, **Change folder...** under **Session search folders** (leave it
+   following the rig's folder), and **Additional recording folders...** to
    keep `Z:\Ravi\phase3_recordings` listed as the read-only Cohort 1 archive.
    This is saved in `host/recordings_roots.json`; commit that file in the code
    repo.
@@ -772,23 +806,25 @@ setup in [day0-setup](day0-setup.md#experimenter-profiles)). The profile file
 archive folders ([config reference](config-reference.md#experimenter-profiles),
 [ADR-0319](decisions/0319-experimenter-profiles.md)).
 
-- **Only your rats start.** Each rat's **experimenter** is set in the Records
-  Manager's **Roster** tab. Under a profile, Start refuses a rat that has no
+- **Only your rats start.** Each rat's **experimenter** is set as **Animal
+  owner** in the Records Manager's **Animal roster** tab. Under a profile, Start refuses a rat that has no
   experimenter or belongs to someone else. Dummy `000` and Bench runs are
   exempt. If you keep your own records instead of using the Records Manager,
   your rats' experimenter in `animals.json` must still be right, because the
   rig reads it at Start.
-- **Records Manager under a profile** shows only your rats in Daily, the
-  Dashboard and Sessions. The Roster shows every rat so rats can be assigned.
-  Each profile keeps its own session list (in
-  `host\data\phase3_recordings\<initials>\`), so the first time you open your
-  Records Manager the list is empty and "built" says never: press **Generate
-  files** once. At Gate 4-I do this in RJ's Records Manager before
+- **Records Manager under a profile** shows only your rats in Daily entry,
+  Weight & water and Sessions. The Animal roster shows every rat so rats can
+  be assigned; the roster, rig log and records history are shared by all
+  experimenters, and **Editing as** names who made a change. Each profile
+  keeps its own session list (in `host\data\phase3_recordings\<initials>\`),
+  so the first time you open your Records Manager the list is empty and
+  "updated" says never: press **Update session list & reports** (Data
+  management) once. At Gate 4-I do this in RJ's Records Manager before
   comparing the session list with the pre-switch list (ADR-0325).
 - **Without a profile** the rig uses the shared folders above, both windows
   say "No profile", and starting a rat that has an experimenter asks first.
 - **A rat moving to another experimenter:** between sessions, the old owner
-  changes its experimenter in the Roster tab, and the new owner adds the old
+  changes its Animal owner in the Animal roster tab, and the new owner adds the old
   owner's `phase3_recordings` folder to `archives` in their profile file. Its
   earlier sessions stay where they were written, and the archive keeps its
   history and water figures complete. The same applies to a session whose
@@ -821,6 +857,7 @@ archive folders ([config reference](config-reference.md#experimenter-profiles),
   bug to fix. Leave **Rats** blank for all rats. It is saved to the records
   repo's rig log, and if a session is running its notes get a marker too.
 - **Rig log** tab (Records Manager): review, edit and resolve those notes. Mark
-  a bug **resolved** when it is fixed. **Commit records** includes the rig log.
+  a bug **resolved** when it is fixed (**Mark as resolved**). **Review & commit
+  records...** includes the rig log.
 - A note about one rat in one session goes in **Notes...** instead.
 - Details: [ADR-0235](decisions/0235-rig-wide-notes-log.md).

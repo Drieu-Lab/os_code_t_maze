@@ -271,7 +271,8 @@ class TestExperimenterProfileViews(unittest.TestCase):
         self.assertIn("Reload", box.showwarning.call_args[0][1])
         m.daily_path = os.path.join(os.path.dirname(self.animals_path), "daily.csv")
         m._roster_target = lambda aid, roster=None: 8.0
-        m.__dict__["_day_rows_cache"] = {"2026-12-17": ([], [])}
+        m.__dict__["_day_rows_cache"] = {
+            ("2026-12-17", RM._today_iso()): ([], [])}
         with mock.patch.object(RM.today_water, "today") as today:
             RM.RecordsManager._day_water(m, "600", "2026-12-17")
             self.assertIn("no longer assigned", today.call_args.kwargs["extra_problems"][0])
@@ -417,14 +418,22 @@ class TestRosterProblemBanner(unittest.TestCase):
         m = FakeBannerManager("animals.json not found at X: no rats listed")
         m._refresh_status_banner()
         self.assertTrue(m.banner_var.get().startswith("animals.json not found at X"))
-        self.assertIn("Registry:", m.banner_var.get())
+        self.assertIn("Session list:", m.banner_var.get())
         self.assertEqual(m.banner.foreground, "#b00020")
 
     def test_no_problem_leaves_the_banner_as_before(self):
         m = FakeBannerManager("")
         m._refresh_status_banner()
-        self.assertTrue(m.banner_var.get().startswith("Registry:"))
+        self.assertTrue(m.banner_var.get().startswith("Session list:"))
         self.assertEqual(m.banner.foreground, "#555")
+
+    def test_unreachable_folders_are_named_not_shown_as_an_empty_list(self):
+        m = FakeBannerManager("")
+        m.on_disk_sessions = None
+        m._refresh_status_banner()
+        self.assertIn("recording folders could not be reached",
+                      m.banner_var.get())
+        self.assertEqual(m.banner.foreground, "#9a6700")
 
     def test_zero_rats_empty_lists_and_no_daily_save(self):
         """With animals.json missing the daily views list nobody and a Daily
@@ -443,7 +452,8 @@ class TestRosterProblemBanner(unittest.TestCase):
         m.d_vars = {f: _Var("") for f in RM.daily_log.FIELDS}
         m.d_vars["date"].set("2026-12-07")
         m.d_vars["weight_g"].set("350")
-        with mock.patch.object(RM, "messagebox") as box:
+        with mock.patch.object(RM, "messagebox") as box, \
+                mock.patch("tmaze.ui.records_daily_tab.messagebox", box):
             RM.RecordsManager._save_daily(m)   # would need more attributes past the check
         box.showwarning.assert_called_once()
         self.assertEqual(box.showwarning.call_args.args[0], "Can't save this row")

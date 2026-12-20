@@ -102,22 +102,10 @@ from tmaze.paths import (
     write_recordings_roots_config,
 )
 from tmaze.tools import build_session_registry
+from tmaze.ui.records_daily_tab import (FIELD_LABELS, METHOD_CHOICES, NOT_REREAD,
+                                        SCHEDULE_CHOICES, DailyEntryMixin)
+from tmaze.ui.records_data_tab import DataManagementTab
 from tmaze.ui.rig_log_tab import RigLogTab
-
-# The daily-entry water/measurement fields the form binds to (the rest of
-# daily_log.FIELDS are animal_id/date/pct_baseline/notes/regime/method). The
-# legacy free-text supp_water is shown read-only (ADR-0160): the operator
-# types its value into the two numeric cells and clears it.
-_ENTRY_LABELS = {
-    "weight_g": "Weight (g)",
-    "baseline_g": "Baseline (g)",
-    "water_on": "H2O ON",
-    "water_off": "H2O OFF",
-    "bottle_water_ml": "Bottle water (mL)",
-    "supp_water_ml": "Supp. water (mL)",
-    "supp_access_min": "Supp. access (min)",
-    "supp_water": "Legacy supp.",
-}
 
 _BUILDER_TIMEOUT_S = 180
 
@@ -171,64 +159,6 @@ _RAT_PALETTE = ("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
 _DASH_DEFAULT_SPAN_DAYS = 14
 _DASH_MAX_SPAN_DAYS = 180
 
-# The Daily-tab table columns: (source id, heading, width, anchor). Most ids map
-# straight to a daily_log field; "day", "wt_delta" and the three water ids in
-# _DAILY_WATER_COLUMNS are DERIVED - display-only, computed from the pure core
-# (the rig's reward water comes from the session registry, docs/decisions/0208).
-_DAILY_TREE_COLUMNS = (
-    ("animal_id", "Animal", 68, "center"),
-    ("date", "Date", 90, "center"),
-    ("day", "Day", 46, "center"),
-    ("weight_g", "Weight", 64, "center"),
-    ("wt_delta", "\u0394 g", 54, "center"),      # day-over-day change
-    ("baseline_g", "Baseline", 66, "center"),
-    ("pct_baseline", "% base", 62, "center"),
-    ("task_ml", "Task mL", 62, "center"),
-    ("manual_ml", "Man mL", 58, "center"),
-    ("water_on", "Water on", 76, "center"),
-    ("water_off", "Water off", 76, "center"),
-    ("bottle_water_ml", "Bottle mL", 70, "center"),
-    ("supp_water_ml", "Supp mL", 62, "center"),
-    ("supp_access_min", "Supp min", 62, "center"),
-    ("supp_water", "Supp (legacy)", 82, "center"),
-    ("total_ml", "Total mL", 66, "center"),
-    ("water_regime", "Regime", 78, "center"),
-    ("water_method", "Method", 100, "center"),
-    ("notes", "Notes", 200, "w"),
-)
-
-# Derived water columns -> the dashboard.collect_water source each one shows
-# (None = the four-source total).
-_DAILY_WATER_COLUMNS = {"task_ml": "task", "manual_ml": "manual",
-                        "total_ml": None}
-
-# How many days back (ending today) the Daily table flags as missing-entry gaps
-# for a single selected rat. Bounded so old history doesn't fill with placeholders.
-_DAILY_MISSING_LOOKBACK_DAYS = 14
-
-# Hover text for the Daily table's non-obvious / derived column headings (QoL).
-_DAILY_HEADING_TIPS = {
-    "day": "Weekday of the date (derived).",
-    "wt_delta": "Day-over-day weight change in grams (derived).",
-    "pct_baseline": "Weight / baseline as a percentage (derived; "
-                    f"<{dashboard.THRESHOLD_LABEL} is red).",
-    "task_ml": "Rig task reward that day, summed over its sessions "
-               "(from the session registry; read-only).",
-    "manual_ml": "Rig manual (hand-triggered) reward that day, summed over "
-                 "its sessions (from the session registry; read-only).",
-    "bottle_water_ml": "Measured bottle / cage water given OUTSIDE the task. "
-                       "Never type task water here - it is already in Task mL.",
-    "total_ml": "Task + Man + Supp + Bottle mL - the same total the dashboard "
-                "plots (read-only).",
-    "supp_water_ml": "Supplemental water hand-given, in mL (numeric; v4).",
-    "supp_access_min": "Minutes of free bottle access (numeric; v4).",
-    "supp_water": "Legacy free-text supplemental cell - read-only, "
-                  "not counted; split it into the two numeric cells.",
-    "water_regime": "restriction (default) vs ad_lib (off-restriction).",
-    "water_method": "How restricted water was delivered "
-                    "(timed_access / measured_bottle / task_earned).",
-}
-
 # Sentinel in the "Mark span" dialog's regime/method dropdowns meaning "don't
 # touch this field over the span" (so a bulk regime mark doesn't clear methods).
 # Defined in the core so span_edits and the dialog agree on it.
@@ -237,6 +167,37 @@ _SPAN_LEAVE = records_edits.SPAN_LEAVE
 
 def _today_iso() -> str:
     return dt.date.today().isoformat()
+
+
+def _span_value_text(field_name: str, value: str) -> str:
+    """A daily cell as the date-range review shows it: the schedule and
+    method by their form labels, a blank time as "cleared"."""
+    value = str(value or "").strip()
+    if field_name == "water_regime":
+        return _choice_label(SCHEDULE_CHOICES, daily_log.normalize_regime(value))
+    if field_name == "water_method":
+        token = daily_log.normalize_method(value)
+        return _choice_label(METHOD_CHOICES, token) if token or not value else value
+    return value or "cleared"
+
+
+def _choice_label(choices, token: str) -> str:
+    return next((label for label, v in choices if v == token), token)
+
+
+class _EditConflict(RecordsFileError):
+    """Another editor changed what this edit changes: retrying cannot help,
+    so the write is refused without offering to re-apply it."""
+
+
+def _tracking_words(text: str) -> str:
+    """A DLC status line in the window's words ("Offline tracking")."""
+    text = str(text or "")
+    for prefix in ("DLC: ", "DLC "):
+        if text.startswith(prefix):
+            return "Offline tracking: " + text[len(prefix):]
+    return text if text.startswith("Offline tracking") else (
+        "Offline tracking: " + text if text else text)
 
 
 def _is_iso_date(value: str) -> bool:
@@ -335,8 +296,9 @@ def _num_value(text: str):
     return None if not text else text
 
 
-class RecordsManager:
-    """The records-manager window: a notebook of tabs over the record cores."""
+class RecordsManager(DailyEntryMixin):
+    """The records-manager window: a notebook of tabs over the record cores.
+    The Daily entry tab lives in :mod:`tmaze.ui.records_daily_tab`."""
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -418,6 +380,10 @@ class RecordsManager:
         # Retired rats (animals.json active: false; ADR-0242) are left out of
         # the daily views unless the toolbar's "Show retired" box is ticked.
         self.show_retired = bool(self._load_prefs().get("show_retired", False))
+        # File times the operator declined to reload. Kept apart from the
+        # load-time ``_mtimes`` so a declined prompt is not asked again, while
+        # a save still sees the file as changed (docs/decisions/0337).
+        self._declined_mtimes: Dict[str, Optional[int]] = {}
         self._load_data()
         self._build_ui()
         self._refresh_all()
@@ -445,6 +411,8 @@ class RecordsManager:
             "annot": file_mtime(self.annot_path),
             "animals": file_mtime(self.animals_path),
         }
+        # Everything is read fresh below, so no declined change is outstanding.
+        self._declined_mtimes = {}
         self.roster = animals.load_records(self.animals_path)
         # The roster as on disk: the daily views follow it, not the Roster
         # tab's unsaved edits in self.roster.
@@ -477,8 +445,12 @@ class RecordsManager:
         # the "N bundles not yet indexed" hint (records_edits.registry_staleness,
         # ADR-0158) and the integrity check's ghost-annotation section (ADR-0159).
         # None = nothing found anywhere, i.e. the roots are unreachable rather
-        # than empty.
+        # than empty. Re-read recordings / Update chart scan again.
+        self._rescan_on_disk()
+
+    def _rescan_on_disk(self) -> None:
         self.on_disk_sessions: Optional[Set[str]] = self._scan_on_disk()
+        self.on_disk_scanned_on = _today_iso()
 
     def _for_profile(self, ids: List[str]) -> List[str]:
         """``ids`` narrowed to the profile's rats (all of them without one)."""
@@ -548,122 +520,91 @@ class RecordsManager:
 
     # ---------------------------------------------------------------- ui
     def _build_ui(self) -> None:
-        bar = ttk.Frame(self.root, padding=(8, 6))
-        bar.pack(side="top", fill="x")
-        b_generate = ttk.Button(bar, text="Generate files",
-                                command=self._on_generate)
-        b_generate.pack(side="left")
-        b_import = ttk.Button(bar, text="Import from Excel",
-                              command=self._on_import)
-        b_import.pack(side="left", padx=(6, 0))
-        ttk.Button(bar, text="Reload",
-                   command=self._on_reload).pack(side="left", padx=(6, 0))
-        b_integrity = ttk.Button(bar, text="Integrity check",
-                                 command=self._integrity_check)
-        b_integrity.pack(side="left", padx=(6, 0))
-        # Fit pending sessions: run sync_fit --all to line up each un-fit
-        # session's video<->firmware clocks from the board LEDs (docs/decisions/0188).
-        b_fit = ttk.Button(bar, text="Fit pending sessions",
-                           command=self._on_fit_pending)
-        b_fit.pack(side="left", padx=(6, 0))
-        # Offline DeepLabCut over all sessions (docs/decisions/0227). It runs
-        # for hours as its own process, so it is not tied to this window.
-        ttk.Button(bar, text="Run DLC", command=self._on_run_dlc).pack(side="left", padx=(14, 0))
-        ttk.Button(bar, text="Stop DLC", command=self._on_stop_dlc).pack(side="left", padx=(6, 0))
-        self.dlc_var = tk.StringVar(value="DLC: ...")
-        ttk.Label(bar, textvariable=self.dlc_var).pack(side="left", padx=(6, 0))
-        # The label shows the done / to-do counts, or the live progress while
-        # a run is going.
-        self._dlc_counts_text = "DLC: ..."
-        self._dlc_progress_text = ""
-        # Per-session DLC states from the last status scan (the Sessions
-        # table's DLC column) and the session a run is on now.
-        self._dlc_states: Optional[Dict[str, str]] = None
-        self._dlc_running_sid = ""
-        self.root.after(1000, self._refresh_dlc_status)
-        self.root.after(1500, self._poll_dlc_progress)
-        # These are the buttons locked while a build runs (Reload stays live).
-        self._toolbar_buttons = [b_generate, b_import, b_integrity, b_fit]
-        # Operator: WHO is editing. Required before any save/import; every
+        # Header: whose view this is and who is editing, then the status of
+        # the shared records and of any job, visible from every tab
+        # (docs/design/records-manager.md, "Proposed workspace").
+        head = ttk.Frame(self.root, padding=(10, 6, 10, 0))
+        head.pack(side="top", fill="x")
+        ttk.Label(head, text="Records Manager",
+                  font=("Segoe UI", 13, "bold")).pack(side="left")
+        ttk.Label(head, text=self._profile_label(),
+                  font=("Segoe UI", 10, "bold")).pack(side="left", padx=(18, 0))
+        # Editing as: WHO is editing. Required before any save/import; every
         # change is logged under this name (ADR-0155). Fed by the tracked
         # host/operators.json; the last choice is remembered per machine.
-        ttk.Label(bar, text="Operator:").pack(side="left", padx=(14, 2))
+        ttk.Label(head, text="Editing as").pack(side="left", padx=(18, 4))
         remembered = str(self._load_prefs().get("operator", "")).strip()
         self.operator_var = tk.StringVar(
             value=remembered if remembered in self.operators else "")
         self.operator_box = ttk.Combobox(
-            bar, textvariable=self.operator_var, values=self.operators,
-            state="readonly", width=8)
+            head, textvariable=self.operator_var, values=self.operators,
+            state="readonly", width=6)
         self.operator_box.pack(side="left")
         self.operator_box.bind(
             "<<ComboboxSelected>>",
             lambda _e: self._save_prefs(operator=self.operator_var.get()))
         if not self.operators:
-            ttk.Label(bar, text="(none in host/operators.json)",
+            ttk.Label(head, text="No initials in host/operators.json",
                       foreground="#9C0006").pack(side="left", padx=(4, 0))
         self.show_retired_var = tk.BooleanVar(value=self.show_retired)
-        ttk.Checkbutton(bar, text="Show retired", variable=self.show_retired_var,
-                        command=self._on_toggle_retired).pack(side="left",
-                                                              padx=(14, 0))
-        # Commit records: put the four records files into the resources repo's
-        # git history (only those files; never pushes; ADR-0155). The label
-        # beside it says how many logged edits are not yet committed.
-        b_commit = ttk.Button(bar, text="Commit records",
-                              command=self._on_commit_records)
-        b_commit.pack(side="left", padx=(14, 0))
-        self._toolbar_buttons.append(b_commit)
-        self.git_var = tk.StringVar(value="")
-        self.git_label = ttk.Label(bar, textvariable=self.git_var,
-                                   foreground="#555")
-        self.git_label.pack(side="left", padx=(6, 0))
-        self.status_var = tk.StringVar(value="Ready.")
-        ttk.Label(bar, textvariable=self.status_var,
-                  foreground="#555").pack(side="right")
+        ttk.Checkbutton(head, text="Show retired animals",
+                        variable=self.show_retired_var,
+                        command=self._on_toggle_retired).pack(side="right")
+        self.scope_label = ttk.Label(
+            self.root, foreground="#555", padding=(10, 0), justify="left",
+            text=self._scope_text())
+        self.scope_label.pack(side="top", fill="x")
 
-        # Recordings folder: the root "Generate files" scans for session bundles.
-        # Shown + pickable so the operator can point it at the rig's recordings
-        # without editing code; the choice persists (see docs/decisions/0088).
-        recbar = ttk.Frame(self.root, padding=(8, 0))
-        recbar.pack(side="top", fill="x")
-        ttk.Label(recbar, text=self._profile_label(),
-                  foreground="#333").pack(side="left", padx=(0, 10))
-        ttk.Label(recbar, text="Recordings:").pack(side="left")
-        self.rec_root_var = tk.StringVar(value=self._recordings_summary())
-        ttk.Label(recbar, textvariable=self.rec_root_var,
-                  foreground="#555").pack(side="left", padx=(4, 6))
-        # Under an experimenter profile its file owns the folders
-        # (docs/decisions/0319), so the controls that edit the shared config
-        # are disabled.
-        roots_state = "disabled" if self.experimenter else "normal"
-        ttk.Button(recbar, text="Browse...", state=roots_state,
-                   command=self._on_pick_recordings).pack(side="left")
-        # Manage the read-only archive roots (scanned in addition to the primary;
-        # docs/decisions/0113).
-        ttk.Button(recbar, text="Archives...", state=roots_state,
-                   command=self._on_manage_archives).pack(side="left", padx=(6, 0))
-        # Quick access to the files on disk (QoL): the records folder and the
-        # generated daily workbook, opened with the OS default handler.
-        ttk.Button(recbar, text="Open records folder",
-                   command=self._open_records_folder).pack(side="right")
-        ttk.Button(recbar, text="Open workbook",
-                   command=self._open_workbook).pack(side="right", padx=(0, 6))
-
-        # Staleness banner: how many sessions are indexed + when the registry was
-        # last built, and whether the daily Excel workbook has edits not yet
-        # imported to the CSV (Phase B). Updated on every refresh.
+        strip = ttk.Frame(self.root, padding=(10, 2, 10, 0))
+        strip.pack(side="top", fill="x")
+        # Session list freshness, workbook sync and roster problems.
         self.banner_var = tk.StringVar(value="")
-        self.banner = ttk.Label(self.root, textvariable=self.banner_var,
-                                padding=(8, 2))
-        self.banner.pack(side="top", fill="x")
+        self.banner = ttk.Label(strip, textvariable=self.banner_var,
+                                justify="left")
+        self.banner.pack(side="top", anchor="w")
+        line = ttk.Frame(strip)
+        line.pack(side="top", fill="x")
+        self.git_var = tk.StringVar(value="")
+        self.git_label = ttk.Label(line, textvariable=self.git_var,
+                                   foreground="#555")
+        self.git_label.pack(side="left")
+        # Offline DeepLabCut (docs/decisions/0227): done / to-do counts, or
+        # the live progress while a run is going.
+        self.dlc_var = tk.StringVar(value="Offline tracking: ...")
+        ttk.Label(line, textvariable=self.dlc_var,
+                  foreground="#555").pack(side="left", padx=(18, 0))
+        self._dlc_counts_text = "Offline tracking: ..."
+        self._dlc_progress_text = ""
+        self._dlc_states: Optional[Dict[str, str]] = None
+        self._dlc_running_sid = ""
+        self.root.after(1000, self._refresh_dlc_status)
+        self.root.after(1500, self._poll_dlc_progress)
+        # Another window or Excel changed a records file and this window has
+        # not reloaded: stays up until it does (docs/decisions/0337).
+        self.files_var = tk.StringVar(value="")
+        self.files_label = ttk.Label(strip, textvariable=self.files_var,
+                                     foreground="#9C0006", justify="left")
+        # The last action or the running job.
+        self.status_var = tk.StringVar(value="Ready.")
+        self.status_label = ttk.Label(strip, textvariable=self.status_var,
+                                      foreground="#333", justify="left")
+        self.status_label.pack(side="top", anchor="w")
+        # Shown only while it has something to say (above the status line).
+        self.files_var.trace_add("write", lambda *_a: self._place_files_label())
+        self._wrapped = [self.scope_label, self.banner, self.files_label,
+                         self.status_label]
+        self.root.bind("<Configure>", self._rewrap_header, add="+")
 
         if not os.path.isdir(self.records_dir):
             warn = ttk.Label(
-                self.root, foreground="#9C0006",
+                self.root, foreground="#9C0006", padding=(10, 0),
                 text=("Resources repo not found at "
                       f"{self.records_dir} - saves will still write there, but "
-                      "Generate/Import need the builders. Set "
-                      "OS_CODE_T_MAZE_RESOURCES if it lives elsewhere."))
-            warn.pack(side="top", fill="x", padx=8)
+                      "updating the reports and importing workbook edits need "
+                      "the builders. Set OS_CODE_T_MAZE_RESOURCES if it lives "
+                      "elsewhere."))
+            warn.pack(side="top", fill="x")
+            self._wrapped.append(warn)
 
         self.nb = ttk.Notebook(self.root)
         self.nb.pack(side="top", fill="both", expand=True, padx=8, pady=6)
@@ -676,282 +617,61 @@ class RecordsManager:
         self.rig_tab = RigLogTab(self.nb, require_operator=self._require_operator,
                                  log_changes=self._log_changes,
                                  set_status=self._set_status)
+        self.rec_root_var = tk.StringVar(value=self._recordings_summary())
+        # Under an experimenter profile its file owns the folders
+        # (docs/decisions/0319), so the controls that edit the shared config
+        # are disabled.
+        self.data_tab = DataManagementTab(
+            self.nb, commands={
+                "align": self._on_fit_pending, "generate": self._on_generate,
+                "integrity": self._integrity_check, "reload": self._on_reload,
+                "import": self._on_import, "commit": self._on_commit_records,
+                "pick_recordings": self._on_pick_recordings,
+                "archives": self._on_manage_archives,
+                "open_workbook": self._open_workbook,
+                "open_records": self._open_records_folder,
+                "run_dlc": self._on_run_dlc, "stop_dlc": self._on_stop_dlc},
+            rec_root_var=self.rec_root_var, roots_locked=bool(self.experimenter),
+            profile_text=(f"Set by experimenter profile {self.experimenter}."
+                          if self.experimenter else
+                          "Shared folders (host/recordings_roots.json)."),
+            dlc_var=self.dlc_var, git_var=self.git_var)
+        # These are the buttons locked while a build runs (Reload stays live).
+        self._toolbar_buttons = self.data_tab.job_buttons()
 
-    # ---- Daily entry tab --------------------------------------------------
-    def _build_daily_tab(self) -> None:
-        tab = ttk.Frame(self.nb, padding=8)
-        self.nb.add(tab, text="Daily entry")
-
-        form = ttk.LabelFrame(tab, text="Daily husbandry row", padding=8)
-        form.pack(side="top", fill="x")
-
-        self.d_vars: Dict[str, tk.StringVar] = {
-            f: tk.StringVar() for f in daily_log.FIELDS}
-        # A user edit to a DATA field marks the form dirty (#3); programmatic
-        # fills wrap themselves in _suspend_dirty_tracking so they don't trip
-        # this. The key/navigation fields (animal_id, date) and the derived
-        # pct_baseline are deliberately NOT tracked: picking an animal or a date
-        # is browsing (the Animal dropdown also filters the table below), not
-        # editing, so it must not raise a spurious "unsaved changes" warning.
-        for _f in daily_log.FIELDS:
-            if _f in ("animal_id", "date", "pct_baseline"):
-                continue
-            self.d_vars[_f].trace_add("write", self._mark_daily_dirty)
-
-        # Animal (dropdown) + Date.
-        ttk.Label(form, text="Animal").grid(row=0, column=0, sticky="e", padx=4, pady=3)
-        # Read-only: the roster (animals.json) is the source of truth for ids,
-        # so a typo can't mint an off-roster husbandry row here - add the animal
-        # on the Roster tab first (ADR-0075/0155).
-        self.d_animal = ttk.Combobox(form, textvariable=self.d_vars["animal_id"],
-                                     values=self.animal_ids, width=10,
-                                     state="readonly")
-        self.d_animal.grid(row=0, column=1, sticky="w")
-        self.d_animal.bind("<<ComboboxSelected>>", self._on_form_animal)
-        # The animal the form's baseline was last prefilled for, so re-selecting
-        # the same animal doesn't clobber a baseline the operator just typed
-        # while switching to a DIFFERENT animal does re-prefill it.
-        self._last_form_animal = ""
-
-        ttk.Label(form, text="Date").grid(row=0, column=2, sticky="e", padx=4)
-        self.d_vars["date"].set(_today_iso())
-        datewrap = ttk.Frame(form)
-        datewrap.grid(row=0, column=3, columnspan=3, sticky="w")
-        ttk.Entry(datewrap, textvariable=self.d_vars["date"], width=12).pack(
-            side="left")
-        # Quick date nudges (QoL): jump to today or step a day back/forward.
-        ttk.Button(datewrap, text="Today", width=6,
-                   command=lambda: self._bump_date(None)).pack(
-                       side="left", padx=(4, 0))
-        ttk.Button(datewrap, text="-1", width=3,
-                   command=lambda: self._bump_date(-1)).pack(
-                       side="left", padx=(4, 0))
-        ttk.Button(datewrap, text="+1", width=3,
-                   command=lambda: self._bump_date(1)).pack(
-                       side="left", padx=(2, 0))
-
-        # Weight / baseline / % baseline (auto).
-        for col, field in enumerate(("weight_g", "baseline_g")):
-            ttk.Label(form, text=_ENTRY_LABELS[field]).grid(
-                row=1, column=col * 2, sticky="e", padx=4, pady=3)
-            e = ttk.Entry(form, textvariable=self.d_vars[field], width=12)
-            e.grid(row=1, column=col * 2 + 1, sticky="w")
-            self.d_vars[field].trace_add("write", lambda *_a: self._update_pct())
-        ttk.Label(form, text="% baseline").grid(row=1, column=4, sticky="e", padx=4)
-        self.d_pct = ttk.Label(form, text="-", width=14)
-        self.d_pct.grid(row=1, column=5, sticky="w")
-
-        # Water + notes.
-        ttk.Label(form, text=_ENTRY_LABELS["water_on"]).grid(row=2, column=0, sticky="e", padx=4, pady=3)
-        ttk.Entry(form, textvariable=self.d_vars["water_on"], width=12).grid(row=2, column=1, sticky="w")
-        ttk.Label(form, text=_ENTRY_LABELS["water_off"]).grid(row=2, column=2, sticky="e", padx=4)
-        ttk.Entry(form, textvariable=self.d_vars["water_off"], width=12).grid(row=2, column=3, sticky="w")
-        ttk.Label(form, text=_ENTRY_LABELS["bottle_water_ml"]).grid(row=2, column=4, sticky="e", padx=4)
-        ttk.Entry(form, textvariable=self.d_vars["bottle_water_ml"], width=12).grid(row=2, column=5, sticky="w")
-
-        # Supplemental water (ADR-0160): two NUMERIC cells - millilitres
-        # hand-given and minutes of free bottle access. The legacy free-text
-        # cell is shown read-only beside them with a Clear button: the
-        # operator copies its value into the right numeric cell, clears it,
-        # saves. Nothing parses the legacy text.
-        ttk.Label(form, text=_ENTRY_LABELS["supp_water_ml"]).grid(
-            row=3, column=0, sticky="e", padx=4, pady=3)
-        ttk.Entry(form, textvariable=self.d_vars["supp_water_ml"],
-                  width=12).grid(row=3, column=1, sticky="w")
-        ttk.Label(form, text=_ENTRY_LABELS["supp_access_min"]).grid(
-            row=3, column=2, sticky="e", padx=4)
-        ttk.Entry(form, textvariable=self.d_vars["supp_access_min"],
-                  width=12).grid(row=3, column=3, sticky="w")
-        legacy = ttk.Frame(form)
-        legacy.grid(row=3, column=4, columnspan=2, sticky="w", padx=4)
-        ttk.Label(legacy, text=_ENTRY_LABELS["supp_water"]).pack(side="left")
-        self.d_legacy_supp = ttk.Label(legacy, text="-", width=12,
-                                       foreground="#9a6700")
-        self.d_legacy_supp.pack(side="left", padx=(4, 0))
-        self.d_clear_legacy = ttk.Button(legacy, text="Clear", width=6,
-                                         command=self._clear_legacy_supp)
-        self.d_clear_legacy.pack(side="left", padx=(4, 0))
-        self.d_vars["supp_water"].trace_add(
-            "write", lambda *_a: self._refresh_legacy_supp())
-        self._refresh_legacy_supp()
-
-        ttk.Label(form, text="Notes").grid(row=6, column=0, sticky="e", padx=4,
-                                           pady=3)
-        ttk.Entry(form, textvariable=self.d_vars["notes"], width=48).grid(
-            row=6, column=1, columnspan=5, sticky="we")
-
-        # Water regime (ADR-0100): restriction default vs ad-lib (off-restriction,
-        # e.g. weekends). Water method (ADR-0104) is orthogonal: HOW the day's
-        # (restricted) water was delivered. The span button bulk-marks a range.
-        ttk.Label(form, text="Water regime").grid(row=4, column=0, sticky="e",
-                                                  padx=4, pady=3)
-        self.d_regime = ttk.Combobox(
-            form, textvariable=self.d_vars["water_regime"],
-            values=["restriction", "ad_lib"], state="readonly", width=12)
-        self.d_regime.grid(row=4, column=1, sticky="w")
-        ttk.Label(form, text="Water method").grid(row=4, column=2, sticky="e",
-                                                  padx=4)
-        self.d_method = ttk.Combobox(
-            form, textvariable=self.d_vars["water_method"],
-            values=[""] + list(daily_log.WATER_METHODS), state="readonly",
-            width=14)
-        self.d_method.grid(row=4, column=3, sticky="w")
-        ttk.Button(form, text="Mark span...",
-                   command=self._mark_span).grid(
-            row=4, column=4, columnspan=2, sticky="w", padx=4)
-
-        btns = ttk.Frame(form)
-        btns.grid(row=7, column=0, columnspan=6, sticky="w", pady=(8, 0))
-        ttk.Button(btns, text="Save row", command=self._save_daily).pack(side="left")
-        ttk.Button(btns, text="Clear form", command=self._clear_daily).pack(
-            side="left", padx=(6, 0))
-
-        # Recent rows (most recent first); double-click loads a row for editing.
-        # A "Show rat" filter narrows the table to one animal so per-rat trends
-        # are easy to read; it follows the animal picked in the form above.
-        filt = ttk.Frame(tab)
-        filt.pack(side="top", fill="x", pady=(8, 0))
-        ttk.Label(filt, text="Show rat").pack(side="left")
-        self.d_filter = tk.StringVar(value="All")
-        self.d_filter_box = ttk.Combobox(
-            filt, textvariable=self.d_filter, values=["All"] + self.animal_ids,
-            state="readonly", width=10)
-        self.d_filter_box.pack(side="left", padx=(4, 0))
-        self.d_filter_box.bind("<<ComboboxSelected>>",
-                               lambda _e: self._refresh_daily_table())
-
-        # A one-line legend for the row colours, so the tints are self-explaining.
-        legend = ttk.Frame(tab)
-        legend.pack(side="top", fill="x", pady=(4, 0))
-        ttk.Label(legend, text="Rows:", foreground="#555").pack(side="left")
-        for text, bg, fg in (("weekend", "#f2f2f2", "#000"),
-                             ("ad-lib", "#fde7d0", "#000"),
-                             (f"<{dashboard.THRESHOLD_LABEL}", "#ffffff",
-                              "#9C0006"),
-                             ("missing entry", "#fde0e0", "#9a6700")):
-            tk.Label(legend, text=f" {text} ", background=bg, foreground=fg).pack(
-                side="left", padx=(6, 0))
-
-        table = ttk.Frame(tab)
-        table.pack(side="top", fill="both", expand=True, pady=(4, 0))
-        cols = [c[0] for c in _DAILY_TREE_COLUMNS]
-        self.d_tree = ttk.Treeview(table, columns=cols, show="headings",
-                                   height=12)
-        for cid, label, width, anchor in _DAILY_TREE_COLUMNS:
-            self.d_tree.heading(cid, text=label)
-            self.d_tree.column(cid, width=width, anchor=anchor)
-        # Row tints (ADR-0103): weekend/ad-lib set the background (ad-lib wins if
-        # both), below-threshold sets a red foreground (independent of background), and a
-        # missing-entry placeholder row gets its own pink row.
-        self.d_tree.tag_configure("weekend", background="#f2f2f2")
-        self.d_tree.tag_configure("adlib", background="#fde7d0")
-        self.d_tree.tag_configure("below", foreground="#9C0006")
-        self.d_tree.tag_configure("missing", background="#fde0e0",
-                                  foreground="#9a6700")
-        self._grid_tree_with_scrollbars(table, self.d_tree)
-        self.d_tree.bind("<Double-1>", self._load_selected_daily)
-        self._attach_heading_tooltips(self.d_tree, _DAILY_HEADING_TIPS)
-
-    def _on_form_animal(self, _event=None) -> None:
-        """Picking a DIFFERENT animal starts a fresh entry for it: the per-day
-        data fields (weight, water, notes) are cleared - before this, the
-        previous rat's weight silently carried over and could be saved under
-        the new rat - and its baseline / water method are prefilled (ADR-0155).
-        If the form holds unsaved edits the switch asks first and, if declined,
-        snaps the dropdown back. The table narrows to the picked rat.
-        Re-selecting the SAME animal changes nothing."""
-        aid = self.d_vars["animal_id"].get().strip()
-        if aid != self._last_form_animal:
-            if self._daily_dirty and not messagebox.askyesno(
-                    "Discard unsaved changes?",
-                    "You have unsaved changes:\n\n" + self._unsaved_summary()
-                    + f"\n\nSwitch to rat {aid} and discard them?",
-                    default="no"):
-                with self._suspend_dirty_tracking():
-                    self.d_vars["animal_id"].set(self._last_form_animal)
-                return
-            self._start_new_daily(aid, self.d_vars["date"].get().strip())
-        if aid:
-            self.d_filter.set(aid)
-            self._refresh_daily_table()
-
-    # Per-day data fields: everything except the key (animal, date), the
-    # prefilled baseline, and the derived pct.
-    _DAY_FIELDS = ("weight_g", "water_on", "water_off", "bottle_water_ml",
-                   "supp_water", "supp_water_ml", "supp_access_min", "notes")
-
-    def _refresh_legacy_supp(self) -> None:
-        """Show the loaded row's legacy ``supp_water`` text (read-only) and
-        enable Clear only when there is something to clear (ADR-0160)."""
-        text = self.d_vars["supp_water"].get().strip()
-        self.d_legacy_supp.configure(text=text or "-")
-        self.d_clear_legacy.configure(state="normal" if text else "disabled")
-
-    def _clear_legacy_supp(self) -> None:
-        """Blank the legacy cell once its value has been re-typed into the
-        numeric mL / minutes cells. A user edit (marks the form dirty); the
-        row is written on Save like any other change."""
-        self.d_vars["supp_water"].set("")
-
-    def _start_new_daily(self, aid: str, date: str) -> None:
-        """Put the form into "new entry for (aid, date)" state: day fields blank,
-        baseline + water method prefilled from the animal's history, regime at
-        the restriction default (a weekend's ad-lib must not leak into Monday).
-        Not a user edit, so the form is clean afterwards."""
-        with self._suspend_dirty_tracking():
-            for f in self._DAY_FIELDS:
-                self.d_vars[f].set("")
-            self.d_vars["animal_id"].set(aid)
-            self.d_vars["date"].set(date or _today_iso())
-            self.d_vars["water_regime"].set("restriction")
-            latest_m = self.daily.latest_for(aid, date or None,
-                                             having="water_method") if aid else None
-            self.d_vars["water_method"].set(
-                daily_log.normalize_method((latest_m or {}).get("water_method")))
-            self._update_pct()
-        self._last_form_animal = aid
-        self._prefill_baseline(force=True)
-        self._daily_dirty = False
-
-    def _prefill_baseline(self, force: bool = False) -> None:
-        """Prefill baseline from the animal's most recent row (on/before the
-        form's date). Without ``force`` an already-filled baseline is left alone;
-        with it (an animal change) the field is REPLACED with the selected
-        animal's latest baseline, or cleared when that animal has no known
-        baseline - so a stale value from the previous animal never lingers."""
-        aid = self.d_vars["animal_id"].get().strip()
-        if not aid:
-            return
-        if not force and self.d_vars["baseline_g"].get().strip():
-            return
-        # The latest row that actually HAS a baseline (a newer row with the cell
-        # left blank must not wipe the prefill; ADR-0155).
-        latest = self.daily.latest_for(
-            aid, self.d_vars["date"].get().strip() or None,
-            having="baseline_g")
-        baseline = str((latest or {}).get("baseline_g", "")) if latest else ""
-        if force or baseline:
-            # Auto-prefilling the baseline on an animal change is not a user
-            # edit, so don't let it mark the form dirty (#3).
-            with self._suspend_dirty_tracking():
-                self.d_vars["baseline_g"].set(baseline)
-
-    def _update_pct(self) -> None:
-        pct = daily_log.compute_pct_baseline(self.d_vars["weight_g"].get(),
-                                             self.d_vars["baseline_g"].get())
-        if pct is None:
-            self.d_pct.config(text="-", foreground="#000")
+    def _scope_text(self) -> str:
+        """What the profile does and does not narrow, in one line."""
+        if self.experimenter:
+            who = (f"Daily entry, Sessions and Weight & water list the animals "
+                   f"owned by {self.experimenter}; recordings come from the "
+                   "profile's folders.")
         else:
-            flag = pct < dashboard.BELOW_THRESHOLD
-            warn = f" <{dashboard.THRESHOLD_LABEL}!" if flag else ""
-            self.d_pct.config(text=f"{pct * 100:.1f}%{warn}",
-                              foreground="#9C0006" if flag else "#1a7f37")
+            who = ("Daily entry, Sessions and Weight & water list every animal; "
+                   "recordings come from the shared folders.")
+        return (who + " The animal owner, the session trainer and the person "
+                "editing can differ. The roster, rig log and records history "
+                "are shared by all experimenters.")
+
+    def _rewrap_header(self, event=None) -> None:
+        if event is not None and event.widget is not self.root:
+            return
+        width = max(400, self.root.winfo_width() - 30)
+        for label in self._wrapped:
+            label.configure(wraplength=width)
+
+    def _place_files_label(self) -> None:
+        shown = bool(self.files_label.winfo_manager())
+        if self.files_var.get() and not shown:
+            self.files_label.pack(side="top", anchor="w",
+                                  before=self.status_label)
+        elif not self.files_var.get() and shown:
+            self.files_label.pack_forget()
+
+    def _refresh_header_status(self) -> None:
+        self._refresh_status_banner()
+
 
     # ---- unsaved-edit tracking (#3) --------------------------------------
-    def _mark_daily_dirty(self, *_args) -> None:
-        if not self._suspend_dirty:
-            self._daily_dirty = True
-
     @contextlib.contextmanager
     def _suspend_dirty_tracking(self):
         """Programmatic form fills shouldn't count as user edits."""
@@ -970,20 +690,31 @@ class RecordsManager:
         except (AttributeError, tk.TclError):
             return False
 
+    def _roster_pending(self) -> List[str]:
+        """Animals whose roster entry differs from the saved roster (added,
+        edited or removed in this window and not saved)."""
+        saved = {str(r.get("id")): r for r in self.saved_roster}
+        mine = {str(r.get("id")): r for r in self.roster}
+        return sorted(rid for rid in set(saved) | set(mine)
+                      if saved.get(rid) != mine.get(rid))
+
     def _has_unsaved(self) -> bool:
-        return self._daily_dirty or self._annotation_dirty()
+        return (self._daily_dirty or self._annotation_dirty()
+                or bool(self._roster_pending()))
 
     def _unsaved_summary(self) -> str:
         """A human list of what's actually unsaved, so a discard/quit prompt can
         name it instead of a vague "you have unsaved changes" (#3)."""
         parts: List[str] = []
-        if self._daily_dirty:
-            aid = self.d_vars["animal_id"].get().strip() or "?"
-            date = self.d_vars["date"].get().strip() or "?"
-            parts.append(f"- Daily entry form (rat {aid}, {date})")
+        if self._daily_dirty and self._daily_key:
+            aid, date = self._daily_key
+            parts.append(f"- Daily record {aid} \u00b7 {date}")
         if self._annotation_dirty():
             sid = self.current_session_id or "?"
-            parts.append(f"- Annotation for session {sid}")
+            parts.append(f"- Review notes for session {sid}")
+        pending = self._roster_pending()
+        if pending:
+            parts.append("- Roster changes not saved: " + ", ".join(pending))
         return "\n".join(parts)
 
     def _confirm_discard(self, what: str) -> bool:
@@ -1014,24 +745,34 @@ class RecordsManager:
                 "(and commit it), then restart the Records Manager.")
         else:
             messagebox.showwarning(
-                "Choose an operator",
-                "Pick your name in the Operator box (toolbar) before saving, "
-                "so the change log records who made this edit.")
+                "Choose who is editing",
+                "Choose your initials in 'Editing as' (top of the window) "
+                "before saving, so the change log records who made this edit.")
         return None
 
     def _log_changes(self, changes: List[records_changelog.Change],
-                     operator: str, source: str, file_name: str) -> int:
-        """Append ``changes`` to records_changes.csv; a failure here must not
-        undo the save that already happened, so it is reported, not raised."""
+                     operator: str, source: str, file_name: str
+                     ) -> Optional[int]:
+        """Append ``changes`` to records_changes.csv and return how many lines
+        were written, or None when the append failed. A failure must not undo
+        the save that already happened, so it is reported, not raised, and
+        the caller says "Saved, but change log not written"."""
         try:
             return records_changelog.append(changes, operator, source,
                                             file_name, path=self.changelog_path)
         except OSError as e:
             messagebox.showwarning(
-                "Change log not written",
+                "Saved, but change log not written",
                 f"The edit was saved, but could not be logged to "
-                f"{self.changelog_path}:\n{e}")
-            return 0
+                f"{self.changelog_path}:\n{e}\n\nDo not save it again; tell "
+                "the records lead so the change can be noted.")
+            return None
+
+    @staticmethod
+    def _logged_text(n: Optional[int]) -> str:
+        if n is None:
+            return "change log NOT written"
+        return f"{n} change{'s' if n != 1 else ''} logged"
 
     @staticmethod
     def _roster_as_rows(records: List[Dict[str, Any]]) -> List[Dict[str, str]]:
@@ -1056,164 +797,49 @@ class RecordsManager:
                 for r in records]
 
     # ---- guarded writes (ADR-0155) ---------------------------------------
-    def _guarded_write(self, which: str, path: str, write_fn) -> bool:
+    def _guarded_write(self, which: str, path: str, write_fn,
+                       recheck: Optional[Callable[[], bool]] = None) -> bool:
         """Run ``write_fn(expect_mtime)`` - a read-merge-write against ``path`` -
         with the modification time captured at load. If the core refuses
-        because the file changed on disk meanwhile, offer to reload and re-apply
-        the same edit on top of the current contents (``write_fn`` re-reads the
-        file, so the edit lands on fresh rows). Returns True if written; every
-        refusal/failure is reported to the operator here."""
+        because the file changed on disk meanwhile, offer to apply the same
+        edit to the file as it is now (``write_fn`` re-reads the file and
+        must itself refuse, raising ``_EditConflict``, when what it changes
+        was also changed by the other editor; that is reported without a
+        retry). ``recheck`` (e.g. ownership) runs again before that retry and
+        stops it by returning False. Nothing else in this window is reloaded,
+        so unsaved work elsewhere survives (docs/decisions/0337). Returns True
+        if written; every refusal/failure is reported to the operator here."""
         try:
             write_fn(self._mtimes.get(which))
             return True
+        except _EditConflict as e:
+            messagebox.showerror("Not saved", str(e))
+            return False
         except RecordsFileError as e:
             if file_mtime(path) == self._mtimes.get(which):
-                messagebox.showerror("Save refused", str(e))  # not staleness
+                messagebox.showerror("Not saved", str(e))  # not staleness
                 return False
             if not messagebox.askyesno(
                     "File changed on disk",
-                    f"{e}\n\nReload the current contents now and re-apply "
-                    "this edit on top of them? (Your edit wins for the rows it "
-                    "touches; everything else comes from the file.)",
+                    f"{e}\n\nApply this edit to the file as it is now? Records "
+                    "you did not edit keep the other editor's values; if they "
+                    "changed the same record, nothing is saved.",
                     default="yes"):
                 return False
-            self._load_data()
+            if recheck is not None and not recheck():
+                return False
             try:
-                write_fn(self._mtimes.get(which))
+                write_fn(file_mtime(path))
                 return True
             except RecordsFileError as e2:
-                messagebox.showerror("Save refused", str(e2))
+                messagebox.showerror("Not saved", str(e2))
                 return False
             except (OSError, ValueError) as e2:
-                messagebox.showerror("Save failed", str(e2))
+                messagebox.showerror("Not saved", str(e2))
                 return False
         except (OSError, ValueError) as e:
-            messagebox.showerror("Save failed", str(e))
+            messagebox.showerror("Not saved", str(e))
             return False
-
-    def _save_daily(self) -> None:
-        operator = self._require_operator()
-        if operator is None:
-            return
-        raw = {f: self.d_vars[f].get().strip() for f in daily_log.FIELDS}
-        # Hard validation (blocks the save): required key + ISO date + numeric
-        # weight/baseline/water mL. Shared with the Excel --export path so both
-        # surfaces reject the same garbage (Phase B; #14).
-        errors = daily_log.validate_entry(raw)
-        if errors:
-            messagebox.showwarning(
-                "Can't save this row",
-                "Please fix:\n  - " + "\n  - ".join(errors))
-            return
-        aid, date = raw["animal_id"], raw["date"]
-        if self._refuse_outside_profile(aid):
-            return
-        # Soft, warn-but-allow identity check (keeps ADR-0075's policy): an id not
-        # on the roster is allowed but confirmed, so a typo doesn't silently mint
-        # an off-roster husbandry row. Only when the roster actually loaded.
-        reg = animals.AnimalRegistry(self.roster)
-        if reg.available and not reg.is_known(aid) and not messagebox.askyesno(
-                "Unknown animal",
-                f"'{aid}' isn't in the roster (animals.json).\n"
-                "Save this row anyway?", default="no"):
-            return
-        # Normalise the raw form into a writeable row: recompute the pct mirror,
-        # canonicalise regime/method (core: records_edits.daily_row_from_form).
-        edit = records_edits.daily_row_from_form(raw)
-
-        changes: List[records_changelog.Change] = []
-
-        def _write(expect_mtime) -> None:
-            # Read-for-write so a present-but-unreadable/mis-headed CSV aborts
-            # the save rather than being overwritten with just this row (#12).
-            existing = daily_log.load_rows_for_write(self.daily_path)
-            merged = daily_log.upsert_rows(existing, [edit])
-            daily_log.write_rows(merged, self.daily_path,
-                                 expect_mtime=expect_mtime)
-            changes[:] = records_changelog.diff_rows(
-                existing, merged, daily_log.KEY_FIELDS, daily_log.FIELDS)
-
-        if not self._guarded_write("daily", self.daily_path, _write):
-            return
-        n = self._log_changes(changes, operator, "records_manager",
-                              "daily_log.csv")
-        self._set_status(f"Saved {aid} {date} to daily_log.csv "
-                         f"({n} change{'s' if n != 1 else ''} logged).")
-        self._daily_dirty = False
-        self._load_data()
-        self._refresh_daily_table()
-        self._reveal_daily_row(aid, date)
-        self._refresh_dashboard()
-        self._refresh_git_label()
-
-    def _clear_daily(self) -> None:
-        with self._suspend_dirty_tracking():
-            for f in daily_log.FIELDS:
-                self.d_vars[f].set("")
-            self.d_vars["date"].set(_today_iso())
-            # Show the default regime rather than a blank dropdown.
-            self.d_vars["water_regime"].set("restriction")
-            self._update_pct()
-        self._last_form_animal = ""
-        self._daily_dirty = False
-        # Clearing the form also widens the table back to all rats (QoL - the
-        # filter follows the form, so an empty form means no rat is in focus).
-        if hasattr(self, "d_filter") and self.d_filter.get() != "All":
-            self.d_filter.set("All")
-            self._refresh_daily_table()
-
-    def _bump_date(self, delta: Optional[int]) -> None:
-        """Set the Daily date field to today (delta=None) or step it by ``delta``
-        days from its current value (falling back to today if unparseable)."""
-        if delta is None:
-            self.d_vars["date"].set(_today_iso())
-            return
-        try:
-            base = dt.date.fromisoformat(self.d_vars["date"].get().strip())
-        except ValueError:
-            base = dt.date.today()
-        self.d_vars["date"].set((base + dt.timedelta(days=delta)).isoformat())
-
-    def _reveal_daily_row(self, animal_id: str, date: str) -> None:
-        """Select and scroll to the (animal, date) row just saved (QoL)."""
-        want = (str(animal_id).strip(), str(date).strip())
-        for iid, row in self._daily_row_by_iid.items():
-            if (str(row.get("animal_id", "")).strip(),
-                    str(row.get("date", "")).strip()) == want:
-                self.d_tree.selection_set(iid)
-                self.d_tree.see(iid)
-                return
-
-    def _load_selected_daily(self, _event=None) -> None:
-        sel = self.d_tree.selection()
-        if not sel:
-            return
-        if self._daily_dirty and not messagebox.askyesno(
-                "Discard unsaved changes?",
-                "You have unsaved changes:\n\n" + self._unsaved_summary()
-                + "\n\nLoad the selected row and discard them?", default="no"):
-            return
-        row = self._daily_row_by_iid.get(sel[0])
-        if row is None:
-            # A missing-entry placeholder: open a NEW entry for that rat + day
-            # (the gap is exactly what the operator wants to fill).
-            gap = self._daily_missing_by_iid.get(sel[0])
-            if gap is not None:
-                self._start_new_daily(gap["animal_id"], gap["date"])
-            return
-        # Loading a row into the form is not itself an edit; it becomes dirty
-        # only if the operator then changes a field (#3).
-        with self._suspend_dirty_tracking():
-            for f in daily_log.FIELDS:
-                self.d_vars[f].set(str(row.get(f, "")))
-            # A blank regime cell means the restriction default; show it as such.
-            if not self.d_vars["water_regime"].get().strip():
-                self.d_vars["water_regime"].set("restriction")
-            self._update_pct()
-        # Loading sets the animal directly (no combobox event); track it so a
-        # later re-pick of the same animal won't overwrite the loaded baseline.
-        self._last_form_animal = str(row.get("animal_id", "")).strip()
-        self._daily_dirty = False
 
     def _mark_span(self) -> None:
         """Bulk-mark a date span for one animal: set the water REGIME and/or the
@@ -1225,55 +851,68 @@ class RecordsManager:
         (water_on on the first, water_off on the last) - the within-day ad-lib
         window. Existing rows are upserted (weight etc. preserved)."""
         dlg = tk.Toplevel(self.root)
-        dlg.title("Mark span")
+        dlg.title("Set schedule or method for a date range")
         dlg.transient(self.root)
         dlg.grab_set()
-        default_animal = (self.d_vars["animal_id"].get().strip()
+        default_animal = ((self._daily_key[0] if self._daily_key else "")
                           or (self.animal_ids[0] if self.animal_ids else ""))
         v_animal = tk.StringVar(value=default_animal)
         v_start = tk.StringVar(value=_today_iso())
         v_start_t = tk.StringVar()
         v_end = tk.StringVar(value=_today_iso())
         v_end_t = tk.StringVar()
-        # Regime defaults to ad_lib (the common "mark a weekend" case); method
-        # defaults to leave-unchanged so it isn't clobbered unless chosen.
-        v_regime = tk.StringVar(value=daily_log.REGIME_AD_LIB)
+        # Schedule defaults to ad lib (the common "mark a weekend" case);
+        # method defaults to leave-unchanged so it isn't clobbered unless
+        # chosen. Labels map to the stored tokens on Apply.
+        schedules = {"Restricted": "restriction", "Ad lib": daily_log.REGIME_AD_LIB}
+        methods = {"Task earned": daily_log.METHOD_TASK_EARNED,
+                   "Measured tube": daily_log.METHOD_MEASURED_BOTTLE,
+                   "Timed access": daily_log.METHOD_TIMED_ACCESS}
+        v_regime = tk.StringVar(value="Ad lib")
         v_method = tk.StringVar(value=_SPAN_LEAVE)
 
-        r = 0
-        ttk.Label(dlg, text="Animal").grid(row=r, column=0, sticky="e",
-                                           padx=6, pady=3)
+        ttk.Label(dlg, wraplength=420, justify="left", foreground="#555", text=(
+            "Applies to one animal for every date in the range (up to "
+            f"{records_edits.MAX_SPAN_DAYS + 1} days). Leave a setting unchanged "
+            "if it does not apply. Other fields of each day are kept.")).grid(
+                row=0, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 4))
+        r = 1
+        ttk.Label(dlg, text="Animal ID").grid(row=r, column=0, sticky="e",
+                                              padx=6, pady=3)
         ttk.Combobox(dlg, textvariable=v_animal, values=self.animal_ids,
-                     width=16).grid(row=r, column=1, sticky="w", padx=6)
+                     state="readonly", width=16).grid(row=r, column=1,
+                                                      sticky="w", padx=6)
         for label, var in (("Start date (YYYY-MM-DD)", v_start),
-                           ("  on-time (optional, e.g. 5pm)", v_start_t),
+                           ("Ad-lib access began (optional time)", v_start_t),
                            ("End date (YYYY-MM-DD)", v_end),
-                           ("  off-time (optional, e.g. 2pm)", v_end_t)):
+                           ("Ad-lib access ended (optional time)", v_end_t)):
             r += 1
             ttk.Label(dlg, text=label).grid(row=r, column=0, sticky="e",
                                             padx=6, pady=3)
             ttk.Entry(dlg, textvariable=var, width=18).grid(
                 row=r, column=1, sticky="w", padx=6)
         r += 1
-        ttk.Label(dlg, text="Set regime").grid(row=r, column=0, sticky="e",
-                                               padx=6, pady=3)
+        ttk.Label(dlg, text="Water schedule").grid(row=r, column=0, sticky="e",
+                                                   padx=6, pady=3)
         ttk.Combobox(dlg, textvariable=v_regime, state="readonly", width=16,
-                     values=[_SPAN_LEAVE, "restriction", "ad_lib"]).grid(
+                     values=[_SPAN_LEAVE, *schedules]).grid(
             row=r, column=1, sticky="w", padx=6)
         r += 1
-        ttk.Label(dlg, text="Set method").grid(row=r, column=0, sticky="e",
-                                               padx=6, pady=3)
+        ttk.Label(dlg, text="Water method").grid(row=r, column=0, sticky="e",
+                                                 padx=6, pady=3)
         ttk.Combobox(dlg, textvariable=v_method, state="readonly", width=16,
-                     values=[_SPAN_LEAVE] + list(daily_log.WATER_METHODS)).grid(
+                     values=[_SPAN_LEAVE, *methods]).grid(
             row=r, column=1, sticky="w", padx=6)
         result: Dict[str, str] = {}
 
         def _ok():
+            regime, method = v_regime.get(), v_method.get()
             result.update(animal=v_animal.get().strip(),
                           start=v_start.get().strip(),
                           start_t=v_start_t.get().strip(),
                           end=v_end.get().strip(), end_t=v_end_t.get().strip(),
-                          regime=v_regime.get(), method=v_method.get())
+                          regime=schedules.get(regime, regime),
+                          method=methods.get(method, method))
             dlg.destroy()
 
         btns = ttk.Frame(dlg)
@@ -1304,6 +943,8 @@ class RecordsManager:
         set_method = spec.get("method", _SPAN_LEAVE) != _SPAN_LEAVE
         regime_val = daily_log.normalize_regime(spec.get("regime", ""))
         method_val = daily_log.normalize_method(spec.get("method", ""))
+        loaded, loaded_mtime = self.daily, self._mtimes.get("daily")
+        normalize = self._normalizer()
 
         def _write(expect_mtime) -> None:
             # Build the per-day edits from the rows AS READ NOW, not from the
@@ -1313,141 +954,68 @@ class RecordsManager:
             # The expansion itself is pure (core: records_edits.span_edits).
             existing = daily_log.load_rows_for_write(self.daily_path)
             fresh = daily_log.DailyLog(existing)
-            edits = records_edits.span_edits(fresh, spec)
+            if expect_mtime != loaded_mtime:
+                clash = records_edits.span_conflicts(loaded, fresh, spec,
+                                                     normalize)
+                if clash:
+                    raise _EditConflict(
+                        "Another editor changed the same settings of "
+                        f"{aid} since this window loaded them ("
+                        + ", ".join(clash) + "). Nothing was written. Reload "
+                        "saved records, check their values, then set the "
+                        "date range again if it is still needed.")
+            edits = records_edits.span_edits(fresh, spec, normalize)
             merged = daily_log.upsert_rows(existing, edits)
             daily_log.write_rows(merged, self.daily_path,
                                  expect_mtime=expect_mtime)
             changes[:] = records_changelog.diff_rows(
                 existing, merged, daily_log.KEY_FIELDS, daily_log.FIELDS)
 
-        changes: List[records_changelog.Change] = []
-        if not self._guarded_write("daily", self.daily_path, _write):
+        try:
+            replaced = records_edits.span_replacements(self.daily, spec,
+                                                       normalize)
+        except ValueError as exc:
+            messagebox.showerror("Not saved", str(exc))
             return
-        self._log_changes(changes, operator, "records_manager span",
-                          "daily_log.csv")
+        if replaced:
+            lines = [f"  {r['day']} \u00b7 {FIELD_LABELS.get(r['field'], r['field'])}: "
+                     f"{_span_value_text(r['field'], r['old'])} \u2192 "
+                     f"{_span_value_text(r['field'], r['new'])}"
+                     for r in replaced[:12]]
+            if len(replaced) > 12:
+                lines.append(f"  ... and {len(replaced) - 12} more")
+            if not messagebox.askyesno(
+                    f"Review changes \u00b7 {aid}",
+                    f"These saved values for {aid} will be replaced:\n\n"
+                    + "\n".join(lines)
+                    + "\n\nThis changes the daily records, not the original "
+                    "recordings. Apply the date range?", default="no"):
+                self._set_status("Date range not applied. The saved records "
+                                 "are unchanged.")
+                return
+        changes: List[records_changelog.Change] = []
+        if not self._guarded_write(
+                "daily", self.daily_path, _write,
+                recheck=lambda: not self._refuse_outside_profile(aid)):
+            return
+        logged = self._log_changes(changes, operator, "records_manager span",
+                                   "daily_log.csv")
         n = (dt.date.fromisoformat(end) - dt.date.fromisoformat(start)).days + 1
         what = []
         if set_regime:
-            what.append(f"regime={regime_val or 'restriction'}")
+            what.append("schedule " + ("ad lib" if regime_val else "restricted"))
         if set_method:
-            what.append(f"method={method_val or 'unspecified'}")
-        self._set_status(f"Marked {n} day(s) for {aid} ({start} \u2192 {end}): "
-                         + ", ".join(what) + ".")
-        self._load_data()
-        self._refresh_daily_table()
-        self._refresh_dashboard()
-        self._refresh_status_banner()
-
-    def _sync_filter_values(self) -> None:
-        """Keep the Show-rat filter's options in step with the roster; if the
-        currently selected rat is gone, fall back to All."""
-        self.d_filter_box["values"] = ["All"] + self.animal_ids
-        if self.d_filter.get().strip() not in ("All", *self.animal_ids):
-            self.d_filter.set("All")
-
-    def _refresh_daily_table(self) -> None:
-        self.d_tree.delete(*self.d_tree.get_children())
-        # Map each Treeview item back to its source row so editing loads the real
-        # record (the table now shows derived columns, so positional zip is out).
-        self._daily_row_by_iid: Dict[str, Dict[str, str]] = {}
-        self._daily_missing_by_iid: Dict[str, Dict[str, str]] = {}
-        sel = self.d_filter.get().strip()
-        rows = [dict(r) for r in self.daily_rows
-                if (sel in ("", "All") or r.get("animal_id", "") == sel)
-                and self._in_profile(r.get("animal_id", ""))]
-        # Missing-entry gaps only read for a single selected rat (per-rat, over a
-        # bounded recent window); interleaved as placeholder rows.
-        if sel not in ("", "All") and self._in_profile(sel):
-            have = {r.get("date", "") for r in rows}
-            end = _today_iso()
-            start = (dt.date.today()
-                     - dt.timedelta(days=_DAILY_MISSING_LOOKBACK_DAYS - 1)
-                     ).isoformat()
-            for md in dashboard.missing_days(self.daily, sel, start, end):
-                if md not in have:
-                    rows.append({"animal_id": sel, "date": md, "_missing": True})
-        rows = sorted(rows,
-                      key=lambda r: (r.get("date", ""), r.get("animal_id", "")),
-                      reverse=True)
-        for r in rows:
-            values = [self._daily_cell(r, cid) for cid, *_ in _DAILY_TREE_COLUMNS]
-            iid = self.d_tree.insert("", "end", values=values,
-                                     tags=self._daily_row_tags(r))
-            if r.get("_missing"):
-                self._daily_missing_by_iid[iid] = r
-            else:
-                self._daily_row_by_iid[iid] = r
-
-    def _daily_cell(self, row: Dict[str, str], col_id: str) -> str:
-        """The display string for one table cell - a raw daily_log field, or a
-        derived value for the "day"/"wt_delta"/"pct_baseline" columns and the
-        water columns in ``_DAILY_WATER_COLUMNS``."""
-        if col_id in _DAILY_WATER_COLUMNS:
-            return self._daily_water_cell(row, col_id)
-        if row.get("_missing"):
-            if col_id == "day":
-                return dashboard.weekday_label(row.get("date", ""))
-            if col_id == "notes":
-                return "\u2014 no entry logged \u2014"
-            if col_id in ("animal_id", "date"):
-                return row.get(col_id, "")
-            return ""
-        if col_id == "day":
-            return dashboard.weekday_label(row.get("date", ""))
-        if col_id == "wt_delta":
-            dv = dashboard.weight_delta(self.daily, row.get("animal_id", ""),
-                                        row.get("date", ""))
-            return "" if dv is None else f"{dv:+.1f}"
-        if col_id == "pct_baseline":
-            pct = daily_log.compute_pct_baseline(row.get("weight_g", ""),
-                                                 row.get("baseline_g", ""))
-            if pct is None:
-                raw = str(row.get("pct_baseline", "")).strip()
-                try:
-                    pct = float(raw)
-                except ValueError:
-                    return ""
-            return f"{pct * 100:.1f}%"
-        return str(row.get(col_id, ""))
-
-    def _daily_water_cell(self, row: Dict[str, str], col_id: str) -> str:
-        """Task / Man / Total mL for the row's (animal, date): the rig reward
-        from that day's registry rows plus the row's own cells, through the same
-        ``dashboard.collect_water`` the dashboard plots. Also filled on a
-        missing-entry placeholder, so an unlogged session day still shows its
-        water. Blank when zero. Identity corrections apply (ADR-0313); "?"
-        when they cannot be read, rather than the original animal's figure."""
-        corrections = self._corrections()
-        if corrections is None:
-            return "?"
-        day_reg = dashboard.registry_rows_for(
-            self.registry_rows, row.get("animal_id", ""), row.get("date", ""),
-            corrections)
-        by_source = dashboard.collect_water(
-            None if row.get("_missing") else row, day_reg)
-        source = _DAILY_WATER_COLUMNS[col_id]
-        ml = (dashboard.water_breakdown(by_source)["total_ml"] if source is None
-              else by_source[source])
-        return f"{ml:.2f}" if ml else ""
-
-    def _daily_row_tags(self, row: Dict[str, str]) -> tuple:
-        """Tint tags for a row: weekend/ad-lib background, below-threshold red
-        foreground, or the missing-entry placeholder tint (see docs/decisions/0103)."""
-        if row.get("_missing"):
-            return ("missing",)
-        tags: List[str] = []
-        try:
-            if dt.date.fromisoformat(row.get("date", "")).weekday() >= 5:
-                tags.append("weekend")
-        except ValueError:
-            pass
-        if daily_log.is_ad_lib(row):     # after weekend so ad-lib bg wins
-            tags.append("adlib")
-        pct = daily_log.compute_pct_baseline(row.get("weight_g", ""),
-                                             row.get("baseline_g", ""))
-        if pct is not None and pct < dashboard.BELOW_THRESHOLD:
-            tags.append("below")
-        return tuple(tags)
+            what.append("method " + (method_val.replace("_", " ") or "not recorded"))
+        self._after_daily_write()
+        # The open record may be one of those days: show its saved values
+        # unless the operator has a draft (which keeps its own changes and is
+        # merged on Save).
+        if self._daily_key and not self._daily_dirty:
+            self._open_daily_key(*self._daily_key)
+        else:
+            self._refresh_daily_table()
+        self._set_status(f"Set {n} day(s) for {aid} ({start} \u2192 {end}): "
+                         + ", ".join(what) + f" ({self._logged_text(logged)}).")
 
     # ---- Sessions tab (browse recordings + view logs + annotate) ---------
     def _build_sessions_tab(self) -> None:
@@ -1457,29 +1025,36 @@ class RecordsManager:
         # Top: a rat filter + the session list (mirrors the Daily tab's table).
         filt = ttk.Frame(tab)
         filt.pack(side="top", fill="x")
-        ttk.Label(filt, text="Show rat").pack(side="left")
+        ttk.Label(filt, text="Filter sessions by animal").pack(side="left")
         self.s_filter = tk.StringVar(value="All")
         self.s_filter_box = ttk.Combobox(
             filt, textvariable=self.s_filter, values=["All"] + self.all_animal_ids,
             state="readonly", width=10)
         self.s_filter_box.pack(side="left", padx=(4, 0))
+        self._s_filter_shown = "All"
         self.s_filter_box.bind("<<ComboboxSelected>>",
-                               lambda _e: self._refresh_sessions())
-        ttk.Button(filt, text="Run DLC on selected",
+                               lambda _e: self._on_sessions_filter())
+        ttk.Button(filt, text="Track selected sessions\u2026",
                    command=self._on_run_dlc_selected).pack(side="right")
-        ttk.Label(filt, text="Ctrl/Shift-click to pick several",
+        ttk.Label(filt, text="Ctrl- or Shift-click to select several",
                   foreground="#555").pack(side="right", padx=(0, 6))
 
-        listwrap = ttk.Frame(tab)
-        listwrap.pack(side="top", fill="x", pady=(4, 0))
+        # List above, details below, divided by a draggable sash so a short
+        # window shrinks both rather than squeezing the notes box away.
+        vsplit = ttk.PanedWindow(tab, orient="vertical")
+        vsplit.pack(side="top", fill="both", expand=True, pady=(4, 0))
+        listwrap = ttk.Frame(vsplit)
+        vsplit.add(listwrap, weight=1)
         cols = session_detail.list_columns() + ["annot", "dlc"]
         heads = {"date": "Date", "time": "Time", "animal": "Animal",
-                 "duration": "Duration", "trials": "Trials", "accuracy": "Acc",
-                 "task_ml": "Task mL", "manual_ml": "Man mL", "stage": "Stage",
-                 "annot": "Annot", "dlc": "DLC"}
+                 "duration": "Duration", "trials": "Trials",
+                 "accuracy": "Accuracy (%)",
+                 "task_ml": "Task rewards (mL, est.)",
+                 "manual_ml": "Manual rewards (mL, est.)", "stage": "Stage",
+                 "annot": "Review notes", "dlc": "Offline tracking"}
         widths = {"date": 92, "time": 54, "animal": 60, "duration": 74,
-                  "trials": 74, "accuracy": 50, "task_ml": 64, "manual_ml": 64,
-                  "stage": 96, "annot": 54, "dlc": 110}
+                  "trials": 74, "accuracy": 86, "task_ml": 136,
+                  "manual_ml": 150, "stage": 96, "annot": 90, "dlc": 120}
         self.s_tree = ttk.Treeview(listwrap, columns=cols, show="headings",
                                    height=9, selectmode="extended")
         for c in cols:
@@ -1490,10 +1065,11 @@ class RecordsManager:
         self.s_tree.bind("<<TreeviewSelect>>", self._on_session_select)
 
         # Bottom: left = read-only session log, right = the annotation editor.
-        split = ttk.PanedWindow(tab, orient="horizontal")
-        split.pack(side="top", fill="both", expand=True, pady=(8, 0))
+        split = ttk.PanedWindow(vsplit, orient="horizontal")
+        vsplit.add(split, weight=3)
 
-        left = ttk.LabelFrame(split, text="Session log (read-only)", padding=6)
+        left = ttk.LabelFrame(split, text="Recorded results and live notes "
+                                          "\u00b7 read only", padding=6)
         # Which metric lines to show in the block (persisted per machine); the
         # operator picks via "Choose metrics..." (default: all).
         raw_metrics = self._load_prefs().get("sessions_metrics")
@@ -1503,10 +1079,10 @@ class RecordsManager:
         self._current_session_row: Optional[Dict[str, str]] = None
         mrow = ttk.Frame(left)
         mrow.pack(side="top", fill="x")
-        ttk.Button(mrow, text="Choose metrics...",
+        ttk.Button(mrow, text="Choose results to display\u2026",
                    command=self._choose_metrics).pack(side="right")
         self._open_bundle_btn = ttk.Button(
-            mrow, text="Open bundle folder", command=self._open_bundle_folder,
+            mrow, text="Open recording folder", command=self._open_bundle_folder,
             state="disabled")
         self._open_bundle_btn.pack(side="left")
         # A compact metrics block folded from the registry row (works for every
@@ -1528,9 +1104,26 @@ class RecordsManager:
         lvsb.pack(side="right", fill="y")
         split.add(left, weight=3)
 
-        right = ttk.LabelFrame(split, text="Your annotations", padding=6)
-        ttk.Label(right, text="Common procedures across days").pack(
+        right = ttk.LabelFrame(split, text="Added during review", padding=6)
+        # The actions are packed first, at the bottom, so a short window
+        # shrinks the notes box rather than hiding them.
+        actions = ttk.Frame(right)
+        actions.pack(side="bottom", fill="x", pady=(6, 0))
+        ttk.Button(actions, text="Save review notes",
+                   command=self._save_annotation).pack(side="left")
+        ttk.Button(actions, text="Review animal ID\u2026",
+                   command=self._identity_correction_dialog).pack(
+            side="left", padx=(8, 0))
+        ttk.Label(actions, foreground="#555", wraplength=300, justify="left",
+                  text=("Review animal ID: use if the recording may belong to a "
+                        "different animal. Not a roster rename.")).pack(
+            side="left", padx=(8, 0))
+        ttk.Label(right, text="Activities to include in the note").pack(
             side="top", anchor="w")
+        ttk.Label(right, foreground="#555", wraplength=420, justify="left",
+                  text=("Checking a box adds its name to the box below, which "
+                        "you can edit. It does not update the daily record or "
+                        "change what ran.")).pack(side="top", anchor="w")
         # Quick-tick checklist (stub vocabulary): ticking adds/removes a line in
         # the free-text box below; the operator can still type anything else.
         checks = ttk.Frame(right)
@@ -1543,24 +1136,25 @@ class RecordsManager:
                 checks, text=label, variable=var,
                 command=lambda l=label: self._on_proc_toggle(l)).grid(
                 row=i // 2, column=i % 2, sticky="w", padx=(0, 10))
-        self.a_proc = tk.Text(right, height=4, wrap="word")
+        self.a_proc = tk.Text(right, height=2, wrap="word")
         self.a_proc.pack(side="top", fill="x", pady=(0, 6))
-        ttk.Label(right, text="Notes").pack(side="top", anchor="w")
-        self.a_notes = tk.Text(right, height=10, wrap="word")
-        self.a_notes.pack(side="top", fill="both", expand=True)
-        ttk.Button(right, text="Save annotation",
-                   command=self._save_annotation).pack(side="top", anchor="e",
-                                                        pady=(6, 0))
-        ttk.Button(right, text="Animal identity correction...",
-                   command=self._identity_correction_dialog).pack(
-            side="top", anchor="e", pady=(6, 0))
+        ttk.Label(right, text="Session review notes").pack(side="top", anchor="w")
+        notewrap = ttk.Frame(right)
+        notewrap.pack(side="top", fill="both", expand=True)
+        self.a_notes = tk.Text(notewrap, height=4, wrap="word")
+        nvsb = ttk.Scrollbar(notewrap, orient="vertical",
+                             command=self.a_notes.yview)
+        self.a_notes.configure(yscrollcommand=nvsb.set)
+        self.a_notes.pack(side="left", fill="both", expand=True)
+        nvsb.pack(side="right", fill="y")
         split.add(right, weight=2)
 
         self.a_hint = ttk.Label(
             tab, foreground="#555",
-            text=("Sessions come from session_registry.csv. If it's empty, run "
-                  "Generate files after recording sessions."))
-        self.a_hint.pack(side="bottom", fill="x")
+            text=("Sessions come from the session list. If recordings are "
+                  "missing, use Update session list & reports on the Data "
+                  "management tab."))
+        self.a_hint.pack(side="bottom", fill="x", before=vsplit)
 
     def _sync_sessions_filter(self) -> None:
         """Keep the Show-rat filter's options in step with the roster; if the
@@ -1568,6 +1162,21 @@ class RecordsManager:
         self.s_filter_box["values"] = ["All"] + self.all_animal_ids
         if self.s_filter.get().strip() not in ("All", *self.all_animal_ids):
             self.s_filter.set("All")
+
+    def _on_sessions_filter(self) -> None:
+        """A filter that hides the session whose notes are unsaved asks first;
+        declining puts the filter back."""
+        sid = self.current_session_id
+        if (sid and self._annotation_dirty()
+                and not any(str(r.get("session_id", "")).strip() == sid
+                            for r in self._session_rows_filtered())):
+            if not self._confirm_discard(
+                    f"The filter hides session {sid}, whose review notes "
+                    "are not saved"):
+                self.s_filter.set(self._s_filter_shown)
+                return
+            self._reset_annotation_modified()
+        self._refresh_sessions()
 
     def _session_rows_filtered(self) -> List[Dict[str, str]]:
         """Registry rows for the list, newest-first, narrowed by the rat filter;
@@ -1595,6 +1204,7 @@ class RecordsManager:
 
     def _refresh_sessions(self) -> None:
         self._sync_sessions_filter()
+        self._s_filter_shown = self.s_filter.get()
         prev = self.current_session_id
         self.s_tree.delete(*self.s_tree.get_children())
         self._session_row_by_item = {}
@@ -1747,8 +1357,12 @@ class RecordsManager:
         self._render_metrics(self._current_session_row)
 
     def _show_session(self, row: Dict[str, str]) -> None:
-        """Populate the read-only panels + annotation editor for ``row``."""
-        self.current_session_id = str(row.get("session_id", "")).strip()
+        """Populate the read-only panels + annotation editor for ``row``. A
+        refresh that shows the same session again keeps unsaved notes; their
+        save still checks the file (docs/decisions/0337)."""
+        sid = str(row.get("session_id", "")).strip()
+        keep_notes = sid == self.current_session_id and self._annotation_dirty()
+        self.current_session_id = sid
         self._current_session_row = row
         self._render_metrics(row)
         self._update_bundle_button(row)
@@ -1763,7 +1377,8 @@ class RecordsManager:
                     "the full behavioral summary and the operator-notes timeline "
                     "here.")
         self._set_readonly(self.s_log, text)
-        self._load_annotation(self.current_session_id)
+        if not keep_notes:
+            self._load_annotation(self.current_session_id)
 
     @staticmethod
     def _set_readonly(widget: tk.Text, text: str) -> None:
@@ -1999,6 +1614,10 @@ class RecordsManager:
             self.annot_rows).for_session(sid)
         self.a_proc.delete("1.0", "end")
         self.a_notes.delete("1.0", "end")
+        # What this editor was loaded with: a save refuses if another editor
+        # has since changed this session's notes (docs/decisions/0337).
+        self._annot_loaded = {k: str((row or {}).get(k, "") or "").strip()
+                              for k in ("procedures", "notes")}
         if row:
             self.a_proc.insert("1.0", row.get("procedures", ""))
             self.a_notes.insert("1.0", row.get("notes", ""))
@@ -2068,11 +1687,23 @@ class RecordsManager:
             "notes": self.a_notes.get("1.0", "end").strip(),
         }
         changes: List[records_changelog.Change] = []
+        loaded = dict(getattr(self, "_annot_loaded", None) or
+                      {"procedures": "", "notes": ""})
 
         def _write(expect_mtime) -> None:
             # Read-for-write so a present-but-unreadable/mis-headed CSV aborts
             # the save rather than being overwritten with just this row (#12).
             existing = session_annotations.load_rows_for_write(self.annot_path)
+            now = session_annotations.SessionAnnotations(
+                existing).for_session(sid) or {}
+            for k in ("procedures", "notes"):
+                theirs = str(now.get(k, "") or "").strip()
+                if theirs not in (loaded[k], edit[k]):
+                    raise _EditConflict(
+                        f"Another editor changed the review notes of session "
+                        f"{sid} after you opened them. Nothing was saved; your "
+                        "text is still in the editor. Copy it, choose Reload "
+                        "saved records, then combine the two.")
             merged = session_annotations.upsert_rows(existing, [edit])
             session_annotations.write_rows(merged, self.annot_path,
                                            expect_mtime=expect_mtime)
@@ -2084,146 +1715,239 @@ class RecordsManager:
             return
         n = self._log_changes(changes, operator, "records_manager",
                               "session_annotations.csv")
-        self._set_status(f"Saved annotation for {sid} "
-                         f"({n} change{'s' if n != 1 else ''} logged).")
+        self._set_status(f"Review notes saved \u00b7 {sid} \u00b7 by {operator} "
+                         f"({self._logged_text(n)}). The original session and "
+                         "its live notes are unchanged.")
         self._reset_annotation_modified()
-        self._load_data()
+        self._annot_loaded = {"procedures": edit["procedures"],
+                              "notes": edit["notes"]}
+        self.annot_rows = session_annotations.load_rows(self.annot_path)
+        self._mtimes["annot"] = file_mtime(self.annot_path)
+        self._declined_mtimes.pop("annot", None)
+        self._refresh_files_warning()
         self._refresh_sessions()
         self._refresh_git_label()
 
     # ---- Roster tab -------------------------------------------------------
     def _build_roster_tab(self) -> None:
         tab = ttk.Frame(self.nb, padding=8)
-        self.nb.add(tab, text="Roster")
+        self.nb.add(tab, text="Animal roster")
 
         left = ttk.Frame(tab)
         left.pack(side="left", fill="both", expand=True)
-        ttk.Label(left, text="Rats (id  |  aliases  |  date of birth  |  cue  |  "
-                             "water budget  |  cued preset  |  cohort  |  "
-                             "experimenter  |  status)").pack(side="top",
-                                                              anchor="w")
+        ttk.Label(left, foreground="#555", wraplength=900, justify="left", text=(
+            "The shared lab roster. Add to list and Apply edit to list change "
+            "the pending list in this window only; Save roster writes every "
+            "pending change for all editors.")).pack(side="top", anchor="w")
+        self.r_pending = tk.StringVar(value="")
+        ttk.Label(left, textvariable=self.r_pending, foreground="#9a6700",
+                  font=("Segoe UI", 9, "bold"), wraplength=900,
+                  justify="left").pack(side="top", anchor="w", pady=(2, 2))
         rwrap = ttk.Frame(left)
         rwrap.pack(side="top", fill="both", expand=True)
         self.r_tree = ttk.Treeview(
             rwrap, columns=("id", "aliases", "dob", "age", "cue", "water", "reward",
                             "preset", "cohort", "experimenter", "status"),
             show="headings", height=14)
-        self.r_tree.heading("id", text="id")
-        self.r_tree.heading("aliases", text="aliases (comma-separated)")
-        self.r_tree.heading("dob", text="date of birth")
-        self.r_tree.heading("age", text="age today")
-        self.r_tree.heading("cue", text="cue (high tone)")
-        self.r_tree.heading("water", text="daily water (mL)")
-        self.r_tree.heading("reward", text="reward (uL)")
-        self.r_tree.heading("preset", text="cued preset")
-        self.r_tree.heading("cohort", text="cohort")
-        self.r_tree.heading("experimenter", text="experimenter")
-        self.r_tree.heading("status", text="status")
-        self.r_tree.column("id", width=70, anchor="center")
-        self.r_tree.column("aliases", width=200, anchor="w")
-        self.r_tree.column("dob", width=100, anchor="center")
-        self.r_tree.column("age", width=90, anchor="center")
-        self.r_tree.column("cue", width=100, anchor="center")
-        self.r_tree.column("water", width=100, anchor="center")
-        self.r_tree.column("reward", width=80, anchor="center")
-        self.r_tree.column("preset", width=110, anchor="center")
-        self.r_tree.column("cohort", width=80, anchor="center")
-        self.r_tree.column("experimenter", width=90, anchor="center")
-        self.r_tree.column("status", width=70, anchor="center")
+        for col, text, width, anchor in (
+                ("id", "Animal ID", 80, "center"),
+                ("aliases", "Aliases", 150, "w"),
+                ("dob", "Birth date", 96, "center"),
+                ("age", "Age today", 100, "center"),
+                ("cue", "High tone \u2192 side", 120, "center"),
+                ("water", "Daily target (mL)", 110, "center"),
+                ("reward", "Legacy reward (\u00b5L)", 120, "center"),
+                ("preset", "Cued procedure", 120, "center"),
+                ("cohort", "Cohort", 80, "center"),
+                ("experimenter", "Animal owner", 96, "center"),
+                ("status", "Status", 120, "center")):
+            self.r_tree.heading(col, text=text)
+            self.r_tree.column(col, width=width, anchor=anchor)
+        self.r_tree.tag_configure("pending", background="#fff4d6")
         self._grid_tree_with_scrollbars(rwrap, self.r_tree)
         self.r_tree.bind("<<TreeviewSelect>>", self._load_selected_roster)
 
-        right = ttk.LabelFrame(tab, text="Add / edit rat", padding=8)
-        right.pack(side="right", fill="y", padx=(8, 0))
-        ttk.Label(right, text="id").grid(row=0, column=0, sticky="e", pady=3)
+        self.r_form_title = tk.StringVar(value="New animal")
+        box = ttk.LabelFrame(tab, padding=8)
+        box.configure(labelwidget=ttk.Label(
+            box, textvariable=self.r_form_title, font=("Segoe UI", 10, "bold")))
+        # Packed ahead of the table so a narrow window narrows the table
+        # (which scrolls sideways), not the form.
+        box.pack(side="right", fill="y", padx=(8, 0), before=left)
+        # The buttons stay in view in a short window; only the fields scroll.
+        actions = ttk.Frame(box)
+        actions.pack(side="bottom", fill="x", pady=(8, 0))
+        right = self._scrolling_area(box, expand=True)
+        hint = {"foreground": "#555", "wraplength": 240, "justify": "left"}
+        r = 0
+
+        def field(label: str, widget, note: str = "") -> None:
+            nonlocal r
+            ttk.Label(right, text=label).grid(row=r, column=0, sticky="e",
+                                              pady=3, padx=(0, 4))
+            widget.grid(row=r, column=1, sticky="w")
+            r += 1
+            if note:
+                ttk.Label(right, text=note, **hint).grid(row=r, column=1,
+                                                         sticky="w")
+                r += 1
+
         self.r_id = tk.StringVar()
-        ttk.Entry(right, textvariable=self.r_id, width=14).grid(row=0, column=1)
-        ttk.Label(right, text="aliases").grid(row=1, column=0, sticky="e", pady=3)
+        field("Animal ID", ttk.Entry(right, textvariable=self.r_id, width=14),
+              "The lab-wide ID from the cage card.")
         self.r_aliases = tk.StringVar()
-        ttk.Entry(right, textvariable=self.r_aliases, width=20).grid(row=1, column=1)
-        # Date of birth (animals.json v2, ADR-0161): the one field age is derived
-        # from everywhere. Blank = not yet recorded (the audit lists those).
-        ttk.Label(right, text="date of birth").grid(row=2, column=0, sticky="e",
-                                                    pady=3)
-        self.r_dob = tk.StringVar()
-        ttk.Entry(right, textvariable=self.r_dob, width=14).grid(row=2, column=1,
-                                                                  sticky="w")
-        ttk.Label(right, text="YYYY-MM-DD, blank if unknown",
-                  foreground="#555").grid(row=3, column=1, sticky="w")
-        # The base procedure alone can supply an unset side (docs/decisions/0294).
-        ttk.Label(right, text="cue mapping").grid(row=4, column=0, sticky="e",
-                                                  pady=3)
-        self.r_cue = tk.StringVar(value=_CUE_DEFAULT)
-        ttk.Combobox(right, textvariable=self.r_cue, width=16, state="readonly",
-                     values=[_CUE_DEFAULT, _CUE_HIGH_LEFT, _CUE_HIGH_RIGHT]).grid(
-            row=4, column=1, sticky="w")
-        ttk.Label(right, text="HIGH tone / FAST noise; required for a cued preset",
-                  foreground="#555").grid(row=5, column=1, sticky="w")
-        # Keep legacy reward entries visible so conflicts can be resolved.
-        ttk.Label(right, text="daily water (mL)").grid(row=6, column=0, sticky="e",
-                                                       pady=3)
-        self.r_water = tk.StringVar()
-        ttk.Entry(right, textvariable=self.r_water, width=14).grid(
-            row=6, column=1, sticky="w")
-        ttk.Label(right, text="daily target for the supplement readout only",
-                  foreground="#555").grid(row=7, column=1, sticky="w")
-        ttk.Label(right, text="reward (uL)").grid(row=8, column=0, sticky="e",
-                                                  pady=3)
-        self.r_reward = tk.StringVar()
-        ttk.Entry(right, textvariable=self.r_reward, width=14).grid(
-            row=8, column=1, sticky="w")
-        ttk.Label(right, text="legacy; leave blank or match the usual procedure",
-                  foreground="#555").grid(row=9, column=1, sticky="w")
-        # Assign a stable procedure key, not its display label.
-        ttk.Label(right, text="cued preset").grid(row=10, column=0, sticky="e",
-                                                  pady=3)
-        self.r_preset = tk.StringVar(value="")
-        self.r_preset_box = ttk.Combobox(
-            right, textvariable=self.r_preset, width=16, state="readonly",
-            values=_preset_choices([]))
-        self.r_preset_box.grid(row=10, column=1, sticky="w")
-        self.r_preset_note = tk.StringVar(value="")
-        ttk.Label(right, textvariable=self.r_preset_note, foreground="#555",
-                  wraplength=220).grid(row=11, column=1, sticky="w")
-        self.r_preset.trace_add("write", lambda *_a: self._refresh_preset_box())
-        # Cohort + retired status (animals.json v5, ADR-0242). Unticking Active
-        # keeps the rat for old sessions but drops it from the daily checks.
-        ttk.Label(right, text="cohort").grid(row=12, column=0, sticky="e", pady=3)
-        self.r_cohort = tk.StringVar()
-        ttk.Entry(right, textvariable=self.r_cohort, width=14).grid(
-            row=12, column=1, sticky="w")
+        field("Aliases", ttk.Entry(right, textvariable=self.r_aliases, width=22),
+              "Other names in old records, comma-separated.")
         # The rat's experimenter (animals.json v7, docs/decisions/0319): a rig
         # started from an experimenter's shortcut runs only their rats.
-        ttk.Label(right, text="experimenter").grid(row=13, column=0, sticky="e",
-                                                   pady=3)
         self.r_experimenter = tk.StringVar(value="")
-        ttk.Combobox(right, textvariable=self.r_experimenter, width=8,
-                     state="readonly", values=[""] + list(self.operators)).grid(
-            row=13, column=1, sticky="w")
+        field("Animal owner", ttk.Combobox(
+            right, textvariable=self.r_experimenter, width=8, state="readonly",
+            values=[""] + list(self.operators)),
+            "An unassigned or different owner prevents a profiled Start.")
+        # Cohort + retired status (animals.json v5, ADR-0242). Unticking Active
+        # keeps the rat for old sessions but drops it from the daily checks.
+        self.r_cohort = tk.StringVar()
+        field("Cohort", ttk.Entry(right, textvariable=self.r_cohort, width=14))
+        # Date of birth (animals.json v2, ADR-0161): the one field age is derived
+        # from everywhere. Blank = not yet recorded (the audit lists those).
+        self.r_dob = tk.StringVar()
+        field("Birth date", ttk.Entry(right, textvariable=self.r_dob, width=14),
+              "YYYY-MM-DD; blank if unknown.")
         self.r_active = tk.BooleanVar(value=True)
-        ttk.Checkbutton(right, text="Active (untick when the rat retires)",
-                        variable=self.r_active).grid(row=14, column=1, sticky="w")
-        # The rat loaded into the form: what "Rename selected" renames.
+        ttk.Checkbutton(right, text="Active (untick when the animal retires;\n"
+                        "its identity and history are kept)",
+                        variable=self.r_active).grid(row=r, column=0,
+                                                     columnspan=2, sticky="w")
+        r += 1
+        # The base procedure alone can supply an unset side (docs/decisions/0294).
+        self.r_cue = tk.StringVar(value=_CUE_DEFAULT)
+        field("High tone / fast noise \u2192 side", ttk.Combobox(
+            right, textvariable=self.r_cue, width=16, state="readonly",
+            values=[_CUE_DEFAULT, _CUE_HIGH_LEFT, _CUE_HIGH_RIGHT]),
+            "Required for a named cued procedure; may be left unset until "
+            "decided.")
+        self.r_water = tk.StringVar()
+        field("Daily target (mL)", ttk.Entry(right, textvariable=self.r_water,
+                                             width=14),
+              "For water accounting only, not reward sizing. May be blank.")
+
+        # Shared cued assignment and the legacy reward: kept, behind a
+        # disclosure, with their values summarised while it is closed.
+        self.r_more_btn = ttk.Button(right, text="Additional settings \u25b8",
+                                     command=self._toggle_roster_more)
+        self.r_more_btn.grid(row=r, column=0, columnspan=2, sticky="w",
+                             pady=(6, 0))
+        r += 1
+        self.r_more_summary = ttk.Label(right, **hint)
+        self.r_more_summary.grid(row=r, column=0, columnspan=2, sticky="w")
+        r += 1
+        self.r_more = ttk.Frame(right)
+        self.r_more.grid(row=r, column=0, columnspan=2, sticky="we")
+        self.r_more.grid_remove()
+        r += 1
+        self.r_reward = tk.StringVar()
+        ttk.Label(self.r_more, text="Legacy reward (\u00b5L)").grid(
+            row=0, column=0, sticky="e", pady=3, padx=(0, 4))
+        ttk.Entry(self.r_more, textvariable=self.r_reward, width=14).grid(
+            row=0, column=1, sticky="w")
+        ttk.Label(self.r_more, text="Legacy; leave blank or match the usual "
+                  "procedure.", **hint).grid(row=1, column=1, sticky="w")
+        # Assign a stable procedure key, not its display label.
+        ttk.Label(self.r_more, text="Cued procedure").grid(
+            row=2, column=0, sticky="e", pady=3, padx=(0, 4))
+        self.r_preset = tk.StringVar(value="")
+        self.r_preset_box = ttk.Combobox(
+            self.r_more, textvariable=self.r_preset, width=18, state="readonly",
+            values=_preset_choices([]))
+        self.r_preset_box.grid(row=2, column=1, sticky="w")
+        self.r_preset_note = tk.StringVar(value="")
+        ttk.Label(self.r_more, textvariable=self.r_preset_note,
+                  **hint).grid(row=3, column=1, sticky="w")
+        ttk.Label(self.r_more, text=(
+            "Changes shared roster edits only, not the procedure already "
+            "chosen for today."), **hint).grid(row=4, column=0, columnspan=2,
+                                               sticky="w")
+        self.r_preset.trace_add("write", lambda *_a: self._refresh_preset_box())
+        for var in (self.r_reward, self.r_preset):
+            var.trace_add("write", lambda *_a: self._refresh_roster_more())
+
+        # The animal loaded into the form: what Apply edit and Change animal
+        # ID act on. Empty = the form describes a new animal.
         self._roster_selected_id = ""
-        ttk.Button(right, text="Add / update",
-                   command=self._roster_add).grid(row=15, column=0, columnspan=2,
-                                                   sticky="we", pady=(6, 2))
-        ttk.Button(right, text="Rename selected to the id above...",
-                   command=self._roster_rename).grid(row=16, column=0,
-                                                     columnspan=2, sticky="we",
-                                                     pady=(0, 2))
-        ttk.Button(right, text="Remove selected",
-                   command=self._roster_remove).grid(row=17, column=0, columnspan=2,
-                                                      sticky="we")
-        ttk.Separator(right).grid(row=18, column=0, columnspan=2, sticky="we", pady=8)
-        ttk.Button(right, text="Save roster -> animals.json",
-                   command=self._roster_save).grid(row=19, column=0, columnspan=2,
-                                                    sticky="we")
-        ttk.Label(right, foreground="#555", wraplength=180,
-                  text=("Edits stay in this window until you Save. Save validates "
-                        "ids/aliases/dates/numbers before writing.")).grid(
-            row=20, column=0, columnspan=2, sticky="we", pady=(8, 0))
+        self.r_id.trace_add("write", lambda *_a: self._refresh_roster_mode())
+        actions.columnconfigure((0, 1), weight=1, uniform="roster_btn")
+        self.r_apply_btn = ttk.Button(actions, text="Add to list",
+                                      command=self._roster_add)
+        self.r_apply_btn.grid(row=0, column=0, sticky="we", padx=(0, 3))
+        ttk.Button(actions, text="New animal", command=self._roster_new).grid(
+            row=0, column=1, sticky="we", padx=(3, 0))
+        ttk.Button(actions, text="Change animal ID\u2026",
+                   command=self._roster_rename).grid(
+            row=1, column=0, sticky="we", padx=(0, 3), pady=(4, 0))
+        ttk.Button(actions, text="Remove from roster\u2026",
+                   command=self._roster_remove).grid(
+            row=1, column=1, sticky="we", padx=(3, 0), pady=(4, 0))
+        ttk.Separator(actions).grid(row=2, column=0, columnspan=2, sticky="we",
+                                    pady=6)
+        ttk.Button(actions, text="Save roster", command=self._roster_save).grid(
+            row=3, column=0, columnspan=2, sticky="we")
+        ttk.Label(actions, text=(
+            "Writes every pending change to the shared roster (animals.json) "
+            "and logs it under the person editing."), **hint).grid(
+            row=4, column=0, columnspan=2, sticky="we", pady=(4, 0))
         self._refresh_preset_box()
+        self._refresh_roster_more()
+
+    def _toggle_roster_more(self) -> None:
+        if self.r_more.winfo_ismapped():
+            self.r_more.grid_remove()
+            self.r_more_btn.configure(text="Additional settings \u25b8")
+        else:
+            self.r_more.grid()
+            self.r_more_btn.configure(text="Additional settings \u25be")
+        self._refresh_roster_more()
+
+    def _refresh_roster_more(self) -> None:
+        """Keep the hidden settings' values in view while closed."""
+        label = getattr(self, "r_more_summary", None)
+        if label is None:
+            return
+        reward = self.r_reward.get().strip()
+        reward = reward + " \u00b5L" if reward else "not set"
+        preset = self.r_preset.get().strip() or "not set"
+        label.configure(text=(f"Legacy reward: {reward} \u00b7 Cued "
+                              f"procedure: {preset}"))
+
+    def _refresh_roster_mode(self) -> None:
+        """Name what the form will do: add a new animal, or apply an edit to
+        the one loaded from the list."""
+        if not hasattr(self, "r_apply_btn"):
+            return
+        sel = self._roster_selected_id
+        rid = self.r_id.get().strip()
+        if sel and rid == sel:
+            self.r_form_title.set(f"Edit animal {sel}")
+            self.r_apply_btn.configure(text="Apply edit to list")
+        else:
+            self.r_form_title.set("New animal" + (
+                f" (form copied from {sel})" if sel else ""))
+            self.r_apply_btn.configure(text="Add to list")
+
+    def _roster_new(self) -> None:
+        """Clear the form for a new animal (nothing in the list changes)."""
+        self._roster_selected_id = ""
+        for var in (self.r_id, self.r_aliases, self.r_dob, self.r_water,
+                    self.r_reward, self.r_preset, self.r_cohort,
+                    self.r_experimenter):
+            var.set("")
+        self.r_cue.set(_CUE_DEFAULT)
+        self.r_active.set(True)
+        try:
+            self.r_tree.selection_remove(*self.r_tree.selection())
+        except (AttributeError, tk.TclError):
+            pass
+        self._refresh_roster_mode()
 
     def _refresh_preset_box(self) -> None:
         """Re-read the presets file's names into the drop-down and say what
@@ -2240,9 +1964,14 @@ class RecordsManager:
         self.r_tree.delete(*self.r_tree.get_children())
         reg = animals.AnimalRegistry(self.roster)
         today = dt.date.today()
+        saved = {str(r.get("id")): r for r in self.saved_roster}
+        pending = set(self._roster_pending())
         for rec in self.roster:
             days = reg.age_days(rec["id"], today)
             age = "" if days is None else f"{days} d ({days / 7:.1f} wk)"
+            status = "retired" if animals.marked_retired(rec) else "active"
+            if rec["id"] in pending:
+                status += " \u00b7 not saved"
             self.r_tree.insert("", "end", values=(
                 rec["id"], ", ".join(rec.get("aliases", [])),
                 str(rec.get("date_of_birth", "") or ""), age,
@@ -2252,7 +1981,17 @@ class RecordsManager:
                 str(rec.get("task_preset", "") or ""),
                 str(rec.get("cohort", "") or ""),
                 str(rec.get("experimenter", "") or ""),
-                "retired" if animals.marked_retired(rec) else "active"))
+                status), tags=("pending",) if rec["id"] in pending else ())
+        if pending:
+            mine = {str(r.get("id")) for r in self.roster}
+            words = [f"{rid} ({'new' if rid not in saved else 'removed' if rid not in mine else 'edited'})"
+                     for rid in sorted(pending)]
+            self.r_pending.set(
+                f"Not saved \u00b7 {len(pending)} animal"
+                f"{'s' if len(pending) != 1 else ''} changed: "
+                + ", ".join(words) + ". Choose Save roster to write them.")
+        else:
+            self.r_pending.set("")
 
     def _load_selected_roster(self, _event=None) -> None:
         sel = self.r_tree.selection()
@@ -2275,14 +2014,17 @@ class RecordsManager:
         self.r_preset.set(preset)
         self.r_cohort.set(cohort)
         self.r_experimenter.set(str(experimenter or ""))
-        self.r_active.set(status != "retired")
+        self.r_active.set(not str(status).startswith("retired"))
+        if hasattr(self, "r_apply_btn"):
+            self._refresh_roster_mode()
 
     def _roster_form_record(self) -> Optional[dict]:
         """The rat described by the form boxes, or None (after saying why) when
         the id is blank or a date / number is invalid."""
         rid = self.r_id.get().strip()
         if not rid:
-            messagebox.showwarning("Missing id", "Enter a rat id.")
+            messagebox.showwarning("Missing animal ID",
+                                   "Enter the animal ID from the cage card.")
             return None
         aliases = [a.strip() for a in self.r_aliases.get().split(",") if a.strip()]
         dob = self.r_dob.get().strip()
@@ -2312,22 +2054,38 @@ class RecordsManager:
         self.roster = roster
         self._roster_selected_id = rid
         self._refresh_roster()
-        self._set_status(f"{what} staged - Save roster to write animals.json.")
+        self._set_status(f"{what}: in the pending list, not saved. Choose "
+                         "Save roster to write it.")
 
     def _roster_add(self) -> None:
-        """Update the rat with the form's id, or add it as a new rat. Never
-        renames, so copying a rat's row under a new id adds a rat."""
+        """Apply the form to the animal loaded from the list, or add it as a
+        new animal. Never renames, so copying an animal's row under a new ID
+        adds an animal; an ID already in the roster that is not the loaded
+        one is refused rather than overwritten."""
         rec = self._roster_form_record()
-        if rec is not None:
-            self._stage_roster(animals.apply_roster_edit(self.roster, rec),
-                               rec["id"], rec["id"])
+        if rec is None:
+            return
+        rid = rec["id"]
+        existing = next((r for r in self.roster if r["id"] == rid), None)
+        if existing is not None and rid != self._roster_selected_id:
+            state = (" (retired)" if animals.marked_retired(existing) else "")
+            messagebox.showwarning(
+                "Not added",
+                f"Animal ID {rid} is already in the roster{state}. Select it "
+                "in the list to edit it, or enter a different ID.")
+            return
+        what = (f"Edit to {rid}" if existing is not None
+                else f"New animal {rid}")
+        self._stage_roster(animals.apply_roster_edit(self.roster, rec),
+                           rid, what)
 
     def _roster_rename(self) -> None:
         """Rename the selected rat to the form's id after a confirmation whose
         default is No (docs/decisions/0242)."""
         old_id = self._roster_selected_id
         if not old_id or not any(r["id"] == old_id for r in self.roster):
-            messagebox.showwarning("Rename", "Select the rat to rename first.")
+            messagebox.showwarning("Change animal ID",
+                                   "Select the animal in the list first.")
             return
         rec = self._roster_form_record()
         if rec is None:
@@ -2335,19 +2093,22 @@ class RecordsManager:
         rid = rec["id"]
         if rid == old_id:
             messagebox.showwarning(
-                "Rename", "Type the new id in the id box first.")
+                "Change animal ID",
+                f"Type the new ID for {old_id} in the Animal ID box first.")
             return
         if any(r["id"] == rid for r in self.roster):
             messagebox.showwarning(
-                "Rename", f"'{rid}' is already a rat in the roster.")
+                "Change animal ID", f"'{rid}' is already in the roster.")
             return
         if not messagebox.askyesno(
-                "Rename rat?",
-                f"Rename '{old_id}' to '{rid}'?\n\n"
+                "Change animal ID?",
+                f"Change animal ID '{old_id}' to '{rid}'?\n\n"
                 f"'{old_id}' becomes an alias, so its old sessions still find "
-                "this rat. Rows already in the daily log and the session "
-                "annotations keep the old id; they are not rewritten.\n\n"
-                "To add a new rat instead, press No and use Add / update.",
+                "this animal. Rows already in the daily log and the session "
+                "review notes keep the old ID; they are not rewritten.\n\n"
+                "If a recording was made under the wrong animal, use Review "
+                "animal ID on the Sessions tab instead. To add a new animal, "
+                "press No and use Add to list.",
                 default=messagebox.NO, icon=messagebox.WARNING):
             return
         self._stage_roster(animals.apply_roster_edit(self.roster, rec, old_id),
@@ -2356,17 +2117,80 @@ class RecordsManager:
     def _roster_remove(self) -> None:
         sel = self.r_tree.selection()
         if not sel:
+            messagebox.showwarning("Remove from roster",
+                                   "Select the animal in the list first.")
             return
-        rid = self.r_tree.item(sel[0], "values")[0]
-        self.roster = [r for r in self.roster if r["id"] != rid]
+        rid = str(self.r_tree.item(sel[0], "values")[0])
+        rec = next((r for r in self.roster if str(r["id"]) == rid), None)
+        if rec is None:
+            return
+        if not messagebox.askyesno(
+                "Remove from roster?",
+                f"Remove {rid} from the pending roster list?\n\n"
+                "When the roster is saved, the animal is no longer known to "
+                "the rig or these records views. Its daily records and "
+                "recordings are not deleted.\n\nTo stop daily checks but keep "
+                "the animal's identity, untick Active instead (retirement).",
+                default=messagebox.NO, icon=messagebox.WARNING):
+            return
+        self.roster = [r for r in self.roster if str(r["id"]) != rid]
         if self._roster_selected_id == rid:
             self._roster_selected_id = ""
         self._refresh_roster()
-        self._set_status(f"{rid} staged for removal - Save roster to apply.")
+        self._set_status(f"{rid} removed from the pending list, not saved. "
+                         "Choose Save roster to write it.")
+
+    def _roster_form_unapplied(self) -> str:
+        """What the form holds that is not in the pending list ("" if
+        nothing), so Save roster can say so instead of dropping it."""
+        rid = self.r_id.get().strip()
+        if not rid:
+            return ""
+        sel = self._roster_selected_id
+        current = next((r for r in self.roster if r["id"] == (sel or rid)),
+                       None)
+        if not sel and current is None:
+            return f"new animal {rid} (not added to the list)"
+        if current is None:
+            return ""
+        if rid != current["id"]:
+            return f"ID typed for {current['id']} ({rid})"
+        form = {
+            "aliases": [a.strip() for a in self.r_aliases.get().split(",")
+                        if a.strip()],
+            "date_of_birth": self.r_dob.get().strip(),
+            "high_tone_is_left": _cue_value(self.r_cue.get()),
+            "daily_water_ml": _num_label(_num_value(self.r_water.get())),
+            "reward_ul": _num_label(_num_value(self.r_reward.get())),
+            "cohort": self.r_cohort.get().strip(),
+            "active": bool(self.r_active.get()),
+            "task_preset": self.r_preset.get().strip(),
+            "experimenter": self.r_experimenter.get().strip()}
+        have = {
+            "aliases": list(current.get("aliases") or []),
+            "date_of_birth": str(current.get("date_of_birth", "") or ""),
+            "high_tone_is_left": current.get("high_tone_is_left"),
+            "daily_water_ml": _num_label(current.get("daily_water_ml")),
+            "reward_ul": _num_label(current.get("reward_ul")),
+            "cohort": str(current.get("cohort", "") or ""),
+            "active": not animals.marked_retired(current),
+            "task_preset": str(current.get("task_preset", "") or ""),
+            "experimenter": str(current.get("experimenter", "") or "")}
+        changed = [k for k in form if form[k] != have[k]]
+        return (f"edits to {rid} not applied ({', '.join(changed)})"
+                if changed else "")
 
     def _roster_save(self) -> None:
         operator = self._require_operator()
         if operator is None:
+            return
+        unapplied = self._roster_form_unapplied()
+        if unapplied and not messagebox.askyesno(
+                "Form not applied",
+                f"The form has {unapplied}.\n\nSave roster writes the pending "
+                "list only. Save the list without the form's changes?\n\n"
+                "Choose No, then Add to list or Apply edit to list, to include "
+                "them.", default=messagebox.NO):
             return
         try:
             # Refuse to overwrite a present-but-unreadable animals.json (a save
@@ -2374,7 +2198,7 @@ class RecordsManager:
             # fine - write_records will create it.
             before = animals.load_records_for_write(self.animals_path)
         except RecordsFileError as e:
-            messagebox.showerror("Save refused", str(e))
+            messagebox.showerror("Roster not saved", str(e))
             return
         try:
             cleaned = animals.write_records(
@@ -2383,29 +2207,36 @@ class RecordsManager:
         except RecordsFileError as e:
             # The roster is a whole-file replace of the staged in-memory list,
             # so a file changed on disk can't be merged automatically: reload
-            # (toolbar) and redo the roster edits (ADR-0155).
+            # and reapply the roster edits (ADR-0155).
+            pending = ", ".join(self._roster_pending()) or "none"
             messagebox.showerror(
-                "Save refused",
-                f"{e}\n\nUse Reload, then redo your roster edits.")
+                "Roster not saved",
+                "Roster not saved. Another editor changed it.\n\n"
+                f"Note your pending edits (animals: {pending}) before "
+                "reloading, then reapply them.\n\n"
+                f"Details: {e}")
             return
         except ValueError as e:
-            messagebox.showerror("Invalid roster", str(e))
+            messagebox.showerror("Roster not saved", str(e))
             return
         except OSError as e:
-            messagebox.showerror("Save failed", str(e))
+            messagebox.showerror("Roster not saved", str(e))
             return
-        self.roster = cleaned
         n = self._log_changes(
             records_changelog.diff_rows(self._roster_as_rows(before),
                                         self._roster_as_rows(cleaned), ("id",)),
             operator, "records_manager", "animals.json")
-        self._set_status(f"Saved roster to animals.json "
-                         f"({n} change{'s' if n != 1 else ''} logged).")
+        self._set_status(f"Roster saved by {operator} "
+                         f"({self._logged_text(n)}).")
         self._load_data()
+        self._refresh_files_warning()
         self._refresh_roster()
         self.d_animal["values"] = self.animal_ids
         self._sync_filter_values()
-        self._refresh_daily_table()
+        if self._daily_dirty:
+            self._refresh_daily_table()
+        else:
+            self._reopen_daily()
         # A roster change also affects the Sessions rat filter and the Dashboard
         # per-rat strip/toggles, so refresh those too (#2). (Not _refresh_all -
         # that would clear an in-progress Daily form.)
@@ -2416,7 +2247,7 @@ class RecordsManager:
     # ---- Dashboard tab ----------------------------------------------------
     def _build_dashboard_tab(self) -> None:
         tab = ttk.Frame(self.nb, padding=8)
-        self.nb.add(tab, text="Dashboard")
+        self.nb.add(tab, text="Weight & water")
         head = ttk.Frame(tab)
         head.pack(side="top", fill="x")
         # Explicit From/To date range for the trend. The To date doubles as the
@@ -2428,17 +2259,19 @@ class RecordsManager:
         self.dash_from = tk.StringVar(
             value=(today - dt.timedelta(days=span - 1)).isoformat())
         self.dash_to = tk.StringVar(value=today.isoformat())
-        ttk.Label(head, text="From").pack(side="left")
+        ttk.Label(head, text="Start date").pack(side="left")
         ttk.Entry(head, textvariable=self.dash_from, width=12).pack(
             side="left", padx=4)
-        ttk.Label(head, text="To").pack(side="left")
+        ttk.Label(head, text="End date").pack(side="left")
         ttk.Entry(head, textvariable=self.dash_to, width=12).pack(
             side="left", padx=4)
-        ttk.Button(head, text="Refresh",
-                   command=self._refresh_dashboard).pack(side="left")
+        # Update chart re-reads the recordings too, so the chart, the Daily
+        # entry history and its water panel use the same reading.
+        ttk.Button(head, text="Update chart",
+                   command=self._reread_water).pack(side="left")
         # Quick-fill: last N days ending today (a convenience over the raw range).
         for n in (7, 14, 28):
-            ttk.Button(head, text=f"{n}d", width=4,
+            ttk.Button(head, text=f"Last {n} days",
                        command=lambda days=n: self._dash_quick_fill(days)).pack(
                 side="left", padx=(4, 0))
         # Optional water overlay: off by default (the water records still have
@@ -2446,7 +2279,7 @@ class RecordsManager:
         # and only meaningful for a single rat, so it draws when exactly one rat
         # is toggled on (bars for several rats at once would be unreadable).
         self.dash_show_water = tk.BooleanVar(value=False)
-        ttk.Checkbutton(head, text="Show water trace (single rat only)",
+        ttk.Checkbutton(head, text="Show daily water (mL) \u00b7 one animal only",
                         variable=self.dash_show_water,
                         command=self._refresh_dashboard).pack(side="left", padx=(12, 0))
 
@@ -2527,7 +2360,6 @@ class RecordsManager:
             return
         start, end = window
         self._sync_dash_toggles()
-        self._day_rows_cache = {}
         for w in (*self.dash_strip.winfo_children(),
                   *self.dash_body.winfo_children()):
             w.destroy()
@@ -2558,56 +2390,64 @@ class RecordsManager:
         ttk.Checkbutton(row, variable=self.dash_rat_show[aid],
                         command=self._refresh_dashboard).pack(side="left")
         tk.Label(row, text="  ", background=colour).pack(side="left", padx=(0, 4))
-        ttk.Label(row, text=f"Rat {aid}", width=9).pack(side="left")
+        ttk.Label(row, text=aid, width=9).pack(side="left")
         if retired:
-            ttk.Label(row, text="retired (not on the daily checks)",
+            ttk.Label(row, text="Retired (not on the daily checks)",
                       foreground="#888").pack(side="left")
             return
 
         status = dashboard.weight_status(self.daily, aid, date)
         pct_val = status["pct_baseline"]
+        below = f" \u00b7 below {dashboard.THRESHOLD_LABEL}"
         if missing and not status["ad_lib"]:
-            line = f"ALARM: {missing} today ({date})"
+            line = f"Alert: {missing} ({date})"
             fg = "#9C0006"
         elif status["ad_lib"]:
             # Off-restriction day: no not-weighed alarm; show the weight if it
             # happens to be recorded (ADR-0100).
             if pct_val is None:
-                line = "ad-lib (off restriction)"
+                line = "Ad lib (off restriction)"
             else:
-                flag = (f" <{dashboard.THRESHOLD_LABEL} FLAG"
-                        if status["below_threshold"] else "")
-                line = f"ad-lib \u00b7 % baseline: {pct_val * 100:.1f}%{flag}"
+                flag = below if status["below_threshold"] else ""
+                line = (f"Ad lib \u00b7 weight {pct_val * 100:.1f}% of "
+                        f"baseline{flag}")
             fg = "#9C0006" if status["below_threshold"] else "#2451b3"
         elif pct_val is None:
-            line = "no weight recorded today"
+            line = f"Weight not recorded ({date})"
             fg = "#9C0006"
         else:
             pct = pct_val * 100
-            flag = (f" <{dashboard.THRESHOLD_LABEL} FLAG"
-                    if status["below_threshold"] else "")
+            flag = below if status["below_threshold"] else ""
             deficit = status["grams_to_threshold"] or 0.0
             need = (f" (needs +{deficit:.1f} g to reach "
                     f"{dashboard.THRESHOLD_LABEL})" if deficit else "")
-            line = f"% baseline: {pct:.1f}%{flag}{need}"
+            line = f"Weight {pct:.1f}% of baseline{flag}{need}"
             fg = "#9C0006" if status["below_threshold"] else "#1a7f37"
         ttk.Label(row, text=line, foreground=fg).pack(side="left")
 
         # Known water by source and the estimated remaining supplement (or why
         # there is none), from the same calculation as the Stop line
-        # (docs/decisions/0313).
+        # (docs/decisions/0313). End dates other than today are history: no
+        # remaining supplement, matching the Daily entry panel.
         result = self._day_water(aid, date)
         wb = dashboard.water_breakdown(result.sources())
+        partial = result.partial
         if wb["sources"]:
             parts = " + ".join(f"{n} {ml:g}" for n, ml in wb["sources"])
-            water = f"   water: {parts} = {result.total_ml:g} mL"
+            water = (f"   Water (mL): {parts} = {result.total_ml:.2f}"
+                     + (" \u00b7 partial" if partial else ""))
         else:
-            water = "   water: none recorded"
+            water = "   Water: none recorded"
         ttk.Label(row, text=water, foreground="#555").pack(side="left")
+        if date != _today_iso():
+            return
         if result.supplement_ml is not None:
-            text, fg = f" \u00b7 supplement still to give ~{result.supplement_ml:.2f} mL", "#1a7f37"
+            text = (f" \u00b7 estimated remaining supplement "
+                    f"{result.supplement_ml:.2f} mL")
+            fg = "#1a7f37"
         else:
-            text = " \u00b7 supplement not shown: " + "; ".join(result.reasons())
+            text = (" \u00b7 remaining supplement unavailable: "
+                    + "; ".join(result.reasons()))
             fg = "#9a6700"
         ttk.Label(row, text=text, foreground=fg).pack(side="left")
 
@@ -2628,34 +2468,44 @@ class RecordsManager:
             return
         recorded = str(row.get("animal", "")).strip()
         dlg = tk.Toplevel(self.root)
-        dlg.title("Animal identity correction")
+        dlg.title("Review animal ID")
         dlg.transient(self.root)
         dlg.grab_set()
-        v_status = tk.StringVar(value=identity_corrections.DISPUTED)
+        decisions = {
+            "Disputed: count for neither animal": identity_corrections.DISPUTED,
+            "Confirmed: belongs to the other animal":
+                identity_corrections.CONFIRMED,
+            "Cleared: belongs to the recorded animal":
+                identity_corrections.CLEARED,
+        }
+        v_status = tk.StringVar(value=next(iter(decisions)))
         v_animal = tk.StringVar()
         ttk.Label(dlg, text=f"Session {self.current_session_id} was recorded "
-                  f"for animal {recorded}.", wraplength=420).grid(
+                  f"for animal {recorded}.", wraplength=460).grid(
             row=0, column=0, columnspan=2, padx=8, pady=(8, 4), sticky="w")
         ttk.Label(dlg, text="Decision").grid(row=1, column=0, sticky="e", padx=6, pady=3)
-        ttk.Combobox(dlg, textvariable=v_status, state="readonly", width=14,
-                     values=list(identity_corrections.STATUSES)).grid(
+        ttk.Combobox(dlg, textvariable=v_status, state="readonly", width=38,
+                     values=list(decisions)).grid(
             row=1, column=1, sticky="w", padx=6)
-        ttk.Label(dlg, text="Other animal").grid(row=2, column=0, sticky="e", padx=6, pady=3)
+        ttk.Label(dlg, text="Other animal ID").grid(row=2, column=0, sticky="e",
+                                                    padx=6, pady=3)
         ttk.Combobox(dlg, textvariable=v_animal, width=14,
                      values=self.all_animal_ids).grid(row=2, column=1, sticky="w", padx=6)
         ttk.Label(dlg, text="Evidence").grid(row=3, column=0, sticky="ne", padx=6, pady=3)
         evidence = tk.Text(dlg, width=44, height=4, wrap="word")
         evidence.grid(row=3, column=1, padx=6, pady=3)
-        ttk.Label(dlg, foreground="#555", wraplength=420, text=(
-            "disputed: the session counts for neither animal until resolved. "
-            "confirmed: it counts once, for the other animal. cleared: back to "
-            "the recorded animal. Nothing in the recording is edited."),
+        ttk.Label(dlg, foreground="#555", wraplength=460, text=(
+            "Disputed: the session's water counts for neither animal until "
+            "resolved, and both show a flag. Confirmed: it counts once, for "
+            "the other animal. Cleared: back to the recorded animal. Each "
+            "decision is added to the corrections log; the recording itself "
+            "is never edited. This is not a roster rename."),
         ).grid(row=4, column=0, columnspan=2, padx=8, pady=4, sticky="w")
 
         def _ok() -> None:
             registry = animals.AnimalRegistry(self.saved_roster)
             event = {"session_id": self.current_session_id,
-                     "status": v_status.get(),
+                     "status": decisions.get(v_status.get(), v_status.get()),
                      "original_animal": recorded,
                      "corrected_animal": v_animal.get().strip(),
                      "operator": operator,
@@ -2666,8 +2516,10 @@ class RecordsManager:
                 messagebox.showwarning("Not saved", str(exc), parent=dlg)
                 return
             dlg.destroy()
-            self._refresh_daily_table()
-            self._refresh_dashboard()
+            # Every water figure that may include this session is re-read.
+            self._reread_water()
+            self._set_status(f"Animal ID decision saved for "
+                             f"{self.current_session_id} by {operator}.")
 
         btns = ttk.Frame(dlg)
         btns.grid(row=5, column=0, columnspan=2, pady=(6, 8))
@@ -2696,13 +2548,18 @@ class RecordsManager:
         read withholds the estimate; the known amounts still show
         (docs/decisions/0312, 0313). One folder scan per date per refresh."""
         cache = self.__dict__.setdefault("_day_rows_cache", {})
-        if date not in cache:
+        # Keyed by the day it was read too: nothing read before midnight is
+        # reused after it.
+        key = (date, _today_iso())
+        if key not in cache:
+            self.__dict__.setdefault("_water_read_at", {})[date] = \
+                dt.datetime.now().strftime("%H:%M")
             try:
                 roots = [str(p) for p in phase3_recordings_roots()]
             except Exception as exc:
-                cache[date] = ([], [f"recordings roots unknown ({exc})"])
+                cache[key] = ([], [f"recordings roots unknown ({exc})"])
             else:
-                cache[date] = today_water.day_rows(date, roots, daily=self.daily)
+                cache[key] = today_water.day_rows(date, roots, daily=self.daily)
         # The roster file as saved now, not as loaded: a rename in another
         # window adds an alias the daily rows and sessions may use (ADR-0321).
         problems = []
@@ -2722,7 +2579,7 @@ class RecordsManager:
         return today_water.today(
             aid, date, roots=(), daily_path=self.daily_path,
             target_ml=self._roster_target(canonical, roster), normalize=normalizer,
-            extra_problems=problems, rows_and_problems=cache[date])
+            extra_problems=problems, rows_and_problems=cache[key])
 
     def _corrections_state(self) -> tuple:
         """``(corrections, problem)`` in force, re-read when the file changes.
@@ -2748,15 +2605,37 @@ class RecordsManager:
 
     def _water_trend(self, aid: str, start: str, end: str
                      ) -> Optional[List[Dict[str, Any]]]:
-        """The Dashboard's daily water bars, or None when the identity
-        corrections cannot be used (the bars would credit a moved session to
-        its original animal)."""
+        """The Weight & water chart's daily water bars, or None when the
+        identity corrections cannot be used (the bars would credit a moved
+        session to its original animal).
+
+        The core's trend picks the dates (ad-lib days excluded, ADR-0100); each
+        figure is the same day account the Daily entry history shows
+        (``_history_water``), so the two cannot disagree. A date whose
+        sessions are not all in the session list is returned with
+        ``total_ml`` None and the reason in ``withheld`` rather than as a
+        smaller amount (docs/decisions/0337)."""
         corrections = self._corrections()
         if corrections is None:
             return None
-        return dashboard.water_ml_trend(self.daily, self.registry_rows, aid,
-                                        end, start_date=start,
-                                        corrections=corrections)
+        dates = [r["date"] for r in dashboard.water_ml_trend(
+            self.daily, self.registry_rows, aid, end, start_date=start,
+            corrections=corrections)]
+        today = _today_iso()
+        if start <= today <= end and today not in dates \
+                and not daily_log.is_ad_lib(self.daily.for_date(aid, today)):
+            if self._day_water(aid, today).session_ids:
+                dates.append(today)
+        out: List[Dict[str, Any]] = []
+        for date in sorted(dates):
+            account, problem = self._history_water(aid, date)
+            if account is None:
+                return None
+            partial = account.partial
+            out.append({"date": date,
+                        "total_ml": None if problem else account.total_ml,
+                        "withheld": problem, "partial": partial})
+        return out
 
     def _enabled_dash_rats(self) -> List[str]:
         return [aid for aid in self.animal_ids
@@ -2795,7 +2674,6 @@ class RecordsManager:
             return
 
         thr = dashboard.BELOW_THRESHOLD * 100.0
-        all_dates = sorted({d for pts in series.values() for d, _ in pts})
 
         fig = Figure(figsize=(6.4, 3.0), dpi=100)
         fig.subplots_adjust(left=0.10, right=0.88, top=0.93, bottom=0.16)
@@ -2826,20 +2704,45 @@ class RecordsManager:
         if self.dash_show_water.get() and len(enabled) == 1:
             aid = enabled[0]
             wt = self._water_trend(aid, start, end)
-            wmap = {r["date"]: r["total_ml"] for r in wt or ()}
-            xs = [_num(dt.date.fromisoformat(d)) for d in all_dates]
-            bars = [wmap.get(d, 0.0) for d in all_dates]
             if wt is None:
-                ax.text(0.01, 0.97, "water unavailable: identity corrections "
+                ax.text(0.01, 0.97, "Water not shown: the identity corrections "
                         "file cannot be read", transform=ax.transAxes,
                         fontsize=7, color="#9C0006", va="top")
-            elif any(bars):
-                axw = ax.twinx()
-                axw.bar(xs, bars, color="#7fb3d5", alpha=0.30, width=0.6,
-                        zorder=0)
-                axw.set_ylabel("water mL", fontsize=8, color="#4a789c")
-                axw.tick_params(axis="y", labelsize=7, colors="#4a789c")
-                axw.set_ylim(0, max(bars) * 1.25 or 1.0)
+            else:
+                shown = [r for r in wt if r["total_ml"] is not None]
+                not_reread = [r for r in wt if r["total_ml"] is None
+                              and r.get("withheld") == NOT_REREAD]
+                withheld = [r for r in wt if r["total_ml"] is None
+                            and r.get("withheld") != NOT_REREAD]
+                if shown:
+                    axw = ax.twinx()
+                    for r in shown:
+                        axw.bar(_num(dt.date.fromisoformat(r["date"])),
+                                r["total_ml"], color="#7fb3d5", alpha=0.30,
+                                width=0.6, zorder=0,
+                                hatch="//" if r["partial"] else None)
+                    axw.set_ylabel("Daily water (mL)", fontsize=8,
+                                   color="#4a789c")
+                    axw.tick_params(axis="y", labelsize=7, colors="#4a789c")
+                    axw.set_ylim(0, max(r["total_ml"] for r in shown) * 1.25
+                                 or 1.0)
+                notes = []
+                if any(r["partial"] for r in shown):
+                    notes.append("hatched = known amounts only")
+                if withheld and self.on_disk_sessions is None:
+                    notes.append(f"{len(withheld)} date(s) not shown: recording "
+                                 "folders could not be reached")
+                elif withheld:
+                    notes.append(f"{len(withheld)} date(s) not shown: session "
+                                 "list behind (Update session list & reports)")
+                if not_reread:
+                    notes.append(f"{len(not_reread)} date(s) not shown: "
+                                 "recordings not re-read since "
+                                 f"{self.on_disk_scanned_on} (Update chart)")
+                if notes:
+                    ax.text(0.01, 0.97, "Water: " + "; ".join(notes),
+                            transform=ax.transAxes, fontsize=7,
+                            color="#9a6700", va="top")
 
         ax.axhline(thr, color="#9C0006", lw=1.0, ls="--", alpha=0.7, zorder=1)
         all_y = [y for pts in series.values() for _, y in pts]
@@ -2926,29 +2829,36 @@ class RecordsManager:
             getattr(self, "ignored_sessions", set()),
             len(self.registry_rows),
             self._excel_has_unsynced_edits())
-        reg = (f"Registry: {st.n_indexed} session"
+        reg = (f"Session list: {st.n_indexed} session"
                f"{'' if st.n_indexed == 1 else 's'} "
-               f"\u00b7 built {self._registry_built_str()}")
+               f"\u00b7 updated {self._registry_built_str()}")
+        if getattr(self, "on_disk_sessions", None) is None:
+            reg += " \u00b7 recording folders could not be reached"
         if st.stale:
             k = len(st.unindexed)
-            reg += (f" \u00b7 {k} bundle{'' if k == 1 else 's'} on disk "
-                    "not yet indexed \u2014 run Generate")
+            reg += (f" \u00b7 outdated: {k} recording{'' if k == 1 else 's'} "
+                    "on disk not in the list \u2014 use Update session list "
+                    "& reports (Data management)")
         if st.stale:
             # Stale registry outranks the Excel note for colour: the session
-            # list is missing real sessions until Generate runs.
-            excel = ("Daily Excel edited since last sync \u2014 run Import "
-                     "before Generate" if st.excel_unsynced
-                     else "Daily Excel in sync")
+            # list is missing real sessions until it is updated.
+            excel = ("Daily workbook edited since last import \u2014 import "
+                     "it before updating the session list" if st.excel_unsynced
+                     else "Daily workbook: no unimported edits")
             self.banner_var.set(reg + "   |   " + excel)
             self.banner.configure(foreground="#9a6700")
         elif st.excel_unsynced:
             self.banner_var.set(
-                reg + "   |   Daily Excel edited since last sync \u2014 run "
-                "Import before Generate, or those edits are overwritten.")
+                reg + "   |   Daily workbook edited since last import \u2014 "
+                "import it before updating the session list, or those edits "
+                "are overwritten.")
             self.banner.configure(foreground="#9a6700")
         else:
-            self.banner_var.set(reg + "   |   Daily Excel in sync")
-            self.banner.configure(foreground="#555")
+            self.banner_var.set(reg + "   |   Daily workbook: no unimported "
+                                "edits")
+            self.banner.configure(foreground=(
+                "#9a6700" if getattr(self, "on_disk_sessions", None) is None
+                else "#555"))
         problem = getattr(self, "roster_problem", "")
         if problem:
             self.banner_var.set(problem + "   |   " + self.banner_var.get())
@@ -2969,19 +2879,22 @@ class RecordsManager:
         """The toolbar's 'N records edits not yet committed' label."""
         st = self._records_git_status()
         if not st.ok:
-            self.git_var.set("(git unavailable)")
+            self.git_var.set("Shared records: Git unavailable, commit state "
+                             "unknown")
             self.git_label.configure(foreground="#9a6700")
             return
         n = len(st.pending)
         if n:
-            self.git_var.set(f"{n} records edit{'' if n == 1 else 's'} "
-                             "not yet committed")
+            self.git_var.set(f"Shared records: {n} saved edit"
+                             f"{'' if n == 1 else 's'} not yet committed "
+                             "(all editors and animals)")
             self.git_label.configure(foreground="#9a6700")
         elif st.records_changed:
-            self.git_var.set("records files changed, not yet committed")
+            self.git_var.set("Shared records: files changed, not yet committed")
             self.git_label.configure(foreground="#9a6700")
         else:
-            self.git_var.set("records committed")
+            self.git_var.set("Shared records: all saved edits committed "
+                             "on this PC")
             self.git_label.configure(foreground="#555")
 
     def _on_commit_records(self) -> None:
@@ -3009,14 +2922,18 @@ class RecordsManager:
     def _commit_dialog(self, st: records_git.RecordsStatus,
                        message: str) -> None:
         dlg = tk.Toplevel(self.root)
-        dlg.title("Commit records")
+        dlg.title("Review & commit shared records")
         dlg.transient(self.root)
         frm = ttk.Frame(dlg, padding=10)
         frm.pack(fill="both", expand=True)
         files = ", ".join(os.path.basename(p) for p in st.records_changed)
-        ttk.Label(frm, text=f"Files to commit: {files}\n"
-                            "Only these are staged; nothing is pushed. "
-                            "Edit the message if you like, then Commit.",
+        ttk.Label(frm, wraplength=560, text=(
+            f"Shared record files to commit: {files}\n\n"
+            "This commits every saved edit in these files, by all editors and "
+            "for all animals, not only your profile's. Only these files are "
+            "staged. The commit stays on this PC: nothing is pushed, and no "
+            "recordings are copied or verified. Edits saved later need "
+            "another commit.\n\nEdit the message if you like, then Commit."),
                   justify="left").pack(anchor="w")
         txt = tk.Text(frm, width=76, height=14, wrap="word")
         txt.pack(fill="both", expand=True, pady=(6, 6))
@@ -3049,8 +2966,7 @@ class RecordsManager:
         txt.focus_set()
 
     def _refresh_all(self) -> None:
-        self._refresh_daily_table()
-        self._clear_daily()
+        self._reopen_daily()
         self._refresh_sessions()
         self._refresh_roster()
         self._refresh_dashboard()
@@ -3269,14 +3185,18 @@ class RecordsManager:
     # ---------------------------------------------------------------- actions
     def _on_reload(self) -> None:
         if self._has_unsaved() and not self._confirm_discard(
-                "reloading will replace the form/editor contents"):
+                "Reloading replaces them with the saved records"):
             return
+        self._daily_dirty = False
+        self._reset_annotation_modified()
         self._load_data()
+        self._declined_mtimes = {}
+        self._refresh_files_warning()
         self.d_animal["values"] = self.animal_ids
         self._sync_filter_values()
         self._refresh_all()
         self.rig_tab.reload()
-        self._set_status("Reloaded from disk.")
+        self._set_status("Reloaded saved records.")
 
     def _on_toggle_retired(self) -> None:
         """Show or hide retired rats in the daily views (ADR-0242). Only the
@@ -3292,7 +3212,7 @@ class RecordsManager:
         self._refresh_dashboard()
 
     def _on_ctrl_s(self) -> None:
-        """Ctrl+S: save whichever tab is in front (Daily form, else nothing)."""
+        """Ctrl+S: save the daily record when the Daily entry tab is in front."""
         try:
             current = self.nb.tab(self.nb.select(), "text")
         except tk.TclError:
@@ -3300,12 +3220,46 @@ class RecordsManager:
         if current == "Daily entry":
             self._save_daily()
         elif current == "Sessions":
-            # The Sessions tab saves annotations through its own button; nudge.
-            self._set_status("Use 'Save annotation' on the Sessions tab.")
+            # The Sessions tab saves review notes through its own button; nudge.
+            self._set_status("Use 'Save review notes' on the Sessions tab.")
+
+    _WATCHED = (("daily", "daily_log.csv"), ("annot", "session_annotations.csv"),
+                ("animals", "animals.json"))
+
+    def _watched_paths(self) -> Dict[str, str]:
+        return {"daily": self.daily_path, "annot": self.annot_path,
+                "animals": self.animals_path}
+
+    def _refresh_files_warning(self) -> None:
+        """The persistent header line naming files changed by another editor
+        that this window has not reloaded (docs/decisions/0337)."""
+        var = getattr(self, "files_var", None)
+        if var is None:
+            return
+        paths = self._watched_paths()
+        stale = [name for key, name in self._WATCHED
+                 if key in self._declined_mtimes
+                 and file_mtime(paths[key]) != self._mtimes.get(key)]
+        if not stale:
+            var.set("")
+            return
+        var.set(", ".join(stale) + (" was" if len(stale) == 1 else " were")
+                + " changed by another editor or Excel and this window has not "
+                "reloaded. Daily and date-range saves keep the other editor's "
+                "values or refuse; roster and review-note saves check before "
+                "writing. Use Reload "
+                "saved records (Data management) to see the changes.")
 
     def _poll_files_changed(self) -> None:
-        """Notice when another surface (an Excel build, a hand edit) rewrote a
-        records file since we loaded it, and offer to reload (QoL).
+        """Notice when another surface (an Excel build, a hand edit, another
+        editor) rewrote a records file since we loaded it, and offer to reload.
+
+        Also re-reads the recordings once after midnight.
+
+        A declined prompt does NOT adopt the new modification times: the window
+        still holds the old contents, so saves must keep seeing the file as
+        changed. Only the declined stamps are remembered, so the same change
+        is not asked about again (docs/decisions/0337).
 
         Skipped while a build is running (it rewrites these files itself) or when
         a prompt is already up. Reschedules itself either way.
@@ -3313,31 +3267,34 @@ class RecordsManager:
         try:
             if self._busy or getattr(self, "_reload_prompt_open", False):
                 return
-            changed = [name for name, path in (("daily", self.daily_path),
-                                               ("annot", self.annot_path),
-                                               ("animals", self.animals_path))
-                       if file_mtime(path) != self._mtimes.get(name)]
+            # After midnight, read the recordings again so no day's water is
+            # shown from a scan taken before that day ended (ADR-0337).
+            if getattr(self, "on_disk_scanned_on", _today_iso()) != _today_iso():
+                self._reread_water()
+            paths = self._watched_paths()
+            now = {key: file_mtime(path) for key, path in paths.items()}
+            changed = [key for key, _name in self._WATCHED
+                       if now[key] != self._mtimes.get(key)
+                       and now[key] != self._declined_mtimes.get(key, object())]
             if changed:
                 self._reload_prompt_open = True
                 try:
                     keep = self._has_unsaved()
-                    msg = ("The records files were changed on disk"
-                           " (by an Excel build or a hand edit).")
+                    names = ", ".join(name for key, name in self._WATCHED
+                                      if key in changed)
+                    msg = (f"{names} changed on disk (another editor, an Excel "
+                           "build or a hand edit).")
                     if keep:
                         msg += ("\n\nYou have unsaved changes:\n\n"
                                 + self._unsaved_summary())
-                    msg += "\n\nReload from disk now?"
+                    msg += "\n\nReload saved records now?"
                     if messagebox.askyesno("Records changed on disk", msg,
                                            default="no" if keep else "yes"):
                         self._on_reload()
                     else:
-                        # Adopt the new mtimes so we don't nag every tick until
-                        # the next real change.
-                        self._mtimes = {
-                            "daily": file_mtime(self.daily_path),
-                            "annot": file_mtime(self.annot_path),
-                            "animals": file_mtime(self.animals_path),
-                        }
+                        for key in changed:
+                            self._declined_mtimes[key] = now[key]
+                        self._refresh_files_warning()
                 finally:
                     self._reload_prompt_open = False
         finally:
@@ -3445,6 +3402,7 @@ class RecordsManager:
                 "OVERWRITE those Excel edits. To keep them, click No, then "
                 "'Import from Excel' first.\n\nGenerate anyway?", default="no"):
             return
+        self._reset_annotation_modified()
         self._run_async("Generating files...", self._do_generate)
 
     def _on_import(self) -> None:
@@ -3454,6 +3412,7 @@ class RecordsManager:
         operator = self._require_operator()
         if operator is None:
             return
+        self._reset_annotation_modified()
         self._run_async("Importing from Excel...",
                         lambda: self._do_import(operator))
 
@@ -3536,8 +3495,8 @@ class RecordsManager:
                 self.root.after(_ASYNC_POLL_MS, drain)
                 return
             self._dlc_status_running = False
-            self._dlc_counts_text = text
-            self.dlc_var.set(self._dlc_progress_text or text)
+            self._dlc_counts_text = _tracking_words(text)
+            self.dlc_var.set(self._dlc_progress_text or self._dlc_counts_text)
             if states is not None:
                 self._dlc_states = states
                 self._apply_dlc_column()
@@ -3573,7 +3532,8 @@ class RecordsManager:
                 self.root.after(_ASYNC_POLL_MS, drain)
                 return
             was_running = bool(self._dlc_progress_text)
-            self._dlc_progress_text = text
+            self._dlc_progress_text = _tracking_words(text) if text else ""
+            text = self._dlc_progress_text
             self.dlc_var.set(text or self._dlc_counts_text)
             if sid != self._dlc_running_sid:
                 # A session finished (or a run began / ended): rescan so its row
