@@ -6,6 +6,7 @@ Run from host/: python -m unittest tests.test_camera_task_view
 import gc
 import tkinter as tk
 from dataclasses import replace
+from tkinter import ttk
 from unittest import mock
 
 from tests.test_camera_layout_wiring import _texts
@@ -49,10 +50,11 @@ class CameraTaskTest(PlanFiles):
         self.root.update_idletasks()  # Drain pending ttk theme changes before destroying Tk.
         self.assertEqual(self.errors, [])
 
-    def build(self, *, classic=False, profile=""):
+    def build(self, *, classic=False, profile="", parent=None):
         with mock.patch.object(paths, "active_experimenter_profile_name", return_value=profile):
             task = TaskControlView(
-                self.root, tracker=_FakeTracker(), pipeline=_FakePipeline(), camera=None,
+                parent if parent is not None else self.root,
+                tracker=_FakeTracker(), pipeline=_FakePipeline(), camera=None,
                 send=mock.Mock(return_value=False), session_active=lambda: self.active,
                 rules_cls=rules_view.RulesControlView, phase3_cls=phase3_controller.Phase3ControlView,
                 roster_path=str(self.roster), open_rig=None if classic else self.nav)
@@ -106,6 +108,38 @@ class CameraTaskTest(PlanFiles):
         self.assertTrue(self.view.dummy.winfo_manager())
         self.cued._dummy_side_var.set("right")
         self.assertIn("Right: 32 Hz AM", self.summary())
+
+    def test_camera_task_uses_the_notebook_width_after_switching_tabs(self):
+        # A3: packing the overview alone missed the narrow strip in the real tab.
+        notebook = ttk.Notebook(self.root)
+        notebook.pack(fill="both", expand=True)
+        notebook.add(ttk.Frame(notebook), text="Rig view")
+        tab = ttk.Frame(notebook)
+        notebook.add(tab, text="Task")
+        self.build(profile="ZZ", parent=tab)
+        ec._pack_tab_module(self.task.widget(), "Task", 0, camera_layout=True)
+        self.task._animal_var.set("000")
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        for width, height, stacked in ((1904, 1000, False), (960, 720, True),
+                                       (1366, 768, False)):
+            notebook.select(0)
+            self.root.geometry(f"{width}x{height}")
+            # Deliver the window manager's resize and tab visibility events.
+            self.root.update()
+            ec.select_tab(notebook, "Task")
+            self.root.update()
+            with self.subTest(width=width):
+                self.assertTrue(self.task.widget().winfo_ismapped())
+                self.assertGreater(self.view.cards.winfo_width(), tab.winfo_width() * .9)
+                first, middle, last = self.view.columns
+                positions = [w.winfo_x() if not stacked else w.winfo_y()
+                             for w in (first, middle, last)]
+                self.assertLess(positions[0], positions[1])
+                self.assertLess(positions[1], positions[2])
+                self.assertEqual(self.view._narrow, stacked)
+        self.check_empty()
+        self.client.send.assert_not_called()
 
     def test_mode_uses_reports_only_navigation_never_sends_and_restart_is_guarded(self):
         self.build()
@@ -288,6 +322,20 @@ class CameraTaskTest(PlanFiles):
             self.assertTrue(action.instate(["disabled"]))
         self.view.lock(False)
         self.assertFalse(self.view._live.winfo_manager())
+
+    def test_standard_enabled_without_windows_is_not_off(self):
+        cfg = self.read("phase3.json")
+        cfg["sequence"]["probe_blocks"].update(enabled=True, windows=[])
+        self.write("phase3.json", cfg)
+        self.build()
+        self.task._animal_var.set("600")
+        self.assertTrue(self.task.choose("phase3", ""))
+        self.assertTrue(self.cued._probe_tick_var.get())
+        self.assertIn("Enabled, but no windows configured", self.summary())
+        self.assertNotIn("Probe threshold", self.summary())
+        self.cued._probe_tick_box.invoke()
+        self.assertNotIn("no windows configured", self.summary())
+        self.assertIn("Off", self.summary())
 
     def test_cued_edits_and_failed_preparation_never_leave_old_trials_visible(self):
         self.build()

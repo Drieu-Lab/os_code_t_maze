@@ -146,7 +146,9 @@ overview. **Open Rig view** only changes tabs; it does not start a session.
    the saved roster. Choose the animal explicitly; `000` is for tests only.
    If a new animal is missing, check its saved owner and active status in
    **Animal roster**, then reopen the list. Without a profile, type the ID
-   (an alias such as "Rat 600" is accepted).
+   (an alias such as "Rat 600" is accepted). Check the displayed ID even
+   if the board filled it in. An empty field blocks Start, including Free
+   recording. After entering the ID, choose the procedure again.
    **Liquids...** beside it opens the 3 × 3 grid of ports (left, right,
    center) by valves R1 to R3. Set each cell to the liquid you loaded, or
    leave it empty, then **Save** (kept on this PC). The task always rewards
@@ -165,6 +167,8 @@ overview. **Open Rig view** only changes tabs; it does not start a session.
      the cued left/right task.
    - **Free recording**: the rat on the maze with no task. The bundle includes
      serial activity and settings; video is optional. Neither task is enabled.
+     **Elapsed** in the Camera Rig and Metrics headers is time since session
+     Start, not video length or a training limit. It freezes at Stop.
      Only manual reward presses contribute to water (see step 6).
      Start needs `Mode: Free Roam`;
      the stage is `Free`; the summary lists the hand-given water and the
@@ -207,6 +211,8 @@ overview. **Open Rig view** only changes tabs; it does not start a session.
      animal, controller or procedure discards edits even if you switch back.
    - **Probe this session** is a shortcut before Start; no need to unlock
      the other controls. In Camera it appears only with a prepared session.
+     **Enabled, but no windows configured** means the switch is on but
+     there is no scheduled threshold. Check the plan before proceeding.
      If preparation fails, fix the warning first. During a shared edit,
      **Probe in shared procedure** is in the editor and changes the shared
      draft only. Use **Reload** to discard that draft. Unticked means no probe.
@@ -438,15 +444,22 @@ overview. **Open Rig view** only changes tabs; it does not start a session.
    time shown (**Re-read recordings** after a later session). A **?** in the
    Daily history's water cells, or "Water not shown" on the chart, means the
    identity corrections file cannot be read; report it. **list behind** means
-   that day has recordings not yet in the session list: run **Update session
-   list & reports** (Data management) before using that day's total.
+   that day has recordings missing from the session list or indexed from a
+   different copy. Check the folders and run **Update session list & reports**
+   (Data management) before using that day's total. The list and Stop use
+   the first copy with a readable session manifest, not necessarily the
+   most complete recording. If copies disagree, reconcile them manually.
    **folders offline** means no recording folder could be listed. A new
    readable empty folder is normal. **Recording scan incomplete** means a
-   folder or session could not be read, or the folders are empty despite
+   folder or session could not be read (including a damaged or inaccessible
+   session manifest), or the folders are empty despite
    an existing session list. Check the profile, drives and recording
    folders, then **Re-read recordings**. Do not assume missing water is zero.
-   **Sessions** shows the same **Daily supplement** on each session for
-   that animal and date. Count it once for the day, not once per session.
+   **Sessions** reads **Daily supplement** from the saved daily record for
+   the displayed animal and date. Saving or re-reading updates it without
+   rebuilding reports. Count it once for the day, not once per session.
+   If unavailable, check the daily rows and animal ID decisions. For disputed
+   or reassigned sessions use **Daily entry** to review the affected days.
    **not re-read** means the recordings have not been read since that day
    ended; the window re-reads them shortly after midnight, or press
    **Re-read recordings**. If a

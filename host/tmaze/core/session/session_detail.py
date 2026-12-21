@@ -26,6 +26,8 @@ import glob
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
+from tmaze.core.records import daily_log, daily_water
+
 
 # ------------------------------------------------------------ the rendered log
 def summary_text(bundle_dir: Optional[str]) -> Optional[str]:
@@ -110,6 +112,23 @@ def _delivery_record_text(row: Dict[str, Any]) -> str:
     return f"INCOMPLETE ({check})" if check else "no problem found"
 
 
+def with_daily_supplement(row: Dict[str, Any], daily: Optional[daily_log.DailyLog],
+                          corrections: Optional[dict]) -> Dict[str, Any]:
+    """Overlay only the saved day's supplement on a display copy (ADR-0350).
+
+    Sessions shows the recorded ID. Never attach another animal's daily
+    values to that ID when the session is disputed or reassigned.
+    """
+    if corrections is None or _s(row, "session_id") in corrections:
+        text = "unavailable (check animal ID)"
+    elif daily is None:
+        text = "unavailable (check daily log)"
+    else:
+        saved, gaps = daily_water.daily_row_for(_s(row, "animal"), _s(row, "date"), daily)
+        text = "unavailable (check daily rows)" if gaps else supp_text(saved or {})
+    return dict(row, _daily_supplement=text)
+
+
 def supp_text(row: Dict[str, Any]) -> str:
     """The supplemental-water cell for the Water line: the v4 numeric split
     (``<mL> mL`` / ``<min> min access``, ADR-0160) when present, else the legacy
@@ -170,7 +189,7 @@ _METRICS: List[Tuple[str, str, Any]] = [
     ("water", "Water (session rewards / daily supplement)",
      lambda r: f"Water: task {_g(r, 'task_reward_ml')} mL  "
                f"manual {_g(r, 'manual_reward_ml')} mL  "
-               f"Daily supplement: {supp_text(r)}"),
+               f"Daily supplement: {r.get('_daily_supplement') or supp_text(r)}"),
     ("procedure", "Procedure / session edits",
      lambda r: f"Procedure: {_s(r, 'procedure') or 'not recorded'}   "
                f"session edits: {_s(r, 'session_edits') or 'not recorded'}"),

@@ -948,6 +948,39 @@ class TestUnreadableSessionFolder(unittest.TestCase):
         self.assertIn(S1, out.explain())
         self.assertIn("is missing", out.explain())
 
+    def test_stop_cannot_treat_inaccessible_manifest_metadata_as_absence(self):
+        from unittest import mock
+
+        manifest = os.path.join(self.new, f"session_{S2}.json")
+        real_stat, real_isfile = os.stat, os.path.isfile
+
+        def denied(path, *args, **kwargs):
+            if path == manifest:
+                raise PermissionError("metadata inaccessible")
+            return real_stat(path, *args, **kwargs)
+
+        # Windows Python 3.13 uses a native isfile probe, not Python's stat.
+        with mock.patch("os.stat", denied), mock.patch(
+                "os.path.isfile", lambda path: path != manifest and real_isfile(path)):
+            self.assertIn(S2, self.today().explain())
+            out = self.today(include_dirs=[self.new])
+        self.assertIn(S2, out.explain())
+        self.assertIsNone(out.supplement_ml)
+        self.assertEqual(out.task_ml, 4.2)
+
+    def test_malformed_manifest_withholds_until_a_readable_copy_is_found(self):
+        with open(os.path.join(self.old, f"session_{S1}.json"), "w") as f:
+            f.write('{"test":')
+        out = self.today()
+        self.assertIsNone(out.supplement_ml)
+        self.assertIn(S1, out.explain())
+        self.assertEqual(out.task_ml, 2.1)
+        self.assertIsNone(self.today(include_dirs=[self.old]).supplement_ml)
+        self.assertEqual(self.today(ignore=[S1]).supplement_ml, 5.4)
+        make(self.d.root, S1, 4200.0)
+        self.roots.reverse()  # Broken copy first; count the good one once.
+        self.assertEqual(self.today().supplement_ml, 1.2)
+
     def test_a_folder_that_cannot_be_opened_withholds(self):
         from unittest import mock
         from tmaze.core.session import session_registry

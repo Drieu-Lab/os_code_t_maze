@@ -461,12 +461,16 @@ class RecordsManager(DailyEntryMixin):
     def _rescan_on_disk(self) -> None:
         self._water_ignored, self._ignore_problem = session_ignore.load_ignored_checked()
         self._scan_problems: Dict[str, str] = {}
-        self.on_disk_sessions = self._scan_on_disk(self._scan_problems)
+        selected: Dict[str, str] = {}
+        self.on_disk_sessions = self._scan_on_disk(self._scan_problems, selected)
         self.on_disk_scanned_on = _today_iso()
-        # An older session list can still contain deliberately excluded IDs.
+        # A different copy must be indexed before its historical totals can
+        # be used. Treat it like a newly discovered session (ADR-0350).
+        self._changed_copies = session_registry.changed_copies(self.registry_rows, selected)
+        skip = set(self._water_ignored) | self._changed_copies
         self._water_sessions = [
             r for r in self.registry_rows
-            if r.get("session_id", "").strip() not in self._water_ignored]
+            if r.get("session_id", "").strip() not in skip]
         # A newly configured empty folder is normal. An empty inventory
         # against an existing session list is not evidence of zero (ADR-0348).
         if self.on_disk_sessions == set() and self._water_sessions:
@@ -514,12 +518,13 @@ class RecordsManager(DailyEntryMixin):
         except OSError:
             return session_registry.BuildMeta()
 
-    def _scan_on_disk(self, problems: Optional[Dict[str, str]] = None) -> Optional[Set[str]]:
+    def _scan_on_disk(self, problems: Optional[Dict[str, str]] = None,
+                      selected: Optional[Dict[str, str]] = None) -> Optional[Set[str]]:
         """Inventory for the list-behind check. Keep failed listings (all
         dates) and unreadable bundles (one date) separate from missing IDs.
         None means no folder could be listed; an empty set is a real scan.
         As in today_water, a readable copy in any root suffices (ADR-0340)."""
-        found: Set[str] = set()
+        found = selected if selected is not None else {}
         listed = False
         folder_errors = set()
         unreadable = {}
@@ -533,16 +538,17 @@ class RecordsManager(DailyEntryMixin):
                 folder_errors.add("recording folder inaccessible")
                 continue
             listed = True
-            found.update(os.path.basename(b) for b in bundles)
+            for bundle in bundles:
+                found.setdefault(os.path.basename(bundle), bundle)
             unreadable.update(bad)
         if problems is not None:
             if folder_errors:
                 problems[""] = "; ".join(sorted(folder_errors))
-            for sid in unreadable.keys() - found - self._water_ignored:
+            for sid in unreadable.keys() - found.keys() - self._water_ignored:
                 date = session_registry._animal_date_from_id(sid)[1]
                 if date:
                     problems[date] = f"{sid}: {unreadable[sid]}"
-        return found if listed else None
+        return set(found) if listed else None
 
     # ---------------------------------------------------------------- ui
     def _build_ui(self) -> None:
@@ -1339,6 +1345,9 @@ class RecordsManager(DailyEntryMixin):
 
     def _render_metrics(self, row: Optional[Dict[str, str]]) -> None:
         """Draw the metrics block for ``row`` using the current selection."""
+        if row and "water" in self._metric_ids:
+            daily = None if self._water_daily_problem else self._water_daily
+            row = session_detail.with_daily_supplement(row, daily, self._corrections())
         lines = session_detail.metrics_lines(row or {}, self._metric_ids)
         self._set_readonly(self.s_metrics, "\n".join(lines))
 
@@ -2901,9 +2910,11 @@ class RecordsManager(DailyEntryMixin):
         """Show session-list freshness and possible edits in either workbook."""
         # Fold the staleness signals into one tested struct (core:
         # records_edits.registry_staleness) and just render it here.
+        changed = getattr(self, "_changed_copies", set())
         st = records_edits.registry_staleness(
             getattr(self, "on_disk_sessions", None),
-            [r.get("session_id", "") for r in self.registry_rows],
+            [r.get("session_id", "") for r in self.registry_rows
+             if r.get("session_id", "").strip() not in changed],
             getattr(self, "ignored_sessions", set()),
             len(self.registry_rows),
             self._excel_has_unsynced_edits())
@@ -2919,7 +2930,7 @@ class RecordsManager(DailyEntryMixin):
         if st.stale:
             k = len(st.unindexed)
             reg += (f" \u00b7 outdated: {k} recording{'' if k == 1 else 's'} "
-                    "on disk not in the list \u2014 use Update session list "
+                    "missing or indexed from a different copy \u2014 use Update session list "
                     "& reports (Data management)")
         excel = ("Check Excel edits before updating reports" if st.excel_unsynced
                  else "Excel: no changes detected")

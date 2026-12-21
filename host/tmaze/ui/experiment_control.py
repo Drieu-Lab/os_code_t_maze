@@ -1257,6 +1257,13 @@ def layout_fallback_text(layout: str, camera_error) -> str:
             "in the runbook, and report the error.")
 
 
+def _pack_tab_module(widget, title: str, index: int, *, camera_layout: bool) -> None:
+    # Camera Task decides whether to stack its cards from the available width
+    # (ADR-0349). Give it the whole tab, not the scroll canvas's initial width.
+    expand = index > 0 or title == "Metrics" or (camera_layout and title == "Task")
+    widget.pack(side=tk.LEFT, fill=tk.BOTH, expand=expand, padx=2, pady=2)
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     # One controlling window per PC, checked before anything is built
@@ -1686,11 +1693,7 @@ def main(argv=None) -> int:
             continue
         for i, factory in enumerate(factories):
             module = factory(tab)
-            # The first module keeps its natural size; the rest expand to fill.
-            # The Metrics tab fills the whole tab (docs/decisions/0338).
-            module.widget().pack(side=tk.LEFT, fill=tk.BOTH,
-                                 expand=(i > 0 or title == "Metrics"),
-                                 padx=2, pady=2)
+            _pack_tab_module(module.widget(), title, i, camera_layout=camera_layout)
             add_module(module)
 
     build_error_badge(root, status_label)

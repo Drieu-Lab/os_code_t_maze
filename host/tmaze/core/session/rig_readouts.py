@@ -10,7 +10,7 @@ the rig already computes:
     cued figures   ``phase3_stats.compute`` over the published snapshot
     excursions     the Behavior panel's ``behavior_summary()`` snapshot, the
                    same one the session summary saves
-    limit / clock  the task controller's ``training_progress()``
+    limit / clock  task training progress, or session elapsed time for Free
     water          :class:`tmaze.core.session.port_counts.PortCounts`
 
 A measure the rig does not compute in the current configuration is shown as
@@ -37,6 +37,14 @@ Figure = Tuple[str, str]
 
 def pct(fraction: Optional[float]) -> str:
     return DASH if fraction is None else f"{round(100 * fraction):d}%"
+
+
+def header_clock(header: dict, progress: Optional[dict]) -> str:
+    """Rig and Metrics share the session timer for Free, not a task clock (ADR-0350)."""
+    if header.get("mode") == MODE_FREE:
+        elapsed = header.get("elapsed_s")
+        return "" if elapsed is None else f"Elapsed {mmss(elapsed)}"
+    return clock_text(progress)
 
 
 def clock_text(progress: Optional[dict]) -> str:

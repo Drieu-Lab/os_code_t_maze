@@ -1011,8 +1011,9 @@ TIPS: Dict[str, Entry] = {
                                 "it to join the cluster (0 = spatial-only merge).",
 
     # Camera-led Rig view (--layout camera; docs/decisions/0330).
-    "rig.clock": "Training time since Start against the session's time limit. "
-                 "Paused time is not counted and is shown separately.",
+    "rig.clock": "Free Recording: elapsed session time since Start, not video duration. "
+                 "Shaping and cued sessions: training time against the limit, if set. "
+                 "Paused time is shown separately and does not count toward training.",
     "rig.center_licks": "Detections by the center lick sensor since this "
                         "session's Start. Not a measure of intake.",
     "rig.valve_pulses": "Pulses the board reported for the center reward valve "

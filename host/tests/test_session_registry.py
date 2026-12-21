@@ -441,6 +441,19 @@ class TestSchemaV2Provenance(unittest.TestCase):
             self.assertEqual(by_id["600_20260101_120000"]["root"],
                              os.path.abspath(archive))
 
+    def test_unreadable_first_copy_cannot_override_a_readable_bench_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            primary = os.path.join(tmp, "primary")
+            archive = os.path.join(tmp, "archive")
+            sid = "600_20260201_120000"
+            folder = _make_bundle(primary, sid)
+            with open(os.path.join(folder, f"session_{sid}.json"), "w") as f:
+                f.write("{")
+            _make_bundle(archive, sid, manifest={"test": True})
+            self.assertEqual(session_registry.build([primary, archive]), ([], []))
+            # Raw discovery still finds the damaged copy for inspection.
+            self.assertIn(folder, session_registry.scan(primary))
+
     def test_bundle_path_understands_v1_absolute_rows(self):
         # A v1 registry stored the absolute path in `bundle` and had no root.
         v1 = {"bundle": r"C:\rec\600_20260807_164732"}

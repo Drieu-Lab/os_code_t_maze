@@ -913,7 +913,8 @@ back). Then these columns:
 - **Provenance:** `bundle` (the session folder **relative to its root** — for a
   bundle directly under a root, just the session id) and `root` (the absolute
   recordings root it was found under; with duplicates across roots, the
-  first-listed root wins). Discovery does not compare copies. The registry
+  first root with a readable JSON-object manifest wins, as in daily water
+  accounting, ADR-0350). Discovery does not compare copies. The registry
   takes the animal from animal state, then manifest, folder and finally
   summary. A conflicting summary can still supply figures; this alone
   does not create a dispute or withhold a daily estimate. See the

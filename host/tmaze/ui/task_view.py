@@ -60,7 +60,7 @@ from tmaze import paths
 from tmaze.core import runtime_errors
 from tmaze.core.records import RecordsFileError, animals
 from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
-from tmaze.core.session.session_start import session_mode_label
+from tmaze.core.session.session_start import NO_ANIMAL, session_mode_label
 from tmaze.core.session.task_interface import shutdown_pending
 from tmaze.ui.camera_task_view import CameraTask
 from tmaze.ui.valve_liquids_view import LiquidsReadout
@@ -414,8 +414,8 @@ class TaskControlView:
         a reload without that phase) clears the list too."""
         if self._choice is None:
             return NO_PROCEDURE
-        if self._profile and not self.animal_id().strip():
-            return "Choose an Animal ID on the Task tab."
+        if (self._profile or self._choice[0] == MODE_FREE) and not self.animal_id().strip():
+            return NO_ANIMAL
         if not self._child_has_choice() or self._animal_now() != self._choice_animal:
             self.clear_procedure()
             return NO_PROCEDURE

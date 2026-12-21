@@ -334,7 +334,7 @@ def _read_json(path: Optional[str]) -> Optional[Dict[str, Any]]:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             obj = json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return obj if isinstance(obj, dict) else None
 
@@ -381,26 +381,35 @@ def scan(root: str) -> List[str]:
 
 
 def scan_checked(root: str) -> List[str]:
-    """:func:`scan` that raises ``OSError`` when ``root`` cannot be listed, for
-    a reader that must not take a failed listing for "no sessions" (the daily
-    water account; docs/decisions/0313). Lists the folder once."""
-    return scan_with_problems(root)[0]
+    """Like :func:`scan`, but raise if the root cannot be listed. Keep damaged
+    bundles discoverable for audits; this inventory does not certify readability."""
+    paths = (os.path.join(root, entry) for entry in sorted(os.listdir(root)))
+    return [path for path in paths if is_bundle(path)]
 
 
-def scan_with_problems(root: str) -> Tuple[List[str], List[Tuple[str, str]]]:
-    """``(bundles, problems)`` under ``root``: :func:`scan_checked`, plus
+def scan_with_problems(root: str, *, date: Optional[str] = None
+                       ) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """``(readable bundles, problems)`` under ``root``, optionally for one ISO date:
     ``(session_id, why)`` for every folder named like a session that could not
     be read as one (unreachable, or no readable manifest). A failed Start and
     anything not named like a session are left out without a problem. Raises
-    ``OSError`` when ``root`` cannot be listed (docs/decisions/0313)."""
+    ``OSError`` when ``root`` cannot be listed (ADRs 0313, 0350)."""
     bundles: List[str] = []
     problems: List[Tuple[str, str]] = []
     for entry in sorted(os.listdir(root)):
+        # A Stop-time day account must not open every manifest on the archive.
+        entry_date = _animal_date_from_id(entry)[1]
+        if date is not None and entry_date != date:
+            continue
         path = os.path.join(root, entry)
         if is_bundle(path):
-            bundles.append(path)
+            manifest = f"session_{entry}.json"
+            if _read_json(os.path.join(path, manifest)) is None:
+                problems.append((entry, f"{manifest} cannot be read as a JSON object"))
+            else:
+                bundles.append(path)
             continue
-        if _animal_date_from_id(entry)[1] is None:
+        if entry_date is None:
             continue
         why = _unreadable_session(path, entry)
         if why:
@@ -425,10 +434,13 @@ def _unreadable_session(path: str, session_id: str) -> str:
     return f"{manifest} could not be opened"
 
 
-def scan_roots_with_root(roots: Iterable[str]) -> List[Tuple[str, str]]:
+def scan_roots_with_root(roots: Iterable[str], *, readable_only: bool = False
+                         ) -> List[Tuple[str, str]]:
     """Every session bundle across several recordings roots as ``(root,
     bundle_dir)`` pairs, de-duplicated by session_id (the bundle folder name)
-    with the FIRST listed root winning.
+    with the FIRST eligible root winning. Reports use ``readable_only``
+    to match the day account: reject unreadable manifests before claiming
+    an ID. Raw inventory for audits still sees damaged folders (ADR-0350).
 
     A recordings history split across drives (the rig's disk plus one or more
     archive locations; docs/decisions/0113) is scanned as one. A session that
@@ -439,7 +451,11 @@ def scan_roots_with_root(roots: Iterable[str]) -> List[Tuple[str, str]]:
     out: List[Tuple[str, str]] = []
     seen: set = set()
     for root in roots:
-        for bundle in scan(root):
+        try:
+            bundles = scan_with_problems(root)[0] if readable_only else scan_checked(root)
+        except OSError:
+            continue  # Best effort across roots, as in scan().
+        for bundle in bundles:
             sid = _session_id_of(bundle)
             if sid in seen:
                 continue
@@ -464,6 +480,19 @@ def bundle_path(row: Dict[str, Any]) -> str:
     if root and not os.path.isabs(bundle):
         return os.path.normpath(os.path.join(root, bundle))
     return bundle
+
+
+def changed_copies(rows: Iterable[Dict[str, Any]], selected: Dict[str, str]) -> set[str]:
+    """An ID alone cannot vouch for totals from a different recording copy."""
+    changed = set()
+    for row in rows:
+        sid = str(row.get("session_id") or "").strip()
+        saved = bundle_path(row)
+        if sid in selected and saved and (
+                os.path.normcase(os.path.abspath(saved)) !=
+                os.path.normcase(os.path.abspath(selected[sid]))):
+            changed.add(sid)
+    return changed
 
 
 # --------------------------------------------------------------- one bundle
@@ -828,7 +857,7 @@ def build(root: Union[str, Iterable[str]], daily: Optional[Any] = None,
 
     ``root`` is either one recordings root or a sequence of them (primary +
     archives; docs/decisions/0113). Multiple roots are merged and de-duplicated
-    by session_id via :func:`scan_roots` (first-listed root wins).
+    by session_id using the first readable manifest in root order (ADR-0350).
 
     ``ignore`` is an optional collection of session ids to SKIP (non-real
     sessions kept on disk; the ``session_ignore`` core, ADR-0097): those bundles
@@ -843,7 +872,7 @@ def build(root: Union[str, Iterable[str]], daily: Optional[Any] = None,
     skip = set(ignore or ())
     rows: List[Dict[str, Any]] = []
     tag_rows: List[Tuple[str, str, int]] = []
-    for found_root, bundle in scan_roots_with_root(roots):
+    for found_root, bundle in scan_roots_with_root(roots, readable_only=True):
         if _session_id_of(bundle) in skip:
             continue
         row, counts = bundle_row(bundle, daily=daily, root=found_root)

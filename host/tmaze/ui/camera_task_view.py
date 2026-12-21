@@ -142,6 +142,8 @@ def _cued(parent, schedule, values):
         _text(parent, "Omit reward on the first eligible correct choice at or after the threshold, "
               f"then on the next {seq['probe_blocks']['block_len']} trials. Probe trials do not "
               "count toward the normal trial limit.", gap=10)
+    elif seq["probe_blocks"]["enabled"]:
+        _row(parent, "Probe", "Enabled, but no windows configured")
     else:
         _row(parent, "Probe", "Off")
     if schedule.provisional:

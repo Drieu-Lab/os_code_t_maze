@@ -37,6 +37,25 @@ from tmaze.core.records import daily_log, daily_water, identity_corrections
 from tmaze.core.session import session_registry
 
 
+def _manifest_absent(folder: str, sid: str) -> bool:
+    """Only a confirmed absence permits Stop's pre-publication exception.
+
+    A negative isfile() can also mean access denied. A directory entry
+    with inaccessible metadata is not a missing manifest (ADR-0350).
+    """
+    name = f"session_{sid}.json"
+    try:
+        os.stat(os.path.join(folder, name))
+    except FileNotFoundError:
+        try:
+            return os.path.normcase(name) not in map(os.path.normcase, os.listdir(folder))
+        except OSError:
+            return False
+    except OSError:
+        return False
+    return False
+
+
 def day_rows(date: str, roots: Sequence[str], daily: Optional[Any] = None,
              ignore: Optional[Iterable[str]] = None,
              include_dirs: Iterable[str] = ()) -> tuple:
@@ -62,7 +81,7 @@ def day_rows(date: str, roots: Sequence[str], daily: Optional[Any] = None,
             problems.append(f"recordings root not reachable: {root}")
             continue
         try:
-            bundles, bad = session_registry.scan_with_problems(root)
+            bundles, bad = session_registry.scan_with_problems(root, date=wanted)
         except OSError as exc:
             problems.append(f"recordings root could not be listed: {root} ({exc})")
             continue
@@ -71,13 +90,16 @@ def day_rows(date: str, roots: Sequence[str], daily: Optional[Any] = None,
             sid = session_registry._session_id_of(bundle)
             if sid in seen:
                 continue
-            if session_registry._animal_date_from_id(sid)[1] != wanted:
-                continue
             seen.add(sid)
             dirs.append((root, bundle))
     for extra in include_dirs or ():
         sid = session_registry._session_id_of(extra)
         if sid not in seen and os.path.isdir(extra):
+            # Stop can supply its directory before the manifest exists, not
+            # override a manifest that exists but failed the scan (ADR-0350).
+            if (any(bad_id == sid for _, bad_id, _ in unreadable)
+                    and not _manifest_absent(extra, sid)):
+                continue
             seen.add(sid)
             dirs.append((None, extra))
     # A copy readable in any root (or just closed) counts; an excluded

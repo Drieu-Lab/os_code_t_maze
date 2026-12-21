@@ -206,7 +206,7 @@ class RigHeader(_Polling):
         self._paint(self._video, vtext, vsev)
         progress = _safe(self._progress_getter) if hs.get("active") or hs.get(
             "stop_ts") else None
-        self._clock.configure(text=rr.clock_text(progress))
+        self._clock.configure(text=rr.header_clock(hs, progress))
 
     def _paint(self, label: tk.Label, text: str, sev: str) -> None:
         bg = _SEVERITY_BG.get(sev) or self._plain_bg
@@ -492,8 +492,10 @@ class RigReadouts(_Polling):
             fig.frame.grid()
             fig.set(name, f[key])
         self._figures[3].frame.grid_remove()
-        clock = rr.clock_text(progress) or rr.DASH
-        self._cue_rows[0].set("Training time", clock)
+        if mode == MODE_RULES:
+            self._cue_rows[0].set("Training time", rr.clock_text(progress) or rr.DASH)
+        else:
+            self._cue_rows[0].set("", "")
         self._cue_rows[1].set("", "")
         self._right_title.configure(text="")
         for row in self._right:

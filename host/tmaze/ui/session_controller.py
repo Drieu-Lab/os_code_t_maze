@@ -93,13 +93,12 @@ release the recording paths before another run (docs/decisions/0287).
 
 The animal id is no longer entered here: it comes from the Task tab's single
 shared Animal ID field via the injected ``animal_id`` getter (docs/decisions/
-0053, FW-0005), so the session manifest and the Phase 3 log always agree. We
-still record the last id seen on the ``ANIMAL`` handshake as a fallback for when
-the field is empty.
+0053, FW-0005), so the session manifest and the Phase 3 log always agree.
+A blank field blocks Start; no hidden firmware fallback (ADR-0350).
 
 Module contract (like the other modules):
     widget() -> a Tk widget to place in the Rig view bottom strip
-    apply(line: str) -> None   record the animal-id fallback + append filtered
+    apply(line: str) -> None   record firmware provenance + append filtered
                                serial lines
     close() -> None            stop an active session cleanly on app exit
     session_timing() -> SessionTimerSnapshot   Start/Stop wall-clock span, read by
@@ -408,7 +407,7 @@ class SessionControlView:
         # on Stop (docs/decisions/0071); None -> the summary omits that group.
         self._behavior_summary = behavior_summary
         # The single host-side animal-id source (the Task tab's shared field;
-        # docs/decisions/0053). None -> rely on the ANIMAL-handshake fallback.
+        # docs/decisions/0053, 0350). No readable field means no Start.
         self._animal_id = animal_id
         # How Start asks for the pre-session weight when the daily table has no row
         # (takes the animal id, returns grams or None to skip). Defaults to the
@@ -454,7 +453,6 @@ class SessionControlView:
         # red "cap reached" state (so the poll only reconfigures on a change).
         self._cap_after: Optional[str] = None
         self._cap_btn_alert = False
-        self._learned_animal = ""         # last animal id seen on the serial stream
         # Last firmware serial protocol version seen on the 0,PROTO handshake.
         # Recorded into the bundle as provenance - it fixes the S/L state
         # polarity convention (proto >= 8 corrected; see docs/decisions/0164).
@@ -643,7 +641,7 @@ class SessionControlView:
         """Leave results up after Stop, never under a new animal or procedure."""
         if self._active or self._closed_header is None:
             return False
-        if (self._animal_text() or self._learned_animal).strip() != self._session_animal_input:
+        if self._animal_text() != self._session_animal_input:
             return False
         # Standalone panels have a mode getter but no procedure selector.
         return (self._unchosen() if self._procedure_problem is not None
@@ -719,6 +717,7 @@ class SessionControlView:
                 "save": self._session_choices.save, "save_error": bool(self._write_errors),
                 "video": video, "video_gap": video_gap,
                 "start_ts": timing.start_ts, "stop_ts": timing.stop_ts,
+                "elapsed_s": timing.elapsed_s,
                 "paused": paused, "faults": sorted(faults)}
 
     def command_permission(self):
@@ -781,9 +780,7 @@ class SessionControlView:
             return ""
 
     def apply(self, info) -> None:
-        """Two jobs per serial line: (1) record handshake provenance - the last
-        animal id seen on the ``ANIMAL`` handshake as a fallback (the Task tab's
-        field is the primary source now; docs/decisions/0053) and the firmware
+        """Two jobs per serial line: (1) record handshake provenance - the firmware
         serial protocol version from ``0,PROTO,<n>`` (stamped into the bundle to
         fix the S/L polarity convention; docs/decisions/0164) - and (2) while a
         session is active,
@@ -811,8 +808,6 @@ class SessionControlView:
                 return
             if self._manifest is not None and stamp < self._manifest.t0["mono"]:
                 return  # a delayed receipt from before this recording
-        if info.animal:
-            self._learned_animal = info.animal
         proto = protocol.proto_version_from(info.parsed)
         if proto is not None:
             self._firmware_proto = proto
@@ -2571,7 +2566,10 @@ class SessionControlView:
         # Free has no task roster: reread the panel's, so a Roster edit saved
         # since this window opened (an experimenter, an alias) counts.
         self._animals = animals.load_registry()
-        raw_animal = (self._animal_text() or self._learned_animal or "").strip()
+        raw_animal = self._animal_text()
+        if not raw_animal:
+            self._show_refusal(session_start.no_procedure_refusal(session_start.NO_ANIMAL))
+            return
         animal, id_warning = self._resolve_animal_id(raw_animal)
         # Bench / Test Run, saving and video (docs/decisions/0254, 0316):
         # type and saving are fixed here until Stop. A rostered rat's id asks
@@ -2604,7 +2602,7 @@ class SessionControlView:
             try:
                 if (self._selected_mode() != mode or self._selected_choices() != choices
                         or self._missing_procedure() is not None
-                        or (self._animal_text() or self._learned_animal or "").strip() != raw_animal
+                        or self._animal_text() != raw_animal
                         or self._liquids.get() != liquids):
                     return self._review_start(task)
                 blocked = session_start.start_refusal(

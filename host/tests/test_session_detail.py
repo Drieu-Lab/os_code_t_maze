@@ -14,6 +14,7 @@ import os
 import tempfile
 import unittest
 
+from tmaze.core.records.daily_log import DailyLog
 from tmaze.core.session import session_detail
 
 
@@ -93,6 +94,22 @@ class TestMetricsLines(unittest.TestCase):
 
 
 class TestSelectableMetrics(unittest.TestCase):
+    def test_saved_supplement_matches_former_id_and_withholds_on_conflict(self):
+        row = dict(_FULL_ROW, supp_water_ml="9")
+        saved = dict(animal_id="former", date=row["date"], supp_water_ml="0.5")
+
+        def line(rows, corrections):
+            log = DailyLog(rows, lambda name: "600" if name == "former" else name)
+            shown = session_detail.with_daily_supplement(row, log, corrections)
+            return session_detail.metrics_lines(shown, ["water"])[0]
+
+        self.assertIn("manual 7.49 mL  Daily supplement: 0.5 mL", line([saved], {}))
+        conflict = dict(saved, animal_id="600", supp_water_ml="2")
+        self.assertIn("check daily rows", line([saved, conflict], {}))
+        for corrections in (None, {row["session_id"]: object()}):
+            self.assertIn("check animal ID", line([saved], corrections))
+        self.assertEqual(row["supp_water_ml"], "9")
+
     def test_supplement_is_daily_even_when_shown_on_two_sessions(self):
         for amount in ("0.7", "1.4"):
             row = dict(_FULL_ROW, task_reward_ml=amount, manual_reward_ml="0.07",

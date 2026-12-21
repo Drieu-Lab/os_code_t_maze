@@ -120,7 +120,7 @@ class MetricsSessionStrip(_Polling):
         progress = (_safe(self._progress_getter)
                     if not hs.get("unavailable") and (hs.get("active") or hs.get("stop_ts"))
                     else None)
-        self._clock.configure(text=rr.clock_text(progress))
+        self._clock.configure(text=rr.header_clock(hs, progress))
         camera = _safe(self._camera_getter)
         health = _safe(getattr(camera, "health", None), {}) if camera else {}
         vtext, vsev = rr.video_text(hs, health, time.monotonic())

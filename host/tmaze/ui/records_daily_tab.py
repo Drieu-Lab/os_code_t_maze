@@ -1030,6 +1030,9 @@ class DailyEntryMixin:
             rows = []
             self._water_daily_problem = f"daily_log.csv cannot be read safely: {exc}"
         self._water_daily = daily_log.DailyLog(rows, self._normalizer())
+        # Refresh just the selected session's figures, never the notes editor.
+        if getattr(self, "_current_session_row", None):
+            self._render_metrics(self._current_session_row)
 
     def _invalidate_water(self) -> None:
         """Forget every day account read so far (a save, reload, identity

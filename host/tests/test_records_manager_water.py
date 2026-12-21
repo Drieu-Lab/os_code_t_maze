@@ -76,6 +76,37 @@ class SameDayAccountTest(unittest.TestCase):
         trend = f.rm._water_trend("812", days_ago(6), TODAY)
         self.assertAlmostEqual(trend[-1]["total_ml"], 6.8)
 
+    def test_session_supplement_follows_the_saved_day_without_rebuilding(self):
+        f = self.f
+        f.build_registry()
+        f.reopen()
+        rows = f.rm.registry_rows
+        self.assertEqual(len(rows), 2)
+        rows[0]["supp_water_ml"] = "9"  # Deliberately stale registry snapshot.
+        f.rm._show_session(rows[0])
+
+        def metrics():
+            return f.rm.s_metrics.get("1.0", "end")
+
+        self.assertIn("Daily supplement: -", metrics())
+        f.type("weight_g", "300")
+        f.type("supp_water_ml", "0.5")
+        self.assertIn("Daily supplement: -", metrics())
+        f.save()
+        self.assertIn("Daily supplement: 0.5 mL", metrics())
+        self.assertEqual(rows[0]["supp_water_ml"], "9")
+        f.rm._show_session(rows[1])
+        self.assertIn("Daily supplement: 0.5 mL", metrics())
+        for other in (dict(rows[0], animal="813"), dict(rows[0], date=days_ago(1))):
+            f.rm._render_metrics(other)
+            self.assertIn("Daily supplement: -", metrics())
+        f.write_daily([dict(animal_id="812", date=TODAY, supp_access_min="2")])
+        f.rm._reread_water()
+        self.assertIn("Daily supplement: 2 min access", metrics())
+        f.rm._water_daily_problem = "unreadable"
+        f.rm._render_metrics(rows[0])
+        self.assertIn("Daily supplement: unavailable", metrics())
+
     def test_an_unsaved_edit_is_not_counted(self):
         f = self.f
         f.type("supp_water_ml", "0.5")
@@ -94,6 +125,35 @@ class SameDayAccountTest(unittest.TestCase):
 
 
 class SessionListBehindTest(unittest.TestCase):
+
+    def test_history_waits_for_the_same_readable_copy_as_stop(self):
+        from pathlib import Path
+        from unittest import mock
+        from tmaze.core.session import session_registry
+        from tmaze.ui import records_manager as RM
+
+        date = days_ago(2)
+        f = RecordsManagerFixture(self, daily_rows=[
+            {"animal_id": "812", "date": date, "weight_g": "300", "baseline_g": "330"}])
+        archive = Path(f.tmp.name) / "archive"
+        sid = f.add_session("812", date, "090000", 500.0)
+        f.add_session("812", date, "090000", 3000.0, root=str(archive))
+        f.build_registry()
+        rm = f.open()
+        roots = [f.rec_root, str(archive)]
+        with mock.patch.object(RM, "phase3_recordings_roots", return_value=roots):
+            (Path(f.rec_root) / sid / f"session_{sid}.json").write_text("{", encoding="utf-8")
+            rm._reread_water()
+            self.assertAlmostEqual(rm._day_water("812", date).task_ml, 3.0)
+            self.assertEqual(_history_cell(f, "812", date), "list behind")
+            self.assertIn("outdated: 1", rm.banner_var.get())
+            rows, _ = session_registry.build(roots)
+            self.assertEqual([r["root"] for r in rows], [str(archive)])
+            Path(rm.registry_path).write_text(session_registry.render_registry_csv(rows),
+                                              encoding="utf-8")
+            rm._on_reload()
+            self.assertEqual(_history_cell(f, "812", date), "3.00")
+            self.assertNotIn("outdated", rm.banner_var.get())
 
     def test_a_past_date_missing_from_the_list_shows_no_figure(self):
         f = RecordsManagerFixture(self, daily_rows=[

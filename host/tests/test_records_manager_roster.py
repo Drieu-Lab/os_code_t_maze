@@ -462,6 +462,24 @@ class TestRecordingInventory(unittest.TestCase):
         self.assertEqual(self.m.on_disk_sessions, {sid})
         self.assertEqual(set(self.m._scan_problems), {""})
 
+    def test_present_manifest_must_be_readable_json_even_if_already_indexed(self):
+        sid = "812_20261219_111111"
+        self.m.registry_rows = [{"session_id": sid}]
+        folder = os.path.join(self.root, sid)
+        os.mkdir(folder)
+        path = os.path.join(folder, f"session_{sid}.json")
+        for contents in ("{", "[]", "null"):
+            with open(path, "w") as f:
+                f.write(contents)
+            self.assertIn("scan incomplete", self.scan(self.root))
+            self.assertIn(sid, self.m._scan_problems["2026-12-19"])
+        with open(path, "w") as f:
+            json.dump({"session_id": sid}, f)
+        with mock.patch("builtins.open", side_effect=PermissionError("locked")):
+            self.assertIn("scan incomplete", self.scan(self.root))
+        self.assertNotIn("scan incomplete", self.scan(self.root))
+        self.assertEqual(self.m.on_disk_sessions, {sid})
+
     def test_empty_but_already_indexed_stays_incomplete(self):
         self.m.registry_rows = [{"session_id": "812_20261219_111111"}]
         self.assertIn("scan incomplete", self.scan(self.root))

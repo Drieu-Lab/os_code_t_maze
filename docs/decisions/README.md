@@ -394,3 +394,4 @@ The chain of records is the audit trail.
 | [0347](0347-check-reviewed-inputs.md) | Protect both editable workbooks before regeneration and recheck the full tracking request before launch | Proposed | 2026-12-20 |
 | [0348](0348-gui-rehearsal-corrections.md) | Stabilize restored camera windows, show the cue key and probe markers, distinguish empty scans and label the daily supplement | Proposed | 2026-12-20 |
 | [0349](0349-camera-task-overview.md) | Show the prepared plan and reported mode in Camera Task; keep Planned trials there and the ribbon in Rig view (partly supersedes 0051) | Proposed | 2026-12-20 |
+| [0350](0350-gui-acceptance-corrections.md) | Require the displayed ID, show Free elapsed time and probes without windows, check manifest readability and refresh the saved daily supplement in Sessions | Proposed | 2026-12-20 |

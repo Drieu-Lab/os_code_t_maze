@@ -148,6 +148,62 @@ class SessionFreeWiringTest(unittest.TestCase):
         self._serial(f"{n},REWARD,2,MANUAL,300")
 
     # -------------------------------------------------------------- Start
+    def test_blank_id_never_records_under_the_handshake_or_unknown(self):
+        self._serial("0,MODE,FREEROAM")
+        self.animal = "   "
+        for handshake in (None, "0,ANIMAL,RAT001"):
+            if handshake:
+                self._serial(handshake)
+            self.session._start_session()
+            self.assertFalse(self.session.is_active())
+            self.assertFalse(list(Path(self.recordings).iterdir()))
+            self.assertFalse(self.weights_asked)
+            self.assertIn("Animal ID", self.session._status_var.get())
+
+    def test_clearing_displayed_id_during_weight_question_cancels_start(self):
+        self._serial("0,MODE,FREEROAM")
+        self._serial("0,ANIMAL,600")
+
+        def clear_id(animal):
+            self.animal = ""
+            return None
+
+        self.session._ask_weight = clear_id
+        self.session._start_session()
+        self.assertEqual(self.animal, "")
+        self.assertFalse(self.session.is_active())
+        self.assertFalse(list(Path(self.recordings).iterdir()))
+
+    def test_free_elapsed_is_shared_by_rig_and_metrics_and_freezes_at_stop(self):
+        from tmaze.ui.metrics_tab import MetricsSessionStrip
+        from tmaze.ui.rig_camera_layout import RigHeader
+
+        readers = dict(session_getter=lambda: self.session, camera_getter=lambda: self.camera,
+                       progress_getter=lambda: None, limit_getter=lambda: False)
+        header = RigHeader(self.root, animal_getter=lambda: self.animal, **readers)
+        self.addCleanup(header.close)
+        strip = MetricsSessionStrip(self.root, on_rig_view=lambda: None, **readers)
+        self.addCleanup(strip.close)
+
+        def clocks():
+            for view in (header, strip):
+                view.refresh()
+            return [v._clock.cget("text") for v in (header, strip)]
+
+        self.assertEqual(clocks(), ["", ""])
+        self._serial("0,MODE,FREEROAM")
+        self.session._start_session()
+        start = self.session.session_timing().start_ts
+        with mock.patch("time.time", return_value=start + 72):
+            self.assertEqual(clocks(), ["Elapsed 1:12"] * 2)
+        self.session._stop_session()
+        frozen = clocks()
+        self.assertTrue(frozen[0].startswith("Elapsed "))
+        with mock.patch("time.time", return_value=start + 180):
+            self.assertEqual(clocks(), frozen)
+        self.animal = "601"
+        self.assertEqual(clocks(), ["", ""])
+
     def test_no_camera_is_not_intentional_video_off(self):
         self._serial("0,MODE,FREEROAM")
         self.session._camera = None
@@ -533,6 +589,10 @@ class FreeSelectorTest(unittest.TestCase):
         self.assertEqual(task.session_mode(), "free")
         # Still an explicit choice (ADR-0332).
         self.assertIsNotNone(task.procedure_problem())
+        self.assertTrue(task.choose("free"))
+        self.assertIn("Animal ID", task.procedure_problem())
+        task._animal_var.set("000")
+        self.assertIsNone(task.choice())
         self.assertTrue(task.choose("free"))
         self.assertIsNone(task.procedure_problem())
 

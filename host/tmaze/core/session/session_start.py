@@ -146,9 +146,16 @@ def is_free_roam(firmware_mode: Optional[str]) -> bool:
     return str(firmware_mode or "").strip().upper() in FREEROAM_TOKENS
 
 
+NO_ANIMAL = "Choose an Animal ID on the Task tab."
+
+
 def no_procedure_refusal(problem: str) -> Refusal:
     """Nothing chosen on the Task tab: no procedure is ever supplied for the
     operator, not even the roster's or the last session's (docs/decisions/0332)."""
+    if problem == NO_ANIMAL:
+        return Refusal("blocked: choose an Animal ID on the Task tab",
+                       "Session - no Animal ID",
+                       f"{problem} Then choose the procedure again. Nothing was recorded.")
     return Refusal("blocked: choose a procedure on the Task tab",
                    "Session - no procedure chosen",
                    f"{problem}\n\nNothing was recorded. Choose the procedure "
