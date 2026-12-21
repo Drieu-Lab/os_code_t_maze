@@ -67,6 +67,7 @@ from tmaze.ui.cue_calibration_view import phase3_am_rates
 from tmaze.ui.camera_view import (CameraView, DEFAULT_OUTPUT_DIR, ORIENTATION,
                          UNDISTORT_ALPHA, CALIBRATION_PATH)
 from tmaze.core.session.rig_readouts import water_lines
+from tmaze.core.session.session_start import FREEROAM_TOKENS
 from tmaze.core.rig_config import load_rig_config, RigConfig
 from tmaze.io.rig_process import find_rig_pids, rig_session_id, taskkill
 from tmaze.io import single_instance
@@ -239,6 +240,11 @@ N_LICK = len(_RIG_CFG.lick_pins) if _RIG_CFG.ok and _RIG_CFG.lick_pins else 3
 
 MODE_LABELS = {"FREEROAM": "Free Roam", "FULLTASK": "Full task"}
 
+
+def mode_readout(mode: str) -> str:
+    return f"Mode: {MODE_LABELS.get(mode, mode)}"
+
+
 # Rig view layouts, chosen once at launch (docs/decisions/0330). Classic is the
 # familiar two-column view; camera puts a full-height preview first.
 LAYOUT_CLASSIC = "classic"
@@ -268,10 +274,10 @@ def parse_args(argv=None) -> argparse.Namespace:
                     "start_rig.bat, after the serial broker).")
     ap.add_argument(
         "--layout", choices=LAYOUTS, default=LAYOUT_CLASSIC,
-        help="Rig view layout, fixed for the life of the window: 'classic' "
+        help="Rig and Task layout, fixed for the life of the window: 'classic' "
              "(default, the familiar two columns) or 'camera' (full-height "
-             "camera, spatial trial ribbon and readouts; diagnostics on "
-             "demand). See docs/decisions/0330.")
+             "camera, spatial trial ribbon, readouts and Task overview; "
+             "diagnostics on demand). See docs/decisions/0330 and 0349.")
     return ap.parse_args(argv)
 
 
@@ -479,7 +485,8 @@ def gather_config_inputs(cam, tracker, pipeline, tracker_view) -> dict:
 
 def build_mode_controls(parent: tk.Misc, client: RigClient,
                         mode_var: tk.StringVar,
-                        session_active: Callable[[], bool] = lambda: False) -> None:
+                        session_active: Callable[[], bool] = lambda: False,
+                        *, task_overview=None) -> None:
     """Training-mode bar: the Free Roam switch + the current mode. The
     deprecated Full task button is gone (firmware/PROTOCOL.md; ADR-0239), and
     Free Roam is locked while a session is recording."""
@@ -487,16 +494,23 @@ def build_mode_controls(parent: tk.Misc, client: RigClient,
         parent, text="Training mode  -  switch the firmware to Free Roam")
     mode_frame.pack(side=tk.TOP, fill=tk.X, padx=4, pady=4)
 
+    def blocked() -> bool:
+        if mode_switch_allowed(session_active):
+            return False
+        messagebox.showwarning(
+            "Switch training mode",
+            "Stop the session first.\n\nSwitching mode restarts the Due's "
+            "clock, which would break this session's timing.")
+        return True
+
     def confirm_and_send_free() -> None:
-        if not mode_switch_allowed(session_active):
-            messagebox.showwarning(
-                "Switch training mode",
-                "Stop the session first.\n\nSwitching mode restarts the Due's "
-                "clock, which would break this session's timing.")
+        if blocked():
             return
-        if messagebox.askyesno(
-                "Switch training mode",
-                "Switch to Free Roam?\n\nThis (re)starts the session on the Due."):
+        confirmed = messagebox.askyesno(
+            "Switch training mode",
+            "Switch to Free Roam?\n\nThis (re)starts the session on the Due.")
+        # A confirmation dialog runs a nested event loop. Recheck at send.
+        if confirmed and not blocked():
             client.send("MODE,FREE")
 
     free_btn = ttk.Button(mode_frame, text="Free Roam",
@@ -506,12 +520,19 @@ def build_mode_controls(parent: tk.Misc, client: RigClient,
     mode_lbl = ttk.Label(mode_frame, textvariable=mode_var)
     mode_lbl.grid(row=0, column=1, sticky="w", padx=(12, 4), pady=4)
     tip(mode_lbl, "mode.label")
+    if task_overview:
+        # Both controls report the same firmware message. Clicking either
+        # button does not update the mode (ADR-0349).
+        task_overview.bind_mode(mode_var, {mode_readout(t) for t in FREEROAM_TOKENS},
+                                confirm_and_send_free)
 
     def refresh_lock() -> None:
         try:
-            free_btn.configure(state=(tk.NORMAL if mode_switch_allowed(session_active)
-                                      else tk.DISABLED))
+            allowed = mode_switch_allowed(session_active)
+            free_btn.configure(state=tk.NORMAL if allowed else tk.DISABLED)
             mode_frame.after(MODE_LOCK_POLL_MS, refresh_lock)
+            if task_overview:
+                task_overview.lock(not allowed)
         except tk.TclError:
             pass                              # window closed
     refresh_lock()
@@ -1385,6 +1406,7 @@ def main(argv=None) -> int:
             pipeline=pipeline, send=task_send,
             dispatcher=dispatcher,
             phase3_cls=Phase3ControlView, rules_cls=RulesControlView,
+            open_rig=(lambda: select_tab(notebook, "Rig view")) if camera_layout else None,
             session_active=lambda: session_recording(session_ref))
         task_ref["task"] = tv
         # Keep the cross-tab holder pointing at the live Phase 3 controller (the
@@ -1686,8 +1708,7 @@ def main(argv=None) -> int:
     # The reward and lick tallies are stateful consumers of a MODE switch, so they
     # subscribe to the ONE reset seam (docs/decisions/0056) alongside the modules
     # that define on_mode_changed - no more per-consumer "if mode: reset" checks.
-    router.subscribe_mode(
-        lambda mode: mode_var.set(f"Mode: {MODE_LABELS.get(mode, mode)}"))
+    router.subscribe_mode(lambda mode: mode_var.set(mode_readout(mode)))
     router.subscribe_mode(lambda mode: reward_tally.reset())
     router.subscribe_mode(lambda mode: lick_tally.reset())
 
@@ -1741,7 +1762,8 @@ def main(argv=None) -> int:
                          session=lambda: session_ref.get("session"))
     build_reward_panel(rig_controls_left, reward_tally)
     build_lick_panel(rig_controls_left, lick_tally)
-    build_mode_controls(rig_controls_left, client, mode_var, session_active)
+    build_mode_controls(rig_controls_left, client, mode_var, session_active,
+                        task_overview=getattr(task_ref.get("task"), "overview", None))
     build_cue_panel(build_collapsed_section(
         rig_controls_left, "Audio cue test (speaker check)", "cue.section"),
         client)

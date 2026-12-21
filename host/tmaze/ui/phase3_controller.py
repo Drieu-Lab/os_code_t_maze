@@ -292,8 +292,9 @@ class Phase3ControlView(VisionActuator):
     def __init__(self, parent: tk.Misc, camera=None, pipeline=None, send=None,
                  dispatcher=None,
                  animal_id: Optional[Callable[[], str]] = None,
-                 roster_path=None):
+                 roster_path=None, camera_task=None):
         self._parent = parent
+        self._camera_task = camera_task
         self._camera = camera
         self._pipeline = pipeline
         self._send = send                 # callable(str) -> None (RigClient.send)
@@ -2974,7 +2975,18 @@ class Phase3ControlView(VisionActuator):
         set_state(self._gen_combo, editable, "readonly")
         set_state(self._procedure_box, not locked, "readonly")
         set_state(self._dummy_box, not locked and self._current_animal() == "000", "readonly")
-        set_state(self._probe_tick_box, not locked and bool(self._token))
+        if self._camera_task:
+            # The editor token can outlive a refused preview. Only a shown
+            # session may expose the overview shortcut (ADR-0349). Shared
+            # edits use the same field, explicitly labelled inside Details.
+            set_state(self._probe_tick_box, not locked and not shared and bool(self._panel._shown))
+            set_state(self._shared_probe_box, not locked and shared)
+            if shared and not self._shared_probe_box.winfo_manager():
+                self._shared_probe_box.pack(side="left", padx=8)
+            elif not shared and self._shared_probe_box.winfo_manager():
+                self._shared_probe_box.pack_forget()
+        else:
+            set_state(self._probe_tick_box, not locked and bool(self._token))
         set_state(self._save_btn, not locked and shared)
         set_state(self._edit_shared_btn, not locked and not shared)
         set_state(self._reload_btn, not locked)
@@ -3023,6 +3035,9 @@ class Phase3ControlView(VisionActuator):
         the aid; FW-0036)."""
         if not hasattr(self, "_reward_incorrect_warn_var"):
             return
+        if self._camera_task and not self._shared and not self._panel._shown:
+            self._reward_incorrect_warn_var.set("")
+            return
         closed_loop = self._gen_var.get() in (
             GEN_DEBIAS_BLOCKS, GEN_INTERVENTION_BLOCKS)
         on = closed_loop and bool(self._reward_incorrect_var.get())
@@ -3055,8 +3070,11 @@ class Phase3ControlView(VisionActuator):
         cue_box.grid(row=1, column=0, columnspan=2, sticky="w", **pad)
         cue_row = ttk.Frame(details)
         cue_row.grid(row=1, column=0, columnspan=2, sticky="w", **pad)
-        dummy = ttk.Frame(cue_box)
-        dummy.pack(anchor="w")
+        # Camera layout keeps these same live controls in the overview.
+        overview = self._camera_task
+        dummy = overview.dummy if overview else ttk.Frame(cue_box)
+        if not overview:
+            dummy.pack(anchor="w")
         ttk.Label(dummy, text="000 dry run only: FAST/HIGH =").pack(side="left")
         self._dummy_box = ttk.Combobox(dummy, values=("", SIDE_LEFT, SIDE_RIGHT),
                                        textvariable=self._dummy_side_var, width=7)
@@ -3095,8 +3113,10 @@ class Phase3ControlView(VisionActuator):
         self._probe_tick_var = tk.BooleanVar(
             value=bool(probe.get("enabled", False)))
         self._probe_tick_box = ttk.Checkbutton(
-            cue_box, text="Probe this session",
+            overview.probe if overview else cue_box, text="Probe this session",
             variable=self._probe_tick_var, command=self._refresh_preview)
+        if overview:
+            self._probe_tick_box.configure(style="Task.TCheckbutton")
         self._probe_tick_box.pack(side=tk.TOP, anchor="w", pady=(2, 0))
         tip(self._probe_tick_box, "phase3.probe_tick")
 
@@ -3162,6 +3182,10 @@ class Phase3ControlView(VisionActuator):
         self._reload_btn = ttk.Button(actions, text=PHASE3_RELOAD_LABEL, command=self._reload_settings)
         for button in (self._edit_shared_btn, self._save_btn, self._reload_btn):
             button.pack(side="left")
+        if overview:
+            self._shared_probe_box = ttk.Checkbutton(
+                actions, text="Probe in shared procedure", variable=self._probe_tick_var,
+                state="disabled")
         ttk.Label(details, textvariable=self._preset_var, wraplength=540).grid(
             row=8, column=0, columnspan=2, sticky="w")
         for variable in (self._reward_ul_var, self._topups_var, self._reward_incorrect_var,
@@ -3181,11 +3205,14 @@ class Phase3ControlView(VisionActuator):
                   wraplength=460, justify="left").grid(
             row=12, column=0, columnspan=2, sticky="w", **pad)
 
-        # In-tab progress visualization (docs/decisions/0051): a compact ribbon of
-        # the current trial + neighbours, and a scrollable list of all N planned
-        # trials with the current one highlighted. Both are read-only views of the
-        # published table snapshot (self._state), refreshed on the Tk poll.
-        self._build_progress_ui(root, row=13)
+        # Same read-only planned trials in both layouts. Only Classic Task
+        # also has a compact ribbon (ADR-0051, ADR-0349).
+        if overview:
+            self._build_progress_ui(overview.trials, row=0)
+            root.columnconfigure(0, weight=1)
+            self._panel.table.configure(height=16)
+        else:
+            self._build_progress_ui(root, row=13)
 
     def _build_settings_ui(self, root: ttk.Frame, *, row: int) -> None:
         """A read-only summary of what the run uses, the cue sound / side /
@@ -3430,9 +3457,11 @@ class Phase3ControlView(VisionActuator):
         The ribbon is the shared TrialRibbonView widget (docs/decisions/0057);
         this tab drives it in push mode (its own Tk poll calls render()), so it
         also rebuilds the planned-trial list on the same change signature."""
-        self._ribbon = TrialRibbonView(root)
-        self._ribbon.widget().grid(row=row, column=0, columnspan=2, sticky="ew",
-                                   padx=6, pady=(8, 3))
+        self._ribbon = None
+        if not self._camera_task:
+            self._ribbon = TrialRibbonView(root)
+            self._ribbon.widget().grid(row=row, column=0, columnspan=2, sticky="ew",
+                                       padx=6, pady=(8, 3))
 
         seq = ttk.LabelFrame(root, text="Planned trials")
         seq.grid(row=row + 1, column=0, columnspan=2, sticky="nsew",
@@ -3450,6 +3479,9 @@ class Phase3ControlView(VisionActuator):
         # Let the planned-trial list take the slack when the tab is tall.
         root.rowconfigure(row + 1, weight=1)
         root.columnconfigure(0, weight=1)
+        if self._camera_task:
+            self._seq_list.configure(height=6, font=("Consolas", 11))
+            seq.configure(style="Task.TLabelframe")
 
     # ------------------------------------------------------------- Tk poll
     def _schedule_poll(self) -> None:
@@ -3776,14 +3808,15 @@ class Phase3ControlView(VisionActuator):
         if sig == self._progress_sig:
             return
         self._progress_sig = sig
-        self._ribbon.render(state)
+        if self._ribbon is not None:
+            self._ribbon.render(state)
         self._rebuild_sequence(state)
 
     def _rebuild_sequence(self, state: Optional[Phase3StateSnapshot]) -> None:
         lb = self._seq_list
         lb.delete(0, tk.END)
         if state is None or state.total == 0:
-            lb.insert(tk.END, "  (not armed)")
+            lb.insert(tk.END, "  No trial plan to display." if self._camera_task else "  (not armed)")
             return
         current = max(0, min(state.current_index, state.total - 1))
         for row in state.rows:

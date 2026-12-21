@@ -104,8 +104,11 @@ is the only way to activate a task in dev. There is no Arm step
 
 ### 3. Firmware mode (Rig view)
 
-1. In the **Training mode** bar, click **Free Roam** and confirm. The label must
-   read `Mode: Free Roam`.
+1. Check the **Training mode** bar for `Mode: Free Roam`. If needed, click
+   **Free Roam** and confirm, then wait for the board to report it. In the
+   [Camera layout](#camera-layout-optional), Task shows the same report and
+   switch. **Restart Free Roam…** resets the board clock; it is not a required
+   second switch (see the special case for rollback firmware below).
 2. Optional checks with no rat: fire a valve in **Solenoid test**, play a cue in
    **Audio cue test** (click its header to open it). On a short screen the tool
    column under the maze picture (camera layout: **Rig diagnostics**) scrolls
@@ -131,6 +134,13 @@ is the only way to activate a task in dev. There is no Arm step
    use **Start session**.
 
 ### 4. Task setup (Task tab)
+
+In the [Camera layout](#camera-layout-optional), the selectors are under
+**Prepare a session**. **Choose a procedure…** means nothing is selected.
+Read **This session** and **Before Start**. **Declare liquids…** is the
+**Liquids...** button below. **Settings & sources…** opens the detailed
+comparison, editors and diagnostics. **Back to session** returns to the
+overview. **Open Rig view** only changes tabs; it does not start a session.
 
 1. **Animal ID:** open the list to read the owner's active animals from
    the saved roster. Choose the animal explicitly; `000` is for tests only.
@@ -179,7 +189,7 @@ is the only way to activate a task in dev. There is no Arm step
      ([ADR-0306](decisions/0306-declare-the-liquid-in-each-reward-valve.md)).
      Compare **Usual** with **This session**:
      sound pair, HIGH/FAST side, reward volume and calculated valve time,
-     top-ups, trial and minute limits, probe window and drawn start.
+     top-ups, trial and minute limits, probe window and drawn threshold.
      For Cohort 2 check **2 Hz slow / 32 Hz fast** for `pilot_auditory_am`
      or **4 / 8 kHz** for `pilot_auditory_tones`. The AM rates match
      Cohort 1, so check the procedure key as well as the sound.
@@ -190,19 +200,25 @@ is the only way to activate a task in dev. There is no Arm step
    - For one run, **Edit this session** unlocks the controls on the tab.
      Change reward in µL, not milliseconds. For example, under **Settings
      and sources**, shorten the limit from 60 to 45 minutes, then untick
-     **Probe this session** on **Procedure and preview**. The mapping and
+     **Probe this session** on **Procedure and preview** (Camera: **Back to
+     session**, then the checkbox under the procedure). The mapping and
      daily target stay put. Select an edited row and click **Undo selected**
      to revert it, or **Reset session edits** to revert all. Changing the
      animal, controller or procedure discards edits even if you switch back.
    - **Probe this session** is a shortcut before Start; no need to unlock
-     the other controls. Unticked means no probe. In the auditory pilots
+     the other controls. In Camera it appears only with a prepared session.
+     If preparation fails, fix the warning first. During a shared edit,
+     **Probe in shared procedure** is in the editor and changes the shared
+     draft only. Use **Reload** to discard that draft. Unticked means no probe.
+     In the auditory pilots
      the drawn trial is the earliest possible trigger: the first eligible
      correct choice at or after it goes unrewarded, then the next ten
      trials do too at the supplied settings. The session may end sooner.
      The Rig view's **Disable probes** button is available only during
      recording, when the change can be saved as a session note.
-   - Check both trial ribbons (Rig and Task) and scroll **Planned trials**
-     before Start. They show the same initial order. **Provisional** means
+   - Check the Rig view trial ribbon and scroll **Planned trials** in Task
+     before Start. Classic Task also has a ribbon. They show the same
+     initial order. **Provisional** means
      probes or corrections can change later trials. Refreshing or editing
      the reward keeps the seed; **New** deliberately redraws it.
    - For a lasting change, open **Settings and sources → Edit shared
@@ -555,6 +571,13 @@ Control with a camera-led Rig view ([ADR-0330](decisions/0330-camera-led-rig-vie
 The tasks, sessions, records and Quit rig are the same as the usual layout; only
 where things sit differs. The layout is fixed until the window closes.
 
+- **Task** ([ADR-0349](decisions/0349-camera-task-overview.md)): use the
+  [Task setup steps](#4-task-setup-task-tab). **Free recording** is a
+  procedure, not a board mode. **Switch to Free Roam…** and **Restart Free
+  Roam…** use the same confirmation as Rig view and are locked until Stop,
+  even on Pause. The last report is not a check of camera or reward delivery.
+  On a shorter screen, use the right scrollbar for the overview and the
+  list's own scrollbar for planned trials.
 - **Top line:** the rat, mode and stage, your profile, trainer and Start time,
   the session state in the middle (red for a fault or a reached limit),
   behavior and video saving, and training time against the limit.

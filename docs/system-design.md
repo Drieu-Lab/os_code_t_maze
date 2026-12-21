@@ -47,9 +47,11 @@ afresh for every session** ([ADR-0332](decisions/0332-fresh-procedure-choice.md)
 nothing is preselected, Free recording is an explicit choice, and a change
 of animal or Stop clears the choice. The Task tab neither selects nor shows
 the roster's assignment; the operator works from their own plan. Show the protocol, effective
-reward, limits and session edits. For Phase 3 show the cue mapping, trial
-ribbon in Rig and task views, scrollable Planned trials, [probe](glossary.md#probe-block)
-windows and drawn starts. Mark adaptive trials provisional. Preview never
+reward, limits and session edits. For Phase 3 show the cue mapping, the trial
+ribbon in Rig view, scrollable **Planned trials** in Task, [probe](glossary.md#probe-block)
+windows and drawn starts. Classic Task also shows a ribbon; Camera Task uses
+that space for the list ([ADR-0349](decisions/0349-camera-task-overview.md)).
+Mark adaptive trials provisional. Preview never
 plays cues, scores choices or dispenses automatic rewards.
 
 Draw the seed (the number used to reproduce the schedule) once per upcoming

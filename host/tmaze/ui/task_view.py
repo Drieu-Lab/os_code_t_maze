@@ -62,6 +62,7 @@ from tmaze.core.records import RecordsFileError, animals
 from tmaze.core.session.session_meta import MODE_FREE, MODE_PHASE3, MODE_RULES
 from tmaze.core.session.session_start import session_mode_label
 from tmaze.core.session.task_interface import shutdown_pending
+from tmaze.ui.camera_task_view import CameraTask
 from tmaze.ui.valve_liquids_view import LiquidsReadout
 
 try:
@@ -130,7 +131,8 @@ class TaskControlView:
                  pipeline=None, send=None, dispatcher=None, phase3_cls=None,
                  rules_cls=None,
                  session_active: Optional[Callable[[], bool]] = None,
-                 roster_path: Optional[str] = None):
+                 roster_path: Optional[str] = None,
+                 open_rig: Optional[Callable[[], None]] = None):
         self.frame = ttk.Frame(parent)
         self._closed = False
         # Whether a session is recording (the Session panel's is_active). While
@@ -144,30 +146,33 @@ class TaskControlView:
         # None until the first panel is shown; "" is the choose prompt.
         self._current_label: Optional[str] = None
 
-        header = ttk.Frame(self.frame)
-        header.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(6, 2))
-
-        ttk.Label(header, text="Animal ID:").pack(side=tk.LEFT)
         self._animal_var = tk.StringVar(value="")
         self._profile = paths.active_experimenter_profile_name()
+        self.overview = CameraTask(self, open_rig) if open_rig else None
+        if self.overview:
+            header = self.overview.prepare
+            self._liquids_row = self.overview.liquids
+            self._body = self.overview.details
+        else:
+            header = ttk.Frame(self.frame)
+            header.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(6, 2))
+            ttk.Label(header, text="Animal ID:").pack(side=tk.LEFT)
+            self._liquids_row = ttk.Frame(self.frame)
+            self._liquids_row.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(0, 2))
+            self._body = ttk.Frame(self.frame)
+            self._body.pack(side=tk.BOTTOM, fill=tk.BOTH, expand=True,
+                            padx=2, pady=2)
         if self._profile:
             self._animal_box = ttk.Combobox(
                 header, width=12, state="readonly", textvariable=self._animal_var,
                 postcommand=self._fill_animals)
         else:
             self._animal_box = ttk.Entry(header, width=12, textvariable=self._animal_var)
-        self._animal_box.pack(side=tk.LEFT, padx=(4, 12))
+        if not self.overview:
+            self._animal_box.pack(side=tk.LEFT, padx=(4, 12))
         tip(self._animal_box, "task.animal")
         # The reward-valve liquids row, filled by bind_liquids (ADR-0306).
-        self._liquids_row = ttk.Frame(self.frame)
-        self._liquids_row.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(0, 2))
         self.liquids: Optional[LiquidsReadout] = None
-
-        self._body = ttk.Frame(self.frame)
-        # The selector is built after the children so it can list only the ones
-        # whose deps were available; pack the body first so it sits below it.
-        self._body.pack(side=tk.BOTTOM, fill=tk.BOTH, expand=True,
-                        padx=2, pady=2)
 
         # Build the children into the body (dependency-injected classes). Phase 3
         # gets the shared animal-id getter; Rules needs the tracker.
@@ -176,7 +181,8 @@ class TaskControlView:
         if phase3_cls is not None:
             self.phase3 = phase3_cls(
                 self._body, camera=camera, pipeline=pipeline, send=send,
-                dispatcher=dispatcher, animal_id=self.animal_id)
+                dispatcher=dispatcher, animal_id=self.animal_id,
+                **({"camera_task": self.overview} if self.overview else {}))
             self._add_panel(MODE_PHASE3, self.phase3)
             if hasattr(self.phase3, "selection_changed"):
                 # A -> B -> A must discard A's edits even between polls (ADR-0291).
@@ -207,17 +213,23 @@ class TaskControlView:
         self._roster_stamp = self._registry = None
         self._choices: dict = {}
         self._choose_panel = ChoosePanel(self._body)
-        ttk.Label(header, text="Procedure:").pack(side=tk.LEFT)
-        self._selector_var = tk.StringVar()
+        if not self.overview:
+            ttk.Label(header, text="Procedure:").pack(side=tk.LEFT)
+        self._selector_var = tk.StringVar(value=self._label_for(None))
         self._selector = ttk.Combobox(
             header, width=44, state="readonly", textvariable=self._selector_var,
             postcommand=self._fill_choices)
-        self._selector.pack(side=tk.LEFT, padx=4)
+        if not self.overview:
+            self._selector.pack(side=tk.LEFT, padx=4)
         self._selector.bind("<<ComboboxSelected>>", self._on_select)
         tip(self._selector, "task.controller")
         if self._profile:
             self._roster_status = ttk.Label(header, foreground="#9C0006", wraplength=320)
-            self._roster_status.pack(side=tk.LEFT, padx=6)
+            if not self.overview:
+                self._roster_status.pack(side=tk.LEFT, padx=6)
+        if self.overview:
+            self.overview.bind_controls()
+        if self._profile:
             self._fill_animals()
         self._fill_choices()
         self._animal_var.trace_add("write", self._animal_changed)
@@ -268,6 +280,8 @@ class TaskControlView:
         if self.liquids is None:
             self.liquids = LiquidsReadout(self._liquids_row, declarations, self.reward_valves)
             self.liquids.frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            if self.overview:
+                self.overview.bind_liquids(self.liquids)
 
     def reward_valves(self):
         """``None`` for a Free Recording, else the selected task's answer."""
@@ -309,6 +323,8 @@ class TaskControlView:
             runtime_errors.report("animal_list", exc)
         self._animal_box.configure(values=[*ids, "000"])
         self._roster_status.configure(text=message)
+        if self.overview:
+            self.overview.roster_status()
 
     def animal_id(self) -> str:
         """Current shared Animal ID text (unslugged; callers apply
@@ -380,6 +396,9 @@ class TaskControlView:
             return []
 
     def _label_for(self, choice) -> str:
+        # Display text only, never a list item or a choice (ADR-0349).
+        if choice is None and self.overview:
+            return "Choose a procedure…"
         for label, value in self._choices.items():
             if value == choice:
                 return label
@@ -439,13 +458,16 @@ class TaskControlView:
         if self._session_is_active() or self._choice is None:
             return
         self._choice = None
-        self._selector_var.set("")
+        self._selector_var.set(self._label_for(None))
         self._tell_children(None)
         # Quietly: this also runs from the Session panel's poll.
-        self._show("", quiet=True)
+        if not self._show("", quiet=True) and self.overview:
+            self.overview.display(recovery=True)
 
     def _animal_changed(self, *_):
         self.clear_procedure()
+        if self.overview:
+            self.overview.identity()
 
     def _on_select(self, _evt=None) -> bool:
         choice = self._choices.get(self._selector_var.get())
@@ -478,6 +500,10 @@ class TaskControlView:
         self._choice_animal = animal
         self._selector_var.set(self._label_for(choice))
         self._tell_children(choice)
+        if self.overview:
+            self.overview.display()
+            if self.liquids:
+                self.liquids.refresh()
         return True
 
     def _tell_children(self, choice) -> None:
@@ -527,4 +553,6 @@ class TaskControlView:
                 widget.pack_forget()
         if self.liquids is not None:
             self.liquids.refresh()
+        if self.overview and (not label or recovery):
+            self.overview.display(recovery=recovery)
         return True

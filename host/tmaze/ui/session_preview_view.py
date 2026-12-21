@@ -1,12 +1,13 @@
 """Shared read-only comparison and session edit actions (ADR-0293)."""
 
-from tkinter import ttk
+from tkinter import font, ttk
 
 
 class PreviewPanel(ttk.Frame):
     def __init__(self, parent, *, edit, undo, reset):
         super().__init__(parent)
         self._shown = None
+        self.on_change = None
         self.summary = ttk.Label(self, justify="left", wraplength=635)
         self.summary.pack(fill="x")
         bar = ttk.Frame(self)
@@ -25,7 +26,9 @@ class PreviewPanel(ttk.Frame):
                                   ("usual", "Usual", 105), ("session", "This session", 110),
                                   ("source", "Source", 150)):
             self.table.heading(col, text=label)
-            self.table.column(col, width=width, minwidth=60)
+            self.table.column(col, width=width, minwidth=60, stretch=False)
+        self._cell_font = font.Font(root=self, font=ttk.Style(self).lookup("Treeview", "font")
+                                    or "TkDefaultFont")
         horizontal = ttk.Scrollbar(self, orient="horizontal", command=self.table.xview)
         horizontal.pack(side="bottom", fill="x")
         scroll = ttk.Scrollbar(self, command=self.table.yview)
@@ -41,6 +44,8 @@ class PreviewPanel(ttk.Frame):
         self.summary.configure(text=summary)
         self._shown = preview
         self.table.delete(*self.table.get_children())
+        if self.on_change:
+            self.on_change()
         if not preview:
             return
 
@@ -61,9 +66,9 @@ class PreviewPanel(ttk.Frame):
             values = (cell(before), cell(after), source)
             self.table.insert("", "end", iid=key, text=label, values=values)
             for i, text in enumerate((label, *values)):
-                widths[i] = max(widths[i], 9 * len(text) + 24)
+                widths[i] = max(widths[i], self._cell_font.measure(text) + (40 if i == 0 else 20))
         for column, width in zip(("#0", "usual", "session", "source"), widths):
-            self.table.column(column, minwidth=width)
+            self.table.column(column, width=width, minwidth=width)
 
 
 def cued_summary(preview):
