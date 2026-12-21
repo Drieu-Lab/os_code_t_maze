@@ -1,0 +1,11 @@
+{
+  "recordings_base": "C:\\Users\\Celine\\Documents\\geonung_temporary_recordings_folder",
+  "scan_primary": null,
+  "archives": [],
+  "tracking_startup": {
+    "enable_tracking": true,
+    "model": "animal_ratmodel_261219.npz",
+    "dlc_live": true,
+    "task_position": "head"
+  }
+}
